@@ -1,0 +1,23 @@
+[Unit]
+Description=StreamScope MPEG-TS monitoring service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=streamscope
+Group=streamscope
+ExecStart=/opt/streamscope/venv/bin/streamscope --config /etc/streamscope/config.json
+Restart=on-failure
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=90
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/tsanalyser/lib/streamscope /etc/streamscope
+AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

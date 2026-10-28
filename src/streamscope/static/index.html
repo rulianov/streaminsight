@@ -1,0 +1,1258 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>StreamScope</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="signal-mark"></span><strong>StreamScope</strong
+        ><span>Transport assurance</span>
+      </div>
+      <div id="clock"></div>
+    </header>
+    <nav>
+      <button class="tab active" data-view="overview">Overview</button>
+      <button class="tab" data-view="alarms">
+        Alarms <span id="alarm-count" class="badge">0</span>
+      </button>
+      <button class="tab" data-view="scte35">SCTE-35</button>
+      <button class="tab" data-view="analysis">TS Analyzer</button>
+      <button class="tab" data-view="inspector">Video Inspector</button>
+      <button class="tab" data-view="health">Health</button>
+      <button id="add-stream" class="primary">+ Add input</button>
+    </nav>
+    <main>
+      <section id="overview" class="view active">
+        <div class="fleet-head">
+          <div>
+            <p class="eyebrow">TRANSPORT OPERATIONS</p>
+            <h1>Stream wall</h1>
+            <p id="summary">Loading stream state…</p>
+          </div>
+          <div class="fleet-head-actions">
+            <span id="overview-updated" class="mono"></span
+            ><button id="refresh" title="Refresh data" class="icon">↻</button>
+          </div>
+        </div>
+        <div id="fleet-summary" class="fleet-summary">
+          <div class="fleet-stat">
+            <span>Inputs running</span><strong id="fleet-running">—</strong
+            ><small id="fleet-total">— configured</small>
+          </div>
+          <div class="fleet-stat">
+            <span>Degraded</span><strong id="fleet-degraded">—</strong
+            ><small>signal, loss or errors</small>
+          </div>
+          <div class="fleet-stat">
+            <span>Active captures</span><strong id="fleet-recording">—</strong
+            ><small id="fleet-armed">— triggers armed</small>
+          </div>
+          <div class="fleet-stat">
+            <span>Aggregate rate</span><strong id="fleet-bitrate">—</strong
+            ><small id="fleet-pids">— active PIDs</small>
+          </div>
+        </div>
+        <div class="fleet-toolbar">
+          <label class="fleet-search"
+            ><span>Find a feed</span
+            ><input
+              id="stream-search"
+              type="search"
+              placeholder="Name, ID or address"
+              autocomplete="off"
+          /></label>
+          <div class="segmented" id="stream-filter">
+            <button data-filter="all" class="active">
+              All <span id="filter-all-count"></span></button
+            ><button data-filter="attention">
+              Attention <span id="filter-attention-count"></span></button
+            ><button data-filter="disabled">
+              Disabled <span id="filter-disabled-count"></span>
+            </button>
+          </div>
+          <label class="fleet-sort"
+            >Sort
+            <select id="stream-sort">
+              <option value="attention">Needs attention</option>
+              <option value="name">Name</option>
+              <option value="bitrate">Bitrate</option>
+            </select></label
+          >
+          <div class="toolbar-actions">
+            <button id="import-inputs" type="button">↑ Import inputs</button
+            ><select id="export-format" aria-label="Export spreadsheet format">
+              <option value="xls">XLS</option>
+              <option value="xlsx">XLSX</option></select
+            ><button id="export-inputs" type="button">↓ Export inputs</button>
+          </div>
+          <span id="fleet-sync" class="mono">Live · 1 s thumbnails</span>
+        </div>
+        <div id="streams" class="stream-grid"></div>
+        <div class="graph-band" id="graph-band">
+          <div class="graph-head">
+            <div>
+              <h2 id="graph-title">Bitrate — TS and PIDs</h2>
+              <span id="graph-label">Select an input</span>
+            </div>
+            <div class="toolbar-actions">
+              <label class="check" style="margin: 0"
+                ><input type="checkbox" id="graph-log" /> Log scale</label
+              ><select id="graph-stream"></select>
+              <select id="graph-range">
+                <option value="300">5 min</option>
+                <option value="900" selected>15 min</option>
+                <option value="3600">1 hour</option>
+                <option value="21600">6 hours</option>
+                <option value="86400">24 hours</option>
+                <option value="604800">7 days</option>
+                <option value="2592000">30 days</option>
+              </select>
+            </div>
+          </div>
+          <canvas id="bitrate-chart" height="260"></canvas>
+          <div id="pid-legend" class="legend"></div>
+          <div class="graph-head" style="margin-top: 18px">
+            <div>
+              <h2>Network &amp; clock</h2>
+              <span id="net-label"></span>
+            </div>
+            <select id="net-metric">
+              <option value="df_ms">MDI delay factor (ms)</option>
+              <option value="mlr_pps">Media loss rate (TS pkt/s)</option>
+              <option value="loss_ts_packets">Lost TS packets</option>
+              <option value="iat_jitter_ms">
+                Packet inter-arrival jitter (ms)
+              </option>
+              <option value="iat_max_ms">Max inter-arrival gap (ms)</option>
+              <option value="rtp_jitter_ms">RTP jitter RFC 3550 (ms)</option>
+              <option value="pcr_oj_ms">PCR overall jitter (ms)</option>
+              <option value="pcr_ac_ns">PCR accuracy (ns)</option>
+              <option value="pcr_drift_ppm">PCR clock drift (ppm)</option>
+              <option value="pcr_interval_max_ms">Max PCR interval (ms)</option>
+            </select>
+          </div>
+          <canvas id="net-chart" height="200"></canvas>
+          <h3>Live network &amp; timing health</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Parameter</th>
+                  <th class="num">Now</th>
+                  <th class="num">Limit</th>
+                  <th>Status</th>
+                  <th>What it means</th>
+                </tr>
+              </thead>
+              <tbody id="net-table"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="health" class="view">
+        <div class="fleet-head">
+          <div>
+            <p class="eyebrow">SERVER OPERATIONS</p>
+            <h1>Health</h1>
+            <p id="health-host">Loading server state…</p>
+          </div>
+          <div class="fleet-head-actions">
+            <span id="health-updated" class="mono"></span
+            ><button
+              id="health-refresh"
+              type="button"
+              class="icon"
+              title="Refresh health"
+              aria-label="Refresh health"
+            >
+              ↻
+            </button>
+          </div>
+        </div>
+        <p id="health-error" role="alert"></p>
+        <div id="health-summary" class="fleet-summary"></div>
+        <div id="health-alerts" role="status"></div>
+        <section class="health-band">
+          <div class="graph-head">
+            <h2>CPU and memory history</h2>
+            <label
+              >Range
+              <select id="health-range">
+                <option value="900">15 minutes</option>
+                <option value="3600">1 hour</option>
+                <option value="21600">6 hours</option>
+                <option value="86400">24 hours</option>
+                <option value="604800">7 days</option>
+              </select></label
+            >
+          </div>
+          <div class="health-charts">
+            <div class="chart-card">
+              <div class="graph-head">
+                <div>
+                  <h3>CPU load · % of all host cores</h3>
+                  <span class="mono" id="health-cpu-label"></span>
+                </div>
+              </div>
+              <canvas id="health-cpu" height="220"></canvas>
+              <div class="legend" id="health-cpu-legend"></div>
+              <p class="mono hint">
+                Host = every process on the machine · StreamScope = service,
+                receivers and decoders · Move over the chart for time and values
+                · drag to zoom · double-click to reset
+              </p>
+            </div>
+            <div class="chart-card">
+              <div class="graph-head">
+                <div>
+                  <h3>Memory · % of physical RAM</h3>
+                  <span class="mono" id="health-memory-label"></span>
+                </div>
+              </div>
+              <canvas id="health-memory" height="220"></canvas>
+              <div class="legend" id="health-memory-legend"></div>
+              <p class="mono hint">
+                Host used excludes cache and buffers · StreamScope = resident
+                memory of all its processes · Swap = % of swap space
+              </p>
+            </div>
+          </div>
+        </section>
+        <section class="health-band">
+          <div class="graph-head">
+            <h2>Critical events</h2>
+            <label
+              >Show
+              <select id="health-severity">
+                <option value="warning">Critical and warnings</option>
+                <option value="critical">Critical only</option>
+                <option value="all">
+                  All, including starts and recoveries
+                </option>
+              </select></label
+            >
+          </div>
+          <p class="hint">
+            Service restarts and crashes, host reboots, kernel packet drops (UDP
+            buffer, network backlog, NIC), out-of-memory kills, resource
+            thresholds and receiver restarts/drops/backlog over the selected
+            range.
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Severity</th>
+                  <th>Source</th>
+                  <th>Event</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody id="health-events"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="health-band">
+          <h2>Resources</h2>
+          <div id="health-resources" class="health-resources"></div>
+        </section>
+        <section class="health-band">
+          <h2>Disk space</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Storage</th>
+                  <th>Path</th>
+                  <th class="num">Free</th>
+                  <th class="num">Total</th>
+                  <th>Used</th>
+                </tr>
+              </thead>
+              <tbody id="health-disks"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="health-band">
+          <h2>Network interfaces · cumulative counters since boot</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Interface</th>
+                  <th>Link</th>
+                  <th class="num">Received</th>
+                  <th class="num">Sent</th>
+                  <th class="num">RX errors / drops</th>
+                  <th class="num">TX errors / drops</th>
+                </tr>
+              </thead>
+              <tbody id="health-network"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="health-band">
+          <h2>StreamScope</h2>
+          <div id="health-service" class="health-resources"></div>
+        </section>
+        <section class="health-band">
+          <h2>Isolated receivers · CPU 100% = one core</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Input</th>
+                  <th>Status</th>
+                  <th class="num">PID</th>
+                  <th class="num">CPU</th>
+                  <th class="num">Memory</th>
+                  <th class="num">Kernel receive lag</th>
+                  <th class="num">Sample interval</th>
+                  <th class="num">Socket drops</th>
+                  <th class="num">Restarts</th>
+                  <th>Telemetry</th>
+                </tr>
+              </thead>
+              <tbody id="health-receivers"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <section id="alarms" class="view">
+        <div class="section-head">
+          <div>
+            <h1>Alarms</h1>
+            <p>
+              Priority 1 is service-affecting; priority 3 is advisory (TR 101
+              290 priorities). The same alarm on the same input and PID is
+              raised at most once every 10 s.
+            </p>
+          </div>
+        </div>
+        <div class="alarm-filters">
+          <label
+            >Time range
+            <select id="af-range">
+              <option value="last" selected>Last N minutes</option>
+              <option value="custom">Custom from / to</option>
+            </select></label
+          >
+          <label id="af-last"
+            >Minutes
+            <input id="af-minutes" type="number" min="1" max="43200" value="15"
+          /></label>
+          <span class="segmented" id="af-presets"
+            ><button data-min="5">5m</button><button data-min="15">15m</button
+            ><button data-min="60">1h</button><button data-min="360">6h</button
+            ><button data-min="1440">24h</button
+            ><button data-min="10080">7d</button></span
+          >
+          <label id="af-from-l" class="hidden"
+            >From <input id="af-from" type="datetime-local" step="1"
+          /></label>
+          <label id="af-to-l" class="hidden"
+            >To <input id="af-to" type="datetime-local" step="1"
+          /></label>
+          <label
+            >Input
+            <select id="af-stream">
+              <option value="">All inputs</option>
+            </select></label
+          >
+          <div class="type-picker" id="af-types">
+            <span class="picker-label">Alarm types</span>
+            <button
+              type="button"
+              id="af-types-btn"
+              aria-haspopup="true"
+              aria-expanded="false"
+            >
+              <span id="af-types-summary">All types</span> ▾
+            </button>
+            <div
+              class="picker-panel hidden"
+              id="af-types-panel"
+              role="dialog"
+              aria-label="Choose alarm types"
+            >
+              <div class="picker-quick">
+                <button type="button" data-quick="all">All</button
+                ><button type="button" data-quick="1">P1 only</button
+                ><button type="button" data-quick="12">P1 + P2</button
+                ><button type="button" data-quick="none">Clear</button>
+              </div>
+              <input
+                type="search"
+                id="af-types-search"
+                placeholder="Find alarm type…"
+                autocomplete="off"
+              />
+              <div id="af-types-list" class="picker-list"></div>
+              <p class="hint-text">
+                Tick a priority to include every type in it, including types
+                that appear later. Counts are for the selected time range.
+              </p>
+            </div>
+          </div>
+          <label
+            >PID
+            <select id="af-pid">
+              <option value="">All PIDs</option>
+            </select></label
+          >
+          <label class="check"
+            ><input id="af-auto" type="checkbox" checked /> Auto refresh</label
+          >
+          <button id="af-apply" class="primary">Apply</button
+          ><button id="af-reset">Reset</button>
+        </div>
+        <div id="af-chips" class="chips"></div>
+        <p id="af-label" class="mono" style="margin-top: 8px"></p>
+        <div class="graph-band" style="margin-top: 10px">
+          <div class="graph-head">
+            <div>
+              <h2>Alarm timeline</h2>
+              <span id="at-label"></span>
+            </div>
+            <div class="toolbar-actions">
+              <label class="check" style="margin: 0"
+                >Colour by
+                <select id="at-color">
+                  <option value="code">alarm type</option>
+                  <option value="priority">priority</option>
+                </select></label
+              ><button id="at-zoom-out" title="Back to the previous range">
+                Zoom out
+              </button>
+            </div>
+          </div>
+          <canvas id="alarm-chart" height="220"></canvas>
+          <div id="alarm-legend" class="legend"></div>
+          <p class="mono" style="font-size: 11px">
+            Drag across the chart to zoom into a time range; click a legend
+            entry to filter by that alarm type.
+          </p>
+        </div>
+        <h3>Report — alarms per input, type and PID</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Priority</th>
+                <th>Input</th>
+                <th>Alarm type</th>
+                <th>PID</th>
+                <th class="num">Count</th>
+                <th class="num">Per hour</th>
+                <th>First</th>
+                <th>Last</th>
+                <th>Last message</th>
+              </tr>
+            </thead>
+            <tbody id="alarm-report"></tbody>
+          </table>
+        </div>
+        <div class="section-head" style="margin-top: 18px">
+          <h3 style="margin: 0">Alarm log</h3>
+          <div class="toolbar-actions"><button id="al-csv">⤓ CSV</button></div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Priority</th>
+                <th>Input</th>
+                <th>Alarm</th>
+                <th>PID</th>
+                <th>Detail</th>
+              </tr>
+            </thead>
+            <tbody id="alarm-table"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="scte35" class="view">
+        <div class="section-head">
+          <div>
+            <h1>SCTE-35 events</h1>
+            <p>
+              Decoded splice_info_sections from live inputs and analyzed files.
+              Filters apply to the whole stored history, not just the rows on
+              screen.
+            </p>
+          </div>
+        </div>
+        <div class="alarm-filters" id="scte-filters">
+          <label
+            >Time range
+            <select id="sf-range">
+              <option value="0">All time</option>
+              <option value="900">Last 15 minutes</option>
+              <option value="3600">Last hour</option>
+              <option value="86400">Last 24 hours</option>
+              <option value="604800">Last 7 days</option>
+              <option value="custom">Custom from / to</option>
+            </select></label
+          >
+          <label id="sf-from-l" class="hidden"
+            >From <input id="sf-from" type="datetime-local" step="1"
+          /></label>
+          <label id="sf-to-l" class="hidden"
+            >To <input id="sf-to" type="datetime-local" step="1"
+          /></label>
+          <label
+            >Source
+            <select id="sf-stream">
+              <option value="">All sources</option>
+            </select></label
+          >
+          <label
+            >PID
+            <select id="sf-pid">
+              <option value="">All PIDs</option>
+            </select></label
+          >
+          <label
+            >Command
+            <select id="sf-command">
+              <option value="">All commands</option>
+            </select></label
+          >
+          <label
+            >Event ID
+            <input id="sf-event" type="number" min="0" placeholder="any"
+          /></label>
+          <label
+            >Segmentation type
+            <select id="sf-seg">
+              <option value="">Any</option>
+            </select></label
+          >
+          <label
+            >Out of network
+            <select id="sf-out">
+              <option value="">Any</option>
+              <option value="1">Out (break start)</option>
+              <option value="0">In (return)</option>
+            </select></label
+          >
+          <label
+            >Splice immediate
+            <select id="sf-imm">
+              <option value="">Any</option>
+              <option value="1">Immediate only</option>
+              <option value="0">Scheduled only</option>
+            </select></label
+          >
+          <label
+            >Search text
+            <input
+              id="sf-q"
+              type="search"
+              placeholder="UPID, ad id, any field"
+              autocomplete="off"
+          /></label>
+          <label class="check"
+            ><input id="sf-crc" type="checkbox" /> Bad CRC only</label
+          >
+          <button id="sf-apply" class="primary">Apply</button
+          ><button id="sf-reset">Reset</button>
+        </div>
+        <p id="sf-label" class="mono" style="margin-top: 8px"></p>
+        <div class="section-head" style="margin-top: 6px">
+          <span></span>
+          <div class="toolbar-actions"><button id="sf-csv">⤓ CSV</button></div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Received</th>
+                <th>Source</th>
+                <th>PID</th>
+                <th>Command</th>
+                <th>Event ID</th>
+                <th>Out</th>
+                <th>Immediate</th>
+                <th>Splice PTS</th>
+                <th>Pre-roll</th>
+                <th>Duration</th>
+                <th>Auto return</th>
+                <th>Segmentation</th>
+                <th>Position</th>
+                <th>CRC</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="scte-table"></tbody>
+          </table>
+        </div>
+        <div
+          id="scte-pagination"
+          class="scte-pagination"
+          aria-label="SCTE-35 event pages"
+        >
+          <span id="scte-page-label" class="mono"></span
+          ><button id="scte-prev" type="button">Previous</button
+          ><button id="scte-next" type="button">Next</button>
+        </div>
+      </section>
+
+      <section id="analysis" class="view">
+        <div class="analysis-toolbar">
+          <div>
+            <h1>TS Analyzer</h1>
+            <p>
+              PSI/SI decode, PID map, TR 101 290, PCR/PTS timing, video
+              structure and SCTE-35.
+            </p>
+          </div>
+          <div class="toolbar-actions">
+            <select id="analyze-file" class="file-select"></select>
+            <button id="analyze-btn" class="primary">Analyze</button>
+            <button
+              id="download-ts"
+              disabled
+              title="Download the original capture"
+            >
+              ↓ TS / original
+            </button>
+            <button
+              id="download-pcap"
+              disabled
+              title="No original PCAP was recorded for this capture"
+            >
+              ↓ PCAP
+            </button>
+            <button
+              id="delete-capture"
+              disabled
+              title="Permanently delete the selected capture"
+            >
+              Delete capture
+            </button>
+            <button id="clean-database">Clean database</button>
+            <label class="upload"
+              >Upload TS<input
+                id="upload-file"
+                type="file"
+                accept=".ts,.mpg,.mpeg,.m2ts,.mts,.trp"
+            /></label>
+          </div>
+        </div>
+        <div class="upload-progress" id="upload-progress"></div>
+        <div class="analyzer">
+          <aside>
+            <h2>Analyses</h2>
+            <div id="analysis-list" class="job-list"></div>
+          </aside>
+          <div class="report">
+            <div id="report-head" class="report-head">
+              <p>Select a completed analysis.</p>
+            </div>
+            <div id="report-tabs" class="subtabs"></div>
+            <div id="report-body"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="inspector" class="view">
+        <div class="insp-sources">
+          <div class="source" data-side="a">
+            <span class="side-tag a">A</span>
+            <select class="src-file file-select"></select
+            ><select class="src-stream"></select
+            ><span class="src-meta"></span>
+          </div>
+          <div class="source" data-side="b">
+            <span class="side-tag b">B</span>
+            <select class="src-file file-select"></select
+            ><select class="src-stream"></select
+            ><span class="src-meta"></span>
+          </div>
+        </div>
+        <div id="insp-main" class="insp-main">
+          <div class="insp-toolbar">
+            <div class="segmented" id="mode-bar">
+              <button data-mode="a" title="Only A (1)">A</button
+              ><button data-mode="b" title="Only B (2)">B</button>
+              <button data-mode="sbs" title="Side by side (3)">
+                Side by side</button
+              ><button data-mode="split" class="active" title="Split wipe (4)">
+                Split
+              </button>
+              <button data-mode="overlay" title="Overlay (5)">Overlay</button
+              ><button data-mode="diff" title="Difference (6)">
+                Difference
+              </button>
+              <button data-mode="butterfly" title="Butterfly mirror (7)">
+                Butterfly
+              </button>
+            </div>
+            <label class="inline" id="split-ctl"
+              >Split
+              <input id="split" type="range" min="0" max="100" value="50"
+            /></label>
+            <label class="inline hidden" id="opacity-ctl"
+              >B opacity
+              <input id="opacity" type="range" min="0" max="100" value="50"
+            /></label>
+            <label class="inline hidden" id="gain-ctl"
+              >Gain
+              <select id="gain">
+                <option>1</option>
+                <option>2</option>
+                <option selected>4</option>
+                <option>8</option>
+                <option>16</option>
+              </select></label
+            >
+            <label class="inline"
+              >Zoom
+              <select id="zoom">
+                <option value="fit" selected>Fit</option>
+                <option value="0.5">50%</option>
+                <option value="1">100%</option>
+                <option value="2">200%</option>
+                <option value="4">400%</option>
+                <option value="8">800%</option>
+              </select></label
+            >
+            <label
+              class="inline"
+              title="Deinterlace decoded frames, metrics and the playback proxy. Auto only touches frames the decoder flags as interlaced."
+              >Deinterlace
+              <select id="deint">
+                <option value="off">Off</option>
+                <option value="auto">Auto (flagged frames)</option>
+                <option value="bwdif">bwdif (all frames)</option>
+                <option value="yadif">yadif (all frames)</option>
+                <option value="w3fdif">w3fdif (all frames)</option>
+              </select></label
+            >
+            <label
+              class="inline"
+              title="Field order the deinterlacer assumes. Use it when the stream flags are wrong."
+              >Field order
+              <select id="parity">
+                <option value="auto">Auto</option>
+                <option value="tff">Top first</option>
+                <option value="bff">Bottom first</option>
+              </select></label
+            >
+            <label class="inline"
+              >Image
+              <select id="fmt">
+                <option value="jpg">JPEG preview (fast)</option>
+                <option value="png">PNG lossless (≈10× larger, slow on remote links)</option>
+              </select></label
+            >
+            <button id="metrics-btn">PSNR / SSIM</button>
+            <button data-save="a" title="Save decoded frame A as lossless PNG">
+              ⤓ Save A
+            </button>
+            <button data-save="b" title="Save decoded frame B as lossless PNG">
+              ⤓ Save B
+            </button>
+            <button
+              data-save="view"
+              title="Save the current comparison view as PNG"
+            >
+              ⤓ Save view
+            </button>
+            <label class="inline"
+              ><input type="checkbox" id="badges" checked /> Labels</label
+            >
+            <button id="fs-btn" title="Fullscreen (F)">⛶ Fullscreen</button>
+          </div>
+          <div class="stage-box">
+            <div id="stage-wrap" class="stage-wrap">
+              <canvas id="stage"></canvas>
+              <div id="stage-msg" class="stage-msg">Choose a video source.</div>
+            </div>
+            <div id="badge-a" class="fbadge left"></div>
+            <div id="badge-b" class="fbadge right"></div>
+          </div>
+          <div class="transport">
+            <button data-step="first" title="First frame (Home)">⏮</button>
+            <button data-step="-gop" title="Previous keyframe (Shift+←)">
+              «
+            </button>
+            <button data-step="-1" title="Previous frame (←)">‹</button>
+            <button id="play-btn" class="primary" title="Play / pause (Space)">
+              ▶
+            </button>
+            <button data-step="1" title="Next frame (→)">›</button>
+            <button data-step="gop" title="Next keyframe (Shift+→)">»</button>
+            <button data-step="last" title="Last frame (End)">⏭</button>
+            <label class="inline"
+              >Frame <input id="frame-n" type="number" min="0" value="0"
+            /></label>
+            <span id="frame-time" class="mono"></span>
+            <input id="scrub" type="range" min="0" max="0" value="0" />
+            <label class="inline"
+              >A offset <button data-off="a:-1">−</button
+              ><input
+                id="a-offset"
+                class="offset"
+                data-side="a"
+                type="number"
+                value="0"
+                title="Frames added to the timeline position for A"
+              /><button data-off="a:1">+</button></label
+            >
+            <label class="inline"
+              >B offset <button data-off="b:-1">−</button
+              ><input
+                id="b-offset"
+                class="offset"
+                data-side="b"
+                type="number"
+                value="0"
+                title="Frames added to the timeline position for B"
+              /><button data-off="b:1">+</button></label
+            >
+            <button id="reset-offsets" title="Set both offsets to 0">
+              Reset offsets
+            </button>
+          </div>
+          <div class="gop-maps">
+            <div class="gop-map" data-side="a"></div>
+            <div class="gop-map" data-side="b"></div>
+          </div>
+          <div class="frame-info">
+            <div id="info-a"></div>
+            <div id="info-b"></div>
+            <div id="info-m"></div>
+          </div>
+          <div id="rec-info" class="rec-info"></div>
+        </div>
+        <video id="vid-a" playsinline preload="auto" class="hidden"></video>
+        <video
+          id="vid-b"
+          playsinline
+          preload="auto"
+          muted
+          class="hidden"
+        ></video>
+      </section>
+    </main>
+
+    <dialog id="stream-detail" class="stream-detail-dialog">
+      <div id="stream-detail-body"></div>
+    </dialog>
+    <dialog id="srt-dialog" class="stream-detail-dialog">
+      <div class="detail-head srt-head">
+        <div id="srt-title"></div>
+        <button type="button" class="icon srt-close" aria-label="Close">
+          ×
+        </button>
+      </div>
+      <div id="srt-body"></div>
+    </dialog>
+
+    <dialog id="import-dialog" class="import-dialog">
+      <form id="import-form">
+        <div class="dialog-head">
+          <h2>Import inputs</h2>
+          <button
+            id="import-close"
+            type="button"
+            class="icon"
+            aria-label="Close"
+          >
+            ×
+          </button>
+        </div>
+        <label
+          >Excel workbook<input
+            id="import-file"
+            type="file"
+            accept=".xls,.xlsx"
+            required
+        /></label>
+        <p class="muted-text">
+          Required columns: id, name, url. Expected bitrate is in bit/s; SRT
+          latency is in ms. Unlisted inputs are kept. Each active input uses an
+          isolated receiver process.
+        </p>
+        <p id="import-message" role="status"></p>
+        <div id="import-preview" class="table-wrap hidden"></div>
+        <label id="import-confirm-label" class="check hidden"
+          ><input id="import-confirm" type="checkbox" /> Apply these changes.
+          Updated active inputs restart; stored history is kept.</label
+        >
+        <div class="dialog-actions">
+          <button id="import-check" type="submit">Preview</button
+          ><button id="import-apply" type="button" class="primary" disabled>
+            Apply import
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="stream-dialog">
+      <form id="stream-form">
+        <div class="dialog-head">
+          <div>
+            <h2 id="stream-title">Add input</h2>
+            <p>UDP, RTP or SRT MPEG transport stream</p>
+          </div>
+          <button type="button" id="close-dialog" class="icon">×</button>
+        </div>
+        <label
+          >Name<input name="name" required placeholder="NHL output"
+        /></label>
+        <label
+          >ID<input
+            name="id"
+            required
+            pattern="[A-Za-z0-9_-]+"
+            placeholder="nhl-output"
+            title="Letters, numbers, - and _. Cannot be changed later: alarms and history are stored under it."
+        /></label>
+        <label
+          >Input URL<input
+            name="url"
+            required
+            pattern="(udp|rtp|srt)://.+"
+            placeholder="udp://239.10.11.1:50000 or srt://10.0.0.5:9000"
+        /></label>
+        <label
+          >Network interface<select name="interface" id="interface-select">
+            <option value="">System default</option>
+          </select></label
+        >
+        <label id="srt-latency-field" class="hidden"
+          >SRT latency (ms)<input
+            name="srt_latency_ms"
+            type="number"
+            min="0"
+            max="60000"
+            step="1"
+            value="0"
+          /><span class="muted-text"
+            >0 = SRT default (120 ms). Both ends negotiate and use the higher
+            value; the SRT link window shows the effective latency and a
+            recommendation from measured RTT and loss.</span
+          ></label
+        >
+        <div class="field-row">
+          <label
+            >Expected bitrate (optional, Mb/s)<input
+              name="expected_mbps"
+              type="number"
+              min="0"
+              step="any"
+              value="0"
+            /><span class="muted-text"
+              >0 or blank disables only the bitrate alarm; monitoring stays
+              on.</span
+            ></label
+          ><label
+            >Tolerance (%)<input
+              name="bitrate_tolerance_percent"
+              type="number"
+              min="1"
+              max="100"
+              step="any"
+              value="15"
+          /></label>
+        </div>
+        <div class="field-row">
+          <label
+            >Rolling capture (seconds)<input
+              name="capture_seconds"
+              type="number"
+              min="10"
+              max="600"
+              value="60" /></label
+          ><label
+            >MDI delay factor limit (ms)<input
+              name="df_limit_ms"
+              type="number"
+              min="1"
+              step="any"
+              value="50"
+          /></label>
+        </div>
+        <div class="field-row">
+          <label
+            >PCR jitter limit (ms)<input
+              name="pcr_jitter_limit_ms"
+              type="number"
+              min="1"
+              step="any"
+              value="25" /></label
+          ><label class="check" style="align-self: end"
+            ><input name="pcr_accuracy_alarm" type="checkbox" checked /> PCR
+            accuracy alarm (CBR only)</label
+          >
+        </div>
+        <label class="check"
+          ><input name="enabled" type="checkbox" checked /> Enable
+          monitoring</label
+        >
+        <p class="muted" id="stream-note"></p>
+        <div class="dialog-actions">
+          <button type="button" id="cancel-dialog">Cancel</button
+          ><button class="primary" id="stream-submit">Save input</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="event-dialog">
+      <div class="dialog-head">
+        <h2 id="event-title">Decoded SCTE-35</h2>
+        <button type="button" id="close-event" class="icon">×</button>
+      </div>
+      <div id="event-detail"></div>
+    </dialog>
+    <dialog id="capture-dialog">
+      <form id="capture-form">
+        <div class="dialog-head">
+          <div>
+            <h2>Capture</h2>
+            <p id="capture-input"></p>
+          </div>
+          <button type="button" id="close-capture" class="icon">×</button>
+        </div>
+        <label class="check"
+          ><input type="radio" name="mode" value="record" checked /> Record for
+          a fixed duration</label
+        >
+        <div class="field-row" data-for="record">
+          <label
+            >Duration<input
+              name="duration"
+              type="number"
+              min="0.1"
+              max="1440"
+              step="any"
+              value="15" /></label
+          ><label
+            >Unit<select name="unit">
+              <option value="60" selected>minutes</option>
+              <option value="1">seconds</option>
+              <option value="3600">hours</option>
+            </select></label
+          >
+        </div>
+        <label class="check"
+          ><input type="radio" name="mode" value="manual" /> Record until I
+          press Stop</label
+        >
+        <label class="check"
+          ><input type="radio" name="mode" value="trigger" /> Rolling buffer
+          with a stop trigger (save around an event)</label
+        >
+        <label class="check"
+          ><input type="radio" name="mode" value="buffer" /> Save rolling buffer
+          only (last <span id="capture-buffer">60</span> s, instant)</label
+        >
+        <fieldset id="trigger-fields" class="hidden">
+          <legend>Save the capture when</legend>
+          <label class="check"
+            ><input type="checkbox" name="t_scte35" checked /> an SCTE-35
+            message arrives</label
+          >
+          <label class="indent"
+            >Only these commands (none selected = any)
+            <select name="t_commands" multiple size="4">
+              <option>splice_insert</option>
+              <option>time_signal</option>
+              <option>splice_schedule</option>
+              <option>splice_null</option>
+              <option>bandwidth_reservation</option>
+              <option>private_command</option>
+            </select></label
+          >
+          <label class="check"
+            ><input type="checkbox" name="t_loss" checked /> packet loss is
+            detected</label
+          >
+          <label class="check"
+            ><input type="checkbox" name="t_alarm" /> any other alarm is
+            raised</label
+          >
+          <div class="field-row indent">
+            <label
+              >Alarm priority up to<select name="t_priority">
+                <option value="1">P1 only</option>
+                <option value="2" selected>P1 and P2</option>
+                <option value="3">P1, P2 and P3</option>
+              </select></label
+            >
+            <label
+              >Only these alarm codes (optional)<input
+                name="t_codes"
+                list="alarm-code-list"
+                placeholder="PCR_ACCURACY, PTS_ERROR"
+                autocomplete="off"
+            /></label>
+          </div>
+          <datalist id="alarm-code-list"></datalist>
+          <div class="field-row">
+            <label
+              >Keep before the trigger (s)<input
+                name="t_pre"
+                type="number"
+                min="0"
+                step="any"
+                value="30"
+            /></label>
+            <label
+              >Keep after the trigger<span class="inline-pair"
+                ><input
+                  name="t_post"
+                  type="number"
+                  min="0.1"
+                  step="any"
+                  value="60"
+                /><select name="t_unit">
+                  <option value="1" selected>seconds</option>
+                  <option value="60">minutes</option>
+                </select></span
+              ></label
+            >
+          </div>
+          <label class="check"
+            ><input type="checkbox" name="t_rearm" /> Arm again after each
+            capture; wait
+            <input
+              name="t_cooldown"
+              type="number"
+              min="0"
+              value="60"
+              class="narrow"
+            />
+            s between captures</label
+          >
+          <p class="muted" id="trigger-note"></p>
+        </fieldset>
+        <hr />
+        <fieldset class="capture-details">
+          <legend>Recording details (optional, shown in TS Analyzer and Video Inspector)</legend>
+          <div class="field-row">
+            <label
+              >Name<input name="m_title" maxlength="120" placeholder="e.g. NHL feed after encoder swap"
+            /></label>
+            <label
+              >ID / ticket<input name="m_reference" maxlength="64" placeholder="e.g. INC-12345"
+            /></label>
+          </div>
+          <label
+            >Description<textarea name="m_description" maxlength="2000" rows="2" placeholder="What is recorded and why"></textarea>
+          </label>
+        </fieldset>
+        <label class="check" data-for="record manual"
+          ><input type="checkbox" name="include_buffer" /> Prepend rolling
+          buffer (start recording with the last seconds already received)</label
+        >
+        <label class="check"
+          ><input type="checkbox" name="analyze" checked /> Analyze file when
+          finished</label
+        >
+        <p class="muted">
+          Recordings stop automatically below 2 GiB free disk, at the size limit
+          (<code>max_capture_bytes</code>, default 50 GiB) or after 24 h. An
+          armed trigger lasts until it fires, you disarm it, or the service
+          restarts.
+        </p>
+        <div class="dialog-actions">
+          <button type="button" id="cancel-capture">Cancel</button
+          ><button class="primary" id="capture-submit">Start</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="meta-dialog">
+      <form id="meta-form">
+        <div class="dialog-head">
+          <div>
+            <h2 id="meta-heading">Recording details</h2>
+            <p id="meta-file" class="mono"></p>
+          </div>
+          <button type="button" id="close-meta" class="icon" aria-label="Close">
+            ×
+          </button>
+        </div>
+        <label>Name<input name="title" maxlength="120" /></label>
+        <label
+          >ID / ticket (optional)<input
+            name="reference"
+            maxlength="64"
+            placeholder="e.g. INC-12345"
+        /></label>
+        <label
+          >Description (optional)<textarea
+            name="description"
+            maxlength="2000"
+            rows="4"
+            placeholder="What is recorded and why"
+          ></textarea>
+        </label>
+        <p id="meta-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" id="cancel-meta">Cancel</button
+          ><button class="primary" id="meta-submit">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="database-dialog">
+      <form id="database-form">
+        <div class="dialog-head"><h2>Clean database</h2></div>
+        <label class="check"
+          ><input type="radio" name="scope" value="analysis" checked /> One
+          analysis record</label
+        >
+        <label
+          >Analysis record<select
+            id="database-record"
+            name="analysis_id"
+            required
+          ></select
+        ></label>
+        <label class="check"
+          ><input type="radio" name="scope" value="stream" /> One input: stored
+          history, alarms and SCTE-35 events</label
+        >
+        <label
+          >Input<select id="database-stream" name="stream_id" required></select
+        ></label>
+        <label class="check" id="database-reset-label"
+          ><input type="checkbox" name="reset_counters" /> Also reset live
+          counters (restarts monitoring of this input)</label
+        >
+        <label class="check"
+          ><input type="radio" name="scope" value="all" /> Entire database
+          history</label
+        >
+        <p id="database-warning" role="status"></p>
+        <label
+          >Type DELETE to confirm<input
+            name="confirmation"
+            required
+            pattern="DELETE"
+            autocomplete="off"
+            spellcheck="false"
+        /></label>
+        <p id="database-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" id="cancel-database">Cancel</button
+          ><button id="database-submit" type="submit">
+            Delete permanently
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast"></div>
+    <script src="/app.js"></script>
+  </body>
+</html>

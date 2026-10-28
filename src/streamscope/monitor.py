@@ -1,0 +1,2021 @@
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import queue
+import select
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+from collections import deque
+from contextlib import ExitStack
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+from .analyzer import SrtDeframer, TsAnalyzer, strip_rtp
+from .health import HealthSampler
+from .psi import SPLICE_COMMANDS
+from .receiver import ProcessWorker
+from .srtstats import SrtStats
+from .store import Store
+from .worker import run_job
+
+
+@dataclass
+class StreamConfig:
+    id: str
+    name: str
+    url: str
+    interface: str = ""
+    enabled: bool = True
+    expected_bitrate_bps: int = 0
+    bitrate_tolerance_percent: float = 15.0
+    capture_seconds: int = 60
+    df_limit_ms: float = 50.0
+    pcr_jitter_limit_ms: float = 25.0
+    pcr_accuracy_alarm: bool = True
+    srt_latency_ms: int = 0
+
+
+SO_TIMESTAMPNS = getattr(
+    socket, "SO_TIMESTAMPNS", 35 if os.uname().sysname == "Linux" else None
+)
+SO_RXQ_OVFL = 40 if os.uname().sysname == "Linux" else None
+IP_MULTICAST_ALL = 49 if os.uname().sysname == "Linux" else None
+DEFAULT_RCVBUF_BYTES = 128 << 20
+SRT_STALL_S = 10.0
+SRT_BACKOFF_S = (1, 2, 5, 10, 30)
+# "auto" prefers srt-live-transmit, which exposes libsrt link statistics; "ffmpeg" forces the FFmpeg receiver.
+SRT_TOOL = "auto"
+SRT_STATS_EVERY_PACKETS = 200
+THUMBNAIL_SLOTS = threading.BoundedSemaphore(2)
+THUMBNAIL_SECONDS = 5.0
+THUMBNAIL_INTERVAL_S = 1.0
+HISTORY_SECONDS = 3600
+MAX_RECORD_SECONDS = 24 * 3600
+MIN_FREE_BYTES = 2 << 30
+CAPTURE_META_LIMITS = {"title": 120, "reference": 64, "description": 2000}
+
+
+def clean_capture_meta(data: dict[str, Any]) -> dict[str, str]:
+    """Name, ID and description of a capture; control characters are dropped, newlines kept in the description."""
+    result = {}
+    for key, limit in CAPTURE_META_LIMITS.items():
+        value = data.get(key) or ""
+        if not isinstance(value, str):
+            raise ValueError(f"{key} must be text")
+        keep = "\n" if key == "description" else ""
+        value = "".join(
+            c for c in value.replace("\r\n", "\n") if c in keep or c.isprintable()
+        ).strip()
+        if len(value) > limit:
+            raise ValueError(f"{key} is longer than {limit} characters")
+        result[key] = value
+    return result
+DEFAULT_MAX_RECORD_BYTES = 50 << 30
+MAX_PENDING_BYTES = 256 << 20
+
+
+def srt_url(url: str, latency_ms: int, microseconds: bool) -> str:
+    """Apply the configured latency; FFmpeg takes SRT times in microseconds, libsrt tools in milliseconds."""
+    parsed = urlparse(url)
+    keys = {"latency", "rcvlatency", "peerlatency"}
+    query = parse_qsl(parsed.query, keep_blank_values=True)
+    if latency_ms:
+        query = [(key, value) for key, value in query if key not in keys]
+        query.append(
+            ("latency", str(latency_ms * 1000 if microseconds else latency_ms))
+        )
+    elif not microseconds and any(
+        key in keys and value.isdigit() and int(value) > 60000 for key, value in query
+    ):
+        # Written for FFmpeg (microseconds); no SRT latency is longer than 60 s.
+        query = [
+            (
+                key,
+                (
+                    str(int(value) // 1000)
+                    if key in keys and value.isdigit() and int(value) > 60000
+                    else value
+                ),
+            )
+            for key, value in query
+        ]
+    else:
+        return url
+    return urlunparse(parsed._replace(query=urlencode(query)))
+
+
+def join_multicast_group(sock: socket.socket, group: str, interface: str) -> None:
+    if IP_MULTICAST_ALL is not None:
+        sock.setsockopt(socket.IPPROTO_IP, IP_MULTICAST_ALL, 0)
+    sock.setsockopt(
+        socket.IPPROTO_IP,
+        socket.IP_ADD_MEMBERSHIP,
+        socket.inet_aton(group) + socket.inet_aton(interface),
+    )
+
+
+class _Recorder(threading.Thread):
+    """Writes a recording on its own thread so disk latency can never stall the live receive loop."""
+
+    def __init__(self, path: Path, preroll: list[bytes]) -> None:
+        super().__init__(name=f"recorder-{path.name}", daemon=True)
+        self.path = path
+        self.preroll = preroll
+        self.items: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
+        self.pending = 0
+        self.guard = threading.Lock()
+        self.error = ""
+        self.done = threading.Event()
+        self.on_done = None
+
+    def push(self, data: bytes) -> None:
+        if self.error:
+            return
+        with self.guard:
+            if self.pending > MAX_PENDING_BYTES:
+                self.error = "disk too slow"
+                return
+            self.pending += len(data)
+        self.items.put(data)
+
+    def finish(self, on_done=None) -> None:
+        self.on_done = on_done
+        self.items.put(None)
+
+    def run(self) -> None:
+        try:
+            with self.path.open("wb", buffering=1 << 20) as handle:
+                for data in self.preroll:
+                    handle.write(data)
+                self.preroll = []
+                while (data := self.items.get()) is not None:
+                    handle.write(data)
+                    with self.guard:
+                        self.pending -= len(data)
+        except OSError as exc:
+            self.error = str(exc)
+        try:
+            if self.on_done and not self.error:
+                self.on_done()
+        finally:
+            self.done.set()
+
+
+OTHER_PIDS = -1
+
+
+def condense_pids(
+    samples: list[dict[str, Any]], names: dict[int, str], resolution: int
+) -> dict[str, Any]:
+    """Keep PSI/PMT-identified PIDs and merge unlisted or stale-history PIDs into one line."""
+    totals: dict[int, float] = {}
+    for sample in samples:
+        for pid, rate in sample["pids"].items():
+            totals[int(pid)] = totals.get(int(pid), 0) + rate
+    count = max(len(samples), 1)
+    keep = {pid for pid in totals if pid in names}
+    others = set(totals) - keep
+    out = []
+    for sample in samples:
+        pids = {
+            int(pid): rate for pid, rate in sample["pids"].items() if int(pid) in keep
+        }
+        rest = sum(rate for pid, rate in sample["pids"].items() if int(pid) in others)
+        if rest:
+            pids[OTHER_PIDS] = rest
+        out.append({**sample, "pids": pids})
+    labels = dict(names)
+    if others:
+        labels[OTHER_PIDS] = f"{len(others)} unlisted/historical PID(s)"
+    return {
+        "resolution_s": resolution,
+        "samples": out,
+        "names": labels,
+        "other_pids": sorted(others)[:200],
+    }
+
+
+def _pid_deltas(before: dict[Any, int], after: dict[Any, int]) -> list[tuple[int, int]]:
+    deltas = [
+        (int(pid), count - before.get(pid, before.get(str(pid), 0)))
+        for pid, count in after.items()
+    ]
+    return sorted([d for d in deltas if d[1] > 0], key=lambda d: -d[1])
+
+
+def _rate_interval(
+    previous_arrival: float,
+    last_arrival: float,
+    loop_elapsed: float,
+    use_arrival_time: bool = True,
+) -> float:
+    """Use kernel packet time when valid; otherwise measure the actual sampling interval."""
+    if use_arrival_time and previous_arrival and last_arrival > previous_arrival:
+        return last_arrival - previous_arrival
+    return max(loop_elapsed, 0.001)
+
+
+def network_interfaces() -> list[dict[str, str]]:
+    result = []
+    for _, name in socket.if_nameindex():
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            packed = fcntl.ioctl(
+                sock.fileno(), 0x8915, struct.pack("256s", name.encode()[:15])
+            )
+            address = socket.inet_ntoa(packed[20:24])
+            result.append({"name": name, "address": address})
+        except OSError:
+            continue
+        finally:
+            sock.close()
+    return result
+
+
+def interface_address(value: str) -> str:
+    if not value:
+        return "0.0.0.0"
+    try:
+        socket.inet_aton(value)
+        return value
+    except OSError:
+        pass
+    for item in network_interfaces():
+        if item["name"] == value:
+            return item["address"]
+    raise ValueError(f"interface {value!r} has no IPv4 address")
+
+
+class StreamWorker(threading.Thread):
+    def __init__(self, config: StreamConfig, store: Store, capture_dir: Path) -> None:
+        super().__init__(name=f"stream-{config.id}", daemon=True)
+        self.config = config
+        self.store = store
+        self.capture_dir = capture_dir
+        self.stop_event = threading.Event()
+        self.network = urlparse(config.url).scheme.lower() in {"udp", "rtp"}
+        self.analyzer = TsAnalyzer(network=self.network)
+        self.history: deque[dict[str, Any]] = deque(maxlen=HISTORY_SECONDS)
+        self.minute_pids: dict[int, list[float]] = {}
+        self.minute_started = time.time()
+        self.timestamp_source: str | None = None
+        self.recording: dict[str, Any] | None = None
+        self.last_recording: dict[str, Any] | None = None
+        self.last_recorder: _Recorder | None = None
+        self.trigger: dict[str, Any] | None = None
+        self.last_trigger: dict[str, Any] | None = None
+        self.on_recording_done = None
+        self.max_record_bytes = DEFAULT_MAX_RECORD_BYTES
+        self.rcvbuf_requested = DEFAULT_RCVBUF_BYTES
+        self.rcvbuf_bytes: int | None = None
+        self.socket_drops = 0
+        self.drops_seen = 0
+        self.reconnects = 0
+        self.aligner: SrtDeframer | None = None
+        self.srt_stats: SrtStats | None = None
+        self.srt_tool = ""
+        self.resyncs_seen = 0
+        self.thumbnail_jpeg: bytes | None = None
+        self.thumbnail_at = 0.0
+        self.thumbnail_attempt_at = 0.0
+        self.thumbnail_pending = False
+        self.thumbnail_error = ""
+        self.thumbnail_lock = threading.Lock()
+        self.last_packet_at = 0.0
+        self.last_data_timestamp = 0.0
+        self.receiver_lag_ms = 0.0
+        self.receive_progress_at = time.monotonic()
+        self.status = "starting"
+        self.error = ""
+        self.ring: deque[tuple[float, bytes]] = deque()
+        self.lock = threading.Lock()
+        self.last_sample: dict[str, Any] = self.analyzer.snapshot()
+        self.last_alarm: dict[str, float] = {}
+        self.scte35_index = 0
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+    def run(self) -> None:
+        try:
+            scheme = urlparse(self.config.url).scheme.lower()
+            if scheme in {"udp", "rtp"}:
+                self._run_udp()
+            elif scheme == "srt":
+                self._run_srt()
+            else:
+                raise ValueError("URL scheme must be udp, rtp, or srt")
+        except Exception as exc:
+            self.status = "failed"
+            self.error = str(exc)
+            self._alarm(1, "INPUT_FAILED", self.error)
+
+    def _run_udp(self) -> None:
+        parsed = urlparse(self.config.url)
+        if not parsed.hostname or not parsed.port:
+            raise ValueError("input URL requires host and port")
+        address = interface_address(self.config.interface)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        is_multicast = bool(socket.inet_aton(parsed.hostname)[0] & 0xF0 == 0xE0)
+        if is_multicast and IP_MULTICAST_ALL is not None:
+            # Linux otherwise delivers every host-joined multicast group on this reused port to every socket.
+            sock.setsockopt(socket.IPPROTO_IP, IP_MULTICAST_ALL, 0)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, self.rcvbuf_requested)
+        # The kernel silently caps this at net.core.rmem_max, so report what was really granted.
+        self.rcvbuf_bytes = sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+        kernel_ts = False
+        if SO_TIMESTAMPNS:
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
+                kernel_ts = True
+            except OSError:
+                pass
+        count_drops = False
+        if SO_RXQ_OVFL:
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, SO_RXQ_OVFL, 1)
+                count_drops = True
+            except OSError:
+                pass
+        sock.bind(("", parsed.port))
+
+        def read() -> tuple[bytes, float]:
+            if not (kernel_ts or count_drops):
+                data = sock.recv(65535)
+                return data, time.time()
+            data, ancillary, _, _ = sock.recvmsg(65535, 128)
+            arrival = None
+            for level, kind, payload in ancillary:
+                if level != socket.SOL_SOCKET:
+                    continue
+                if kind == SO_TIMESTAMPNS and len(payload) >= 16:
+                    seconds, nanos = struct.unpack("qq", payload[:16])
+                    arrival = seconds + nanos / 1e9
+                elif kind == SO_RXQ_OVFL and len(payload) >= 4:
+                    self.socket_drops = struct.unpack("I", payload[:4])[0]
+            return data, arrival if arrival is not None else time.time()
+
+        try:
+            if is_multicast:
+                join_multicast_group(sock, parsed.hostname, address)
+            sock.setblocking(False)
+            self.status = "running"
+            self.timestamp_source = "kernel" if kernel_ts else "application"
+            self._receive(read, sock.fileno())
+        finally:
+            sock.close()
+
+    def _run_srt(self) -> None:
+        self.aligner = SrtDeframer()
+        self.srt_stats = SrtStats()
+        failures = 0
+        while not self.stop_event.is_set():
+            started = time.monotonic()
+            reason = self._srt_session()
+            if self.stop_event.is_set():
+                break
+            failures = 0 if time.monotonic() - started > 60 else failures + 1
+            delay = SRT_BACKOFF_S[min(failures, len(SRT_BACKOFF_S) - 1)]
+            self.srt_stats.disconnected()
+            self.reconnects += 1
+            self.status = "reconnecting"
+            self.error = reason
+            self._alarm(
+                1,
+                "INPUT_RECONNECT",
+                f"SRT input lost ({reason}); reconnecting in {delay} s "
+                f"(reconnect #{self.reconnects})",
+            )
+            # The gap is reported by INPUT_RECONNECT; do not count it again as CC or PCR errors.
+            self.aligner.reset()
+            self.analyzer.last_cc.clear()
+            self.analyzer.last_pcr.clear()
+            self.stop_event.wait(delay)
+
+    def _srt_session(self) -> str:
+        tool = shutil.which("srt-live-transmit") if SRT_TOOL != "ffmpeg" else None
+        stats_read = stats_write = None
+        if tool:
+            stats_read, stats_write = os.pipe()
+            # -a:no exits on disconnect so the reconnect loop below raises INPUT_RECONNECT; -f = cumulative counters.
+            command = [
+                tool,
+                "-a:no",
+                "-f",
+                f"-s:{SRT_STATS_EVERY_PACKETS}",
+                "-pf:json",
+                f"-statsout:/dev/fd/{stats_write}",
+                "-ll:error",
+                srt_url(self.config.url, self.config.srt_latency_ms, False),
+                "file://con",
+            ]
+            self.srt_tool = "srt-live-transmit"
+        else:
+            # "-f data" passes the SRT payload through byte-for-byte; "-f mpegts" would re-multiplex it
+            # (new PIDs, continuity counters, PCR and tables), so errors would not match the source.
+            command = [
+                "ffmpeg",
+                "-hide_banner",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-f",
+                "data",
+                "-i",
+                srt_url(self.config.url, self.config.srt_latency_ms, True),
+                "-map",
+                "0",
+                "-c",
+                "copy",
+                "-f",
+                "data",
+                "pipe:1",
+            ]
+            self.srt_tool = "FFmpeg"
+        self.timestamp_source = f"none (SRT is re-buffered by {self.srt_tool})"
+        try:
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                bufsize=0,
+                pass_fds=(stats_write,) if stats_write is not None else (),
+            )
+        except OSError as exc:
+            if stats_read is not None:
+                os.close(stats_read)
+            return f"cannot start {self.srt_tool}: {exc}"
+        finally:
+            if stats_write is not None:
+                os.close(
+                    stats_write
+                )  # the child holds its own copy; EOF on the read end then means it exited
+        assert process.stdout is not None and process.stderr is not None
+        stats_reader = None
+        if stats_read is not None:
+
+            def read_stats() -> None:
+                with os.fdopen(stats_read, "rb") as handle:
+                    for line in handle:
+                        try:
+                            self.srt_stats.feed(json.loads(line))
+                        except (ValueError, AttributeError):
+                            continue
+
+            stats_reader = threading.Thread(
+                target=read_stats, name=f"srt-stats-{self.config.id}", daemon=True
+            )
+            stats_reader.start()
+        log: deque[str] = deque(maxlen=20)
+
+        def drain() -> None:  # an unread stderr pipe fills up and blocks FFmpeg
+            for line in iter(process.stderr.readline, b""):
+                log.append(line.decode(errors="replace").strip())
+
+        drainer = threading.Thread(
+            target=drain, name=f"srt-log-{self.config.id}", daemon=True
+        )
+        drainer.start()
+        fd = process.stdout.fileno()
+        state = {"eof": False, "last": time.monotonic()}
+        self.status = "connecting"
+
+        def read() -> list[tuple[bytes, None]]:
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                state["eof"] = True
+                return []
+            state["last"] = time.monotonic()
+            self.status, self.error = "running", ""
+            units = self.aligner.feed(chunk)
+            if self.aligner.mode:
+                self.timestamp_source = (
+                    f"none (SRT is re-buffered by {self.srt_tool})"
+                    + (
+                        "; RTP/TS payload, RTP sequence numbers used for loss"
+                        if self.aligner.mode == "rtp"
+                        else ""
+                    )
+                )
+            return [(unit, None) for unit in units]
+
+        def ended() -> str | None:
+            if state["eof"] or process.poll() is not None:
+                process.wait()
+                detail = next(
+                    (
+                        line
+                        for line in reversed(log)
+                        if line and not line.startswith("Media path:")
+                    ),
+                    "",
+                )
+                if detail:
+                    return f"{self.srt_tool} exited with code {process.returncode}: {detail}"
+                if process.returncode == 0 and self.srt_tool == "srt-live-transmit":
+                    return (
+                        "connection closed by the peer"
+                        if self.status == "running"
+                        else "no response from the SRT peer"
+                    )
+                return f"{self.srt_tool} exited with code {process.returncode}"
+            if time.monotonic() - state["last"] > SRT_STALL_S:
+                return f"no data for {SRT_STALL_S:g} s"
+            return None
+
+        try:
+            return self._receive(read, fd, ended) or "stopped"
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            process.stdout.close()
+            drainer.join(timeout=2)  # finishes at EOF now that the receiver has exited
+            process.stderr.close()
+            if stats_reader:
+                stats_reader.join(timeout=2)
+
+    def _receive(self, read, fd: int | None = None, ended=None) -> str | None:
+        last_tick = time.monotonic()
+        previous = self.analyzer.snapshot()
+        previous_rate_timestamp = self.last_data_timestamp
+        while not self.stop_event.is_set():
+            if ended and (reason := ended()):
+                return reason
+            self.receive_progress_at = time.monotonic()
+            # Drain everything queued so arrival timestamps are not delayed by loop overhead.
+            batch: list[tuple[bytes, float | None]] = []
+            try:
+                ready, _, _ = (
+                    select.select([fd], [], [], 0.5)
+                    if fd is not None
+                    else ([True], [], [])
+                )
+                while ready and len(batch) < 2000:
+                    item = read()
+                    if isinstance(
+                        item, list
+                    ):  # stream readers return zero or more framed units per read
+                        batch.extend(item)
+                        break
+                    if not item[0]:
+                        break
+                    batch.append(item)
+                    if not self.network:
+                        break
+            except BlockingIOError:
+                pass
+            for data, arrival in batch:
+                if not data:
+                    continue
+                now = time.time()
+                self.last_packet_at = now
+                self.analyzer.feed_datagram(data, arrival if self.network else None)
+                raw = strip_rtp(data) or data
+                if raw[:1] != b"\x47":
+                    continue  # RTCP or non-TS datagram: nothing to capture
+                self.last_data_timestamp = arrival if arrival is not None else now
+                if self.timestamp_source == "kernel" and arrival is not None:
+                    self.receiver_lag_ms = max(0.0, (now - arrival) * 1000)
+                with self.lock:
+                    self.ring.append((now, raw))
+                if self.recording:
+                    self._record(raw)
+            if self.recording:
+                self._check_recording()
+            if batch:
+                with self.lock:
+                    cutoff = time.time() - self.config.capture_seconds
+                    while self.ring and self.ring[0][0] < cutoff:
+                        self.ring.popleft()
+            now_mono = time.monotonic()
+            if now_mono - last_tick >= 1.0:
+                elapsed = now_mono - last_tick
+                rate_elapsed = _rate_interval(
+                    previous_rate_timestamp,
+                    self.last_data_timestamp,
+                    elapsed,
+                    self.timestamp_source == "kernel",
+                )
+                if self.aligner and self.aligner.resyncs > self.resyncs_seen:
+                    for _ in range(self.aligner.resyncs - self.resyncs_seen):
+                        self.analyzer.sync_errors += 1
+                        self.analyzer._error("TS_sync_loss")
+                    self.resyncs_seen = self.aligner.resyncs
+                current = self.analyzer.snapshot()
+                sample = dict(current)
+                sample["sampled_at"] = time.time()
+                sample["bitrate_bps"] = (
+                    (current["bytes"] - previous["bytes"]) * 8 / rate_elapsed
+                )
+                sample["pid_bitrate"] = {
+                    pid: (count - previous["pid_packets"].get(pid, 0))
+                    * 1504
+                    / rate_elapsed
+                    for pid, count in current["pid_packets"].items()
+                    if count > previous["pid_packets"].get(pid, 0)
+                }
+                datagrams = max(current["rtp_packets"] - previous["rtp_packets"], 1)
+                ts_per_datagram = (
+                    (current["packets"] - previous["packets"]) / datagrams
+                    if current["rtp_packets"]
+                    else 7
+                )
+                rtp_lost = current["rtp_loss"] - previous["rtp_loss"]
+                cc_lost = current["cc_missing_packets"] - previous["cc_missing_packets"]
+                lost = max(cc_lost, round(rtp_lost * ts_per_datagram))
+                dropped, self.drops_seen = (
+                    (self.socket_drops - self.drops_seen) & 0xFFFFFFFF,
+                    self.socket_drops,
+                )
+                sample.update(
+                    {
+                        "loss_ts_packets": lost,
+                        "mlr_pps": lost / elapsed,
+                        "socket_drops": dropped,
+                        "socket_drops_total": self.socket_drops,
+                        "receiver_lag_ms": (
+                            self.receiver_lag_ms
+                            if self.timestamp_source == "kernel"
+                            else None
+                        ),
+                        "sample_interval_s": elapsed,
+                        "telemetry_drops": getattr(self.store, "dropped", 0),
+                        "network": (
+                            self.analyzer.net.close_window()
+                            if self.analyzer.net
+                            else {}
+                        ),
+                        "timestamp_source": getattr(self, "timestamp_source", None),
+                    }
+                )
+                if (
+                    not current["pid_packets"].get(0x1FFF)
+                    and "pcr_ac_ns" in sample["network"]
+                ):
+                    # PCR_AC assumes constant rate; a TS without null stuffing is VBR.
+                    sample["network"].pop("pcr_ac_ns")
+                    sample["network"]["pcr_ac_note"] = "n/a: VBR TS (no null packets)"
+                self.last_sample = sample
+                if self.receiver_lag_ms > 500:
+                    self._alarm(
+                        2,
+                        "RECEIVER_BACKLOG",
+                        f"Receiver is {self.receiver_lag_ms:.0f} ms behind kernel packet arrival; monitor-side processing is falling behind",
+                        value=self.receiver_lag_ms,
+                    )
+                self._history(sample)
+                self.store.metric(self.config.id, sample)
+                self._check_alarms(previous, sample)
+                if self.srt_stats and self.srt_tool == "srt-live-transmit":
+                    srt_delta = self.srt_stats.tick(time.time())
+                    if srt_delta["packetsDropped"]:
+                        self._alarm(
+                            1,
+                            "SRT_DROPPED",
+                            f"{srt_delta['packetsDropped']} SRT packet(s) not recovered in time "
+                            "(retransmission arrived after the latency window); consider a higher SRT latency",
+                            value=srt_delta["packetsDropped"],
+                        )
+                for event in self.analyzer.scte35[self.scte35_index :]:
+                    self.store.scte35(self.config.id, event)
+                    self._maybe_trigger("scte35", event.get("command", ""))
+                self.scte35_index = len(self.analyzer.scte35)
+                if len(self.analyzer.scte35) > 1000:
+                    del self.analyzer.scte35[:500]
+                    self.scte35_index = len(self.analyzer.scte35)
+                previous = current
+                previous_rate_timestamp = self.last_data_timestamp
+                last_tick = now_mono
+        self.status = "stopped"
+        if self.recording:
+            self._finish_recording("input stopped")
+
+    def _history(self, sample: dict[str, Any]) -> None:
+        now = time.time()
+        with self.lock:
+            self.history.append(
+                {
+                    "t": round(now, 3),
+                    "ts": round(sample["bitrate_bps"]),
+                    "pids": {pid: round(v) for pid, v in sample["pid_bitrate"].items()},
+                }
+            )
+        for pid, value in sample["pid_bitrate"].items():
+            self.minute_pids.setdefault(pid, []).append(value)
+        if now - self.minute_started >= 60:
+            # Divide by the minute's length, not by the seconds a PID was present, so sporadic PIDs are not inflated.
+            seconds = max(now - self.minute_started, 1.0)
+            self.store.pid_metrics(
+                self.config.id,
+                now,
+                {pid: sum(v) / seconds for pid, v in self.minute_pids.items()},
+            )
+            self.minute_pids, self.minute_started = {}, now
+
+    def pid_names(self) -> dict[int, str]:
+        names = {
+            0: "PAT",
+            1: "CAT",
+            0x10: "NIT",
+            0x11: "SDT",
+            0x12: "EIT",
+            0x14: "TDT/TOT",
+            0x1FFB: "ATSC PSIP",
+            0x1FFF: "Null",
+        }
+        names.update(
+            {
+                pid: f"PMT program {number}"
+                for pid, number in self.analyzer.pmt_pids.items()
+            }
+        )
+        names.update(
+            {
+                pid: info["stream_type_name"]
+                for pid, info in self.analyzer.streams.items()
+            }
+        )
+        return names
+
+    def bitrate_history(self, seconds: int) -> dict[str, Any]:
+        cutoff = time.time() - seconds
+        with self.lock:
+            samples = [s for s in self.history if s["t"] >= cutoff]
+        return condense_pids(samples, self.pid_names(), 1)
+
+    def pid_stats(self, seconds: int) -> dict[str, Any]:
+        cutoff = time.time() - seconds
+        with self.lock:
+            samples = [s for s in self.history if s["t"] >= cutoff]
+        if not samples:
+            return {
+                "seconds": seconds,
+                "samples": 0,
+                "span_s": 0,
+                "ts": None,
+                "pids": [],
+            }
+
+        def summary(values: list[float]) -> dict[str, float]:
+            return {
+                "now": values[-1],
+                "min": min(values),
+                "avg": sum(values) / len(values),
+                "max": max(values),
+            }
+
+        pids = set().union(*(s["pids"] for s in samples))
+        rows = [
+            {"pid": pid, **summary([s["pids"].get(pid, 0) for s in samples])}
+            for pid in pids
+        ]
+        return {
+            "seconds": seconds,
+            "samples": len(samples),
+            "span_s": round(samples[-1]["t"] - samples[0]["t"], 1),
+            "ts": summary([s["ts"] for s in samples]),
+            "pids": sorted(rows, key=lambda row: -row["avg"]),
+        }
+
+    def srt_report(self) -> dict[str, Any]:
+        if not self.srt_stats:
+            raise ValueError("this input is not an SRT input")
+        if self.srt_tool != "srt-live-transmit":
+            return {
+                "available": False,
+                "tool": self.srt_tool or "starting",
+                "reason": "SRT link statistics need srt-live-transmit (package srt). This input is received with "
+                "FFmpeg, which does not expose libsrt counters; only StreamScope's own loss counters are shown.",
+            }
+        return {
+            **self.srt_stats.report(self.config.srt_latency_ms),
+            "tool": self.srt_tool,
+        }
+
+    def clear_history(self) -> None:
+        with self.lock:
+            self.history.clear()
+        self.minute_pids, self.minute_started = {}, time.time()
+        self.last_alarm.clear()
+
+    def _check_alarms(self, previous: dict[str, Any], current: dict[str, Any]) -> None:
+        if current.get("socket_drops", 0) > 0:
+            self._alarm(
+                1,
+                "RECEIVER_DROPS",
+                f"Linux dropped {current['socket_drops']} UDP datagram(s) inside this receiver; monitor-side socket overflow",
+                value=current["socket_drops"],
+            )
+        if not self.last_packet_at or time.time() - self.last_packet_at > 2.5:
+            self._alarm(1, "NO_SIGNAL", "No input packets for more than 2.5 seconds")
+        delta = current.get("loss_ts_packets", 0)
+        if delta > 0:
+            source = (
+                "RTP sequence gaps"
+                if current["rtp_loss"] > previous["rtp_loss"]
+                else "continuity-counter gaps"
+            )
+            local = current.get("socket_drops", 0)
+            note = (
+                (
+                    f"; MONITOR-SIDE: this server's own UDP receive buffer ({(self.rcvbuf_bytes or 0) / (1 << 20):.1f} MiB) overflowed and the "
+                    f"kernel dropped {local} datagram(s) - check host CPU load and net.core.rmem_max"
+                )
+                if local
+                else ""
+            )
+            gaps = _pid_deltas(
+                previous.get("cc_errors_by_pid", {}),
+                current.get("cc_errors_by_pid", {}),
+            )
+            where = (
+                (" on " + ", ".join(self._pid_label(pid) for pid, _ in gaps[:3]))
+                if gaps
+                else ""
+            )
+            self._alarm(
+                1,
+                "PACKET_LOSS",
+                f"{delta} TS packets lost in the last second (from {source}){where}; "
+                f"MLR {current['mlr_pps']:.1f} pkt/s{note}",
+                value=delta,
+                pid=gaps[0][0] if len(gaps) == 1 else None,
+            )
+        net = current.get("network") or {}
+        if net.get("df_ms", 0) > self.config.df_limit_ms:
+            self._alarm(
+                2,
+                "MDI_DELAY_FACTOR",
+                f"MDI delay factor {net['df_ms']:.1f} ms exceeds {self.config.df_limit_ms:g} ms: "
+                "packets arrive in bursts; receivers need that much extra de-jitter buffer",
+                value=net["df_ms"],
+            )
+        if net.get("pcr_oj_ms", 0) > self.config.pcr_jitter_limit_ms:
+            self._alarm(
+                3,
+                "PCR_JITTER",
+                f"PCR overall jitter {net['pcr_oj_ms']:.1f} ms exceeds "
+                f"{self.config.pcr_jitter_limit_ms:g} ms (PCR arrival vs. PCR value) on {self._pid_label(self.analyzer.pcr_pid)}",
+                value=net["pcr_oj_ms"],
+                pid=self.analyzer.pcr_pid,
+            )
+        if self.config.pcr_accuracy_alarm and net.get("pcr_ac_ns", 0) > 500:
+            self._alarm(
+                2,
+                "PCR_ACCURACY",
+                f"PCR accuracy {net['pcr_ac_ns']:.0f} ns exceeds ±500 ns on {self._pid_label(self.analyzer.pcr_pid)} "
+                "(TR 101 290 2.4; assumes constant-bitrate TS)",
+                value=net["pcr_ac_ns"],
+                pid=self.analyzer.pcr_pid,
+            )
+        before = {item["code"]: item["count"] for item in previous.get("tr101290", [])}
+        for item in current.get("tr101290", []):
+            delta = item["count"] - before.get(item["code"], 0)
+            if delta <= 0:
+                continue
+            code = item["code"].upper()
+            per_pid = _pid_deltas(
+                previous.get("error_pids", {}).get(item["code"], {}),
+                current.get("error_pids", {}).get(item["code"], {}),
+            )
+            if not per_pid:
+                self._alarm(
+                    item["priority"],
+                    code,
+                    f"{item['description']} ({delta} new)",
+                    value=delta,
+                )
+                continue
+            # One alarm per affected PID so it can be filtered by PID; a burst over many PIDs is summarised.
+            for pid, count in per_pid[:5]:
+                self._alarm(
+                    item["priority"],
+                    code,
+                    f"{item['description']} on {self._pid_label(pid)} ({count} new)",
+                    value=count,
+                    pid=pid,
+                )
+            if len(per_pid) > 5:
+                rest = per_pid[5:]
+                self._alarm(
+                    item["priority"],
+                    code,
+                    f"{item['description']} on {len(rest)} more PID(s) "
+                    f"({sum(n for _, n in rest)} new): {', '.join(str(p) for p, _ in rest[:10])}",
+                    value=sum(n for _, n in rest),
+                )
+        expected = self.config.expected_bitrate_bps
+        if expected:
+            error = abs(current["bitrate_bps"] - expected) / expected * 100
+            if error > self.config.bitrate_tolerance_percent:
+                self._alarm(
+                    3,
+                    "BITRATE",
+                    f"Bitrate {current['bitrate_bps'] / 1e6:.2f} Mb/s differs from the expected "
+                    f"{expected / 1e6:.2f} Mb/s by {error:.1f}%",
+                    value=current["bitrate_bps"],
+                )
+
+    def _pid_label(self, pid: int | None) -> str:
+        if pid is None:
+            return "PCR PID"
+        name = self.pid_names().get(pid)
+        return f"PID {pid} (0x{pid:04X}){' ' + name if name else ''}"
+
+    def _alarm(
+        self,
+        priority: int,
+        code: str,
+        message: str,
+        value: float | int | None = None,
+        pid: int | None = None,
+    ) -> None:
+        self._maybe_trigger("alarm", code, priority)
+        now = time.time()
+        if now - self.last_alarm.get((code, pid), 0) < 10:
+            return
+        self.last_alarm[(code, pid)] = now
+        self.store.alarm(self.config.id, priority, code, message, pid=pid, value=value)
+
+    def capture(self, name: str | None = None) -> Path:
+        self.capture_dir.mkdir(parents=True, exist_ok=True)
+        filename = (
+            name or f"{self.config.id}-{time.strftime('%Y%m%d-%H%M%S')}-buffer.ts"
+        )
+        path = self.capture_dir / Path(filename).name
+        with self.lock:
+            chunks = [
+                data for _, data in self.ring
+            ]  # copy references only; write outside the lock
+        with path.open("wb") as handle:
+            for data in chunks:
+                handle.write(data)
+        return path
+
+    def capture_in_use(self, path: str) -> bool:
+        target = Path(path).resolve()
+        recording, recorder = self.recording, self.last_recorder
+        return bool(
+            recording
+            and Path(recording["path"]).resolve() == target
+            or recorder
+            and not recorder.done.is_set()
+            and recorder.path.resolve() == target
+        )
+
+    # ------------------------------------------------------------ recording
+    def start_recording(
+        self,
+        duration_s: float | None,
+        include_buffer: bool,
+        analyze: bool,
+        pre_s: float | None = None,
+        kind: str = "manual",
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        if self.status != "running":
+            raise ValueError("input is not running")
+        if duration_s is not None and not 1 <= duration_s <= MAX_RECORD_SECONDS:
+            raise ValueError(
+                f"duration must be between 1 s and {MAX_RECORD_SECONDS // 3600} h"
+            )
+        self.capture_dir.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(self.capture_dir).free < MIN_FREE_BYTES:
+            raise ValueError("not enough free disk space in the capture directory")
+        with self.lock:
+            if self.recording:
+                raise ValueError("a recording is already running on this input")
+            preroll: list[bytes] = []
+            if include_buffer:
+                cutoff = time.time() - pre_s if pre_s is not None else 0.0
+                preroll = [data for stamp, data in self.ring if stamp >= cutoff]
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            if kind == "trigger":
+                slug = "".join(
+                    c if c.isalnum() else "-" for c in (reason or "event")
+                ).strip("-")[:40]
+                name = f"{self.config.id}-{stamp}-trigger-{slug}.ts"
+            else:
+                name = f"{self.config.id}-{stamp}-rec-{int(duration_s) if duration_s else 'manual'}{'s' if duration_s else ''}.ts"
+            path = self.capture_dir / name
+            recorder = _Recorder(path, preroll)
+            recorder.start()
+            buffered = sum(len(data) for data in preroll)
+            self.recording = {
+                "path": path,
+                "recorder": recorder,
+                "started": time.time(),
+                "duration_s": duration_s,
+                "bytes": buffered,
+                "buffered_bytes": buffered,
+                "analyze": analyze,
+                "stop": None,
+                "kind": kind,
+                "reason": reason,
+            }
+        return self.recording_state()
+
+    def stop_recording(self) -> dict[str, Any]:
+        with self.lock:
+            if not self.recording:
+                raise ValueError("no recording is running on this input")
+            self.recording["stop"] = "stopped manually"
+        if self.status != "running":
+            self._finish_recording("stopped manually")
+        deadline = time.time() + 5
+        while self.recording and time.time() < deadline:
+            time.sleep(0.05)
+        if self.last_recorder:
+            self.last_recorder.done.wait(
+                60
+            )  # file is complete and analysis has been queued
+        return self.last_recording or {}
+
+    def _record(self, data: bytes) -> None:
+        recording = self.recording
+        recording["recorder"].push(data)
+        recording["bytes"] += len(data)
+
+    def _check_recording(self) -> None:
+        recording = self.recording
+        now = time.time()
+        reason = recording["stop"]
+        if not reason and recording["recorder"].error:
+            reason = f"write error: {recording['recorder'].error}"
+        if (
+            not reason
+            and recording["duration_s"]
+            and now - recording["started"] >= recording["duration_s"]
+        ):
+            reason = "duration reached"
+        if not reason and recording["bytes"] >= self.max_record_bytes:
+            reason = f"size limit {self.max_record_bytes / (1 << 30):.1f} GiB reached"
+        if not reason and now - recording.get("disk_checked", 0) > 5:
+            recording["disk_checked"] = now
+            if shutil.disk_usage(self.capture_dir).free < MIN_FREE_BYTES:
+                reason = "low disk space"
+        if reason:
+            self._finish_recording(reason)
+
+    def _finish_recording(self, reason: str) -> None:
+        with self.lock:
+            recording, self.recording = self.recording, None
+        if not recording:
+            return
+        recorder = recording["recorder"]
+        info = {
+            "path": str(recording["path"]),
+            "name": recording["path"].name,
+            "started": recording["started"],
+            "ended": time.time(),
+            "duration_s": recording["duration_s"],
+            "bytes": recording["bytes"],
+            "reason": reason,
+            "analysis_id": None,
+            "kind": recording.get("kind", "manual"),
+            "trigger_reason": recording.get("reason"),
+            "pre_roll_bytes": recording.get("buffered_bytes", 0),
+        }
+        self.last_recording, self.last_recorder = info, recorder
+
+        def analyze() -> None:  # runs on the writer thread once the file is complete
+            if recording["analyze"] and self.on_recording_done and recording["bytes"]:
+                try:
+                    info["analysis_id"] = self.on_recording_done(recording["path"])
+                except Exception as exc:
+                    info["analysis_error"] = str(exc)
+
+        recorder.finish(analyze)
+
+    def recording_state(self) -> dict[str, Any] | None:
+        recording = self.recording
+        if not recording:
+            return None
+        elapsed = time.time() - recording["started"]
+        return {
+            "path": str(recording["path"]),
+            "name": recording["path"].name,
+            "started": recording["started"],
+            "elapsed_s": round(elapsed, 1),
+            "duration_s": recording["duration_s"],
+            "bytes": recording["bytes"],
+            "remaining_s": (
+                round(max(0.0, recording["duration_s"] - elapsed), 1)
+                if recording["duration_s"]
+                else None
+            ),
+            "analyze": recording["analyze"],
+            "kind": recording.get("kind", "manual"),
+            "trigger_reason": recording.get("reason"),
+        }
+
+    def thumbnail_profile(self) -> dict[str, Any]:
+        pat = self.analyzer.pat
+        programs = pat.get("programs", []) if pat else []
+        if not pat:
+            return {"eligible": False, "reason": "Waiting for PAT"}
+        if len(programs) != 1:
+            return {"eligible": False, "reason": f"MPTS: {len(programs)} programs"}
+        number = programs[0]["program_number"]
+        pmt = self.analyzer.pmts.get(number)
+        if not pmt:
+            return {"eligible": False, "reason": "Waiting for PMT"}
+        videos = [item for item in pmt["streams"] if item["kind"] == "video"]
+        if len(videos) != 1:
+            return {
+                "eligible": False,
+                "reason": f"Expected one video PID; found {len(videos)}",
+            }
+        video = videos[0]
+        return {
+            "eligible": True,
+            "program": number,
+            "pid": video["pid"],
+            "name": video["stream_type_name"],
+        }
+
+    def request_thumbnail(self) -> dict[str, Any]:
+        profile = self.thumbnail_profile()
+        if not profile["eligible"]:
+            return {**profile, "pending": False, "at": self.thumbnail_at}
+        now = time.time()
+        with self.thumbnail_lock:
+            if (
+                not self.thumbnail_pending
+                and now - self.thumbnail_attempt_at >= THUMBNAIL_INTERVAL_S
+            ):
+                self.thumbnail_pending = True
+                self.thumbnail_attempt_at = now
+                threading.Thread(
+                    target=self._make_thumbnail,
+                    name=f"thumb-{self.config.id}",
+                    daemon=True,
+                ).start()
+            return {
+                **profile,
+                "pending": self.thumbnail_pending,
+                "at": self.thumbnail_at,
+                "age_s": (
+                    round(max(0, now - self.thumbnail_at), 1)
+                    if self.thumbnail_at
+                    else None
+                ),
+                "error": self.thumbnail_error,
+            }
+
+    def thumbnail(self) -> bytes | None:
+        with self.thumbnail_lock:
+            return self.thumbnail_jpeg
+
+    def _make_thumbnail(self) -> None:
+        if not THUMBNAIL_SLOTS.acquire(blocking=False):
+            with self.thumbnail_lock:
+                self.thumbnail_pending = False
+            return
+        path = None
+        try:
+            cutoff = time.time() - THUMBNAIL_SECONDS
+            with self.lock:
+                chunks = [data for stamp, data in self.ring if stamp >= cutoff]
+            if not chunks:
+                return
+            handle = tempfile.NamedTemporaryFile(
+                prefix="streamscope-thumb-", suffix=".ts", delete=False
+            )
+            path = Path(handle.name)
+            with handle:
+                for data in chunks:
+                    handle.write(data)
+            binary = shutil.which("ffmpeg")
+            if not binary:
+                raise ValueError("ffmpeg not installed")
+            nice = shutil.which("nice")
+            command = [
+                binary,
+                "-hide_banner",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-skip_frame",
+                "nokey",
+                "-i",
+                str(path),
+                "-map",
+                "0:v:0",
+                "-an",
+                "-sn",
+                "-vf",
+                "scale=480:-2:flags=fast_bilinear",
+                "-q:v",
+                "7",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "pipe:1",
+            ]
+            if nice:
+                command = [nice, "-n", "10", *command]
+            result = subprocess.run(
+                command, capture_output=True, timeout=15, check=False
+            )
+            data = result.stdout
+            start, end = data.rfind(b"\xff\xd8"), data.rfind(b"\xff\xd9")
+            if result.returncode or start < 0 or end < start:
+                detail = result.stderr.decode(errors="replace").strip().splitlines()
+                raise ValueError(
+                    detail[-1]
+                    if detail
+                    else "no decodable video frame in recent buffer"
+                )
+            with self.thumbnail_lock:
+                self.thumbnail_jpeg = data[start : end + 2]
+                self.thumbnail_at = time.time()
+                self.thumbnail_error = ""
+        except Exception as exc:
+            with self.thumbnail_lock:
+                self.thumbnail_error = str(exc)
+        finally:
+            if path:
+                path.unlink(missing_ok=True)
+            with self.thumbnail_lock:
+                self.thumbnail_pending = False
+            THUMBNAIL_SLOTS.release()
+
+    # ------------------------------------------------------------ trigger capture
+    def arm_trigger(self, spec: dict[str, Any]) -> dict[str, Any]:
+        """Keep the rolling buffer and start recording when SCTE-35, an alarm or packet loss occurs."""
+        if self.status != "running":
+            raise ValueError("input is not running")
+        scte35, alarm, loss = (
+            bool(spec.get("scte35")),
+            bool(spec.get("alarm")),
+            bool(spec.get("packet_loss")),
+        )
+        if not (scte35 or alarm or loss):
+            raise ValueError("choose at least one trigger condition")
+        pre_s, post_s = float(spec.get("pre_s", 30)), float(spec.get("post_s", 60))
+        if not 0 <= pre_s <= self.config.capture_seconds:
+            raise ValueError(
+                f"pre-roll must be between 0 and {self.config.capture_seconds} s, the input's rolling buffer; "
+                "raise 'Rolling capture' in the input settings for more"
+            )
+        if not 1 <= post_s <= MAX_RECORD_SECONDS:
+            raise ValueError(
+                f"capture after the trigger must be between 1 s and {MAX_RECORD_SECONDS // 3600} h"
+            )
+        commands = [str(c) for c in spec.get("scte35_commands") or []]
+        unknown = [c for c in commands if c not in SPLICE_COMMANDS.values()]
+        if unknown:
+            raise ValueError(f"unknown SCTE-35 command: {', '.join(unknown)}")
+        priority = int(spec.get("alarm_priority", 2))
+        if priority not in (1, 2, 3):
+            raise ValueError("alarm priority must be 1, 2 or 3")
+        cooldown = float(spec.get("cooldown_s", 0))
+        if cooldown < 0:
+            raise ValueError("cooldown cannot be negative")
+        self.trigger = {
+            "scte35": scte35,
+            "scte35_commands": commands,
+            "alarm": alarm,
+            "alarm_priority": priority,
+            "alarm_codes": [str(c).upper() for c in spec.get("alarm_codes") or []],
+            "packet_loss": loss,
+            "pre_s": pre_s,
+            "post_s": post_s,
+            "analyze": bool(spec.get("analyze", True)),
+            "rearm": bool(spec.get("rearm", False)),
+            "cooldown_s": cooldown,
+            "armed_at": time.time(),
+            "fired": 0,
+            "last_fire": 0.0,
+        }
+        return self.trigger_state()
+
+    def disarm_trigger(self) -> dict[str, Any] | None:
+        self.trigger = None
+        return self.trigger_state()
+
+    def trigger_state(self) -> dict[str, Any] | None:
+        return dict(self.trigger) if self.trigger else None
+
+    def _maybe_trigger(self, kind: str, code: str, priority: int | None = None) -> None:
+        trigger = self.trigger
+        if not trigger or self.recording:
+            return
+        now = time.time()
+        if now - trigger["last_fire"] < trigger["cooldown_s"]:
+            return
+        reason = None
+        if kind == "scte35":
+            if trigger["scte35"] and (
+                not trigger["scte35_commands"] or code in trigger["scte35_commands"]
+            ):
+                reason = f"SCTE-35 {code}"
+        elif trigger["packet_loss"] and code == "PACKET_LOSS":
+            reason = "packet loss"
+        elif (
+            trigger["alarm"]
+            and priority is not None
+            and priority <= trigger["alarm_priority"]
+            and (not trigger["alarm_codes"] or code in trigger["alarm_codes"])
+        ):
+            reason = f"alarm {code}"
+        if not reason:
+            return
+        try:
+            state = self.start_recording(
+                trigger["post_s"],
+                True,
+                trigger["analyze"],
+                pre_s=trigger["pre_s"],
+                kind="trigger",
+                reason=reason,
+            )
+        except ValueError as exc:
+            trigger["last_error"] = str(exc)
+            return
+        trigger.pop("last_error", None)
+        trigger["fired"] += 1
+        trigger["last_fire"] = now
+        self.last_trigger = {"reason": reason, "at": now, "recording": state["name"]}
+        if not trigger["rearm"]:
+            self.trigger = None
+
+    def state(self) -> dict[str, Any]:
+        return {
+            "receive_loop_age_s": (
+                round(time.monotonic() - self.receive_progress_at, 3)
+                if self.status == "running"
+                else 0.0
+            ),
+            **asdict(self.config),
+            "status": self.status,
+            "error": self.error,
+            "last_packet_at": self.last_packet_at,
+            "metrics": self.last_sample,
+            "buffer_seconds": (
+                max(0.0, self.ring[-1][0] - self.ring[0][0])
+                if len(self.ring) > 1
+                else 0.0
+            ),
+            "recording": self.recording_state(),
+            "last_recording": self.last_recording,
+            "trigger": self.trigger_state(),
+            "last_trigger": self.last_trigger,
+            "rcvbuf_bytes": self.rcvbuf_bytes,
+            "socket_drops_total": self.socket_drops,
+            "reconnects": self.reconnects,
+            "thumbnail": self.thumbnail_profile(),
+            "pid_names": self.pid_names(),
+            "scte35_pids": sorted(
+                pid
+                for pid, info in self.analyzer.streams.items()
+                if info.get("kind") == "scte35"
+            ),
+            "srt_tool": self.srt_tool or None,
+            "srt": (
+                self.srt_stats.summary
+                if self.srt_stats and self.srt_tool == "srt-live-transmit"
+                else None
+            ),
+        }
+
+
+class MonitorManager:
+    def __init__(self, config_path: str | Path) -> None:
+        self.config_path = Path(config_path)
+        self.settings = json.loads(self.config_path.read_text())
+        self.capture_dir = Path(self.settings["capture_dir"])
+        self.upload_dir = Path(
+            self.settings.get("upload_dir", self.capture_dir / "uploads")
+        )
+        self.cache_dir = Path(
+            self.settings.get(
+                "cache_dir", Path(self.settings["database"]).parent / "cache"
+            )
+        )
+        self.media_roots = [
+            p.resolve()
+            for p in (
+                self.capture_dir,
+                self.upload_dir,
+                *(Path(d) for d in self.settings.get("media_dirs", [])),
+            )
+        ]
+        self.store = Store(
+            self.settings["database"], int(self.settings.get("retention_days", 30))
+        )
+        self.workers: dict[str, ProcessWorker] = {}
+        self.thumbnail_slots = max(1, min(4, (os.cpu_count() or 1) // 4))
+        self.progress: dict[int, float] = {}
+        self.audio_jobs: dict[str, dict[str, Any]] = {}
+        self.lock = threading.Lock()
+        self.health_sampler = HealthSampler(
+            {
+                "Captures": self.capture_dir,
+                "Uploads": self.upload_dir,
+                "Database": Path(self.settings["database"]).parent,
+                "Cache": self.cache_dir,
+            },
+            store=self.store,
+        )
+
+    def start(self) -> None:
+        global SRT_TOOL
+        SRT_TOOL = (
+            "ffmpeg"
+            if self.settings.get("srt_receiver", "auto") == "ffmpeg"
+            else "auto"
+        )
+        self.health_sampler.start()
+        for item in self.settings.get("streams", []):
+            config = StreamConfig(**item)
+            if config.enabled:
+                self._start_worker(config)
+
+    def begin_shutdown(self) -> None:
+        for worker in list(self.workers.values()):
+            worker.stop_event.set()
+
+    def stop(self) -> None:
+        self.begin_shutdown()
+        self.health_sampler.stop()
+        for worker in list(self.workers.values()):
+            worker.stop()
+        for worker in list(self.workers.values()):
+            worker.join(timeout=15)
+
+    def _start_worker(self, config: StreamConfig) -> None:
+        worker = ProcessWorker(
+            config,
+            self.store,
+            self.capture_dir,
+            self.settings,
+            self.analyze_async,
+            self.thumbnail_slots,
+        )
+        self.workers[config.id] = worker
+        worker.start()
+
+    def streams(self) -> list[dict[str, Any]]:
+        configured = {item["id"]: item for item in self.settings.get("streams", [])}
+        return [
+            (
+                self.workers[stream_id].state()
+                if stream_id in self.workers
+                else {
+                    **item,
+                    "status": "restarting" if item.get("enabled", True) else "disabled",
+                }
+            )
+            for stream_id, item in configured.items()
+        ]
+
+    def validate_stream(self, data: dict[str, Any]) -> StreamConfig:
+        known = {f for f in StreamConfig.__dataclass_fields__}
+        unknown = sorted(set(data) - known)
+        if unknown:
+            raise ValueError(f"unknown input setting(s): {', '.join(unknown)}")
+        existing = next(
+            (
+                item
+                for item in self.settings.get("streams", [])
+                if item["id"] == data.get("id")
+            ),
+            {},
+        )
+        config = StreamConfig(
+            **{**existing, **data}
+        )  # fields the client leaves out keep their saved values
+        if not config.id.replace("-", "").replace("_", "").isalnum():
+            raise ValueError("stream id may contain letters, numbers, '-' and '_'")
+        if not config.name.strip() or not config.url.strip():
+            raise ValueError("name and URL are required")
+        if urlparse(config.url).scheme.lower() not in {"udp", "rtp", "srt"}:
+            raise ValueError("URL scheme must be udp://, rtp:// or srt://")
+        parsed = urlparse(config.url)
+        if not parsed.hostname or not parsed.port or not 1 <= parsed.port <= 65535:
+            raise ValueError("input URL requires a host and valid port")
+        for key in ("enabled", "pcr_accuracy_alarm"):
+            if key in data and type(data[key]) is not bool:
+                raise ValueError(f"{key} must be true or false")
+        for key in ("bitrate_tolerance_percent", "df_limit_ms", "pcr_jitter_limit_ms"):
+            if key in data and not 0 < float(data[key]) <= (
+                100 if key == "bitrate_tolerance_percent" else 1e9
+            ):
+                raise ValueError(f"{key} is outside the allowed positive range")
+        if (
+            "expected_bitrate_bps" in data
+            and config.expected_bitrate_bps
+            and config.expected_bitrate_bps < 100_000
+        ):
+            raise ValueError(
+                "expected bitrate is in bit/s: values below 100 kb/s are almost certainly a unit mistake "
+                "(enter 0 to disable the bitrate alarm)"
+            )
+        if "capture_seconds" in data and not 10 <= config.capture_seconds <= 600:
+            raise ValueError("rolling capture must be between 10 and 600 seconds")
+        if "srt_latency_ms" in data:
+            if type(config.srt_latency_ms) is not int or not (
+                config.srt_latency_ms == 0 or 20 <= config.srt_latency_ms <= 60000
+            ):
+                raise ValueError(
+                    "SRT latency must be 0 (SRT default, 120 ms) or a whole number from 20 to 60000 ms"
+                )
+        return config
+
+    def save_stream(self, data: dict[str, Any]) -> dict[str, Any]:
+        config = self.validate_stream(data)
+        with self.lock:
+            streams = self.settings.setdefault("streams", [])
+            position = next(
+                (i for i, item in enumerate(streams) if item["id"] == config.id),
+                len(streams),
+            )
+            streams[position : position + 1] = [
+                asdict(config)
+            ]  # keep the card order when editing
+            self._write_config()
+            old = self.workers.pop(config.id, None)
+            if old:
+                old.stop()
+                old.join(timeout=15)
+            if config.enabled:
+                self._start_worker(config)
+        return (
+            self.workers[config.id].state()
+            if config.enabled
+            else {**asdict(config), "status": "disabled"}
+        )
+
+    def import_streams(
+        self,
+        rows: list[dict[str, Any]],
+        apply: bool = False,
+        revision: str | None = None,
+    ) -> dict[str, Any]:
+        with self.lock:
+            current = self.settings.get("streams", [])
+            signature = hashlib.sha256(
+                json.dumps(current, sort_keys=True).encode()
+            ).hexdigest()
+            if apply and signature != revision:
+                raise ValueError(
+                    "input settings changed; preview the spreadsheet again"
+                )
+            existing = {item["id"]: item for item in current}
+            seen, changes, errors = set(), [], []
+            for number, row in enumerate(rows, 2):
+                try:
+                    previous = existing.get(row.get("id"), {})
+                    changed = {
+                        key: value
+                        for key, value in row.items()
+                        if key == "id" or key not in previous or value != previous[key]
+                    }
+                    config = self.validate_stream(changed)
+                    if config.id in seen:
+                        raise ValueError(f"duplicate ID {config.id}")
+                    seen.add(config.id)
+                    previous = existing.get(config.id)
+                    action = (
+                        "add"
+                        if previous is None
+                        else (
+                            "unchanged"
+                            if asdict(config) == asdict(StreamConfig(**previous))
+                            else "update"
+                        )
+                    )
+                    worker = self.workers.get(config.id)
+                    if (
+                        action == "update"
+                        and worker
+                        and (worker.recording or worker.trigger)
+                    ):
+                        raise ValueError(
+                            "stop the recording or disarm the trigger before updating this input"
+                        )
+                    changes.append(
+                        {"row": number, "action": action, "config": asdict(config)}
+                    )
+                except (TypeError, ValueError, AttributeError) as exc:
+                    errors.append({"row": number, "message": str(exc)})
+            result = {
+                "revision": signature,
+                "changes": changes,
+                "errors": errors,
+                "applied": False,
+            }
+            if not apply or errors:
+                return result
+            updated = {
+                **existing,
+                **{item["config"]["id"]: item["config"] for item in changes},
+            }
+            self.settings["streams"] = list(updated.values())
+            try:
+                self._write_config()
+            except Exception:
+                self.settings["streams"] = current
+                raise
+            for item in changes:
+                if item["action"] == "unchanged":
+                    continue
+                config = StreamConfig(**item["config"])
+                old = self.workers.pop(config.id, None)
+                if old:
+                    old.stop()
+                    old.join(timeout=15)
+                if config.enabled:
+                    self._start_worker(config)
+            result["applied"] = True
+            return result
+
+    def health(self, range_s: float = 900) -> dict[str, Any]:
+        streams = self.streams()
+        now = time.time()
+        enabled = [item for item in streams if item.get("enabled", True)]
+        live = [
+            item
+            for item in enabled
+            if item.get("status") == "running"
+            and now - (item.get("last_packet_at") or 0) < 3
+        ]
+        return {
+            **self.health_sampler.report(range_s),
+            "receivers": [
+                {
+                    "id": item["id"],
+                    "status": item["status"],
+                    "pid": item.get("receiver_pid"),
+                    "cpu_percent": item.get("receiver_cpu_percent"),
+                    "rss_bytes": item.get("receiver_rss_bytes"),
+                    "lag_ms": (item.get("metrics") or {}).get("receiver_lag_ms"),
+                    "sample_interval_s": (item.get("metrics") or {}).get(
+                        "sample_interval_s"
+                    ),
+                    "socket_drops": item.get("socket_drops_total", 0),
+                    "restarts": item.get("receiver_restarts", 0),
+                    "telemetry_drops": item.get("telemetry_drops", 0),
+                    "telemetry_error": item.get("telemetry_error", ""),
+                    "snapshot_age_s": item.get("snapshot_age_s"),
+                }
+                for item in streams
+                if item.get("enabled", True)
+            ],
+            "inputs": {
+                "configured": len(streams),
+                "enabled": len(enabled),
+                "live": len(live),
+                "recording": sum(bool(item.get("recording")) for item in streams),
+                "armed": sum(bool(item.get("trigger")) for item in streams),
+                "bitrate_bps": sum(
+                    (item.get("metrics") or {}).get("bitrate_bps", 0)
+                    for item in streams
+                ),
+                "socket_drops_total": sum(
+                    item.get("socket_drops_total", 0) for item in streams
+                ),
+                "socket_drops_recent": sum(
+                    (item.get("metrics") or {}).get("socket_drops", 0)
+                    for item in streams
+                ),
+                "reconnects": sum(item.get("reconnects", 0) for item in streams),
+                "running_analyses": len(self.progress),
+            },
+        }
+
+    def set_enabled(self, stream_id: str, enabled: bool) -> dict[str, Any]:
+        item = next(
+            (
+                item
+                for item in self.settings.get("streams", [])
+                if item["id"] == stream_id
+            ),
+            None,
+        )
+        if item is None:
+            raise ValueError("unknown input")
+        return self.save_stream({"id": stream_id, "enabled": bool(enabled)})
+
+    def delete_stream(self, stream_id: str) -> bool:
+        with self.lock:
+            before = len(self.settings.get("streams", []))
+            self.settings["streams"] = [
+                item
+                for item in self.settings.get("streams", [])
+                if item["id"] != stream_id
+            ]
+            worker = self.workers.pop(stream_id, None)
+            if worker:
+                worker.stop()
+                worker.join(timeout=15)
+            self._write_config()
+            return len(self.settings["streams"]) != before
+
+    def capture(self, stream_id: str) -> Path:
+        if stream_id not in self.workers:
+            raise ValueError("stream is not running")
+        return self.workers[stream_id].capture()
+
+    def start_recording(
+        self,
+        stream_id: str,
+        duration_s: float | None,
+        include_buffer: bool,
+        analyze: bool,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if stream_id not in self.workers:
+            raise ValueError("stream is not running")
+        details = clean_capture_meta(meta or {})
+        result = self.workers[stream_id].start_recording(
+            duration_s, include_buffer, analyze
+        )
+        self.store.set_capture_meta(
+            str(Path(result["path"]).resolve()),
+            **details,
+            source=f"Live recording of input {self._input_label(stream_id)}",
+        )
+        return result
+
+    def capture_buffer(self, stream_id: str, meta: dict[str, Any] | None = None) -> Path:
+        details = clean_capture_meta(meta or {})
+        path = self.capture(stream_id)
+        self.store.set_capture_meta(
+            str(path.resolve()),
+            **details,
+            source=f"Rolling buffer snapshot of input {self._input_label(stream_id)}",
+        )
+        return path
+
+    def _input_label(self, stream_id: str) -> str:
+        config = next(
+            (s for s in self.settings.get("streams", []) if s["id"] == stream_id), {}
+        )
+        name = config.get("name") or stream_id
+        return f"{name} ({stream_id})" if name != stream_id else stream_id
+
+    def set_capture_meta(
+        self, path: str | Path, data: dict[str, Any], source: str | None = None
+    ) -> dict[str, Any]:
+        file_path = self.resolve_media(path)
+        return self.store.set_capture_meta(
+            str(file_path), **clean_capture_meta(data), source=source
+        )
+
+    def stop_recording(self, stream_id: str) -> dict[str, Any]:
+        if stream_id not in self.workers:
+            raise ValueError("stream is not running")
+        return self.workers[stream_id].stop_recording()
+
+    def arm_trigger(self, stream_id: str, spec: dict[str, Any]) -> dict[str, Any]:
+        if stream_id not in self.workers:
+            raise ValueError("stream is not running")
+        worker = self.workers[stream_id]
+        worker.trigger_meta = {
+            **clean_capture_meta(spec.get("meta") or {}),
+            "input": self._input_label(stream_id),
+        }
+        return worker.arm_trigger(
+            {k: v for k, v in spec.items() if k != "meta"}
+        )
+
+    def disarm_trigger(self, stream_id: str) -> dict[str, Any] | None:
+        if stream_id not in self.workers:
+            raise ValueError("stream is not running")
+        return self.workers[stream_id].disarm_trigger()
+
+    def bitrate_history(self, stream_id: str, seconds: int) -> dict[str, Any]:
+        worker = self.workers.get(stream_id)
+        if seconds <= HISTORY_SECONDS:
+            if not worker:
+                raise ValueError("stream is not running")
+            return worker.bitrate_history(seconds)
+        rows = self.store.pid_rows(stream_id, time.time() - seconds)
+        samples: dict[float, dict[str, Any]] = {}
+        for row in rows:
+            item = samples.setdefault(row["ts"], {"t": row["ts"], "ts": 0, "pids": {}})
+            item["pids"][row["pid"]] = round(row["bitrate"])
+            item["ts"] += round(row["bitrate"])
+        return condense_pids(
+            sorted(samples.values(), key=lambda s: s["t"]),
+            worker.pid_names() if worker else {},
+            60,
+        )
+
+    def thumbnail(self, stream_id: str) -> tuple[dict[str, Any], bytes | None]:
+        worker = self.workers.get(stream_id)
+        if not worker:
+            return {"eligible": False, "reason": "Input is disabled"}, None
+        return worker.request_thumbnail(), worker.thumbnail()
+
+    def _worker(self, stream_id: str) -> ProcessWorker:
+        worker = self.workers.get(stream_id)
+        if not worker:
+            raise ValueError("input is not running")
+        return worker
+
+    def pid_stats(self, stream_id: str, seconds: int) -> dict[str, Any]:
+        return self._worker(stream_id).pid_stats(seconds)
+
+    def srt_report(self, stream_id: str) -> dict[str, Any]:
+        return self._worker(stream_id).srt_report()
+
+    def delete_stream_history(
+        self, stream_id: str, reset_counters: bool = False
+    ) -> dict[str, Any]:
+        if not any(
+            item["id"] == stream_id for item in self.settings.get("streams", [])
+        ):
+            raise ValueError("unknown input")
+        result = self.store.delete_stream_history(stream_id)
+        worker = self.workers.get(stream_id)
+        if worker:
+            worker.clear_history()
+            if reset_counters:
+                self.save_stream(
+                    {"id": stream_id}
+                )  # restarts the input: live counters and buffers start again
+        result["counters_reset"] = bool(worker and reset_counters)
+        return result
+
+    MEDIA_EXTENSIONS = (".ts", ".mpg", ".mpeg", ".m2ts", ".mts", ".trp")
+
+    def resolve_media(self, path: str | Path) -> Path:
+        file_path = Path(path).expanduser().resolve()
+        if not any(file_path.is_relative_to(root) for root in self.media_roots):
+            raise ValueError("path is outside the configured media directories")
+        if not file_path.is_file():
+            raise ValueError("file does not exist")
+        return file_path
+
+    def list_media(self, limit: int = 2000) -> list[dict[str, Any]]:
+        result = []
+        meta = self.store.capture_meta()
+        for root in self.media_roots:
+            if not root.is_dir():
+                continue
+            for path in root.rglob("*"):
+                if (
+                    path.suffix.lower() in self.MEDIA_EXTENSIONS
+                    and path.is_file()
+                    and not path.is_relative_to(self.cache_dir.resolve())
+                ):
+                    stat = path.stat()
+                    result.append(
+                        {
+                            "path": str(path),
+                            "name": path.name,
+                            "size": stat.st_size,
+                            "mtime": stat.st_mtime,
+                            "root": str(root),
+                            "pcap_available": any(
+                                path.with_suffix(suffix).is_file()
+                                for suffix in (".pcap", ".pcapng")
+                            ),
+                            "meta": meta.get(str(path.resolve())),
+                            "deletable": not path.is_symlink()
+                            and path.resolve().parent == self.capture_dir.resolve(),
+                        }
+                    )
+                    if len(result) >= limit:
+                        return result
+        return sorted(result, key=lambda item: item["mtime"], reverse=True)
+
+    def capture_download(self, path: str, format: str) -> Path:
+        source = self.resolve_media(path)
+        if source.suffix.lower() not in self.MEDIA_EXTENSIONS:
+            raise ValueError("select a capture file")
+        if format == "ts":
+            return source
+        if format == "pcap":
+            for suffix in (".pcap", ".pcapng"):
+                candidate = source.with_suffix(suffix)
+                if candidate.is_file():
+                    return self.resolve_media(candidate)
+            raise ValueError(
+                "No original PCAP was recorded for this capture. TS files do not retain IP/UDP/RTP headers or wire timestamps."
+            )
+        raise ValueError("download format must be ts or pcap")
+
+    def delete_capture(self, path: str | Path) -> dict[str, Any]:
+        requested = Path(path).expanduser()
+        file_path = requested.resolve()
+        if requested.is_symlink() or file_path.parent != self.capture_dir.resolve():
+            raise ValueError(
+                "only files directly inside the capture directory can be deleted"
+            )
+        if (
+            file_path.suffix.lower() not in self.MEDIA_EXTENSIONS
+            or not file_path.is_file()
+        ):
+            raise ValueError("capture file does not exist or is not a transport stream")
+        with self.lock, ExitStack() as locks:
+            for worker in self.workers.values():
+                locks.enter_context(worker.lock)
+                if worker.capture_in_use(str(file_path)):
+                    raise ValueError("stop the active recording before deleting it")
+            for analysis_id in list(self.progress):
+                analysis = self.store.analysis(analysis_id)
+                if analysis and Path(analysis["path"]).resolve() == file_path:
+                    raise ValueError(
+                        "wait for the running analysis to finish before deleting this capture"
+                    )
+            size = file_path.stat().st_size
+            file_path.unlink()
+        self.store.delete_capture_meta(str(file_path))
+        return {"deleted": True, "path": str(file_path), "bytes": size}
+
+    def audio_levels(
+        self, path: str | Path, start: bool = False, force: bool = False
+    ) -> dict[str, Any]:
+        """Cached per-file audio level analysis, computed in a low-priority child process."""
+        file_path = self.resolve_media(path)
+        stat = file_path.stat()
+        key = hashlib.sha1(
+            f"{file_path}|{stat.st_size}|{stat.st_mtime_ns}|audio-v1".encode()
+        ).hexdigest()
+        cache = self.cache_dir / "audio" / f"{key}.json"
+        with self.lock:
+            job = self.audio_jobs.get(key)
+            if job and job["status"] == "running":
+                return dict(job)
+            if force:
+                cache.unlink(missing_ok=True)
+            if cache.is_file():
+                return {
+                    "status": "complete",
+                    "key": key,
+                    "result": json.loads(cache.read_text()),
+                }
+            if not start:
+                return dict(job) if job else {"status": "missing", "key": key}
+            job = self.audio_jobs[key] = {
+                "status": "running",
+                "progress": 0.0,
+                "key": key,
+            }
+
+        def run() -> None:
+            try:
+                result = run_job(
+                    "audio_levels",
+                    {"path": str(file_path)},
+                    lambda value: job.update(progress=value),
+                    timeout=3600,
+                )
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_text(json.dumps(result))
+                job.update(status="complete", progress=1.0)
+            except Exception as exc:
+                job.update(status="failed", error=str(exc))
+
+        threading.Thread(target=run, name=f"audio-{key[:8]}", daemon=True).start()
+        return dict(job)
+
+    def analyze_async(self, path: str | Path) -> int:
+        file_path = self.resolve_media(path)
+        analysis_id = self.store.create_analysis(str(file_path))
+        self.progress[analysis_id] = 0.0
+
+        def update(value: float) -> None:
+            self.progress[analysis_id] = value
+
+        def run() -> None:
+            try:
+                result = run_job("analyze", {"path": str(file_path)}, update)
+                for event in result["scte35"]:
+                    self.store.scte35(f"file:{file_path.name}", event)
+                self.store.finish_analysis(analysis_id, result)
+            except Exception as exc:
+                self.store.finish_analysis(analysis_id, None, str(exc))
+            finally:
+                self.progress.pop(analysis_id, None)
+
+        threading.Thread(
+            target=run, name=f"analysis-{analysis_id}", daemon=True
+        ).start()
+        return analysis_id
+
+    def _write_config(self) -> None:
+        temporary = self.config_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(self.settings, indent=2) + "\n")
+        temporary.replace(self.config_path)

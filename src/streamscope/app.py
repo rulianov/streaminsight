@@ -1,0 +1,727 @@
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import re
+import signal
+import threading
+import time
+from collections import OrderedDict
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, quote, unquote, urlparse
+
+from . import media, psi_export, spreadsheets
+from .monitor import MonitorManager, clean_capture_meta, network_interfaces
+
+MAX_UPLOAD_BYTES = 50 << 30
+DECODE_SLOTS = threading.BoundedSemaphore(media.DECODE_CONCURRENCY)
+
+
+class IndexCache:
+    def __init__(self, size: int = 16) -> None:
+        self.items: OrderedDict[tuple[str, int, int], dict[str, Any]] = OrderedDict()
+        self.size = size
+        self.lock = threading.Lock()
+
+    def get(self, path: Path, stream: int, cache_dir: Path) -> dict[str, Any]:
+        key = (str(path), stream, path.stat().st_mtime_ns)
+        with self.lock:
+            if key in self.items:
+                self.items.move_to_end(key)
+                return self.items[key]
+        index = media.frame_index(path, stream, cache_dir)
+        with self.lock:
+            self.items[key] = index
+            while len(self.items) > self.size:
+                self.items.popitem(last=False)
+        return index
+
+
+class ApiHandler(BaseHTTPRequestHandler):
+    manager: MonitorManager
+    proxies: media.ProxyManager
+    indexes = IndexCache()
+    static_root = files("streamscope").joinpath("static")
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        if self.manager.settings.get("access_log", False):
+            print(f"{self.address_string()} {fmt % args}")
+
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError, TimeoutError):
+            pass
+
+    # ------------------------------------------------------------ helpers
+    def _send(
+        self,
+        body: bytes,
+        content_type: str,
+        status: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {"Cache-Control": "no-store"}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, data: object, status: int = 200) -> None:
+        self._send(
+            json.dumps(data, separators=(",", ":"), default=str).encode(),
+            "application/json",
+            status,
+        )
+
+    def _request_json(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > 1 << 20:
+            raise ValueError("request body too large")
+        return json.loads(self.rfile.read(length) or b"{}")
+
+    def _query(self) -> tuple[str, dict[str, str]]:
+        parsed = urlparse(self.path)
+        return parsed.path, {
+            key: values[0] for key, values in parse_qs(parsed.query).items()
+        }
+
+    def _media(self, value: str | None) -> Path:
+        if not value:
+            raise ValueError("path is required")
+        return self.manager.resolve_media(value)
+
+    def _index(self, path: Path, stream: str | None) -> dict[str, Any]:
+        return self.indexes.get(path, int(stream or 0), self.manager.cache_dir)
+
+    # ------------------------------------------------------------ routes
+    def do_GET(self) -> None:
+        path, query = self._query()
+        try:
+            if path == "/api/status":
+                self._json(
+                    {
+                        "streams": self.manager.streams(),
+                        "retention_days": self.manager.store.retention_days,
+                    }
+                )
+            elif path == "/api/health":
+                range_s = min(max(float(query.get("range") or 900), 300), 30 * 86400)
+                self._json(self.manager.health(range_s))
+            elif path == "/api/inputs/export":
+                format = query.get("format", "xls")
+                with self.manager.lock:
+                    inputs = list(self.manager.settings.get("streams", []))
+                body = spreadsheets.write_inputs(inputs, format)
+                content_type = (
+                    "application/vnd.ms-excel"
+                    if format == "xls"
+                    else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                )
+                self._send(
+                    body,
+                    content_type,
+                    headers={
+                        "Cache-Control": "no-store",
+                        "Content-Disposition": f'attachment; filename="streamscope-inputs.{format}"',
+                    },
+                )
+            elif path == "/api/interfaces":
+                self._json(network_interfaces())
+            elif path in {
+                "/api/alarms/list",
+                "/api/alarms/summary",
+                "/api/alarms/timeline",
+            }:
+                self._json(self._alarm_report(path.rsplit("/", 1)[-1], query))
+            elif path == "/api/alarms/facets":
+                self._json(
+                    self.manager.store.alarm_facets(
+                        float(query["since"]) if query.get("since") else None
+                    )
+                )
+            elif path == "/api/scte35/facets":
+                self._json(self.manager.store.scte35_facets())
+            elif path == "/api/scte35":
+                number = lambda key: float(query[key]) if query.get(key) else None
+                filters = {
+                    "since": number("since"),
+                    "until": number("until"),
+                    "stream_id": query.get("stream_id"),
+                    "command": query.get("command"),
+                    "pid": query.get("pid"),
+                    "immediate": query.get("immediate"),
+                    "out_of_network": query.get("out_of_network"),
+                    "segmentation": query.get("segmentation"),
+                    "q": query.get("q"),
+                    "crc_bad": query.get("crc_bad") == "1",
+                    "event_id": (
+                        int(query["event_id"]) if query.get("event_id") else None
+                    ),
+                }
+                self._json(
+                    self.manager.store.scte35_list(
+                        filters, min(int(query.get("limit", 2000)), 10000)
+                    )
+                )
+            elif path.startswith("/api/streams/") and path.endswith("/thumbnail"):
+                stream_id = path.split("/")[3]
+                profile, image = self.manager.thumbnail(stream_id)
+                if image:
+                    age = profile.get("age_s", 0) or 0
+                    self._send(
+                        image,
+                        "image/jpeg",
+                        headers={
+                            "Cache-Control": "no-store",
+                            "X-Thumbnail-Age": str(age),
+                            "X-Thumbnail-Program": str(profile.get("program", "")),
+                            "X-Thumbnail-PID": str(profile.get("pid", "")),
+                        },
+                    )
+                elif not profile.get("eligible"):
+                    self._json(profile, 200)
+                else:
+                    self._json(profile, 202)
+            elif path in {
+                "/api/metrics",
+                "/api/alarms",
+                "/api/scte35",
+                "/api/analyses",
+            }:
+                table = path.rsplit("/", 1)[-1]
+                since = float(query["since"]) if "since" in query else None
+                limit = min(int(query.get("limit", 500)), 5000)
+                rows = self.manager.store.rows(
+                    table, query.get("stream_id"), since, limit
+                )
+                if table == "analyses":
+                    for row in rows:
+                        if row["id"] in self.manager.progress:
+                            row["progress"] = self.manager.progress[row["id"]]
+                self._json(rows)
+            elif path.startswith("/api/analysis/") and path.endswith(
+                ("/psi.xml", "/psi.bin")
+            ):
+                self._psi_export(path, query)
+            elif path.startswith("/api/analysis/"):
+                item = self.manager.store.analysis(int(path.rsplit("/", 1)[-1]))
+                self._json(item or {"error": "not found"}, 200 if item else 404)
+            elif path.startswith("/api/streams/") and path.endswith("/pidstats"):
+                seconds = max(10, min(int(query.get("seconds", 900)), 3600))
+                self._json(self.manager.pid_stats(path.split("/")[3], seconds))
+            elif path.startswith("/api/streams/") and path.endswith("/srt"):
+                self._json(self.manager.srt_report(path.split("/")[3]))
+            elif path.startswith("/api/streams/") and path.endswith("/series"):
+                seconds = max(60, min(int(query.get("seconds", 3600)), 30 * 86400))
+                bucket = max(1, seconds // 900)
+                self._json(
+                    {
+                        "bucket_s": bucket,
+                        "rows": self.manager.store.metric_series(
+                            path.split("/")[3], time.time() - seconds, bucket
+                        ),
+                    }
+                )
+            elif path.startswith("/api/streams/") and path.endswith("/bitrates"):
+                seconds = max(10, min(int(query.get("seconds", 600)), 30 * 86400))
+                self._json(self.manager.bitrate_history(path.split("/")[3], seconds))
+            elif path == "/api/capture/download":
+                capture = self.manager.capture_download(
+                    query.get("path", ""), query.get("format", "ts")
+                )
+                self._serve_file(
+                    capture,
+                    (
+                        "application/vnd.tcpdump.pcap"
+                        if capture.suffix == ".pcap"
+                        else "application/octet-stream"
+                    ),
+                    download=True,
+                )
+            elif path == "/api/files":
+                self._json(
+                    {
+                        "roots": [str(r) for r in self.manager.media_roots],
+                        "files": self.manager.list_media(),
+                    }
+                )
+            elif path == "/api/audio":
+                self._json(self.manager.audio_levels(query.get("path") or ""))
+            elif path == "/api/media/info":
+                self._json(
+                    media.probe(self._media(query.get("path")), self.manager.cache_dir)
+                )
+            elif path == "/api/media/index":
+                index = self._index(self._media(query.get("path")), query.get("stream"))
+                self._json({k: v for k, v in index.items() if k != "seek"})
+            elif path == "/api/media/frame":
+                self._frame(query)
+            elif path == "/api/media/metrics":
+                self._metrics(query)
+            elif path.startswith("/api/media/proxy/"):
+                self._json(self.proxies.status(path.rsplit("/", 1)[-1]))
+            elif path.startswith("/media/proxy/") and path.endswith(".mp4"):
+                self._serve_file(
+                    self.proxies.path_for(path.rsplit("/", 1)[-1][:-4]), "video/mp4"
+                )
+            else:
+                self._static(path)
+        except (
+            KeyError,
+            ValueError,
+            OSError,
+            json.JSONDecodeError,
+            StopIteration,
+        ) as exc:
+            self._json({"error": str(exc)}, 400)
+
+    do_HEAD = do_GET
+
+    def do_POST(self) -> None:
+        path, _ = self._query()
+        try:
+            if path == "/api/inputs/import":
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= spreadsheets.MAX_FILE_BYTES:
+                    self.close_connection = True
+                    raise ValueError("choose an Excel file no larger than 2 MiB")
+                rows = spreadsheets.read_inputs(self.rfile.read(length))
+                self._json({**self.manager.import_streams(rows), "rows": rows})
+            elif path == "/api/inputs/apply":
+                data = self._request_json()
+                rows = data.get("rows")
+                if (
+                    not isinstance(rows, list)
+                    or not 1 <= len(rows) <= spreadsheets.MAX_ROWS
+                    or not all(isinstance(row, dict) for row in rows)
+                ):
+                    raise ValueError("provide a nonempty list of input rows")
+                if data.get("confirmation") != "IMPORT":
+                    raise ValueError("confirm the input import")
+                result = self.manager.import_streams(rows, True, data.get("revision"))
+                self._json(result, 200 if result["applied"] else 400)
+            elif path == "/api/streams":
+                self._json(self.manager.save_stream(self._request_json()), 201)
+            elif re.fullmatch(r"/api/streams/[A-Za-z0-9_-]+/enabled", path):
+                self._json(
+                    self.manager.set_enabled(
+                        path.split("/")[3], bool(self._request_json().get("enabled"))
+                    )
+                )
+            elif path == "/api/capture":
+                data = self._request_json()
+                if data.get("mode", "buffer") == "record":
+                    duration = data.get("duration_s")
+                    self._json(
+                        self.manager.start_recording(
+                            data["stream_id"],
+                            float(duration) if duration else None,
+                            bool(data.get("include_buffer", False)),
+                            bool(data.get("analyze", True)),
+                            data.get("meta"),
+                        ),
+                        202,
+                    )
+                else:
+                    capture = self.manager.capture_buffer(
+                        data["stream_id"], data.get("meta")
+                    )
+                    analysis_id = (
+                        self.manager.analyze_async(capture)
+                        if data.get("analyze", True)
+                        else None
+                    )
+                    self._json({"path": str(capture), "analysis_id": analysis_id}, 201)
+            elif path == "/api/capture/stop":
+                self._json(
+                    self.manager.stop_recording(self._request_json()["stream_id"])
+                )
+            elif path == "/api/capture/meta":
+                data = self._request_json()
+                self._json(self.manager.set_capture_meta(data["path"], data))
+            elif path == "/api/capture/trigger":
+                data = self._request_json()
+                self._json(self.manager.arm_trigger(data["stream_id"], data), 201)
+            elif path == "/api/audio":
+                data = self._request_json()
+                self._json(
+                    self.manager.audio_levels(
+                        data.get("path") or "",
+                        start=True,
+                        force=bool(data.get("force")),
+                    ),
+                    202,
+                )
+            elif path == "/api/analyze":
+                self._json(
+                    {
+                        "analysis_id": self.manager.analyze_async(
+                            self._request_json()["path"]
+                        )
+                    },
+                    202,
+                )
+            elif path == "/api/upload":
+                self._upload()
+            elif path == "/api/media/proxy":
+                data = self._request_json()
+                source = self._media(data.get("path"))
+                deint = data.get("deint", data.get("deinterlace"))
+                self._json(
+                    self.proxies.request(
+                        source, int(data.get("stream", 0)), deint, data.get("parity")
+                    ),
+                    202,
+                )
+            else:
+                self._json({"error": "not found"}, 404)
+        except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError) as exc:
+            self._json({"error": str(exc)}, 400)
+
+    def do_DELETE(self) -> None:
+        try:
+            if self.path == "/api/capture":
+                self._json(self.manager.delete_capture(self._request_json()["path"]))
+            elif self.path == "/api/capture/trigger":
+                self._json(
+                    {
+                        "trigger": self.manager.disarm_trigger(
+                            self._request_json()["stream_id"]
+                        )
+                    }
+                )
+            elif self.path == "/api/database":
+                data = self._request_json()
+                if data.get("confirmation") != "DELETE":
+                    raise ValueError("type DELETE to confirm database cleanup")
+                scope = data.get("scope")
+                if scope not in {"all", "analysis", "stream"}:
+                    raise ValueError("scope must be all, analysis or stream")
+                if scope == "stream":
+                    stream_id = data.get("stream_id")
+                    if not isinstance(stream_id, str) or not stream_id:
+                        raise ValueError("select an input")
+                    self._json(
+                        self.manager.delete_stream_history(
+                            stream_id, bool(data.get("reset_counters"))
+                        )
+                    )
+                    return
+                analysis_id = data.get("analysis_id") if scope == "analysis" else None
+                if scope == "analysis" and (
+                    type(analysis_id) is not int or analysis_id < 1
+                ):
+                    raise ValueError("select a valid analysis record")
+                self._json(self.manager.store.clean_database(analysis_id))
+            elif self.path.startswith("/api/streams/"):
+                self._json(
+                    {
+                        "deleted": self.manager.delete_stream(
+                            self.path.rsplit("/", 1)[-1]
+                        )
+                    }
+                )
+            else:
+                self._json({"error": "not found"}, 404)
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            self._json({"error": str(exc)}, 400)
+
+    # ------------------------------------------------------------ alarms
+    def _alarm_report(self, kind: str, query: dict[str, str]) -> Any:
+        now = time.time()
+        until = float(query["until"]) if query.get("until") else now
+        since = (
+            float(query["since"])
+            if query.get("since")
+            else until - 60 * float(query.get("minutes", 15))
+        )
+        if since >= until:
+            raise ValueError("time range is empty")
+        split = lambda key: [item for item in (query.get(key) or "").split(",") if item]
+        filters = {
+            "since": since,
+            "until": until,
+            "stream_id": query.get("stream_id"),
+            "code": query.get("code"),
+            "priority": int(query["priority"]) if query.get("priority") else None,
+            "pid": int(query["pid"]) if query.get("pid") else None,
+            "codes": split("codes"),
+            "priorities": [int(p) for p in split("priorities")],
+        }
+        store = self.manager.store
+        if kind == "list":
+            return store.alarm_list(filters, min(int(query.get("limit", 2000)), 10000))
+        if kind == "summary":
+            return {
+                "since": since,
+                "until": until,
+                "rows": store.alarm_summary(filters),
+            }
+        nice = [
+            1,
+            5,
+            10,
+            15,
+            30,
+            60,
+            120,
+            300,
+            600,
+            900,
+            1800,
+            3600,
+            7200,
+            21600,
+            43200,
+            86400,
+        ]
+        target = (until - since) / int(query.get("buckets", 120))
+        bucket = next((b for b in nice if b >= target), nice[-1])
+        return {
+            "since": since,
+            "until": until,
+            "bucket_s": bucket,
+            "rows": store.alarm_timeline(filters, bucket),
+        }
+
+    # ------------------------------------------------------------ media
+    def _psi_export(self, path: str, query: dict[str, str]) -> None:
+        item = self.manager.store.analysis(int(path.split("/")[3]))
+        sections = ((item or {}).get("result") or {}).get("sections")
+        if sections is None:
+            raise ValueError(
+                "no PSI/SI sections stored for this analysis; re-analyze the file"
+            )
+        number = lambda key: (
+            int(query[key], 0) if query.get(key) not in (None, "") else None
+        )
+        chosen = psi_export.select(
+            sections, number("pid"), number("table_id"), number("index")
+        )
+        if not chosen:
+            raise ValueError("no sections match the filter")
+        stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(item["path"]).stem)[:80]
+        suffix = "".join(
+            f"_{k}{query[k]}" for k in ("pid", "table_id", "index") if query.get(k)
+        )
+        if path.endswith(".bin"):
+            body, kind, name = (
+                psi_export.to_bin(chosen),
+                "application/octet-stream",
+                f"{stem}_psi{suffix}.bin",
+            )
+        else:
+            if query.get("mode") == "generic":
+                text = psi_export.to_generic_xml(chosen, Path(item["path"]).name)
+            else:
+                text, _ = psi_export.to_decoded_xml(chosen, Path(item["path"]).name)
+            body, kind, name = (
+                text.encode(),
+                "application/xml",
+                f"{stem}_psi{suffix}{'_generic' if query.get('mode') == 'generic' else ''}.xml",
+            )
+        self._send(
+            body,
+            kind,
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="{name}"',
+            },
+        )
+
+    def _frame(self, query: dict[str, str]) -> None:
+        source = self._media(query.get("path"))
+        index = self._index(source, query.get("stream"))
+        fmt = "jpg" if query.get("fmt") == "jpg" else "png"
+        with DECODE_SLOTS:
+            data, info = media.extract_frame(
+                source,
+                index,
+                int(query["n"]),
+                fmt,
+                query.get("deint"),
+                query.get("parity"),
+                self.manager.cache_dir,
+            )
+        self._send(
+            data,
+            "image/jpeg" if fmt == "jpg" else "image/png",
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "X-Frame-Info": json.dumps(info),
+            },
+        )
+
+    def _metrics(self, query: dict[str, str]) -> None:
+        a, b = self._media(query.get("a")), self._media(query.get("b"))
+        a_index, b_index = self._index(a, query.get("as")), self._index(
+            b, query.get("bs")
+        )
+        with DECODE_SLOTS:
+            self._json(
+                media.compare_metrics(
+                    a,
+                    a_index,
+                    int(query["an"]),
+                    b,
+                    b_index,
+                    int(query["bn"]),
+                    query.get("deint"),
+                    query.get("parity"),
+                )
+            )
+
+    def _upload(self) -> None:
+        name = Path(self.headers.get("X-Filename", "capture.ts")).name
+        if name.startswith(".") or not name.lower().endswith(
+            self.manager.MEDIA_EXTENSIONS
+        ):
+            raise ValueError("unsupported capture file name")
+        remaining = int(self.headers.get("Content-Length", "0"))
+        if remaining <= 0 or remaining > int(
+            self.manager.settings.get("max_upload_bytes", MAX_UPLOAD_BYTES)
+        ):
+            raise ValueError("invalid upload size")
+        # Headers are Latin-1 only, so the browser sends the details URL-encoded.
+        meta = clean_capture_meta(
+            {
+                key: unquote(self.headers.get(f"X-Capture-{key.title()}", ""))
+                for key in ("title", "reference", "description")
+            }
+        )
+        self.manager.upload_dir.mkdir(parents=True, exist_ok=True)
+        target = self.manager.upload_dir / name
+        temporary = target.with_name(f".{name}.part")
+        with temporary.open("wb") as handle:
+            while remaining:
+                chunk = self.rfile.read(min(remaining, 1 << 20))
+                if not chunk:
+                    raise ValueError("upload interrupted")
+                handle.write(chunk)
+                remaining -= len(chunk)
+        temporary.replace(target)
+        target = target.resolve()
+        self.manager.store.set_capture_meta(
+            str(target), **meta, source="Uploaded file"
+        )
+        self._json(
+            {"path": str(target), "analysis_id": self.manager.analyze_async(target)},
+            201,
+        )
+
+    def _serve_file(
+        self, path: Path, content_type: str, download: bool = False
+    ) -> None:
+        if not path.is_file():
+            self._json({"error": "not ready"}, 404)
+            return
+        size = path.stat().st_size
+        start, end = 0, size - 1
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        if match and (match.group(1) or match.group(2)):
+            if match.group(1):
+                start = int(match.group(1))
+                end = min(int(match.group(2)), size - 1) if match.group(2) else size - 1
+            else:
+                start = max(size - int(match.group(2)), 0)
+            if start > end:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        partial = bool(match and (match.group(1) or match.group(2)))
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        if download:
+            self.send_header(
+                "Content-Disposition",
+                "attachment; filename*=UTF-8''" + quote(path.name, safe=""),
+            )
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Cache-Control", "private, max-age=3600")
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with path.open("rb") as handle:
+            handle.seek(start)
+            remaining = end - start + 1
+            try:
+                while remaining:
+                    chunk = handle.read(min(remaining, 1 << 20))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def _static(self, path: str) -> None:
+        relative = "index.html" if path == "/" else path.lstrip("/")
+        if ".." in Path(relative).parts:
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        try:
+            body = self.static_root.joinpath(relative).read_bytes()
+        except (FileNotFoundError, IsADirectoryError):
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+        self._send(
+            body, mimetypes.guess_type(relative)[0] or "application/octet-stream"
+        )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="StreamScope MPEG-TS monitoring service"
+    )
+    parser.add_argument("--config", default="/etc/streamscope/config.json")
+    args = parser.parse_args()
+    manager = MonitorManager(args.config)
+    manager.start()
+    ApiHandler.manager = manager
+    ApiHandler.proxies = media.ProxyManager(manager.cache_dir)
+    server = ThreadingHTTPServer(
+        (
+            manager.settings.get("http_bind", "0.0.0.0"),
+            int(manager.settings.get("http_port", 8098)),
+        ),
+        ApiHandler,
+    )
+    server.daemon_threads = True
+    stop = threading.Event()
+
+    def shutdown(*_: object) -> None:
+        if not stop.is_set():
+            stop.set()
+            manager.begin_shutdown()
+            threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGINT, shutdown)
+    signal.signal(signal.SIGTERM, shutdown)
+    print(
+        f"StreamScope listening on http://{server.server_address[0]}:{server.server_address[1]}"
+    )
+    try:
+        server.serve_forever()
+    finally:
+        manager.stop()
+        manager.store.prune()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

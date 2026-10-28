@@ -1,0 +1,466 @@
+from __future__ import annotations
+
+import multiprocessing
+import fcntl
+import os
+import queue
+import signal
+import threading
+import time
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+
+class ThumbnailSlots:
+    def __init__(self, directory: Path, count: int) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        self.paths = [directory / f"slot-{index}" for index in range(count)]
+        self.handle = None
+
+    def acquire(self, blocking=False) -> bool:
+        for path in self.paths:
+            handle = path.open("a+b")
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.handle = handle
+                return True
+            except BlockingIOError:
+                handle.close()
+        return False
+
+    def release(self) -> None:
+        if self.handle:
+            self.handle.close()
+            self.handle = None
+
+
+class TelemetryStore:
+    def __init__(self, events) -> None:
+        self.events = events
+        self.dropped = 0
+        self.usage = None
+
+    def emit(self, kind: str, *args, **kwargs) -> None:
+        try:
+            self.events.put_nowait((kind, args, kwargs))
+        except queue.Full:
+            self.dropped += 1
+
+    def metric(self, *args, **kwargs) -> None:
+        if self.usage is not None:
+            stream_id, sample = args
+            sample = {
+                **sample,
+                "receiver_cpu_percent": self.usage.cpu_percent(),
+                "receiver_rss_bytes": self.usage.memory_info().rss,
+            }
+            args = (stream_id, sample)
+        self.emit("metric", *args, **kwargs)
+
+    def alarm(self, *args, **kwargs) -> None:
+        kwargs["timestamp"] = time.time()
+        self.emit("alarm", *args, **kwargs)
+
+    def scte35(self, *args, **kwargs) -> None:
+        stream_id, event = args
+        self.emit("scte35", stream_id, {"timestamp": time.time(), **event}, **kwargs)
+
+    def pid_metrics(self, *args, **kwargs) -> None:
+        self.emit("pid_metrics", *args, **kwargs)
+
+
+def _receiver_main(
+    config: dict[str, Any],
+    settings: dict[str, Any],
+    control,
+    telemetry,
+    thumbnail_slots,
+) -> None:
+    from . import monitor
+    import psutil
+
+    os.setsid()
+    monitor.SRT_TOOL = settings.get("srt_receiver", "auto")
+    if thumbnail_slots is not None:
+        monitor.THUMBNAIL_SLOTS = ThumbnailSlots(
+            Path(settings["capture_dir"]) / ".thumbnail-slots", thumbnail_slots
+        )
+    events = queue.Queue(maxsize=256)
+    store = TelemetryStore(events)
+    store.usage = psutil.Process()
+
+    def publish() -> None:
+        try:
+            while (event := events.get()) is not None:
+                telemetry.send(event)
+        except (BrokenPipeError, EOFError, OSError):
+            worker.stop()
+
+    worker = monitor.StreamWorker(
+        monitor.StreamConfig(**config), store, Path(settings["capture_dir"])
+    )
+    worker.max_record_bytes = settings.get(
+        "max_capture_bytes", monitor.DEFAULT_MAX_RECORD_BYTES
+    )
+    worker.rcvbuf_requested = settings.get("rcvbuf_bytes", monitor.DEFAULT_RCVBUF_BYTES)
+    worker.on_recording_done = lambda path: store.emit("analyze", str(path))
+    publisher = threading.Thread(target=publish, name="receiver-telemetry", daemon=True)
+    publisher.start()
+    worker.start()
+    usage = psutil.Process()
+    published = 0.0
+    allowed = {
+        "capture",
+        "start_recording",
+        "stop_recording",
+        "arm_trigger",
+        "disarm_trigger",
+        "bitrate_history",
+        "pid_stats",
+        "srt_report",
+        "clear_history",
+        "capture_in_use",
+    }
+    try:
+        while True:
+            if control.poll(0.1):
+                method, args, kwargs = control.recv()
+                try:
+                    if method == "stop":
+                        worker.stop()
+                        control.send((True, None))
+                        break
+                    if method == "thumbnail":
+                        result = worker.request_thumbnail(), worker.thumbnail()
+                    elif method == "analysis_done":
+                        path, analysis_id = args
+                        if (
+                            worker.last_recording
+                            and worker.last_recording["path"] == path
+                        ):
+                            worker.last_recording["analysis_id"] = analysis_id
+                        result = None
+                    elif method in allowed:
+                        result = getattr(worker, method)(*args, **kwargs)
+                    else:
+                        raise ValueError("unknown receiver command")
+                    control.send((True, result))
+                except (ValueError, OSError, RuntimeError) as exc:
+                    control.send((False, str(exc)))
+            if time.monotonic() - published >= 0.5:
+                state = worker.state()
+                state["receiver_pid"] = os.getpid()
+                state["telemetry_drops"] = store.dropped
+                state["snapshot_at"] = time.time()
+                state["receiver_cpu_percent"] = usage.cpu_percent()
+                state["receiver_rss_bytes"] = usage.memory_info().rss
+                store.emit("state", state)
+                published = time.monotonic()
+            if not worker.is_alive():
+                store.emit("state", worker.state())
+                break
+    except (EOFError, BrokenPipeError):
+        pass
+    finally:
+        worker.stop()
+        worker.join(timeout=5)
+        if worker.last_recorder:
+            worker.last_recorder.done.wait(5)
+        store.emit("state", worker.state())
+        control.close()
+        try:
+            events.put_nowait(None)
+        except queue.Full:
+            pass
+        publisher.join(timeout=1)
+        if not publisher.is_alive():
+            telemetry.close()
+
+
+class ProcessWorker(threading.Thread):
+    def __init__(
+        self,
+        config,
+        store,
+        capture_dir: Path,
+        settings: dict[str, Any],
+        on_recording_done,
+        thumbnail_slots=None,
+    ) -> None:
+        super().__init__(name=f"receiver-supervisor-{config.id}", daemon=True)
+        self.config = config
+        self.store = store
+        self.on_recording_done = on_recording_done
+        self.thumbnail_slots = thumbnail_slots
+        self.settings = {
+            key: settings[key]
+            for key in ("rcvbuf_bytes", "max_capture_bytes", "srt_receiver")
+            if key in settings
+        }
+        self.settings["capture_dir"] = str(capture_dir)
+        self.lock = threading.RLock()
+        self.rpc_lock = threading.RLock()
+        self.stop_event = threading.Event()
+        self.context = multiprocessing.get_context("spawn")
+        self.process = None
+        self.control = None
+        self.restarts = 0
+        self.trigger_meta: dict[str, str] | None = None
+        self.described_path: str | None = None
+        self.telemetry_error = ""
+        self.rpc_active = False
+        self.snapshot = {
+            **asdict(config),
+            "status": "starting",
+            "recording": None,
+            "trigger": None,
+            "metrics": {},
+        }
+
+    @property
+    def recording(self):
+        with self.lock:
+            return self.snapshot.get("recording")
+
+    @property
+    def trigger(self):
+        with self.lock:
+            return self.snapshot.get("trigger")
+
+    def state(self) -> dict[str, Any]:
+        with self.lock:
+            result = {
+                **self.snapshot,
+                "receiver_pid": self.process.pid if self.process else None,
+                "receiver_restarts": self.restarts,
+                "telemetry_error": self.telemetry_error,
+            }
+        age = time.time() - result.get("snapshot_at", time.time())
+        result["snapshot_age_s"] = round(max(age, 0), 2)
+        if age > 5 and result["status"] == "running":
+            result["status"] = "unresponsive"
+            result["error"] = "Receiver status is stale; reception may be delayed"
+        return result
+
+    def _call(self, method, *args, _timeout=70, **kwargs):
+        with self.rpc_lock:
+            connection = self.control
+            if connection is None or not self.process or not self.process.is_alive():
+                raise ValueError("receiver is starting or restarting; retry shortly")
+            try:
+                connection.send((method, args, kwargs))
+                self.rpc_active = True
+                if not connection.poll(_timeout):
+                    self._terminate_group(self.process)
+                    raise ValueError("receiver command timed out")
+                success, result = connection.recv()
+            except (EOFError, BrokenPipeError, OSError) as exc:
+                raise ValueError("receiver disconnected; retry shortly") from exc
+            finally:
+                self.rpc_active = False
+            if not success:
+                raise ValueError(result)
+            return result
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        if self.process and self.process.is_alive():
+            if not self.rpc_lock.acquire(timeout=2):
+                self._terminate_group(self.process)
+                return
+            try:
+                self._call("stop", _timeout=2)
+            except ValueError:
+                self._terminate_group(self.process)
+            finally:
+                self.rpc_lock.release()
+
+    def run(self) -> None:
+        failures = 0
+        while not self.stop_event.is_set():
+            parent, child = self.context.Pipe()
+            events, sender = self.context.Pipe(duplex=False)
+            process = self.context.Process(
+                target=_receiver_main,
+                args=(
+                    asdict(self.config),
+                    self.settings,
+                    child,
+                    sender,
+                    self.thumbnail_slots,
+                ),
+                name=f"input-{self.config.id}",
+            )
+            self.process, self.control = process, parent
+            started = time.monotonic()
+            heartbeat = started
+            try:
+                process.start()
+                child.close()
+                sender.close()
+                while process.is_alive() and not self.stop_event.is_set():
+                    try:
+                        if not events.poll(0.2):
+                            if (
+                                time.monotonic() - heartbeat > 15
+                                and not self.rpc_active
+                            ):
+                                self.telemetry_error = "Receiver heartbeat timed out"
+                                break
+                            continue
+                        kind, args, kwargs = events.recv()
+                    except (EOFError, OSError):
+                        break
+                    heartbeat = time.monotonic()
+                    try:
+                        self._event(kind, args, kwargs)
+                        if (
+                            kind == "state"
+                            and args[0].get("receive_loop_age_s", 0) > 15
+                        ):
+                            self.telemetry_error = "Receive loop stopped making progress for more than 15 seconds"
+                            break
+                    except Exception as exc:
+                        self.telemetry_error = str(exc)
+                if self.stop_event.is_set() and process.is_alive():
+                    try:
+                        self._call("stop", _timeout=2)
+                    except ValueError:
+                        pass
+                    process.join(timeout=5)
+            except (OSError, RuntimeError) as exc:
+                self.telemetry_error = str(exc)
+            finally:
+                self.control = None
+                parent.close()
+                child.close()
+                sender.close()
+                if process.pid:
+                    self._terminate_group(process)
+                    process.join(timeout=2)
+                try:
+                    while events.poll():
+                        self._event(*events.recv(), acknowledge=False)
+                except (EOFError, OSError):
+                    pass
+                events.close()
+            if not self.stop_event.is_set():
+                self.restarts += 1
+                failures = 0 if time.monotonic() - started > 60 else failures + 1
+                with self.lock:
+                    self.snapshot = {
+                        **asdict(self.config),
+                        "status": "restarting",
+                        "recording": None,
+                        "trigger": None,
+                        "metrics": {},
+                        "error": f"Receiver exited ({process.exitcode}); {self.telemetry_error or 'unexpected exit'}; restarting. Live counters and buffers reset.",
+                    }
+                try:
+                    self.store.alarm(
+                        self.config.id, 1, "RECEIVER_RESTART", self.snapshot["error"]
+                    )
+                except Exception as exc:
+                    self.telemetry_error = str(exc)
+                self.stop_event.wait(min(2**failures, 30))
+        with self.lock:
+            self.snapshot = {**self.snapshot, "status": "stopped"}
+
+    def _event(self, kind, args, kwargs, acknowledge=True):
+        if kind == "state":
+            with self.lock:
+                self.snapshot = args[0]
+            self._describe_trigger_recording(args[0].get("recording"))
+        elif kind == "analyze":
+            analysis_id = self.on_recording_done(Path(args[0]))
+            if acknowledge and not self.stop_event.is_set():
+                self._call("analysis_done", args[0], analysis_id)
+        elif kind in {"metric", "alarm", "scte35", "pid_metrics"}:
+            getattr(self.store, kind)(*args, **kwargs)
+            self.telemetry_error = ""
+
+    def _describe_trigger_recording(self, recording) -> None:
+        meta = self.trigger_meta
+        if (
+            not meta
+            or not recording
+            or recording.get("kind") != "trigger"
+            or recording["path"] == self.described_path
+        ):
+            return
+        self.described_path = recording["path"]
+        try:
+            self.store.set_capture_meta(
+                str(Path(recording["path"]).resolve()),
+                meta["title"],
+                meta["reference"],
+                meta["description"],
+                f"Triggered capture ({recording.get('trigger_reason') or 'event'}) of input {meta['input']}",
+            )
+        except Exception as exc:
+            self.telemetry_error = str(exc)
+
+    @staticmethod
+    def _terminate_group(process) -> None:
+        if os.name == "posix":
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if process.is_alive():
+            process.join(timeout=1)
+        if os.name == "posix":
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if process.is_alive():
+            process.kill()
+
+    def pid_names(self):
+        return self.state().get("pid_names", {})
+
+    def capture(self):
+        return self._call("capture")
+
+    def start_recording(self, *args, **kwargs):
+        result = self._call("start_recording", *args, **kwargs)
+        with self.lock:
+            self.snapshot = {**self.snapshot, "recording": result}
+        return result
+
+    def stop_recording(self):
+        return self._call("stop_recording")
+
+    def arm_trigger(self, spec):
+        result = self._call("arm_trigger", spec)
+        with self.lock:
+            self.snapshot = {**self.snapshot, "trigger": result}
+        return result
+
+    def disarm_trigger(self):
+        return self._call("disarm_trigger")
+
+    def bitrate_history(self, seconds):
+        return self._call("bitrate_history", seconds)
+
+    def pid_stats(self, seconds):
+        return self._call("pid_stats", seconds)
+
+    def srt_report(self):
+        return self._call("srt_report")
+
+    def request_thumbnail(self):
+        profile, image = self._call("thumbnail")
+        self._thumbnail = image
+        return profile
+
+    def thumbnail(self):
+        return getattr(self, "_thumbnail", None)
+
+    def clear_history(self):
+        return self._call("clear_history")
+
+    def capture_in_use(self, path):
+        return self._call("capture_in_use", path)

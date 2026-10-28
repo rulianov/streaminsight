@@ -1,0 +1,4783 @@
+'use strict';
+const $ = (s) => document.querySelector(s),
+  $$ = (s) => [...document.querySelectorAll(s)];
+const state = {
+  streams: [],
+  metrics: [],
+  alarms: [],
+  scte35: [],
+  analyses: [],
+  priority: 0,
+  files: [],
+  report: null,
+  reportTab: 'summary',
+  streamFilter: 'all',
+  streamSort: 'attention',
+};
+const thumbnailUrls = new Map(),
+  thumbnailBusy = new Set();
+let refreshPending = false;
+const SCTE_PAGE_SIZE = 200;
+let sctePage = 0;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function esc(v) {
+  const d = document.createElement('div');
+  d.textContent = String(v ?? '');
+  return d.innerHTML;
+}
+const fmtRate = (n) =>
+  n == null
+    ? '—'
+    : n >= 1e6
+      ? (n / 1e6).toFixed(3) + ' Mb/s'
+      : n >= 1e3
+        ? (n / 1e3).toFixed(1) + ' kb/s'
+        : Math.round(n) + ' b/s';
+const fmtBytes = (n) =>
+  n == null
+    ? '—'
+    : n >= 1 << 30
+      ? (n / (1 << 30)).toFixed(2) + ' GiB'
+      : n >= 1 << 20
+        ? (n / (1 << 20)).toFixed(1) + ' MiB'
+        : n >= 1024
+          ? (n / 1024).toFixed(1) + ' KiB'
+          : n + ' B';
+const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString() : '—');
+const fmtSec = (s) =>
+  s == null
+    ? '—'
+    : `${Math.floor(s / 3600)
+        .toString()
+        .padStart(2, '0')}:${Math.floor((s % 3600) / 60)
+        .toString()
+        .padStart(2, '0')}:${(s % 60).toFixed(3).padStart(6, '0')}`;
+const fmtNum = (n, d = 3) => (n == null ? '—' : Number(n).toFixed(d));
+const hex = (n, w = 4) =>
+  n == null
+    ? '—'
+    : '0x' + Number(n).toString(16).toUpperCase().padStart(w, '0');
+const pill = (text, cls) => `<span class="pill ${cls}">${esc(text)}</span>`;
+const yesno = (v) =>
+  v == null ? '—' : v ? pill('yes', 'ok') : pill('no', 'muted-pill');
+function toast(m) {
+  const e = $('#toast');
+  e.textContent = m;
+  e.style.display = 'block';
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => (e.style.display = 'none'), 4500);
+}
+
+function show(view) {
+  $$('.view,.tab').forEach((e) => e.classList.remove('active'));
+  $('#' + view).classList.add('active');
+  $(`.tab[data-view="${view}"]`).classList.add('active');
+  if (view === 'inspector') requestAnimationFrame(() => Insp.render());
+  if (view === 'analysis') loadFiles();
+  if (view === 'alarms') loadAlarms();
+  if (view === 'scte35') loadScte();
+  if (view === 'analysis') loadAnalyses();
+  if (view === 'overview') refreshThumbnails();
+  if (view === 'health') loadHealth();
+}
+$$('.tab').forEach((b) => (b.onclick = () => show(b.dataset.view)));
+$('#stream-search').oninput = renderStatus;
+$('#stream-sort').onchange = () => {
+  state.streamSort = $('#stream-sort').value;
+  renderStatus();
+};
+$$('#stream-filter button').forEach(
+  (button) =>
+    (button.onclick = () => {
+      state.streamFilter = button.dataset.filter;
+      $$('#stream-filter button').forEach((item) =>
+        item.classList.toggle('active', item === button),
+      );
+      renderStatus();
+    }),
+);
+
+/* ------------------------------------------------------------ overview */
+const COLORS = [
+  '#167b5b',
+  '#285ea8',
+  '#c17a16',
+  '#b5542a',
+  '#7b4fb0',
+  '#157b91',
+  '#c33d32',
+  '#5f7d2a',
+  '#a0447a',
+  '#3d6b8a',
+  '#8a6d3b',
+  '#4f9a8c',
+];
+const NET_LIMITS = {
+  df_ms: [
+    50,
+    'MDI delay factor',
+    'ms',
+    'Extra de-jitter buffer a receiver needs because packets arrive in bursts (RFC 4445). High DF = bursty network or encoder output; receivers with small buffers underflow or overflow.',
+  ],
+  mlr_pps: [
+    0,
+    'Media loss rate',
+    'pkt/s',
+    'TS packets lost per second (from RTP sequence gaps or continuity-counter gaps). Any loss causes visible macroblocking or audio clicks unless FEC/retransmission recovers it.',
+  ],
+  iat_jitter_ms: [
+    5,
+    'Inter-arrival jitter',
+    'ms',
+    'Standard deviation of the time between received datagrams. Measures delivery smoothness of the network and sender.',
+  ],
+  iat_max_ms: [
+    50,
+    'Max inter-arrival gap',
+    'ms',
+    'Longest pause between datagrams in the last second. Long gaps indicate network congestion, sender stalls or switch micro-bursts.',
+  ],
+  rtp_jitter_ms: [
+    10,
+    'RTP jitter (RFC 3550)',
+    'ms',
+    'Smoothed variation of RTP transit time computed from the RTP timestamps. Only available for RTP inputs.',
+  ],
+  pcr_oj_ms: [
+    25,
+    'PCR overall jitter',
+    'ms',
+    'Peak-to-peak difference between PCR value and PCR arrival time after removing clock drift (PCR_OJ). Includes network jitter plus PCR accuracy; decoders must absorb it in their clock-recovery loop.',
+  ],
+  pcr_ac_ns: [
+    500,
+    'PCR accuracy',
+    'ns',
+    'Deviation of PCR values from a constant-rate model (TR 101 290 2.4 PCR_AC). Above ±500 ns the mux or a re-multiplexer did not restamp PCR correctly. Only valid for constant-bitrate TS.',
+  ],
+  pcr_drift_ppm: [
+    30,
+    'PCR clock drift',
+    'ppm',
+    'Frequency offset between the stream clock (PCR) and this server clock. MPEG requires 27 MHz ±30 ppm; larger values mean a bad encoder clock (or unsynchronised server clock).',
+  ],
+};
+function hasSignalLoss(s) {
+  return (
+    s.status === 'running' &&
+    (!s.last_packet_at || Date.now() / 1000 - s.last_packet_at > 3)
+  );
+}
+const isSrt = (s) => /^srt:\/\//i.test(s?.url || '');
+function srtVerdict(srt) {
+  if (!srt?.connected) return 'bad';
+  return srt.dropped_60s > 0
+    ? 'bad'
+    : srt.loss_percent_60s > 1
+      ? 'warn'
+      : 'good';
+}
+function srtChip(s) {
+  if (!isSrt(s) || s.status === 'disabled') return '';
+  const srt = s.srt;
+  const text = srt
+    ? `SRT · RTT ${srt.rtt_ms != null ? fmtNum(srt.rtt_ms, 1) + ' ms' : '—'} · loss ${fmtNum(srt.loss_percent_60s, 2)}% · unrecovered ${srt.dropped_60s}/min`
+    : s.srt_tool === 'FFmpeg'
+      ? 'SRT · link statistics unavailable (FFmpeg receiver)'
+      : 'SRT · waiting for link statistics';
+  return `<button class="srt-chip ${srt ? srtVerdict(srt) : 'off'}" data-act="srt" title="Open SRT link statistics"><i></i>${esc(text)}</button>`;
+}
+function streamCard(s) {
+  const disabled = s.status === 'disabled';
+  const m = s.metrics || {},
+    n = m.network || {},
+    signalLoss = !disabled && hasSignalLoss(s);
+  const bad =
+    !disabled &&
+    (s.status === 'failed' ||
+      s.status === 'reconnecting' ||
+      s.status === 'restarting' ||
+      s.status === 'unresponsive' ||
+      signalLoss);
+  const attention = bad || (m.mlr_pps || 0) > 0 || (m.socket_drops || 0) > 0;
+  const statusText = disabled
+    ? 'disabled'
+    : s.status === 'reconnecting'
+      ? `reconnecting (${s.reconnects || 0})`
+      : signalLoss
+        ? 'signal loss'
+        : s.status;
+  const cell = (label, value, warn) =>
+    `<div class="metric"><span>${label}</span><strong style="${warn ? 'color:var(--red)' : ''}">${value}</strong></div>`;
+  const rec = s.recording,
+    last = s.last_recording,
+    trg = s.trigger;
+  const service = s.thumbnail || {
+    eligible: false,
+    reason: 'Waiting for stream tables',
+  };
+  const previewUrl = thumbnailUrls.get(s.id);
+  const thumb = disabled
+    ? `<div class="stream-thumb no-thumb"><span class="thumb-glyph">Ⅱ</span><span>Monitoring disabled</span></div>`
+    : service.eligible
+      ? `<div class="stream-thumb live-thumb"><img data-thumb="${esc(s.id)}" alt="Live frame from ${esc(s.name)}"${previewUrl ? ` src="${esc(previewUrl)}" class="ready"` : ''}></div>`
+      : `<div class="stream-thumb no-thumb"><span class="thumb-glyph">TS</span><span>${esc(service.reason || 'Preview available for single-program feeds')}</span></div>`;
+  const recLine = rec
+    ? `<div class="rec-line"><span class="rec-dot"></span>REC ${fmtSec(rec.elapsed_s).slice(0, 8)}${rec.duration_s ? ' / ' + fmtSec(rec.duration_s).slice(0, 8) : ' (until stopped)'} · ${fmtBytes(rec.bytes)}${rec.kind === 'trigger' ? ` · triggered by ${esc(rec.trigger_reason)}` : ''}
+${rec.duration_s ? `<progress max="${rec.duration_s}" value="${rec.elapsed_s}"></progress>` : ''}</div>`
+    : trg
+      ? `<div class="rec-line armed"><span class="arm-dot"></span>ARMED: ${esc(triggerText(trg))}${trg.fired ? ` · fired ${trg.fired}×` : ''}${trg.last_error ? `<span class="err"> · ${esc(trg.last_error)}</span>` : ''}</div>`
+      : last
+        ? `<div class="rec-line muted">Last recording: ${esc(last.name)} · ${fmtBytes(last.bytes)} · ${esc(last.reason)}${last.trigger_reason ? ` · triggered by ${esc(last.trigger_reason)}` : ''}${last.analysis_id ? ` · <a href="#" data-analysis="${last.analysis_id}">analysis #${last.analysis_id}</a>` : ''}</div>`
+        : '';
+  if (disabled)
+    return `<article class="stream-card disabled" data-id="${esc(s.id)}">
+${thumb}<div class="stream-card-main"><div class="stream-title"><div><button class="stream-open" data-act="details"><strong>${esc(s.name)}</strong><span class="url">${esc(s.url)} · ${esc(s.interface || 'default NIC')}</span></button></div><span class="status">disabled</span></div>
+<p class="muted-text">Monitoring is off: no alarms, metrics or captures for this input. History is kept.</p>
+<div class="card-actions"><button data-act="enable" class="primary">Enable</button><button data-act="edit">Edit</button><button data-act="delete" title="Delete input">×</button></div></div></article>`;
+  return `<article class="stream-card ${bad ? 'failed' : ''} ${attention ? 'attention' : ''}" data-id="${esc(s.id)}">
+${thumb}<div class="stream-card-main"><div class="stream-title"><div><button class="stream-open" data-act="details"><strong>${esc(s.name)}</strong><span class="url">${esc(s.url)} · ${esc(s.interface || 'default NIC')}</span></button></div><span class="status" title="${esc(s.error || '')}">${esc(statusText)}</span></div>
+${s.error && s.status !== 'running' ? `<div class="rec-line"><span class="err">${esc(s.error)}</span></div>` : ''}
+<div class="metrics">${cell('TS bitrate', fmtRate(m.bitrate_bps || 0))}${cell('Lost pkts/s', fmtNum(m.mlr_pps ?? 0, 1), m.mlr_pps > 0)}${cell('CC errors', m.cc_errors || 0, m.cc_errors > 0)}</div>
+<div class="metrics" style="margin-top:-14px">${cell('MDI DF', n.df_ms != null ? fmtNum(n.df_ms, 1) + ' ms' : '—', n.df_ms > (s.df_limit_ms || 50))}${cell('PCR jitter', n.pcr_oj_ms != null ? fmtNum(n.pcr_oj_ms, 2) + ' ms' : '—', n.pcr_oj_ms > (s.pcr_jitter_limit_ms || 25))}${cell('IAT jitter', n.iat_jitter_ms != null ? fmtNum(n.iat_jitter_ms, 2) + ' ms' : '—')}</div>
+${srtChip(s)}${recLine}<div class="card-actions"><button data-act="details">Details</button><button data-act="graph">Graph</button>${rec ? '<button data-act="stop" class="danger">■ Stop recording</button>' : '<button data-act="capture">Capture…</button>'}${trg && !rec ? '<button data-act="disarm">Disarm</button>' : ''}<button data-act="edit">Edit</button><button data-act="disable" title="Stop monitoring this input but keep its settings">Disable</button><button data-act="delete" title="Delete input">×</button></div></div></article>`;
+}
+const fmtDur = (s) =>
+  s >= 120 ? `${+(s / 60).toFixed(1)} min` : `${+(+s).toFixed(1)} s`;
+function triggerText(t) {
+  const parts = [];
+  if (t.scte35)
+    parts.push(
+      t.scte35_commands?.length
+        ? `SCTE-35 ${t.scte35_commands.join('/')}`
+        : 'any SCTE-35',
+    );
+  if (t.packet_loss) parts.push('packet loss');
+  if (t.alarm)
+    parts.push(
+      `alarm up to P${t.alarm_priority}${t.alarm_codes?.length ? ' ' + t.alarm_codes.join('/') : ''}`,
+    );
+  return `${parts.join(' or ')} → ${fmtDur(t.pre_s)} before + ${fmtDur(t.post_s)} after${t.rearm ? ', re-arms' : ''}`;
+}
+function isAttention(s) {
+  return (
+    s.status === 'failed' ||
+    s.status === 'reconnecting' ||
+    s.status === 'restarting' ||
+    s.status === 'unresponsive' ||
+    (s.metrics?.receiver_lag_ms || 0) > 500 ||
+    (s.telemetry_drops || 0) > 0 ||
+    !!s.telemetry_error ||
+    hasSignalLoss(s) ||
+    (s.metrics?.mlr_pps || 0) > 0 ||
+    (s.metrics?.socket_drops || 0) > 0
+  );
+}
+function renderStatus() {
+  const running = state.streams.filter(
+    (s) => s.status === 'running' && !hasSignalLoss(s),
+  ).length;
+  const degraded = state.streams.filter(isAttention).length;
+  const recording = state.streams.filter((s) => s.recording).length;
+  const armed = state.streams.filter((s) => s.trigger).length;
+  const bitrate = state.streams.reduce(
+    (sum, s) => sum + (s.metrics?.bitrate_bps || 0),
+    0,
+  );
+  const activePids = new Set(
+    state.streams.flatMap((s) =>
+      Object.entries(s.metrics?.pid_packets || {})
+        .filter(([, packets]) => packets > 0)
+        .map(([pid]) => `${s.id}:${pid}`),
+    ),
+  ).size;
+  const disabled = state.streams.filter((s) => s.status === 'disabled').length;
+  $('#summary').textContent =
+    `${running} live · ${state.streams.filter((s) => s.thumbnail?.eligible).length} single-program previews`;
+  $('#fleet-running').textContent = `${running} / ${state.streams.length}`;
+  $('#fleet-total').textContent = `${disabled} disabled`;
+  $('#fleet-degraded').textContent = degraded;
+  $('#fleet-recording').textContent = recording;
+  $('#fleet-armed').textContent = `${armed} triggers armed`;
+  $('#fleet-bitrate').textContent = fmtRate(bitrate);
+  $('#fleet-pids').textContent = `${activePids} active PID/input pairs`;
+  $('#filter-all-count').textContent = state.streams.length;
+  $('#filter-attention-count').textContent = degraded;
+  $('#filter-disabled-count').textContent = disabled;
+  $('#overview-updated').textContent =
+    `Updated ${new Date().toLocaleTimeString()}`;
+  const query = $('#stream-search').value.trim().toLowerCase();
+  const visible = state.streams
+    .filter((s) => {
+      const matches = `${s.name} ${s.id} ${s.url}`
+        .toLowerCase()
+        .includes(query);
+      return (
+        matches &&
+        (state.streamFilter === 'all' ||
+          (state.streamFilter === 'attention' && isAttention(s)) ||
+          (state.streamFilter === 'disabled' && s.status === 'disabled'))
+      );
+    })
+    .sort((a, b) =>
+      state.streamSort === 'name'
+        ? a.name.localeCompare(b.name)
+        : state.streamSort === 'bitrate'
+          ? (b.metrics?.bitrate_bps || 0) - (a.metrics?.bitrate_bps || 0)
+          : Number(isAttention(b)) - Number(isAttention(a)) ||
+            a.name.localeCompare(b.name),
+    );
+  $('#streams').innerHTML =
+    visible.map(streamCard).join('') ||
+    `<div class="fleet-empty"><span>∅</span><strong>${state.streams.length ? 'No feeds match these filters' : 'No inputs configured'}</strong><p>${state.streams.length ? 'Change the search or status filter.' : 'Use + Add input to start monitoring.'}</p></div>`;
+  $$('#streams .stream-card').forEach(
+    (card) =>
+      (card.onclick = (event) => {
+        if (!event.target.closest('button, a, input, select'))
+          openStreamDetails(card.dataset.id);
+      }),
+  );
+  const sel = $('#graph-stream'),
+    current = sel.value;
+  sel.innerHTML = state.streams
+    .map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`)
+    .join('');
+  if (current) sel.value = current;
+  $$('.stream-card button').forEach(
+    (b) =>
+      (b.onclick = () =>
+        cardAction(b.closest('.stream-card').dataset.id, b.dataset.act)),
+  );
+  $$('.stream-card [data-analysis]').forEach(
+    (a) =>
+      (a.onclick = async (e) => {
+        e.preventDefault();
+        show('analysis');
+        await loadAnalyses();
+      }),
+  );
+  renderNetTable();
+}
+async function refreshThumbnails() {
+  if (document.hidden || !$('#overview').classList.contains('active')) return;
+  for (const s of state.streams) {
+    if (
+      !s.thumbnail?.eligible ||
+      s.status === 'disabled' ||
+      thumbnailBusy.has(s.id)
+    )
+      continue;
+    thumbnailBusy.add(s.id);
+    fetch(`/api/streams/${encodeURIComponent(s.id)}/thumbnail`, {
+      cache: 'no-store',
+    })
+      .then(async (response) => {
+        if (response.status === 202) return;
+        if (
+          !response.ok ||
+          !response.headers.get('content-type')?.startsWith('image/')
+        )
+          return;
+        const url = URL.createObjectURL(await response.blob()),
+          decoded = new Image();
+        decoded.src = url;
+        try {
+          await decoded.decode();
+        } catch {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        const previous = thumbnailUrls.get(s.id);
+        thumbnailUrls.set(s.id, url);
+        $$(`[data-thumb="${CSS.escape(s.id)}"]`).forEach((img) => {
+          img.src = url;
+          img.classList.add('ready');
+        });
+        if (previous) URL.revokeObjectURL(previous);
+      })
+      .catch(() => {})
+      .finally(() => thumbnailBusy.delete(s.id));
+  }
+}
+async function openStreamDetails(id) {
+  const s = state.streams.find((item) => item.id === id);
+  if (!s) return;
+  const m = s.metrics || {},
+    names = s.pid_names || {},
+    scte = new Set(s.scte35_pids || []);
+  const [alarmRows, stats] = await Promise.all([
+    api(
+      `/api/alarms/list?stream_id=${encodeURIComponent(id)}&minutes=15&limit=50`,
+    ).catch(() => []),
+    s.status === 'disabled'
+      ? null
+      : api(
+          `/api/streams/${encodeURIComponent(id)}/pidstats?seconds=900`,
+        ).catch(() => null),
+  ]);
+  const span = stats?.samples
+    ? `last ${stats.span_s >= 120 ? Math.round(stats.span_s / 60) + ' min' : Math.round(stats.span_s) + ' s'} · ${stats.samples} one-second samples`
+    : '';
+  const rateRow = (label, sub, r, extra = '') =>
+    `<tr><td class="mono">${label}</td><td>${sub}</td><td class="num">${fmtRate(r.now)}</td><td class="num">${fmtRate(r.min)}</td><td class="num"><b>${fmtRate(r.avg)}</b></td><td class="num">${fmtRate(r.max)}</td><td class="num">${extra}</td></tr>`;
+  const pidTable = !stats?.samples
+    ? '<p class="muted-text">Waiting for transport packets.</p>'
+    : `<div class="table-wrap detail-rates"><table><thead><tr><th>PID</th><th>Content</th><th class="num">Now</th><th class="num">Min</th><th class="num">Avg</th><th class="num">Max</th><th class="num">SCTE-35 packets</th></tr></thead><tbody>
+${rateRow('TS', '<b>Transport stream total</b>', stats.ts)}
+${stats.pids.map((r) => rateRow(`${r.pid} · ${hex(r.pid)}`, esc(names[r.pid] || 'not in PSI'), r, scte.has(r.pid) ? Number(m.pid_packets?.[r.pid] || 0).toLocaleString() : '')).join('')}
+${[...scte]
+  .filter((pid) => !stats.pids.some((r) => r.pid === pid))
+  .map((pid) =>
+    rateRow(
+      `${pid} · ${hex(pid)}`,
+      esc(names[pid] || 'SCTE-35'),
+      { now: 0, min: 0, avg: 0, max: 0 },
+      Number(m.pid_packets?.[pid] || 0).toLocaleString(),
+    ),
+  )
+  .join('')}</tbody></table></div>`;
+  const t = s.thumbnail || {
+    eligible: false,
+    reason: 'Waiting for stream tables',
+  };
+  const previewUrl = thumbnailUrls.get(id);
+  const image = t.eligible
+    ? `<div class="detail-image"><img data-thumb="${esc(id)}" alt="Live preview from ${esc(s.name)}"${previewUrl ? ` src="${esc(previewUrl)}" class="ready"` : ''}></div>`
+    : `<div class="detail-no-image">${esc(t.reason || 'Live preview available for single-program, single-video feeds.')}</div>`;
+  $('#stream-detail-body').innerHTML =
+    `<div class="detail-head"><div><p class="eyebrow">INPUT DETAIL · ${esc(id)}</p><h2>${esc(s.name)}</h2><p class="url">${esc(s.url)} · ${esc(s.interface || 'default NIC')}</p></div><button id="detail-close" class="icon" aria-label="Close">×</button></div>
+<div class="detail-content">${image}<div class="detail-health"><span class="detail-status ${isAttention(s) ? 'bad' : s.status === 'disabled' ? 'off' : 'good'}">${esc(hasSignalLoss(s) ? 'signal loss' : s.status)}</span>${s.error ? `<p class="detail-error">${esc(s.error)}</p>` : ''}
+<div class="kpis">${[
+      ['TS bitrate', fmtRate(m.bitrate_bps || 0)],
+      ['Lost TS/s', fmtNum(m.mlr_pps ?? 0, 1)],
+      ['Continuity errors', m.cc_errors || 0],
+      ['Sync errors', m.sync_errors || 0],
+      ['PCR PID', m.pcr_pid ?? '—'],
+      ['Reconnects', s.reconnects || 0],
+    ]
+      .map(
+        ([k, v]) =>
+          `<div class="kpi"><span>${k}</span><strong>${esc(v)}</strong></div>`,
+      )
+      .join('')}</div>
+<h3>Bitrate per PID${span ? ` · ${span}` : ''}</h3>${pidTable}
+<h3>Recent alarms · 15 min</h3><div class="detail-alarms">${
+      alarmRows
+        .slice(0, 8)
+        .map(
+          (a) =>
+            `<div><span class="priority p${a.priority}">P${a.priority}</span><span class="mono">${fmtTime(a.ts)}</span><b>${esc(a.code)}${a.pid != null ? ` · PID ${a.pid} (${hex(a.pid)})` : ''}</b><span>${esc(a.message)}</span></div>`,
+        )
+        .join('') ||
+      '<p class="muted-text">No alarms in the last 15 minutes.</p>'
+    }</div>
+<div class="detail-actions"><button data-detail-action="graph">Open bitrate graph</button>${isSrt(s) && s.status !== 'disabled' ? '<button data-detail-action="srt">SRT link statistics</button>' : ''}<button data-detail-action="edit">Edit input</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button><button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
+  $('#stream-detail').showModal();
+  $('#detail-close').onclick = () => $('#stream-detail').close();
+  $$('#stream-detail [data-detail-action]').forEach(
+    (button) =>
+      (button.onclick = async () => {
+        $('#stream-detail').close();
+        if (button.dataset.detailAction === 'graph') {
+          show('overview');
+          $('#graph-stream').value = id;
+          await loadGraph();
+          $('#graph-band').scrollIntoView({ behavior: 'smooth' });
+        } else await cardAction(id, button.dataset.detailAction);
+      }),
+  );
+  if (t.eligible) refreshThumbnails();
+}
+/* ------------------------------------------------------------ SRT link statistics */
+const SRT = { id: null, timer: null };
+const fmtDuration = (s) =>
+  s == null
+    ? '—'
+    : s >= 3600
+      ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`
+      : s >= 60
+        ? `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s`
+        : `${Math.round(s)} s`;
+const fmtMs = (v) => (v == null ? '—' : `${fmtNum(v, v < 10 ? 2 : 1)} ms`);
+async function openSrtStats(id) {
+  SRT.id = id;
+  $('#srt-title').innerHTML = '';
+  $('#srt-body').innerHTML =
+    '<p class="muted-text">Loading SRT statistics…</p>';
+  if (!$('#srt-dialog').open) $('#srt-dialog').showModal();
+  await renderSrt();
+  clearInterval(SRT.timer);
+  SRT.timer = setInterval(() => {
+    if (!$('#srt-dialog').open) {
+      clearInterval(SRT.timer);
+      SRT.timer = null;
+      return;
+    }
+    if (!document.hidden) renderSrt();
+  }, 2000);
+}
+$('#srt-dialog').addEventListener('close', () => {
+  clearInterval(SRT.timer);
+  SRT.timer = null;
+});
+$('#srt-dialog').addEventListener('click', (event) => {
+  if (event.target.closest('.srt-close')) $('#srt-dialog').close();
+});
+async function renderSrt() {
+  const id = SRT.id,
+    s = state.streams.find((x) => x.id === id),
+    m = s?.metrics || {};
+  let r;
+  try {
+    r = await api(`/api/streams/${encodeURIComponent(id)}/srt`);
+  } catch (e) {
+    r = { available: false, reason: e.message };
+  }
+  if (!$('#srt-dialog').open || SRT.id !== id) return;
+  const kpi = (label, value, cls = '', title = '') =>
+    `<div class="kpi ${cls}" title="${esc(title)}"><span>${label}</span><strong>${value}</strong></div>`;
+  const own = `<div class="kpis">${kpi('RTP loss after SRT (total)', m.rtp_loss ?? 0, m.rtp_loss ? 'kpi-warn' : '', 'Measured by StreamScope from RTP sequence numbers inside the SRT payload: what SRT could not recover.')}${kpi('Continuity errors', m.cc_errors ?? 0, m.cc_errors ? 'kpi-warn' : '')}${kpi('Reconnects (total)', s?.reconnects ?? 0)}${kpi('TS bitrate', fmtRate(m.bitrate_bps || 0))}</div>`;
+  const head = `<p class="eyebrow">SRT LINK · ${esc(id)}</p><h2>${esc(s?.name || id)}</h2><p class="url">${esc(s?.url || '')}${s?.srt_latency_ms ? ` · latency ${s.srt_latency_ms} ms configured` : ''}</p>`;
+  $('#srt-title').innerHTML = head;
+  const scroll = $('#srt-dialog').scrollTop;
+  if (!r.available) {
+    $('#srt-body').innerHTML =
+      `<div class="srt-verdict off"><b>LINK STATISTICS UNAVAILABLE</b><span>${esc(r.reason || '')}</span></div><h3>Measured by StreamScope</h3>${own}`;
+    $('#srt-dialog').scrollTop = scroll;
+    return;
+  }
+  const a = r.last_60s,
+    b = r.last_15m,
+    c = r.connection,
+    t = r.since_start,
+    lat = r.latency,
+    rtt = r.rtt_ms,
+    link = r.link;
+  const label = { good: 'HEALTHY', warn: 'CHECK', bad: 'PROBLEM' }[r.verdict];
+  const headroom =
+    link.bandwidth_mbps && link.rate_mbps
+      ? link.bandwidth_mbps / link.rate_mbps
+      : null;
+  const totals = [
+    ['Received (unique)', 'packetsUnique', 'Packets delivered to StreamScope.'],
+    [
+      'Lost on the network',
+      'packetsLost',
+      'Gaps detected on arrival. Recovered by retransmission when it arrives within the latency window.',
+    ],
+    [
+      'Retransmitted (received)',
+      'packetsRetransmitted',
+      'Retransmissions received: ARQ working.',
+    ],
+    [
+      'Unrecovered (dropped)',
+      'packetsDropped',
+      'Dropped by the receiver because the retransmission did not arrive in time: visible errors downstream.',
+    ],
+    [
+      'Belated',
+      'packetsBelated',
+      'Retransmissions that arrived after the packet was already released or dropped.',
+    ],
+  ];
+  $('#srt-body').innerHTML =
+    `<div class="srt-verdict ${r.verdict}"><b>${label}</b><span>${r.connected ? `Connected for ${fmtDuration(r.connected_s)}` : 'Not connected'} · receiver ${esc(r.tool)} · reconnects in 15 min: ${r.reconnects_15m}</span></div>
+<ul class="srt-reasons">${r.reasons.map((x) => `<li class="${x.level}">${esc(x.text)}</li>`).join('') || '<li class="good">No unrecovered packets, network loss below 1% and latency above the recommendation.</li>'}</ul>
+<h3>Delivery · what reaches the decoder</h3><div class="kpis">
+${kpi('Unrecovered · 60 s', a.packetsDropped, a.packetsDropped ? 'kpi-bad' : '', 'Packets SRT could not recover in time.')}${kpi('Unrecovered · 15 min', b.packetsDropped, b.packetsDropped ? 'kpi-warn' : '')}${kpi('Unrecovered · connection', c.packetsDropped, c.packetsDropped ? 'kpi-warn' : '')}${kpi('Belated · 15 min', b.packetsBelated, b.packetsBelated ? 'kpi-warn' : '')}</div>
+<h3>Network · before retransmission</h3><div class="kpis">
+${kpi('Loss · 60 s', `${fmtNum(a.loss_percent, 2)} %`, a.loss_percent > 1 ? 'kpi-warn' : '', 'Share of packets missing on arrival. SRT recovers them if the latency allows.')}${kpi('Loss · 15 min', `${fmtNum(b.loss_percent, 2)} %`, b.loss_percent > 1 ? 'kpi-warn' : '')}${kpi('Retransmitted · 60 s', `${fmtNum(a.retransmit_percent, 2)} %`)}${kpi('RTT now', fmtMs(rtt.now))}${kpi('RTT min / avg / max · 15 min', `${fmtMs(rtt.min)} / ${fmtMs(rtt.avg)} / ${fmtMs(rtt.max)}`)}${kpi('Link capacity estimate', link.bandwidth_mbps != null ? `${fmtNum(link.bandwidth_mbps, 1)} Mb/s${headroom ? ` · ${fmtNum(headroom, 1)}× stream` : ''}` : '—', '', 'libsrt packet-pair estimate; noisy, use as a hint only.')}</div>
+<h3>Latency · buffer</h3><div class="kpis">
+${kpi('Configured here', lat.configured_ms ? `${lat.configured_ms} ms` : 'default (120 ms)')}${kpi('Effective (negotiated)', lat.negotiated_ms != null ? `${lat.negotiated_ms} ms` : '—', '', 'The higher of the sender and receiver settings.')}${kpi('Recommended', `${lat.recommended_ms} ms`, lat.negotiated_ms != null && lat.negotiated_ms < lat.recommended_ms ? 'kpi-warn' : '', `${lat.rtt_multiplier}× average RTT for ${fmtNum(lat.worst_minute_loss_percent, 2)}% worst-minute loss (Haivision guidance), never below the 120 ms SRT default.`)}${kpi('Receive buffer', fmtMs(link.buffer_ms))}${kpi('Received rate', link.rate_mbps != null ? `${fmtNum(link.rate_mbps, 2)} Mb/s` : '—')}</div>
+<div class="graph-head"><h3>RTT and receive buffer · 15 min</h3></div><canvas id="srt-rtt-chart" height="170"></canvas><div class="legend" id="srt-rtt-legend"></div>
+<div class="graph-head"><h3>Packets per second · 15 min</h3></div><canvas id="srt-pkt-chart" height="170"></canvas><div class="legend" id="srt-pkt-legend"></div>
+<h3>Counters</h3><div class="table-wrap"><table><thead><tr><th>Packets</th><th class="num">Last 60 s</th><th class="num">Last 15 min</th><th class="num">This connection</th><th class="num">Since service start</th><th>Meaning</th></tr></thead><tbody>
+${totals.map(([name, key, text]) => `<tr><td><b>${name}</b></td>${[a, b, c, t].map((w) => `<td class="num">${Number(w[key] || 0).toLocaleString()}</td>`).join('')}<td class="wrap">${text}</td></tr>`).join('')}</tbody></table></div>
+<h3>Measured by StreamScope</h3>${own}
+<p class="muted-text">How to read this: network loss is normal on the internet as long as SRT recovers it. Unrecovered packets mean retransmissions arrive too late: raise the latency towards the recommendation. High loss with no unrecovered packets means the link is degrading but still covered. Rising RTT or a receive buffer far below the latency points to congestion.</p>`;
+  $('#srt-dialog').scrollTop = scroll;
+  const rows = r.history.filter((row) => row.connected);
+  const series = (key, name, color, width = 1.5) => ({
+    name,
+    color,
+    width,
+    points: rows
+      .filter((row) => row[key] != null)
+      .map((row) => [row.t, row[key]]),
+  });
+  const draw = (canvas, legend, lines, fmt) => {
+    $('#' + legend).innerHTML = lines
+      .map(
+        (l) =>
+          `<label><i style="background:${l.color}"></i>${esc(l.name)}</label>`,
+      )
+      .join('');
+    drawLines($('#' + canvas), lines, fmt);
+  };
+  draw(
+    'srt-rtt-chart',
+    'srt-rtt-legend',
+    [
+      series('rtt_ms', 'RTT', '#285ea8', 2),
+      series('buffer_ms', 'Receive buffer', '#167b5b'),
+      series('latency_ms', 'Effective latency', '#c33d32', 1),
+    ],
+    (v) => fmtNum(v, 1) + ' ms',
+  );
+  draw(
+    'srt-pkt-chart',
+    'srt-pkt-legend',
+    [
+      series('packetsLost', 'Lost (before ARQ)', '#c17a16', 2),
+      series('packetsRetransmitted', 'Retransmitted', '#285ea8'),
+      series('packetsDropped', 'Unrecovered', '#c33d32', 2),
+      series('packetsBelated', 'Belated', '#7b4fb0'),
+    ],
+    (v) => fmtNum(v, 0),
+  );
+}
+function renderNetTable() {
+  const s = state.streams.find((x) => x.id === $('#graph-stream').value),
+    m = s?.metrics || {},
+    n = m.network || {};
+  const limits = {
+    ...NET_LIMITS,
+    df_ms: [s?.df_limit_ms ?? 50, ...NET_LIMITS.df_ms.slice(1)],
+    pcr_oj_ms: [s?.pcr_jitter_limit_ms ?? 25, ...NET_LIMITS.pcr_oj_ms.slice(1)],
+  };
+  const value = (k) => (k in m ? m[k] : n[k]);
+  $('#net-table').innerHTML = !s
+    ? '<tr><td colspan="5">Select an input.</td></tr>'
+    : Object.entries(limits)
+        .map(([k, [limit, name, unit, text]]) => {
+          const v = value(k),
+            over =
+              v != null &&
+              (k === 'pcr_drift_ppm' ? Math.abs(v) > limit : v > limit);
+          return `<tr><td><b>${name}</b></td><td class="num">${v != null ? fmtNum(v, unit === 'ns' || unit === 'pkt/s' ? 1 : 3) + ' ' + unit : '—'}</td><td class="num">${k === 'mlr_pps' ? '0' : (k === 'pcr_drift_ppm' ? '±' : '') + limit + ' ' + unit}</td>
+<td>${v == null ? pill('n/a', 'muted-pill') : over ? pill('BAD', 'bad') : pill('OK', 'ok')}</td><td class="wrap">${esc(text)}</td></tr>`;
+        })
+        .join('') +
+      `<tr><td><b>RTP</b></td><td class="num" colspan="2">lost ${m.rtp_loss ?? 0} · reordered ${m.rtp_reordered ?? 0} · duplicate ${m.rtp_duplicates ?? 0}</td><td>${m.rtp_loss || m.rtp_reordered ? pill('CHECK', 'warn') : pill('OK', 'ok')}</td><td class="wrap">Cumulative RTP sequence analysis. Reordering means multiple network paths or load-balanced links; duplicates mean redundant paths (e.g. SMPTE 2022-7) or a loop.</td></tr>
+<tr><td><b>Arrival timestamps</b></td><td colspan="3">${esc(m.timestamp_source || '—')}</td><td class="wrap">Kernel (SO_TIMESTAMPNS) timestamps are taken when the NIC driver delivers the packet; application timestamps also include host scheduling delay.</td></tr>
+<tr><td><b>Receive buffer</b></td><td class="num" colspan="2">${s.rcvbuf_bytes ? fmtBytes(s.rcvbuf_bytes) : '—'} · kernel drops ${s.socket_drops_total ?? 0}</td><td>${!s.rcvbuf_bytes ? pill('n/a', 'muted-pill') : s.socket_drops_total ? pill('DROPPING', 'bad') : s.rcvbuf_bytes < 4 << 20 ? pill('SMALL', 'warn') : pill('OK', 'ok')}</td><td class="wrap">Size of the UDP socket buffer this input actually received (the kernel caps it at <code>net.core.rmem_max</code>) and the datagrams the kernel dropped because it was full. Drops here are lost inside this server, not on the network: raise <code>net.core.rmem_max</code> or reduce host load.</td></tr>`;
+}
+async function cardAction(id, act) {
+  try {
+    if (act === 'details') {
+      await openStreamDetails(id);
+    }
+    if (act === 'srt') {
+      await openSrtStats(id);
+    }
+    if (act === 'history') {
+      await openDatabaseDialog('stream', id);
+    }
+    if (act === 'graph') {
+      $('#graph-stream').value = id;
+      await loadGraph();
+      $('#graph-band').scrollIntoView({ behavior: 'smooth' });
+    }
+    if (act === 'capture') {
+      const s = state.streams.find((x) => x.id === id),
+        form = $('#capture-form');
+      form.dataset.id = id;
+      for (const name of ['m_title', 'm_reference', 'm_description'])
+        form.elements[name].value = '';
+      $('#capture-input').textContent = `${s?.name || id} · ${s?.url || ''}`;
+      $('#capture-buffer').textContent = s?.capture_seconds ?? 60;
+      const rolling = s?.capture_seconds ?? 60,
+        pre = form.elements.t_pre;
+      pre.max = rolling;
+      pre.value = Math.min(30, rolling);
+      const mib = (((s?.metrics?.bitrate_bps || 0) / 8) * rolling) / (1 << 20);
+      $('#trigger-note').textContent =
+        `This input keeps a rolling buffer of ${rolling} s (input setting "Rolling capture"), so "before" cannot be longer. It is held in server memory${mib ? `: about ${mib.toFixed(0)} MiB at the current bitrate` : ''}. The trigger arms immediately; the SCTE-35 check runs once per second.`;
+      const known = [
+        'PACKET_LOSS',
+        'CC_ERROR',
+        'NO_SIGNAL',
+        'PCR_ACCURACY',
+        'PCR_JITTER',
+        'PCR_REPETITION_ERROR',
+        'PTS_ERROR',
+        'PAT_ERROR',
+        'PMT_ERROR',
+        'MDI_DELAY_FACTOR',
+        'BITRATE',
+        'TRANSPORT_ERROR',
+      ];
+      const codes = await api('/api/alarms/facets')
+        .then((f) => f.codes.map((c) => c.code))
+        .catch(() => []);
+      $('#alarm-code-list').innerHTML = [...new Set([...known, ...codes])]
+        .map((c) => `<option value="${esc(c)}">`)
+        .join('');
+      updateCaptureMode();
+      $('#capture-dialog').showModal();
+    }
+    if (act === 'disarm') {
+      await api('/api/capture/trigger', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stream_id: id }),
+      });
+      toast('Trigger disarmed');
+      await refresh();
+    }
+    if (act === 'edit')
+      await openStreamDialog(state.streams.find((x) => x.id === id));
+    if (act === 'enable' || act === 'disable') {
+      const s = state.streams.find((x) => x.id === id);
+      if (
+        act === 'disable' &&
+        (s?.recording || s?.trigger) &&
+        !confirm(
+          `${s.name} has ${s.recording ? 'a recording running' : 'an armed trigger'}. Disabling stops it. Continue?`,
+        )
+      )
+        return;
+      await api(`/api/streams/${encodeURIComponent(id)}/enabled`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: act === 'enable' }),
+      });
+      toast(`${s?.name || id} ${act === 'enable' ? 'enabled' : 'disabled'}`);
+      await refresh();
+    }
+    if (act === 'stop') {
+      const r = await api('/api/capture/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stream_id: id }),
+      });
+      toast(
+        `Recording saved: ${r.name} (${fmtBytes(r.bytes)})${r.analysis_id ? `; analysis #${r.analysis_id} started` : ''}`,
+      );
+      await refresh();
+      await loadFiles();
+      await loadAnalyses();
+    }
+    if (act === 'delete' && confirm('Delete this input?')) {
+      await api('/api/streams/' + encodeURIComponent(id), { method: 'DELETE' });
+      await refresh();
+    }
+  } catch (e) {
+    toast(e.message);
+  }
+}
+state.pidHidden = new Set();
+async function loadGraph() {
+  const id = $('#graph-stream').value;
+  if (!id) return;
+  const seconds = +$('#graph-range').value;
+  renderNetTable();
+  try {
+    const [rates, series] = await Promise.all([
+      api(
+        `/api/streams/${encodeURIComponent(id)}/bitrates?seconds=${seconds}`,
+      ).catch((e) => ({ error: e.message, samples: [], names: {} })),
+      api(`/api/streams/${encodeURIComponent(id)}/series?seconds=${seconds}`),
+    ]);
+    state.rates = rates;
+    state.series = series;
+    const average = rates.resolution_s * 5;
+    $('#graph-label').textContent = rates.error
+      ? rates.error
+      : `${rates.samples.length} samples · ${rates.resolution_s} s raw · ${average < 60 ? average + '-s' : average / 60 + '-min'} rolling average`;
+    drawCharts();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+function drawCharts() {
+  const r = state.rates;
+  if (r) {
+    const pids = [...new Set(r.samples.flatMap((s) => Object.keys(s.pids)))]
+      .map(Number)
+      .sort((a, b) => a - b);
+    const smooth = (points) =>
+      points.map((point, i) => [
+        point[0],
+        points
+          .slice(Math.max(0, i - 4), i + 1)
+          .reduce((sum, p) => sum + p[1], 0) / Math.min(i + 1, 5),
+      ]);
+    const lines = [
+      {
+        key: 'ts',
+        name: 'TS total',
+        color: '#17202a',
+        width: 2.5,
+        points: smooth(r.samples.map((s) => [s.t, s.ts])),
+      },
+    ];
+    pids.forEach((pid, i) =>
+      lines.push({
+        key: String(pid),
+        name:
+          pid < 0
+            ? r.names[pid] || 'Other PIDs'
+            : `PID ${pid} (${hex(pid)}) ${r.names[pid] || 'not in PSI'}`,
+        color: pid < 0 ? '#9aa6ad' : COLORS[i % COLORS.length],
+        width: 1.5,
+        points: smooth(r.samples.map((s) => [s.t, s.pids[pid] || 0])),
+      }),
+    );
+    $('#pid-legend').innerHTML = lines
+      .map((l) => {
+        const last = l.points.length ? l.points[l.points.length - 1][1] : null;
+        return `<label><input type="checkbox" data-line="${esc(l.key)}" ${state.pidHidden.has(l.key) ? '' : 'checked'}><i style="background:${l.color}"></i>${esc(l.name)} <span class="mono">${fmtRate(last)}</span></label>`;
+      })
+      .join('');
+    $$('[data-line]').forEach(
+      (cb) =>
+        (cb.onchange = () => {
+          cb.checked
+            ? state.pidHidden.delete(cb.dataset.line)
+            : state.pidHidden.add(cb.dataset.line);
+          drawCharts();
+        }),
+    );
+    drawLines(
+      $('#bitrate-chart'),
+      lines.filter((l) => !state.pidHidden.has(l.key)),
+      fmtRate,
+      $('#graph-log').checked,
+    );
+  }
+  const s = state.series,
+    key = $('#net-metric').value;
+  if (s) {
+    const meta = NET_LIMITS[key],
+      points = s.rows
+        .filter((row) => row[key] != null)
+        .map((row) => [row.t, row[key]]);
+    $('#net-label').textContent =
+      `${points.length} points · ${s.bucket_s} s buckets${meta ? ` · limit ${meta[0]} ${meta[2]}` : ''}`;
+    const lines = [{ name: key, color: '#285ea8', width: 2, points }];
+    if (meta && meta[0])
+      lines.push({
+        name: 'limit',
+        color: '#c33d32',
+        width: 1,
+        dash: [6, 4],
+        points: points.length
+          ? [
+              [points[0][0], meta[0]],
+              [points[points.length - 1][0], meta[0]],
+            ]
+          : [],
+      });
+    drawLines($('#net-chart'), lines, (v) => fmtNum(v, 2));
+  }
+}
+function sizeCanvas(c) {
+  // The height attribute is the CSS height; the backing store is scaled separately so redraws never compound it.
+  const dpr = devicePixelRatio || 1,
+    w = c.clientWidth,
+    h = +(c.dataset.h ||= c.getAttribute('height'));
+  c.style.height = h + 'px';
+  if (w) {
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+  }
+  return { w, h, dpr };
+}
+function drawLines(c, lines, fmtY, log = false) {
+  if (log) {
+    lines = lines.map((l) => ({
+      ...l,
+      points: l.points.map(([t, v]) => [t, Math.log10(Math.max(v, 1))]),
+    }));
+    const raw = fmtY;
+    fmtY = (v) => raw(10 ** v);
+  }
+  const { w, h, dpr } = sizeCanvas(c);
+  if (!w) return;
+  const x = c.getContext('2d');
+  x.scale(dpr, dpr);
+  x.clearRect(0, 0, w, h);
+  x.font = '11px monospace';
+  const all = lines.flatMap((l) => l.points);
+  if (!all.length) {
+    x.fillStyle = '#66717d';
+    x.fillText('No samples for this range yet', 12, 30);
+    return;
+  }
+  // Loops, not Math.min(...all): spreading hundreds of thousands of points overflows the call stack.
+  let t0 = Infinity,
+    t1 = -Infinity,
+    max = 1e-9,
+    min = 0;
+  for (const [t, v] of all) {
+    if (t < t0) t0 = t;
+    if (t > t1) t1 = t;
+    if (v > max) max = v;
+    if (v < min) min = v;
+  }
+  t1 = Math.max(t1, t0 + 1);
+  max *= 1.08;
+  const L = 82,
+    B = 22,
+    px = (t) => L + ((w - L - 8) * (t - t0)) / (t1 - t0),
+    py = (v) => 10 + (h - 10 - B) * (1 - (v - min) / (max - min));
+  x.strokeStyle = '#e1e6e9';
+  x.fillStyle = '#66717d';
+  for (let i = 0; i <= 4; i++) {
+    const v = min + ((max - min) * i) / 4,
+      y = py(v);
+    x.beginPath();
+    x.moveTo(L, y);
+    x.lineTo(w, y);
+    x.stroke();
+    x.fillText(fmtY(v), 2, y + 4);
+  }
+  for (let i = 0; i <= 4; i++) {
+    const t = t0 + ((t1 - t0) * i) / 4;
+    x.fillText(
+      new Date(t * 1000).toLocaleTimeString(),
+      Math.min(px(t) - 25, w - 70),
+      h - 5,
+    );
+  }
+  lines.forEach((l) => {
+    x.strokeStyle = l.color;
+    x.lineWidth = l.width;
+    x.setLineDash(l.dash || []);
+    x.beginPath();
+    l.points.forEach((p, i) =>
+      i ? x.lineTo(px(p[0]), py(p[1])) : x.moveTo(px(p[0]), py(p[1])),
+    );
+    x.stroke();
+  });
+  x.setLineDash([]);
+}
+$('#graph-range').onchange = loadGraph;
+$('#graph-log').onchange = drawCharts;
+$('#net-metric').onchange = drawCharts;
+
+/* ------------------------------------------------------------ alarms */
+const AF = {
+  zoomStack: [],
+  hidden: new Set(),
+  timer: null,
+  sel: { priorities: new Set(), codes: new Set() },
+  codes: [],
+  pid: '',
+};
+const PRIORITY_COLORS = { 1: '#c33d32', 2: '#c17a16', 3: '#285ea8' };
+const PRIORITY_NAMES = {
+  1: 'P1 · service-affecting',
+  2: 'P2 · transport / timing',
+  3: 'P3 · advisory',
+};
+const toLocalInput = (t) => {
+  const d = new Date(t * 1000);
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 19);
+};
+function alarmRange() {
+  if ($('#af-range').value === 'custom') {
+    const from = Date.parse($('#af-from').value) / 1000,
+      to = Date.parse($('#af-to').value) / 1000;
+    if (!from || !to || from >= to)
+      throw new Error('Choose a valid From / To range');
+    return { since: from, until: to };
+  }
+  return { minutes: Math.max(1, +$('#af-minutes').value || 15) };
+}
+function alarmQuery() {
+  const p = new URLSearchParams(),
+    r = alarmRange();
+  for (const [k, v] of Object.entries(r)) p.set(k, v);
+  if ($('#af-stream').value) p.set('stream_id', $('#af-stream').value);
+  if (AF.sel.priorities.size)
+    p.set('priorities', [...AF.sel.priorities].join(','));
+  if (AF.sel.codes.size) p.set('codes', [...AF.sel.codes].join(','));
+  if (AF.pid !== '') p.set('pid', AF.pid);
+  return p.toString();
+}
+function saveAlarmPrefs() {
+  localStorage.setItem(
+    'streamscope.alarmFilters',
+    JSON.stringify({
+      minutes: $('#af-minutes').value,
+      stream: $('#af-stream').value,
+      priorities: [...AF.sel.priorities],
+      codes: [...AF.sel.codes],
+      pid: AF.pid,
+      auto: $('#af-auto').checked,
+    }),
+  );
+}
+function restoreAlarmPrefs() {
+  try {
+    const p = JSON.parse(
+      localStorage.getItem('streamscope.alarmFilters') || '{}',
+    );
+    if (p.minutes) $('#af-minutes').value = p.minutes;
+    AF.pending = p;
+    AF.sel.priorities = new Set((p.priorities || []).map(Number));
+    AF.sel.codes = new Set(p.codes || []);
+    AF.pid = p.pid ?? '';
+    if (p.auto === false) $('#af-auto').checked = false;
+  } catch {
+    /* ignore broken preferences */
+  }
+}
+
+/* alarm type picker: whole priority groups or individual types */
+const codesOf = (p) =>
+  AF.codes.filter((c) => c.priority === p).map((c) => c.code);
+const codeSelected = (c) =>
+  AF.sel.priorities.has(c.priority) || AF.sel.codes.has(c.code);
+function normaliseSelection() {
+  for (const p of [1, 2, 3]) {
+    const codes = codesOf(p);
+    if (codes.length && codes.every((c) => AF.sel.codes.has(c))) {
+      codes.forEach((c) => AF.sel.codes.delete(c));
+      AF.sel.priorities.add(p);
+    }
+  }
+  if ([1, 2, 3].every((p) => AF.sel.priorities.has(p)) && !AF.sel.codes.size)
+    AF.sel.priorities.clear(); // everything = no filter
+}
+function toggleGroup(p) {
+  if (AF.sel.priorities.has(p)) AF.sel.priorities.delete(p);
+  else {
+    AF.sel.priorities.add(p);
+    codesOf(p).forEach((c) => AF.sel.codes.delete(c));
+  }
+  normaliseSelection();
+  typesChanged();
+}
+function toggleCode(code) {
+  const item = AF.codes.find((c) => c.code === code),
+    p = item?.priority;
+  if (p && AF.sel.priorities.has(p)) {
+    AF.sel.priorities.delete(p);
+    codesOf(p)
+      .filter((c) => c !== code)
+      .forEach((c) => AF.sel.codes.add(c));
+  } else if (AF.sel.codes.has(code)) AF.sel.codes.delete(code);
+  else AF.sel.codes.add(code);
+  normaliseSelection();
+  typesChanged();
+}
+function typesSummary() {
+  const g = [...AF.sel.priorities].sort().map((p) => `P${p}`),
+    n = AF.sel.codes.size;
+  if (!g.length && !n) return 'All types';
+  if (!g.length && n === 1) return [...AF.sel.codes][0];
+  return [
+    g.length ? `${g.join(' + ')} (all types)` : '',
+    n ? `${n} type${n > 1 ? 's' : ''}` : '',
+  ]
+    .filter(Boolean)
+    .join(' + ');
+}
+function renderTypePicker() {
+  const term = $('#af-types-search').value.trim().toLowerCase();
+  $('#af-types-summary').textContent = typesSummary();
+  $('#af-types-btn').classList.toggle(
+    'active',
+    AF.sel.priorities.size + AF.sel.codes.size > 0,
+  );
+  const groups = [1, 2, 3]
+    .map((p) => {
+      const items = AF.codes.filter(
+        (c) =>
+          c.priority === p && (!term || c.code.toLowerCase().includes(term)),
+      );
+      const all = codesOf(p),
+        picked = AF.sel.priorities.has(p)
+          ? all.length
+          : all.filter((c) => AF.sel.codes.has(c)).length;
+      if (term && !items.length) return '';
+      const total = AF.codes
+        .filter((c) => c.priority === p)
+        .reduce((s, c) => s + c.count, 0);
+      return `<div class="picker-group"><label class="picker-head p${p}"><input type="checkbox" data-group="${p}" ${AF.sel.priorities.has(p) ? 'checked' : ''} ${!AF.sel.priorities.has(p) && picked ? 'data-mixed="1"' : ''}>
+<span class="priority p${p}">P${p}</span> ${esc(PRIORITY_NAMES[p].split(' · ')[1])}<span class="mono count">${total}</span></label>
+${items.map((c) => `<label class="picker-item"><input type="checkbox" data-code="${esc(c.code)}" ${codeSelected(c) ? 'checked' : ''}>${esc(c.code)}<span class="mono count">${c.count}</span></label>`).join('') || '<span class="hint-text picker-item">No alarms of this priority in the range</span>'}</div>`;
+    })
+    .join('');
+  $('#af-types-list').innerHTML =
+    groups || '<p class="hint-text">No alarm type matches.</p>';
+  $$('#af-types-list [data-mixed]').forEach((cb) => (cb.indeterminate = true));
+  $$('#af-types-list [data-group]').forEach(
+    (cb) => (cb.onchange = () => toggleGroup(+cb.dataset.group)),
+  );
+  $$('#af-types-list [data-code]').forEach(
+    (cb) => (cb.onchange = () => toggleCode(cb.dataset.code)),
+  );
+}
+function typesChanged() {
+  renderTypePicker();
+  renderChips();
+  saveAlarmPrefs();
+  clearTimeout(AF.typesTimer);
+  AF.typesTimer = setTimeout(loadAlarms, 300);
+}
+function renderChips() {
+  const chips = [];
+  if ($('#af-stream').value)
+    chips.push([
+      'stream',
+      `Input: ${$('#af-stream').selectedOptions[0]?.textContent || $('#af-stream').value}`,
+    ]);
+  [...AF.sel.priorities]
+    .sort()
+    .forEach((p) => chips.push(['p' + p, `All P${p} types`]));
+  [...AF.sel.codes].sort().forEach((c) => chips.push(['c:' + c, c]));
+  if (AF.pid !== '') chips.push(['pid', `PID ${AF.pid} (${hex(+AF.pid)})`]);
+  $('#af-chips').innerHTML =
+    chips
+      .map(
+        ([k, t]) =>
+          `<span class="chip">${esc(t)}<button type="button" data-chip="${esc(k)}" title="Remove this filter" aria-label="Remove filter ${esc(t)}">×</button></span>`,
+      )
+      .join('') +
+    (chips.length > 1
+      ? '<button type="button" class="link" id="af-chips-clear">Clear all filters</button>'
+      : '');
+  $$('#af-chips [data-chip]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const k = b.dataset.chip;
+        if (k === 'stream') $('#af-stream').value = '';
+        else if (k === 'pid') {
+          AF.pid = '';
+          $('#af-pid').value = '';
+        } else if (k.startsWith('c:')) AF.sel.codes.delete(k.slice(2));
+        else AF.sel.priorities.delete(+k.slice(1));
+        typesChanged();
+      }),
+  );
+  $('#af-chips-clear')?.addEventListener('click', () => {
+    $('#af-stream').value = '';
+    AF.pid = '';
+    $('#af-pid').value = '';
+    AF.sel.priorities.clear();
+    AF.sel.codes.clear();
+    typesChanged();
+  });
+}
+function openTypePicker(open) {
+  $('#af-types-panel').classList.toggle('hidden', !open);
+  $('#af-types-btn').setAttribute('aria-expanded', String(open));
+  if (open) {
+    renderTypePicker();
+    $('#af-types-search').focus();
+  }
+}
+$('#af-types-btn').onclick = () =>
+  openTypePicker($('#af-types-panel').classList.contains('hidden'));
+$('#af-types-search').oninput = renderTypePicker;
+document.addEventListener('pointerdown', (ev) => {
+  if (!$('#af-types').contains(ev.target)) openTypePicker(false);
+});
+$('#af-types').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') {
+    openTypePicker(false);
+    $('#af-types-btn').focus();
+  }
+});
+$$('#af-types-panel [data-quick]').forEach(
+  (b) =>
+    (b.onclick = () => {
+      AF.sel.codes.clear();
+      AF.sel.priorities = new Set(
+        { all: [], none: [], 1: [1], 12: [1, 2] }[b.dataset.quick],
+      );
+      typesChanged();
+    }),
+);
+$('#af-pid').onchange = () => {
+  AF.pid = $('#af-pid').value;
+  typesChanged();
+};
+
+async function loadFacets() {
+  let since = null;
+  try {
+    const r = alarmRange();
+    since = r.since ?? Date.now() / 1000 - r.minutes * 60;
+  } catch {
+    /* keep all-time */
+  }
+  const f = await api('/api/alarms/facets' + (since ? `?since=${since}` : ''));
+  $('#alarm-count').textContent = f.p1_last_hour;
+  $('#alarm-count').title = 'P1 alarms in the last hour';
+  const streams = new Map(state.streams.map((s) => [s.id, s.name]));
+  f.streams.forEach((s) => {
+    if (!streams.has(s.stream_id)) streams.set(s.stream_id, s.stream_id);
+  });
+  const cur = $('#af-stream').value || AF.pending?.stream || '';
+  $('#af-stream').innerHTML =
+    '<option value="">All inputs</option>' +
+    [...streams]
+      .map(
+        ([id, name]) =>
+          `<option value="${esc(id)}">${esc(name === id ? id : `${name} (${id})`)}</option>`,
+      )
+      .join('');
+  if (cur && [...$('#af-stream').options].some((o) => o.value === cur))
+    $('#af-stream').value = cur;
+  // Keep selected types in the list even when they have no alarms in this range.
+  const counts = new Map(f.codes.map((c) => [c.code, c]));
+  for (const code of AF.sel.codes)
+    if (!counts.has(code))
+      counts.set(code, {
+        code,
+        priority: AF.codes.find((c) => c.code === code)?.priority || 3,
+        count: 0,
+      });
+  AF.codes = [...counts.values()].sort(
+    (a, b) => a.priority - b.priority || a.code.localeCompare(b.code),
+  );
+  const pids = f.pids.map((p) => String(p.pid));
+  if (AF.pid !== '' && !pids.includes(String(AF.pid)))
+    pids.push(String(AF.pid));
+  $('#af-pid').innerHTML =
+    '<option value="">All PIDs</option>' +
+    pids
+      .map(
+        (p) =>
+          `<option value="${p}">${p} (${hex(+p)})${f.pids.find((x) => String(x.pid) === p) ? ' · ' + f.pids.find((x) => String(x.pid) === p).count : ''}</option>`,
+      )
+      .join('');
+  $('#af-pid').value = String(AF.pid);
+  AF.pending = null;
+  renderTypePicker();
+  renderChips();
+}
+const pidCell = (pid) =>
+  pid == null
+    ? '<span class="muted-text">—</span>'
+    : `<span class="mono">${pid} (${hex(pid)})</span>`;
+async function loadAlarms() {
+  let q;
+  try {
+    q = alarmQuery();
+  } catch (e) {
+    return toast(e.message);
+  }
+  try {
+    await loadFacets();
+    q = alarmQuery();
+    const [summary, timeline, list] = await Promise.all([
+      api('/api/alarms/summary?' + q),
+      api('/api/alarms/timeline?' + q),
+      api('/api/alarms/list?limit=2000&' + q),
+    ]);
+    state.alarms = list;
+    state.alarmTimeline = timeline;
+    state.alarmSummary = summary;
+    const hours = (summary.until - summary.since) / 3600;
+    $('#af-label').textContent =
+      `${fmtTime(summary.since)} → ${fmtTime(summary.until)} · ${list.length}${list.length >= 2000 ? '+' : ''} alarm(s) shown`;
+    const total = summary.rows.reduce((s, r) => s + r.count, 0);
+    $('#alarm-report').innerHTML =
+      summary.rows
+        .map(
+          (
+            r,
+          ) => `<tr class="clickable" title="Show only these alarms" data-rstream="${esc(r.stream_id)}" data-rcode="${esc(r.code)}" data-rpid="${r.pid ?? ''}"><td><span class="priority p${r.priority}">P${r.priority}</span></td><td>${esc(r.stream_id)}</td><td><b>${esc(r.code)}</b></td><td>${pidCell(r.pid)}</td>
+<td class="num"><b>${r.count}</b></td><td class="num">${fmtNum(r.count / hours, 1)}</td><td class="mono">${fmtTime(r.first_ts)}</td><td class="mono">${fmtTime(r.last_ts)}</td><td class="wrap">${esc(r.last_message)}</td></tr>`,
+        )
+        .join('') +
+      (summary.rows.length
+        ? `<tr><td colspan="4"><b>Total</b></td><td class="num"><b>${total}</b></td><td class="num">${fmtNum(total / hours, 1)}</td><td colspan="3"></td></tr>`
+        : '<tr><td colspan="9">No alarms match the filters in this time range.</td></tr>');
+    $$('#alarm-report [data-rcode]').forEach(
+      (tr) =>
+        (tr.onclick = () => {
+          $('#af-stream').value = tr.dataset.rstream;
+          AF.sel.priorities.clear();
+          AF.sel.codes = new Set([tr.dataset.rcode]);
+          AF.pid = tr.dataset.rpid;
+          typesChanged();
+        }),
+    );
+    renderAlarms();
+    drawAlarmChart();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+function renderAlarms() {
+  $('#alarm-table').innerHTML =
+    state.alarms
+      .map(
+        (x) =>
+          `<tr><td class="mono">${fmtTime(x.ts)}</td><td><span class="priority p${x.priority}">P${x.priority}</span></td><td>${esc(x.stream_id)}</td><td>${esc(x.code)}</td><td>${pidCell(x.pid)}</td><td class="detail">${esc(x.message)}</td></tr>`,
+      )
+      .join('') || '<tr><td colspan="6">No alarms.</td></tr>';
+}
+function drawAlarmChart() {
+  const tl = state.alarmTimeline;
+  if (!tl) return;
+  const byPriority = $('#at-color').value === 'priority';
+  const keyOf = (r) => (byPriority ? 'P' + r.priority : r.code);
+  const keys = [...new Set(tl.rows.map(keyOf))].sort();
+  const color = (k) =>
+    byPriority
+      ? PRIORITY_COLORS[k.slice(1)]
+      : COLORS[keys.indexOf(k) % COLORS.length];
+  const n = Math.ceil((tl.until - tl.since) / tl.bucket_s),
+    stacks = Array.from({ length: n }, () => ({}));
+  tl.rows.forEach((r) => {
+    const i = Math.min(n - 1, Math.floor((r.t - tl.since) / tl.bucket_s));
+    stacks[i][keyOf(r)] = (stacks[i][keyOf(r)] || 0) + r.count;
+  });
+  const visible = keys.filter((k) => !AF.hidden.has(k));
+  const max = Math.max(
+    1,
+    ...stacks.map((s) => visible.reduce((a, k) => a + (s[k] || 0), 0)),
+  );
+  const c = $('#alarm-chart'),
+    { w, h, dpr } = sizeCanvas(c);
+  if (!w) return;
+  const x = c.getContext('2d');
+  x.scale(dpr, dpr);
+  x.font = '11px monospace';
+  const L = 44,
+    B = 22,
+    W = w - L - 8,
+    H = h - 10 - B,
+    bw = W / n;
+  AF.geom = { L, W, n, since: tl.since, bucket: tl.bucket_s, stacks };
+  x.strokeStyle = '#e1e6e9';
+  x.fillStyle = '#66717d';
+  for (let i = 0; i <= 4; i++) {
+    const v = Math.round((max * i) / 4),
+      y = 10 + H * (1 - v / max);
+    x.beginPath();
+    x.moveTo(L, y);
+    x.lineTo(w, y);
+    x.stroke();
+    x.fillText(String(v), 4, y + 4);
+  }
+  stacks.forEach((s, i) => {
+    let y = 10 + H;
+    visible.forEach((k) => {
+      if (!s[k]) return;
+      const hh = (H * s[k]) / max;
+      x.fillStyle = color(k);
+      x.fillRect(
+        L + i * bw + (bw > 3 ? 0.5 : 0),
+        y - hh,
+        Math.max(1, bw - (bw > 3 ? 1 : 0)),
+        hh,
+      );
+      y -= hh;
+    });
+  });
+  x.fillStyle = '#66717d';
+  for (let i = 0; i <= 5; i++) {
+    const t = tl.since + ((tl.until - tl.since) * i) / 5,
+      d = new Date(t * 1000);
+    x.fillText(
+      (tl.until - tl.since > 86400 ? d.toLocaleDateString() + ' ' : '') +
+        d.toLocaleTimeString(),
+      Math.min(L + (W * i) / 5 - 20, w - 120),
+      h - 5,
+    );
+  }
+  if (AF.drag) {
+    x.fillStyle = '#20a98a33';
+    x.fillRect(
+      Math.min(AF.drag.a, AF.drag.b),
+      10,
+      Math.abs(AF.drag.b - AF.drag.a),
+      H,
+    );
+  }
+  $('#at-label').textContent =
+    `${tl.bucket_s >= 60 ? tl.bucket_s / 60 + ' min' : tl.bucket_s + ' s'} buckets · peak ${max} per bucket`;
+  $('#alarm-legend').innerHTML =
+    keys
+      .map(
+        (k) =>
+          `<label class="${AF.hidden.has(k) ? 'dim' : ''}" data-key="${esc(k)}"><i style="background:${color(k)};height:10px"></i>${esc(k)} <span class="mono">${tl.rows.filter((r) => keyOf(r) === k).reduce((a, r) => a + r.count, 0)}</span></label>`,
+      )
+      .join('') || '<span class="mono">No alarms in this range.</span>';
+  $$('#alarm-legend [data-key]').forEach((l) => {
+    l.onclick = (ev) => {
+      ev.preventDefault();
+      if (!byPriority && !ev.shiftKey) {
+        const only =
+          AF.sel.codes.size === 1 &&
+          AF.sel.codes.has(l.dataset.key) &&
+          !AF.sel.priorities.size;
+        AF.sel.priorities.clear();
+        AF.sel.codes = only ? new Set() : new Set([l.dataset.key]);
+        typesChanged();
+      } else {
+        AF.hidden.has(l.dataset.key)
+          ? AF.hidden.delete(l.dataset.key)
+          : AF.hidden.add(l.dataset.key);
+        drawAlarmChart();
+      }
+    };
+    l.title = byPriority
+      ? 'Click to show/hide'
+      : 'Click to show only this type (click again for all); Shift+click to show/hide';
+  });
+}
+(() => {
+  const c = $('#alarm-chart'),
+    xOf = (ev) => ev.clientX - c.getBoundingClientRect().left;
+  c.addEventListener('pointerdown', (ev) => {
+    AF.drag = { a: xOf(ev), b: xOf(ev) };
+    c.setPointerCapture(ev.pointerId);
+  });
+  c.addEventListener('pointermove', (ev) => {
+    const g = AF.geom;
+    if (!g) return;
+    if (AF.drag) {
+      AF.drag.b = xOf(ev);
+      drawAlarmChart();
+      return;
+    }
+    const i = Math.floor((xOf(ev) - g.L) / (g.W / g.n));
+    if (i < 0 || i >= g.n) {
+      c.title = '';
+      return;
+    }
+    const s = g.stacks[i],
+      t = g.since + i * g.bucket;
+    c.title =
+      `${new Date(t * 1000).toLocaleString()} (+${g.bucket}s)\n` +
+      (Object.entries(s)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join('\n') || 'no alarms');
+  });
+  c.addEventListener('pointerup', () => {
+    const g = AF.geom,
+      d = AF.drag;
+    AF.drag = null;
+    if (!g || !d || Math.abs(d.b - d.a) < 6) {
+      drawAlarmChart();
+      return;
+    }
+    const t = (px) =>
+      g.since + Math.max(0, Math.min(1, (px - g.L) / g.W)) * g.n * g.bucket;
+    AF.zoomStack.push({
+      range: $('#af-range').value,
+      minutes: $('#af-minutes').value,
+      from: $('#af-from').value,
+      to: $('#af-to').value,
+    });
+    $('#af-range').value = 'custom';
+    syncRangeInputs();
+    $('#af-from').value = toLocalInput(t(Math.min(d.a, d.b)));
+    $('#af-to').value = toLocalInput(t(Math.max(d.a, d.b)));
+    loadAlarms();
+  });
+})();
+function syncRangeInputs() {
+  const custom = $('#af-range').value === 'custom';
+  $('#af-last').classList.toggle('hidden', custom);
+  $('#af-presets').classList.toggle('hidden', custom);
+  $('#af-from-l').classList.toggle('hidden', !custom);
+  $('#af-to-l').classList.toggle('hidden', !custom);
+  if (custom && !$('#af-from').value) {
+    const now = Date.now() / 1000;
+    $('#af-to').value = toLocalInput(now);
+    $('#af-from').value = toLocalInput(
+      now - 60 * (+$('#af-minutes').value || 15),
+    );
+  }
+}
+$('#af-range').onchange = () => {
+  syncRangeInputs();
+  loadAlarms();
+};
+$$('#af-presets [data-min]').forEach(
+  (b) =>
+    (b.onclick = () => {
+      $('#af-minutes').value = b.dataset.min;
+      saveAlarmPrefs();
+      loadAlarms();
+    }),
+);
+$('#af-apply').onclick = () => {
+  saveAlarmPrefs();
+  loadAlarms();
+};
+$$('#af-stream,#af-minutes').forEach(
+  (el) =>
+    (el.onchange = () => {
+      renderChips();
+      saveAlarmPrefs();
+      loadAlarms();
+    }),
+);
+$('#af-auto').onchange = saveAlarmPrefs;
+$('#af-reset').onclick = () => {
+  $('#af-range').value = 'last';
+  $('#af-minutes').value = 15;
+  $('#af-stream').value = '';
+  AF.pid = '';
+  AF.sel.priorities.clear();
+  AF.sel.codes.clear();
+  AF.hidden.clear();
+  AF.zoomStack = [];
+  syncRangeInputs();
+  renderChips();
+  saveAlarmPrefs();
+  loadAlarms();
+};
+$('#at-zoom-out').onclick = () => {
+  const z = AF.zoomStack.pop();
+  if (!z) return;
+  $('#af-range').value = z.range;
+  $('#af-minutes').value = z.minutes;
+  $('#af-from').value = z.from;
+  $('#af-to').value = z.to;
+  syncRangeInputs();
+  loadAlarms();
+};
+$('#at-color').onchange = () => {
+  AF.hidden.clear();
+  drawAlarmChart();
+};
+$('#al-csv').onclick = () => {
+  const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
+  const rows = [
+    ['time', 'priority', 'input', 'alarm', 'pid', 'message', 'value'],
+    ...state.alarms.map((a) => [
+      new Date(a.ts * 1000).toISOString(),
+      'P' + a.priority,
+      a.stream_id,
+      a.code,
+      a.pid ?? '',
+      a.message,
+      a.value,
+    ]),
+  ];
+  const blob = new Blob([rows.map((r) => r.map(q).join(',')).join('\n')], {
+    type: 'text/csv',
+  });
+  const u = URL.createObjectURL(blob),
+    l = document.createElement('a');
+  l.href = u;
+  l.download = `alarms_${new Date().toISOString().slice(0, 19).replace(/:/g, '')}.csv`;
+  l.click();
+  setTimeout(() => URL.revokeObjectURL(u), 1000);
+};
+restoreAlarmPrefs();
+syncRangeInputs();
+
+/* ------------------------------------------------------------ SCTE-35 */
+function scteSummary(e) {
+  const d = e.detail || {},
+    st = d.splice_time || {},
+    bd = d.break_duration || {};
+  const segs = (e.descriptors || []).filter((x) => x.tag === 2);
+  return {
+    command: e.command,
+    eventId: d.splice_event_id ?? segs[0]?.segmentation_event_id,
+    out: d.out_of_network,
+    immediate: d.splice_immediate,
+    pts: st.pts_time_s,
+    preroll: e.summary?.preroll_s,
+    duration: bd.duration_s ?? segs[0]?.segmentation_duration_s,
+    autoReturn: bd.auto_return,
+    seg: segs
+      .map((s) =>
+        `${s.segmentation_type_hex || ''} ${s.segmentation_type || ''}`.trim(),
+      )
+      .join(', '),
+    position:
+      e.stream_time_s != null
+        ? `${fmtSec(e.stream_time_s)} · pkt ${e.packet}`
+        : '—',
+    crc: e.crc_ok,
+  };
+}
+function scteRow(e, source, i, extra = '') {
+  const s = scteSummary(e);
+  return `<tr><td>${source.ts ? fmtTime(source.ts) : '—'}</td><td>${esc(source.name)}</td><td class="num">${e.pid ?? '—'}</td><td><b>${esc(s.command)}</b></td>
+<td class="num">${s.eventId ?? '—'}</td><td>${yesno(s.out)}</td><td>${yesno(s.immediate)}</td><td class="num">${s.pts != null ? fmtNum(s.pts, 6) : s.immediate ? 'immediate' : '—'}</td>
+<td class="num">${s.preroll != null ? fmtNum(s.preroll) + ' s' : '—'}</td><td class="num">${s.duration != null ? fmtNum(s.duration) + ' s' : '—'}</td><td>${yesno(s.autoReturn)}</td>
+<td class="wrap">${esc(s.seg) || '—'}</td><td class="mono">${esc(s.position)}</td><td>${s.crc == null ? '—' : s.crc ? pill('OK', 'ok') : pill('BAD', 'bad')}</td>
+<td><button data-scte="${i}">Decode</button>${extra}</td></tr>`;
+}
+const SF = { applied: null, facetsAt: 0 };
+const SCTE_CONTROLS = [
+  ['sf-stream', 'stream_id'],
+  ['sf-pid', 'pid'],
+  ['sf-command', 'command'],
+  ['sf-event', 'event_id'],
+  ['sf-seg', 'segmentation'],
+  ['sf-out', 'out_of_network'],
+  ['sf-imm', 'immediate'],
+  ['sf-q', 'q'],
+];
+const readScteControls = () => ({
+  range: $('#sf-range').value,
+  from: $('#sf-from').value,
+  to: $('#sf-to').value,
+  crc: $('#sf-crc').checked,
+  values: Object.fromEntries(
+    SCTE_CONTROLS.map(([id, key]) => [key, $('#' + id).value.trim()]),
+  ),
+});
+function scteQuery(c) {
+  const p = new URLSearchParams();
+  if (c.range === 'custom') {
+    const from = Date.parse(c.from) / 1000,
+      to = Date.parse(c.to) / 1000;
+    if (!from || !to || from >= to)
+      throw new Error('Choose a valid From / To range');
+    p.set('since', from);
+    p.set('until', to);
+  } else if (+c.range) p.set('since', Date.now() / 1000 - +c.range);
+  for (const [key, value] of Object.entries(c.values))
+    if (value) p.set(key, value);
+  if (c.crc) p.set('crc_bad', '1');
+  p.set('limit', 2000);
+  return p.toString();
+}
+async function loadScteFacets() {
+  const f = await api('/api/scte35/facets');
+  const fill = (id, items, label) => {
+    const sel = $('#' + id),
+      cur = sel.value;
+    sel.innerHTML = `<option value="">${label}</option>` + items.join('');
+    if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
+  };
+  fill(
+    'sf-stream',
+    f.streams.map(
+      (s) =>
+        `<option value="${esc(s.stream_id)}">${esc(s.stream_id)} (${s.count})</option>`,
+    ),
+    'All sources',
+  );
+  fill(
+    'sf-pid',
+    f.pids.map(
+      (p) =>
+        `<option value="${p.pid}">${p.pid} (${hex(p.pid)}) · ${p.count}</option>`,
+    ),
+    'All PIDs',
+  );
+  fill(
+    'sf-command',
+    f.commands.map(
+      (c) =>
+        `<option value="${esc(c.command)}">${esc(c.command)} (${c.count})</option>`,
+    ),
+    'All commands',
+  );
+  fill(
+    'sf-seg',
+    f.segmentation_types.map(
+      (s) =>
+        `<option value="${esc(s.label)}">${esc(s.label)} (${s.count})</option>`,
+    ),
+    'Any',
+  );
+}
+function renderScte() {
+  const pages = Math.max(1, Math.ceil(state.scte35.length / SCTE_PAGE_SIZE));
+  sctePage = Math.min(sctePage, pages - 1);
+  const start = sctePage * SCTE_PAGE_SIZE;
+  const rows = state.scte35.slice(start, start + SCTE_PAGE_SIZE);
+  $('#scte-table').innerHTML =
+    rows
+      .map((x, i) =>
+        scteRow(x.data, { ts: x.ts, name: x.stream_id }, start + i),
+      )
+      .join('') ||
+    '<tr><td colspan="15">No SCTE-35 events match the filters. Analyze a capture with an SCTE-35 PID or monitor a live input.</td></tr>';
+  $$('#scte-table [data-scte]').forEach(
+    (b) => (b.onclick = () => showScte(state.scte35[+b.dataset.scte].data)),
+  );
+  const range = rows.length ? `${start + 1}–${start + rows.length}` : '0';
+  $('#scte-page-label').textContent =
+    `Page ${sctePage + 1} of ${pages} · ${range} of ${state.scte35.length}`;
+  $('#scte-prev').disabled = sctePage === 0;
+  $('#scte-next').disabled = sctePage >= pages - 1;
+  $('#scte-pagination').classList.toggle(
+    'hidden',
+    state.scte35.length <= SCTE_PAGE_SIZE,
+  );
+  const active = SF.applied
+    ? Object.values(SF.applied.values).filter(Boolean).length +
+      (SF.applied.crc ? 1 : 0) +
+      (+SF.applied.range || SF.applied.range === 'custom' ? 1 : 0)
+    : 0;
+  $('#sf-label').textContent =
+    `${state.scte35.length}${state.scte35.length >= 2000 ? '+' : ''} event(s) shown · ${active ? `${active} filter(s) active` : 'no filters'}`;
+}
+$('#scte-prev').onclick = () => {
+  if (sctePage > 0) {
+    sctePage--;
+    renderScte();
+  }
+};
+$('#scte-next').onclick = () => {
+  if ((sctePage + 1) * SCTE_PAGE_SIZE < state.scte35.length) {
+    sctePage++;
+    renderScte();
+  }
+};
+async function loadScte(apply = false) {
+  try {
+    if (apply || !SF.applied) {
+      SF.applied = readScteControls();
+      sctePage = 0;
+    }
+    const q = scteQuery(SF.applied);
+    if (apply || Date.now() - SF.facetsAt > 30000) {
+      SF.facetsAt = Date.now();
+      await loadScteFacets().catch(() => {});
+    }
+    state.scte35 = await api('/api/scte35?' + q);
+    renderScte();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+$('#sf-range').onchange = () =>
+  $$('#sf-from-l,#sf-to-l').forEach((e) =>
+    e.classList.toggle('hidden', $('#sf-range').value !== 'custom'),
+  );
+$('#sf-apply').onclick = () => loadScte(true);
+$('#scte-filters').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') loadScte(true);
+});
+$('#sf-reset').onclick = () => {
+  $('#sf-range').value = '0';
+  $('#sf-range').onchange();
+  $('#sf-crc').checked = false;
+  SCTE_CONTROLS.forEach(([id]) => ($('#' + id).value = ''));
+  loadScte(true);
+};
+$('#sf-csv').onclick = () => {
+  const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = state.scte35.map((x) => {
+    const s = scteSummary(x.data);
+    return [
+      new Date(x.ts * 1000).toISOString(),
+      x.stream_id,
+      x.data.pid,
+      s.command,
+      s.eventId,
+      s.out,
+      s.immediate,
+      s.pts,
+      s.preroll,
+      s.duration,
+      s.autoReturn,
+      s.seg,
+      s.position,
+      s.crc,
+    ]
+      .map(cell)
+      .join(',');
+  });
+  const blob = new Blob(
+    [
+      [
+        'received,source,pid,command,event_id,out_of_network,immediate,splice_pts_s,preroll_s,duration_s,auto_return,segmentation,position,crc_ok',
+        ...rows,
+      ].join('\n'),
+    ],
+    { type: 'text/csv' },
+  );
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'scte35-events.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+function tree(value, key = null, open = true) {
+  if (value && typeof value === 'object') {
+    const entries = Array.isArray(value)
+      ? value.map((v, i) => [i, v])
+      : Object.entries(value);
+    if (!entries.length)
+      return `<div><span class="k">${esc(key)}</span>: <span class="v">${Array.isArray(value) ? '[]' : '{}'}</span></div>`;
+    return `<details ${open ? 'open' : ''}><summary><span class="k">${esc(key ?? '')}</span> ${Array.isArray(value) ? `[${entries.length}]` : ''}</summary>${entries.map(([k, v]) => tree(v, k, open)).join('')}</details>`;
+  }
+  const cls = typeof value === 'boolean' ? `flag-${value}` : 'v';
+  return `<div><span class="k">${esc(key)}</span>: <span class="${cls}">${esc(value === null ? 'null' : value)}</span></div>`;
+}
+function showScte(e) {
+  $('#event-title').textContent = `SCTE-35 ${e.command} · PID ${e.pid ?? '—'}`;
+  const s = scteSummary(e);
+  $('#event-detail').innerHTML = `<div class="kv">
+<dt>Command</dt><dd>${esc(e.command)} (0x${Number(e.splice_command_type).toString(16).padStart(2, '0')})</dd>
+<dt>Event ID</dt><dd>${s.eventId ?? '—'}</dd><dt>Out of network</dt><dd>${s.out ?? '—'}</dd><dt>Splice immediate</dt><dd>${s.immediate ?? '—'}</dd>
+<dt>Splice PTS</dt><dd>${s.pts != null ? fmtNum(s.pts, 6) + ' s' : '—'}</dd><dt>Pre-roll vs video</dt><dd>${s.preroll != null ? fmtNum(s.preroll) + ' s' : '—'}</dd>
+<dt>Break duration</dt><dd>${s.duration != null ? fmtNum(s.duration) + ' s' : '—'}</dd><dt>Auto return</dt><dd>${s.autoReturn ?? '—'}</dd>
+<dt>Position</dt><dd>${esc(s.position)} · byte ${e.byte_offset ?? '—'}</dd><dt>CRC</dt><dd>${esc(e.crc32 || '')} ${e.crc_ok ? 'valid' : 'INVALID'}</dd>
+<dt>Raw section</dt><dd>${esc(e.raw_hex)}</dd></div><div class="tree">${tree(e, 'splice_info_section')}</div>`;
+  $('#event-dialog').showModal();
+}
+$('#close-event').onclick = () => $('#event-dialog').close();
+
+/* ------------------------------------------------------------ files */
+async function loadFiles() {
+  try {
+    const r = await api('/api/files');
+    state.files = r.files;
+    $$('.file-select').forEach((sel) => {
+      const current = sel.value;
+      sel.innerHTML =
+        `<option value="">${sel.classList.contains('src-file') ? '— choose file —' : '— choose a capture —'}</option>` +
+        r.files
+          .map(
+            (f) =>
+              `<option value="${esc(f.path)}">${f.meta?.title ? esc(f.meta.title) + (f.meta.reference ? ` [${esc(f.meta.reference)}]` : '') + ' · ' : ''}${esc(f.name)} · ${fmtBytes(f.size)}</option>`,
+          )
+          .join('');
+      if (current) sel.value = current;
+    });
+    updateCaptureDelete();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+function updateCaptureDelete() {
+  const file = state.files.find(
+    (item) => item.path === $('#analyze-file').value,
+  );
+  $('#delete-capture').disabled = !file?.deletable;
+  $('#download-ts').disabled = !file;
+  $('#download-pcap').disabled = !file?.pcap_available;
+  $('#download-pcap').title = file?.pcap_available
+    ? 'Download the original PCAP'
+    : 'No original PCAP was recorded; network headers and timestamps cannot be reconstructed from TS.';
+}
+function captureDownload(path, format) {
+  const link = document.createElement('a');
+  link.href =
+    '/api/capture/download?path=' +
+    encodeURIComponent(path) +
+    '&format=' +
+    format;
+  link.download = '';
+  link.click();
+}
+$('#download-ts').onclick = () =>
+  captureDownload($('#analyze-file').value, 'ts');
+$('#download-pcap').onclick = () =>
+  captureDownload($('#analyze-file').value, 'pcap');
+$('#analyze-file').addEventListener('change', updateCaptureDelete);
+$('#delete-capture').onclick = async () => {
+  const file = state.files.find(
+    (item) => item.path === $('#analyze-file').value,
+  );
+  if (
+    !file?.deletable ||
+    !confirm(
+      `Permanently delete ${file.name} (${fmtBytes(file.size)})?\n\n${file.path}\n\nThis cannot be undone. Saved analysis reports will be kept.`,
+    )
+  )
+    return;
+  $('#delete-capture').disabled = true;
+  try {
+    const result = await api('/api/capture', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: file.path }),
+    });
+    toast(`Deleted ${file.name} (${fmtBytes(result.bytes)})`);
+    await loadFiles();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    updateCaptureDelete();
+  }
+};
+
+/* ------------------------------------------------------------ analyzer */
+function updateDatabaseScope() {
+  const scope = $('#database-form input[name="scope"]:checked').value;
+  $('#database-record').disabled = scope !== 'analysis';
+  $('#database-stream').disabled = scope !== 'stream';
+  $('#database-reset-label').classList.toggle('hidden', scope !== 'stream');
+  $('#database-warning').textContent =
+    scope === 'all'
+      ? 'Permanently delete all analyses, alarms, SCTE-35 events, and stored metrics. Capture files and input configuration are kept. Monitoring continues and will create new records. Live counters are not reset.'
+      : scope === 'stream'
+        ? 'Permanently delete the stored bitrate/network history, alarms and SCTE-35 events of this input, and clear its live graph. Capture files, analyses and the input configuration are kept. Monitoring continues.'
+        : 'Permanently delete the selected analysis report only. Capture files and other database records are kept.';
+}
+async function openDatabaseDialog(scope = 'analysis', streamId = '') {
+  try {
+    await loadAnalyses();
+    $('#database-form').reset();
+    $('#database-error').textContent = '';
+    $('#database-record').innerHTML =
+      '<option value="">Choose an analysis record</option>' +
+      state.analyses
+        .map(
+          (record) =>
+            `<option value="${record.id}" ${record.status === 'running' ? 'disabled' : ''}>#${record.id} | ${esc(record.path.split('/').pop())} | ${esc(record.status)} | ${fmtTime(record.ts)}</option>`,
+        )
+        .join('');
+    if (state.report?.status !== 'running' && state.report?.id)
+      $('#database-record').value = String(state.report.id);
+    $('#database-stream').innerHTML =
+      '<option value="">Choose an input</option>' +
+      state.streams
+        .map(
+          (s) =>
+            `<option value="${esc(s.id)}">${esc(s.name)} (${esc(s.id)})</option>`,
+        )
+        .join('');
+    $('#database-stream').value = streamId;
+    $(`#database-form input[name="scope"][value="${scope}"]`).checked = true;
+    updateDatabaseScope();
+    $('#database-dialog').showModal();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+$('#clean-database').onclick = () => openDatabaseDialog();
+$$('#database-form input[name="scope"]').forEach(
+  (input) => (input.onchange = updateDatabaseScope),
+);
+$('#cancel-database').onclick = () => $('#database-dialog').close();
+$('#database-form').onsubmit = async (event) => {
+  event.preventDefault();
+  if (!event.target.reportValidity()) return;
+  const form = new FormData(event.target),
+    scope = form.get('scope'),
+    analysisId = Number(form.get('analysis_id'));
+  $('#database-submit').disabled = true;
+  $('#database-error').textContent = 'Cleaning database...';
+  try {
+    const result = await api('/api/database', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope,
+        analysis_id: analysisId,
+        stream_id: form.get('stream_id'),
+        reset_counters: form.has('reset_counters'),
+        confirmation: form.get('confirmation'),
+      }),
+    });
+    if (
+      scope === 'all' ||
+      (scope === 'analysis' && state.report?.id === analysisId)
+    ) {
+      state.report = null;
+      $('#report-head').innerHTML = '<p>Select a completed analysis.</p>';
+      $('#report-tabs').innerHTML = '';
+      $('#report-body').innerHTML = '';
+    }
+    $('#database-dialog').close();
+    await Promise.all([loadAnalyses(), loadAlarms(), loadScte(), refresh()]);
+    const total = Object.values(result.deleted).reduce(
+      (sum, count) => sum + count,
+      0,
+    );
+    toast(
+      result.warning ||
+        (scope === 'stream'
+          ? `Deleted ${total} stored records of ${form.get('stream_id')}${result.counters_reset ? '; live counters reset' : ''}.`
+          : `Deleted ${total} database records. Database compacted.`),
+    );
+  } catch (error) {
+    $('#database-error').textContent = error.message;
+  } finally {
+    $('#database-submit').disabled = false;
+  }
+};
+
+function renderAnalyses() {
+  $('#analysis-list').innerHTML =
+    state.analyses
+      .map((a) => {
+        const name = a.path.split('/').pop(),
+          p = a.progress,
+          c = a.capture || {};
+        const status =
+          a.status === 'running' && p != null
+            ? `running ${Math.round(p * 100)}%`
+            : a.status;
+        const about = c.description
+          ? `<span title="${esc(c.description)}">${esc(c.description.length > 90 ? c.description.slice(0, 90) + '…' : c.description)}</span>`
+          : '';
+        return `<div class="job ${state.report?.id === a.id ? 'active' : ''}" data-job="${a.id}"><strong>#${a.id} · ${esc(status)}</strong><span class="job-title">${esc(c.title || name)}${c.reference ? ` · ${esc(c.reference)}` : ''}</span>${c.title ? `<span>${esc(name)}</span>` : ''}${about}<span>${fmtTime(a.ts)}</span>${a.status === 'running' ? `<div class="bar"><i style="width:${Math.round((p || 0) * 100)}%"></i></div>` : ''}${a.error ? `<span style="color:var(--red)">${esc(a.error)}</span>` : ''}</div>`;
+      })
+      .join('') || '<div class="job">No analyses yet.</div>';
+  $$('[data-job]').forEach(
+    (e) => (e.onclick = () => openReport(+e.dataset.job)),
+  );
+}
+async function loadAnalyses() {
+  const before = new Map(state.analyses.map((a) => [a.id, a.status]));
+  state.analyses = await api('/api/analyses?limit=200');
+  renderAnalyses();
+  const done = state.analyses.find(
+    (a) => before.get(a.id) === 'running' && a.status === 'complete',
+  );
+  if (done) {
+    toast(`Analysis #${done.id} complete`);
+    loadScte();
+    if (!state.report || state.report.id === done.id) openReport(done.id);
+  }
+}
+async function openReport(id) {
+  try {
+    const a = await api('/api/analysis/' + id);
+    state.report = a;
+    renderAnalyses();
+    if (a.status !== 'complete') {
+      $('#report-head').innerHTML =
+        `<h2>#${a.id} ${esc(a.status)}</h2><p>${esc(a.error || 'Analysis is running…')}</p>`;
+      $('#report-tabs').innerHTML = '';
+      $('#report-body').innerHTML = '';
+      return;
+    }
+    renderReport();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+/* ------------------------------------------------------------ chart helper for offline reports */
+const Chart = {
+  specs: new Map(),
+  fmtTime(t, span) {
+    if (span < 30) return t.toFixed(2) + ' s';
+    const h = Math.floor(t / 3600),
+      m = Math.floor((t % 3600) / 60),
+      s = Math.floor(t % 60),
+      pad = (v) => String(v).padStart(2, '0');
+    return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+  },
+  card(id, title, note = '') {
+    return `<div class="chart-card"><div class="graph-head"><div><h3>${esc(title)}</h3><span class="mono" id="${id}-label"></span></div></div><canvas id="${id}" height="220"></canvas>
+<div class="legend" id="${id}-legend"></div><p class="mono hint">${esc(note)}${note ? ' · ' : ''}Move over the chart for values · drag to zoom · double-click to reset</p></div>`;
+  },
+  draw(id, spec) {
+    spec.hidden = spec.hidden || new Set();
+    this.specs.set(id, spec);
+    const c = $('#' + id);
+    if (!c) return;
+    if (!c.dataset.bound) {
+      c.dataset.bound = '1';
+      const dataX = (ev) => {
+        const g = c._geom,
+          px = ev.offsetX;
+        return (
+          g.x0 +
+          (g.x1 - g.x0) *
+            Math.min(Math.max((px - g.L) / (g.w - g.L - g.R), 0), 1)
+        );
+      };
+      c.onmousemove = (ev) => {
+        if (!c._geom) return;
+        this.render(id, {
+          x: dataX(ev),
+          drag: c._drag ? { from: c._drag, to: dataX(ev) } : null,
+        });
+      };
+      c.onmouseleave = () => {
+        c._drag = null;
+        this.render(id);
+      };
+      c.onmousedown = (ev) => {
+        if (c._geom) c._drag = dataX(ev);
+        c._dragPx = ev.offsetX;
+      };
+      c.onmouseup = (ev) => {
+        const from = c._drag;
+        c._drag = null;
+        if (from == null || Math.abs(ev.offsetX - c._dragPx) < 6) return;
+        const to = dataX(ev);
+        this.specs.get(id).zoom = [Math.min(from, to), Math.max(from, to)];
+        this.render(id);
+      };
+      c.ondblclick = () => {
+        delete this.specs.get(id).zoom;
+        this.render(id);
+      };
+    }
+    const legend = $('#' + id + '-legend');
+    if (legend) {
+      legend.innerHTML = spec.series
+        .map(
+          (s) =>
+            `<label class="${spec.hidden.has(s.name) ? 'dim' : ''}"><input type="checkbox" ${spec.hidden.has(s.name) ? '' : 'checked'} data-s="${esc(s.name)}"><i style="background:${s.color}"></i>${esc(s.name)}</label>`,
+        )
+        .join('');
+      $$('#' + id + '-legend input').forEach(
+        (cb) =>
+          (cb.onchange = () => {
+            cb.checked
+              ? spec.hidden.delete(cb.dataset.s)
+              : spec.hidden.add(cb.dataset.s);
+            this.render(id);
+            legend
+              .querySelectorAll('label')
+              .forEach((l) =>
+                l.classList.toggle('dim', !l.querySelector('input').checked),
+              );
+          }),
+      );
+    }
+    this.render(id);
+  },
+  render(id, hover = null) {
+    const c = $('#' + id),
+      spec = this.specs.get(id);
+    if (!c || !spec) return;
+    const { w, h, dpr } = sizeCanvas(c);
+    if (!w) return;
+    const g = c.getContext('2d');
+    g.scale(dpr, dpr);
+    g.clearRect(0, 0, w, h);
+    g.font = '11px monospace';
+    const series = spec.series.filter((s) => !spec.hidden.has(s.name)),
+      allX = spec.series.flatMap((s) => s.x);
+    if (!allX.length) {
+      g.fillStyle = '#66717d';
+      g.fillText('No data', 12, 30);
+      return;
+    }
+    let [x0, x1] = spec.zoom || [Math.min(...allX), Math.max(...allX)];
+    if (x1 <= x0) x1 = x0 + 1;
+    const inRange = (s) =>
+      s.x.map((xv, i) => i).filter((i) => s.x[i] >= x0 && s.x[i] <= x1);
+    const values = series
+      .flatMap((s) =>
+        inRange(s)
+          .flatMap((i) => [s.y?.[i], s.lo?.[i], s.hi?.[i]])
+          .filter((v) => v != null),
+      )
+      .concat((spec.hlines || []).map((l) => l.y));
+    const clamp = spec.clampY || [-Infinity, Infinity];
+    let lo = Math.max(Math.min(...(values.length ? values : [0])), clamp[0]),
+      hi = Math.min(Math.max(...(values.length ? values : [1])), clamp[1]);
+    if (spec.zeroBase) lo = Math.min(lo, 0);
+    if (hi - lo < 1e-9) {
+      hi += 1;
+      lo -= 1;
+    }
+    const pad = (hi - lo) * 0.06;
+    hi += pad;
+    if (!spec.zeroBase || lo < 0) lo -= pad;
+    const L = 78,
+      R = 10,
+      T = 8,
+      B = 22,
+      px = (v) => L + ((w - L - R) * (v - x0)) / (x1 - x0),
+      py = (v) =>
+        T +
+        (h - T - B) * (1 - (Math.min(Math.max(v, lo), hi) - lo) / (hi - lo));
+    c._geom = { L, R, w, x0, x1 };
+    const fmtY = spec.fmtY || ((v) => fmtNum(v, 1)),
+      span = x1 - x0;
+    g.strokeStyle = '#e1e6e9';
+    g.fillStyle = '#66717d';
+    for (let i = 0; i <= 4; i++) {
+      const v = lo + ((hi - lo) * i) / 4,
+        y = py(v);
+      g.beginPath();
+      g.moveTo(L, y);
+      g.lineTo(w - R, y);
+      g.stroke();
+      g.fillText(fmtY(v), 2, y + 4);
+    }
+    for (let i = 0; i <= 4; i++) {
+      const t = x0 + (span * i) / 4;
+      g.fillText(
+        spec.fmtX ? spec.fmtX(t, span) : this.fmtTime(t, span),
+        Math.min(Math.max(px(t) - 20, L - 10), w - 60),
+        h - 5,
+      );
+    }
+    for (const l of spec.hlines || []) {
+      g.strokeStyle = l.color || '#c33d32';
+      g.setLineDash([6, 4]);
+      g.beginPath();
+      g.moveTo(L, py(l.y));
+      g.lineTo(w - R, py(l.y));
+      g.stroke();
+      g.setLineDash([]);
+      g.fillStyle = l.color || '#c33d32';
+      g.fillText(l.label || '', L + 4, py(l.y) - 3);
+    }
+    for (const s of series) {
+      const idx = inRange(s);
+      if (!idx.length) continue;
+      if (s.lo && s.hi) {
+        g.fillStyle = s.color + '33';
+        g.beginPath();
+        idx.forEach((i, k) =>
+          k
+            ? g.lineTo(px(s.x[i]), py(s.hi[i]))
+            : g.moveTo(px(s.x[i]), py(s.hi[i])),
+        );
+        for (let k = idx.length - 1; k >= 0; k--)
+          g.lineTo(px(s.x[idx[k]]), py(s.lo[idx[k]]));
+        g.closePath();
+        g.fill();
+      }
+      g.strokeStyle = s.color;
+      g.lineWidth = s.width || 1.4;
+      g.beginPath();
+      idx.forEach((i, k) => {
+        const v = s.y ? s.y[i] : s.hi[i];
+        k ? g.lineTo(px(s.x[i]), py(v)) : g.moveTo(px(s.x[i]), py(v));
+      });
+      g.stroke();
+    }
+    g.lineWidth = 1;
+    for (const m of spec.markers || [])
+      if (m.x >= x0 && m.x <= x1) {
+        g.strokeStyle = '#c33d32';
+        g.beginPath();
+        g.moveTo(px(m.x), T);
+        g.lineTo(px(m.x), h - B);
+        g.stroke();
+      }
+    if (hover?.drag) {
+      g.fillStyle = '#285ea833';
+      const a = px(hover.drag.from),
+        b = px(hover.drag.to);
+      g.fillRect(Math.min(a, b), T, Math.abs(b - a), h - T - B);
+    }
+    if (hover && hover.x != null) {
+      g.strokeStyle = '#17202a88';
+      g.beginPath();
+      g.moveTo(px(hover.x), T);
+      g.lineTo(px(hover.x), h - B);
+      g.stroke();
+      const rows = [
+        spec.fmtX
+          ? spec.fmtX(hover.x, span, true)
+          : `t = ${this.fmtTime(hover.x, span)}${span >= 30 ? ` (${hover.x.toFixed(1)} s)` : ''}`,
+      ];
+      for (const s of series) {
+        let best = null;
+        s.x.forEach((xv, i) => {
+          if (
+            best == null ||
+            Math.abs(xv - hover.x) < Math.abs(s.x[best] - hover.x)
+          )
+            best = i;
+        });
+        if (best == null) continue;
+        rows.push(
+          s.lo && s.hi
+            ? `${s.name}: ${fmtY(s.lo[best])} \u2026 ${fmtY(s.hi[best])}`
+            : `${s.name}: ${fmtY(s.y[best])}`,
+        );
+      }
+      const width = Math.max(...rows.map((r) => g.measureText(r).width)) + 12,
+        left =
+          px(hover.x) + 10 + width > w
+            ? px(hover.x) - 10 - width
+            : px(hover.x) + 10;
+      g.fillStyle = '#17202aee';
+      g.fillRect(left, T + 2, width, rows.length * 14 + 6);
+      g.fillStyle = '#fff';
+      rows.forEach((r, i) => g.fillText(r, left + 6, T + 15 + i * 14));
+    }
+  },
+};
+window.addEventListener('resize', () =>
+  Chart.specs.forEach((_, id) => Chart.render(id)),
+);
+
+const REPORT_TABS = [
+  ['summary', 'Summary'],
+  ['psi', 'PSI / SI tables'],
+  ['pids', 'PIDs'],
+  ['timing', 'PCR & timing'],
+  ['graphs', 'Graphs'],
+  ['video', 'Video & codecs'],
+  ['audio', 'Audio levels'],
+  ['scte', 'SCTE-35'],
+  ['raw', 'Raw JSON'],
+];
+const reportVideoMetadata = new Map();
+function loadReportVideoMetadata(report) {
+  const key = report.id + '|' + report.path;
+  if (reportVideoMetadata.has(key)) return;
+  reportVideoMetadata.set(key, { pending: true });
+  api('/api/media/info?path=' + encodeURIComponent(report.path))
+    .then((data) => {
+      reportVideoMetadata.set(key, data);
+    })
+    .catch((error) => {
+      reportVideoMetadata.set(key, { error: error.message });
+    })
+    .finally(() => {
+      if (state.report?.id === report.id && state.reportTab === 'video')
+        renderReport();
+    });
+}
+function renderReport() {
+  const a = state.report,
+    r = a.result || {};
+  if (state.reportTab === 'video') loadReportVideoMetadata(a);
+  const tr = r.tr101290 || [],
+    sum = (p) =>
+      tr.filter((x) => x.priority === p).reduce((s, x) => s + x.count, 0);
+  const legacy = (r.analyzer_version || 0) < 4;
+  const cap = a.capture || {},
+    file = state.files.find((f) => f.path === a.path),
+    url = '/api/capture/download?path=' + encodeURIComponent(a.path);
+  $('#report-head').innerHTML =
+    `<div class="section-head"><div><h2>${esc(cap.title || r.name || a.path.split('/').pop())}${cap.reference ? ` <span class="badge">ID ${esc(cap.reference)}</span>` : ''}</h2><p class="mono">${esc(a.path)}</p>${cap.source ? `<p class="muted-text">${esc(cap.source)}</p>` : ''}${cap.description ? `<p class="capture-desc">${esc(cap.description)}</p>` : ''}
+<div class="capture-links"><a href="${url}&format=ts" download>↓ TS / original</a>${file?.pcap_available ? `<a href="${url}&format=pcap" download>↓ PCAP</a>` : '<span class="muted-text" title="No original packet capture exists for this TS recording">PCAP not recorded</span>'}<button id="edit-meta" type="button">${cap.title || cap.description ? 'Edit name / description' : 'Add name / description'}</button></div></div>
+<div class="toolbar-actions"><button data-open="a">Inspect video as A</button><button data-open="b">as B</button><button id="reanalyze">Re-analyze</button><button id="dl-json">Download JSON</button></div></div>
+${legacy ? '<p style="color:var(--amber);margin-top:8px">This analysis was produced by an older analyzer version. Re-analyze to add scan type (progressive/interlaced), PCR and buffer graphs, and byte-accurate decoder buffer checks.</p>' : ''}
+<div class="kpis">${[
+      ['Size', fmtBytes(r.size)],
+      ['Duration', r.duration_s != null ? fmtSec(r.duration_s) : '—'],
+      ['TS bitrate', fmtRate(r.ts_bitrate_bps)],
+      ['Packets', (r.packets ?? 0).toLocaleString()],
+      ['Scan', scanLabel(r)],
+      [
+        'Programs',
+        (r.pmts || []).length || Object.keys(r.programs || {}).length,
+      ],
+      [
+        'PIDs',
+        (r.pids || []).length || Object.keys(r.pid_packets || {}).length,
+      ],
+      ['SCTE-35', r.scte35_count ?? 0],
+      ['P1 errors', sum(1)],
+      ['P2 errors', sum(2)],
+      ['P3 errors', sum(3)],
+    ]
+      .map(
+        ([k, v]) =>
+          `<div class="kpi"><span>${k}</span><strong>${esc(v)}</strong></div>`,
+      )
+      .join('')}</div>`;
+  $$('#report-head [data-open]').forEach(
+    (b) => (b.onclick = () => Insp.open(b.dataset.open, a.path)),
+  );
+  $('#reanalyze').onclick = () => analyzePath(a.path);
+  $('#edit-meta').onclick = () => editCaptureMeta(a.path, cap);
+  $('#dl-json').onclick = () => {
+    const blob = new Blob([JSON.stringify(r, null, 2)], {
+      type: 'application/json',
+    });
+    const u = URL.createObjectURL(blob);
+    const l = document.createElement('a');
+    l.href = u;
+    l.download = (r.name || 'analysis') + '.json';
+    l.click();
+    URL.revokeObjectURL(u);
+  };
+  $('#report-tabs').innerHTML = REPORT_TABS.map(
+    ([k, v]) =>
+      `<button data-rt="${k}" class="${state.reportTab === k ? 'active' : ''}">${v}${k === 'scte' && r.scte35_count ? ` (${r.scte35_count})` : ''}</button>`,
+  ).join('');
+  $$('[data-rt]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        state.reportTab = b.dataset.rt;
+        renderReport();
+      }),
+  );
+  $('#report-body').innerHTML = (
+    REPORT_RENDER[state.reportTab] || REPORT_RENDER.summary
+  )(r);
+  (REPORT_AFTER[state.reportTab] || (() => {}))(r);
+  $$('#report-body [data-rscte]').forEach(
+    (b) => (b.onclick = () => showScte(r.scte35[+b.dataset.rscte])),
+  );
+  $$('#report-body [data-goto]').forEach(
+    (b) => (b.onclick = () => Insp.openAtByte(a.path, +b.dataset.goto)),
+  );
+  $$('#report-body [data-hex]').forEach(
+    (b) =>
+      (b.onclick = (ev) => {
+        ev.preventDefault();
+        $('#hex-' + b.dataset.hex).classList.toggle('hidden');
+      }),
+  );
+  $$('#report-body [data-sframe]').forEach(
+    (b) =>
+      (b.onclick = () => Insp.openAtScte(a.path, r.scte35[+b.dataset.sframe])),
+  );
+}
+function descLine(d) {
+  const skip = new Set(['tag', 'tag_hex', 'name', 'length', 'hex']);
+  const fields = Object.entries(d)
+    .filter(([k]) => !skip.has(k))
+    .map(
+      ([k, v]) =>
+        `${esc(k)}=${esc(typeof v === 'object' ? JSON.stringify(v) : v)}`,
+    )
+    .join(' · ');
+  return `<div class="desc"><b>${esc(d.tag_hex)} ${esc(d.name)}</b> ${fields || `<code>${esc(d.hex)}</code>`}</div>`;
+}
+function findings(r) {
+  const out = [];
+  (r.tr101290 || [])
+    .filter((x) => x.count)
+    .forEach((x) =>
+      out.push([
+        x.priority,
+        `${x.code}: ${x.count} occurrence(s) — ${x.description}` +
+          (x.first_stream_time_s != null
+            ? ` (first at ${fmtSec(x.first_stream_time_s)})`
+            : ''),
+      ]),
+    );
+  Object.entries(r.video_structure || {}).forEach(([pid, v]) => {
+    const multi = Object.keys(v.slices_per_picture || {}).some((k) => +k > 1);
+    if (multi)
+      out.push([
+        2,
+        `PID ${pid}: pictures coded with multiple slices ${JSON.stringify(v.slices_per_picture)} — multi-slice ads caused NoOutputPics on the vDCM splicer.`,
+      ]);
+    if (v.ga94_caption_markers)
+      out.push([
+        3,
+        `PID ${pid}: ${v.ga94_caption_markers} A/53 (GA94) caption markers — captions in ads caused blanked first GOPs on the vDCM.`,
+      ]);
+    if (v.eos_nals)
+      out.push([3, `PID ${pid}: ${v.eos_nals} End-of-Sequence NAL units.`]);
+    if (
+      v.codec === 'H.264' &&
+      v.idr_pictures != null &&
+      v.picture_types?.I > v.idr_pictures * 5
+    )
+      out.push([
+        3,
+        `PID ${pid}: mostly non-IDR I-frames (${v.picture_types.I} I vs ${v.idr_pictures} IDR) — open-GOP style, fewer clean splice points.`,
+      ]);
+  });
+  if (r.pcr_over_40ms)
+    out.push([
+      3,
+      `${r.pcr_over_40ms} PCR intervals above 40 ms (DVB recommendation); max ${fmtNum(r.pcr_interval_max_ms, 1)} ms.`,
+    ]);
+  (r.scte35 || []).forEach((e) => {
+    const d = e.detail || {};
+    if (d.splice_immediate)
+      out.push([
+        3,
+        `SCTE-35 ${e.command} at ${fmtSec(e.stream_time_s)} uses splice_immediate (no splice PTS).`,
+      ]);
+    if (e.crc_ok === false)
+      out.push([2, `SCTE-35 section with invalid CRC at packet ${e.packet}.`]);
+  });
+  (r.timing_issues || []).forEach((t) =>
+    out.push([
+      t.priority,
+      `Timing: ${t.parameter} on PID ${t.pid ?? '—'} — ${t.code} ×${t.count}, worst ${fmtNum(t.worst?.value, 3)} ${t.unit} at ${fmtSec(t.worst?.stream_time_s)} (see PCR & timing).`,
+    ]),
+  );
+  return out.sort((a, b) => a[0] - b[0]);
+}
+const REPORT_RENDER = {
+  summary(r) {
+    const f = findings(r);
+    return `<h3>Findings</h3><div class="table-wrap"><table><tbody>${f.map(([p, t]) => `<tr><td><span class="priority p${p}">P${p}</span></td><td class="wrap">${esc(t)}</td></tr>`).join('') || '<tr><td>No issues detected.</td></tr>'}</tbody></table></div>
+<h3>ETSI TR 101 290</h3><div class="table-wrap"><table><thead><tr><th>Priority</th><th>Indicator</th><th>Description</th><th class="num">Count</th><th>First at</th></tr></thead><tbody>
+${(r.tr101290 || []).map((x) => `<tr><td><span class="priority p${x.priority}">P${x.priority}</span></td><td>${x.count ? pill(x.code, 'bad') : pill(x.code, 'ok')}</td><td class="wrap">${esc(x.description)}</td><td class="num">${x.count}</td><td class="mono">${x.first_stream_time_s != null ? fmtSec(x.first_stream_time_s) : '—'}</td></tr>`).join('')}</tbody></table></div>
+<h3>Table versions</h3><div class="table-wrap"><table><thead><tr><th>Table</th><th>Program</th><th class="num">Version</th><th class="num">Packet</th><th>Stream time</th></tr></thead><tbody>
+${(r.table_versions || []).map((v) => `<tr><td>${esc(v.table)}</td><td>${v.program_number ?? '—'}</td><td class="num">${v.version}</td><td class="num">${v.packet}</td><td class="mono">${v.stream_time_s != null ? fmtSec(v.stream_time_s) : '—'}</td></tr>`).join('') || '<tr><td colspan="5">—</td></tr>'}</tbody></table></div>`;
+  },
+  psi(r) {
+    const pat = r.pat,
+      id = state.report.id,
+      base = `/api/analysis/${id}`;
+    const TABLES = {
+      0: 'PAT',
+      1: 'CAT',
+      2: 'PMT',
+      0x40: 'NIT actual',
+      0x41: 'NIT other',
+      0x42: 'SDT actual',
+      0x46: 'SDT other',
+      0x4a: 'BAT',
+      0x4e: 'EIT p/f actual',
+      0x4f: 'EIT p/f other',
+      0x70: 'TDT',
+      0x73: 'TOT',
+      0xc7: 'ATSC MGT',
+      0xc8: 'ATSC TVCT',
+      0xc9: 'ATSC CVCT',
+      0xcd: 'ATSC STT',
+      0xfc: 'SCTE-35',
+    };
+    const tname = (t) =>
+      TABLES[t] || (t >= 0x50 && t <= 0x6f ? 'EIT schedule' : hex(t, 2));
+    const secs = r.sections;
+    let html = secs
+      ? `<div class="psi-card"><header><strong>Export PSI/SI</strong><span>${secs.length} unique section(s)</span>
+<a class="upload" style="text-decoration:none" href="${base}/psi.xml">⤓ XML (decoded)</a>
+<a class="upload" style="text-decoration:none" href="${base}/psi.xml?mode=generic">⤓ XML (lossless generic)</a>
+<a class="upload" style="text-decoration:none" href="${base}/psi.bin">⤓ BIN (all sections)</a></header>
+<p style="padding:8px 12px">XML uses the TSDuck format: <b>decoded</b> shows every field and descriptor (compile back with <code>tstabcomp file.xml</code>); <b>lossless generic</b> keeps the exact section bytes. BIN is the raw section file (concatenated sections, as used by <code>tstabcomp</code>, <code>tstables --bin</code> and <code>tsp -P inject</code>).</p>
+<div class="table-wrap" style="margin:0;border:0;border-top:1px solid var(--line)"><table><thead><tr><th>#</th><th>PID</th><th>Table</th><th>Ext</th><th class="num">Ver</th><th class="num">Section</th><th class="num">Bytes</th><th>CRC</th><th class="num">Seen</th><th>First at</th><th>Export</th></tr></thead><tbody>
+${secs
+  .map(
+    (
+      s,
+      i,
+    ) => `<tr><td>${i}</td><td class="mono">${s.pid} (${hex(s.pid)})</td><td>${esc(tname(s.table_id))} <span class="mono">${hex(s.table_id, 2)}</span></td><td class="mono">${s.table_id_ext != null ? hex(s.table_id_ext) : '—'}</td><td class="num">${s.version ?? '—'}</td><td class="num">${s.section_number != null ? `${s.section_number}/${s.last_section_number}` : '—'}</td><td class="num">${s.length}</td><td>${s.crc_ok == null ? '—' : s.crc_ok ? pill('OK', 'ok') : pill('BAD', 'bad')}</td><td class="num">${s.count}</td><td class="mono">${s.stream_time_s != null ? fmtSec(s.stream_time_s) : '—'} · pkt ${s.first_packet}</td>
+<td><a href="${base}/psi.xml?index=${i}">XML</a> · <a href="${base}/psi.bin?index=${i}">BIN</a> · <a href="${base}/psi.bin?pid=${s.pid}&table_id=${s.table_id}" title="All sections of this table on this PID">table</a> · <a href="#" data-hex="${i}">hex</a></td></tr>
+<tr class="hidden" id="hex-${i}"><td colspan="11"><pre class="sec-hex">${esc((s.hex.match(/.{1,32}/g) || []).map((l, k) => (k * 16).toString(16).padStart(4, '0') + '  ' + l.replace(/(..)/g, '$1 ').toUpperCase()).join('\n'))}</pre></td></tr>`,
+  )
+  .join('')}</tbody></table></div></div>`
+      : '<p style="margin-top:10px;color:var(--amber)">Raw PSI/SI sections were not stored by this analysis. Press Re-analyze to enable XML/BIN export.</p>';
+    html += pat
+      ? `<div class="psi-card"><header><strong>PAT</strong><span>PID 0x0000</span><span>TSID ${pat.transport_stream_id}</span><span>version ${pat.version}</span><span>current_next ${pat.current_next}</span>${pat.crc_ok ? pill('CRC OK', 'ok') : pill('CRC BAD', 'bad')}</header>
+<div class="table-wrap" style="margin:0;border:0"><table><thead><tr><th>Program</th><th>Type</th><th>PID</th></tr></thead><tbody>${pat.programs.map((p) => `<tr><td>${p.program_number}</td><td>${p.type}</td><td class="num">${p.pid} (${hex(p.pid)})</td></tr>`).join('')}</tbody></table></div></div>`
+      : '<p>No PAT decoded.</p>';
+    (r.pmts || []).forEach((pmt) => {
+      html += `<div class="psi-card"><header><strong>PMT · program ${pmt.program_number}</strong><span>PID ${pmt.pmt_pid} (${hex(pmt.pmt_pid)})</span><span>version ${pmt.version}</span><span>PCR PID ${pmt.pcr_pid} (${hex(pmt.pcr_pid)})</span>${pmt.crc_ok ? pill('CRC OK', 'ok') : pill('CRC BAD', 'bad')}</header>
+<div style="padding:8px 12px"><h3 style="margin-top:0">Program descriptors</h3>${pmt.program_descriptors.map(descLine).join('') || '<p>None</p>'}</div>
+<div class="table-wrap" style="margin:0;border:0;border-top:1px solid var(--line)"><table><thead><tr><th>PID</th><th>Stream type</th><th>Codec / purpose</th><th>Kind</th><th>ES descriptors</th></tr></thead><tbody>
+${pmt.streams.map((s) => `<tr><td class="num">${s.pid} (${hex(s.pid)})</td><td class="mono">${esc(s.stream_type_hex)}</td><td>${esc(s.stream_type_name)}</td><td>${esc(s.kind)}</td><td class="wrap">${s.descriptors.map(descLine).join('') || '—'}</td></tr>`).join('')}</tbody></table></div></div>`;
+    });
+    if (r.sdt)
+      html += `<div class="psi-card"><header><strong>SDT</strong><span>TSID ${r.sdt.transport_stream_id}</span><span>ONID ${r.sdt.original_network_id}</span><span>version ${r.sdt.version}</span>${r.sdt.crc_ok ? pill('CRC OK', 'ok') : pill('CRC BAD', 'bad')}</header>
+<div class="table-wrap" style="margin:0;border:0"><table><thead><tr><th>Service ID</th><th>Name</th><th>Provider</th><th>Running</th><th>Free CA</th><th>Descriptors</th></tr></thead><tbody>${r.sdt.services.map((s) => `<tr><td>${s.service_id}</td><td><b>${esc(s.service_name)}</b></td><td>${esc(s.provider)}</td><td>${s.running_status}</td><td>${yesno(s.free_ca)}</td><td class="wrap">${s.descriptors.map(descLine).join('')}</td></tr>`).join('')}</tbody></table></div></div>`;
+    return html;
+  },
+  pids(r) {
+    const rows =
+      r.pids ||
+      Object.entries(r.pid_packets || {}).map(([pid, n]) => ({
+        pid: +pid,
+        pid_hex: hex(+pid),
+        packets: n,
+        name: '',
+        kind: '',
+      }));
+    return `<div class="table-wrap"><table><thead><tr><th class="num">PID</th><th>Hex</th><th>Content</th><th>Kind</th><th>Program</th><th class="num">Packets</th><th class="num">%</th><th class="num">Bitrate</th><th class="num">CC errors</th><th class="num">Scrambled</th><th>PCR</th></tr></thead><tbody>
+${rows.map((p) => `<tr><td class="num">${p.pid}</td><td class="mono">${esc(p.pid_hex)}</td><td>${esc(p.name)}${p.advertised && !p.observed ? ' ' + pill('advertised; no packets captured', 'muted-pill') : ''}</td><td>${esc(p.kind)}</td><td>${p.program_number ?? '—'}</td><td class="num">${p.packets.toLocaleString()}</td><td class="num">${fmtNum(p.percent, 2)}</td><td class="num">${fmtRate(p.bitrate_bps)}</td><td class="num">${p.cc_errors ? pill(p.cc_errors, 'bad') : 0}</td><td class="num">${p.scrambled_packets || 0}</td><td>${p.pcr ? pill('PCR', 'ok') : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  },
+  timing(r) {
+    const acc = r.pcr_accuracy || {},
+      name = (pid) => (r.pids || []).find((p) => p.pid === +pid)?.name || '',
+      vbr = acc.applicable === false;
+    const ns = (v) => (v != null ? fmtNum(v, 1) + ' ns' : '—');
+    const issues = r.timing_issues || [];
+    const loc = (l, unit) =>
+      `<span class="timing-loc">${fmtSec(l.stream_time_s)} · pkt ${l.packet} · byte ${l.byte_offset} · <b>${fmtNum(l.value, 3)} ${unit}</b>${l.expected != null ? ` (expected ${fmtNum(l.expected, 3)})` : ''}<button data-goto="${l.byte_offset}">Inspect</button></span>`;
+    const diag = issues.length
+      ? issues
+          .map(
+            (
+              t,
+              i,
+            ) => `<div class="psi-card"><header><span class="priority p${t.priority}">P${t.priority}</span><strong>${esc(t.parameter)}</strong><span>PID ${t.pid ?? '—'} ${esc(name(t.pid))}</span><span class="mono">${esc(t.code)}</span><span>${t.count} occurrence(s)</span>${t.limit != null ? `<span>limit ${t.limit} ${esc(t.unit)}</span>` : ''}</header>
+<dl class="kv"><dt>Worst</dt><dd>${t.worst ? loc(t.worst, t.unit) : '—'}</dd><dt>Why it matters</dt><dd style="font-family:inherit;font-size:13px">${esc(t.explanation)}</dd>
+<dt>Where</dt><dd><details ${i < 2 ? 'open' : ''}><summary>${Math.min(t.locations.length, t.count)} of ${t.count} location(s)</summary>${t.locations.map((l) => `<div>${loc(l, t.unit)}</div>`).join('')}</details></dd></dl></div>`,
+          )
+          .join('')
+      : '<p style="margin-top:10px">No timing problems found: PCR repetition and accuracy, PTS/DTS order and cadence, and decoder buffer delay are all within limits.</p>';
+    return `<div class="kpis">${[
+      ['PCR PID', r.pcr_pid ?? '—'],
+      ['PCR samples', r.pcr_count ?? '—'],
+      ['Max PCR interval', fmtNum(r.pcr_interval_max_ms, 2) + ' ms'],
+      ['Intervals > 40 ms', r.pcr_over_40ms ?? '—'],
+      [
+        'PCR accuracy min',
+        vbr
+          ? 'n/a (VBR)'
+          : acc.min_ns != null
+            ? ns(acc.min_ns)
+            : acc.min_us != null
+              ? acc.min_us + ' µs'
+              : '—',
+      ],
+      [
+        'PCR accuracy max',
+        vbr
+          ? 'n/a (VBR)'
+          : acc.max_ns != null
+            ? ns(acc.max_ns)
+            : acc.max_us != null
+              ? acc.max_us + ' µs'
+              : '—',
+      ],
+      ['PCR samples > ±500 ns', vbr ? 'n/a (VBR)' : (acc.over_500ns ?? '—')],
+      ['PCR segments', acc.segments ?? '—'],
+    ]
+      .map(
+        ([k, v]) =>
+          `<div class="kpi"><span>${k}</span><strong>${esc(v)}</strong></div>`,
+      )
+      .join('')}</div>
+<h3>Timing diagnosis</h3>${diag}
+<h3>PES timing per PID</h3><div class="table-wrap"><table><thead><tr><th class="num">PID</th><th>Content</th><th class="num">PES</th><th class="num">Common PTS step</th><th class="num">Max PTS gap</th><th class="num">DTS non-increasing</th><th class="num">DTS−PCR min (buffer)</th><th class="num">DTS−PCR max</th></tr></thead><tbody>
+${Object.entries(r.pes_timing || {})
+  .map(
+    ([pid, t]) =>
+      `<tr><td class="num">${pid}</td><td>${esc(name(pid))}</td><td class="num">${t.pes_count}</td><td class="num">${t.common_pts_step_ms != null ? fmtNum(t.common_pts_step_ms) + ' ms' : '—'}</td><td class="num">${t.max_pts_gap_s != null ? fmtNum(t.max_pts_gap_s) + ' s' : '—'}</td><td class="num">${t.dts_non_increasing}</td><td class="num">${t.dts_pcr_min_s != null ? fmtNum(t.dts_pcr_min_s) + ' s' : '—'}</td><td class="num">${t.dts_pcr_max_s != null ? fmtNum(t.dts_pcr_max_s) + ' s' : '—'}</td></tr>`,
+  )
+  .join('')}</tbody></table></div>`;
+  },
+  video(r) {
+    const extra = reportVideoMetadata.get(
+      state.report.id + '|' + state.report.path,
+    );
+    const formats =
+      extra?.streams?.filter((stream) => stream.type === 'video') || [];
+    const sourceFormat = formats.length
+      ? `<h3>Source format and capture-wide GOP evidence</h3><div class="table-wrap"><table><thead><tr><th>PID</th><th>Source format</th><th>Inspector preview</th><th>GOP structure</th><th>Hierarchy</th></tr></thead><tbody>${formats
+          .map((stream) => {
+            const structure = (r.video_structure || {})[stream.pid] || {};
+            const gop = stream.gop;
+            const status =
+              gop?.status ||
+              (structure.gop_headers
+                ? structure.closed_gops === structure.gop_headers
+                  ? 'closed GOP headers'
+                  : structure.closed_gops
+                    ? 'mixed open and closed GOP headers'
+                    : 'open GOP headers'
+                : structure.idr_pictures > 0
+                  ? 'IDR closed entries observed; other GOPs not proven'
+                  : 'not established');
+            return `<tr><td class="mono">${stream.pid}</td><td>${esc(stream.chroma_sampling || 'unknown')} · ${stream.bit_depth || '?'}-bit · ${esc(stream.pix_fmt || '')}</td><td>8-bit RGB</td><td>${esc(status)}</td><td>${esc(gop?.hierarchy || 'not established')}${gop?.temporal_ids?.length ? ' · temporal IDs ' + gop.temporal_ids.join(', ') : ''}</td></tr>`;
+          })
+          .join('')}</tbody></table></div>`
+      : `<p class="muted-text">${extra?.error ? esc('Source format unavailable: ' + extra.error) : 'Loading source format…'}</p>`;
+    const hist = (h) => {
+      const e = Object.entries(h || {})
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 12);
+      return e.map(([k, v]) => `${esc(k)}×${v}`).join(' · ') || '—';
+    };
+    let html =
+      sourceFormat +
+      scanTable(r) +
+      Object.entries(
+        r.video_structure || r.h264_structure
+          ? r.video_structure || { '?': r.h264_structure }
+          : {},
+      )
+        .map(
+          ([
+            pid,
+            v,
+          ]) => `<div class="psi-card"><header><strong>PID ${pid} · ${esc(v.codec)}</strong>${v.resolution ? `<span>${esc(v.resolution)}</span>` : ''}${v.scan?.scan_type && v.scan.scan_type !== 'unknown' ? `<span>${esc(v.scan.scan_type)}</span>` : ''}</header><dl class="kv">
+${[
+  ['Pictures / access units', v.access_units ?? v.pictures],
+  ['Picture types', hist(v.picture_types)],
+  ['Slices per picture', hist(v.slices_per_picture)],
+  ['GOP lengths (frames)', hist(v.gop_lengths)],
+  ['IDR pictures', v.idr_pictures],
+  [
+    'CRA / BLA pictures',
+    v.cra_pictures != null ? `${v.cra_pictures} / ${v.bla_pictures}` : null,
+  ],
+  ['Leading pictures (RASL/RADL)', v.leading_pictures],
+  ['Temporal layers (ID×pictures)', v.temporal_ids ? hist(v.temporal_ids) : null],
+  [
+    'GOP headers / closed',
+    v.gop_headers != null ? `${v.gop_headers} / ${v.closed_gops}` : null,
+  ],
+  [
+    'Picture structures',
+    v.picture_structures ? hist(v.picture_structures) : null,
+  ],
+  ['Progressive sequence', v.progressive_sequence],
+  [
+    v.vps_nals != null ? 'VPS / SPS / PPS' : 'SPS / PPS',
+    v.sps_nals == null
+      ? null
+      : v.vps_nals != null
+        ? `${v.vps_nals} / ${v.sps_nals} / ${v.pps_nals}`
+        : `${v.sps_nals} / ${v.pps_nals ?? '—'}`,
+  ],
+  [
+    'SEI / AUD / Filler',
+    v.sei_nals != null
+      ? `${v.sei_nals} / ${v.aud_nals} / ${v.filler_nals}`
+      : null,
+  ],
+  ['End-of-sequence NALs', v.eos_nals],
+  ['A/53 GA94 caption markers', v.ga94_caption_markers],
+]
+  .filter(([, x]) => x != null)
+  .map(([k, x]) => `<dt>${k}</dt><dd>${esc(x)}</dd>`)
+  .join('')}</dl></div>`,
+        )
+        .join('');
+    const streams = r.ffprobe?.streams || [];
+    html += `<h3>Codec parameters (FFprobe)</h3><div class="table-wrap"><table><thead><tr><th>#</th><th>PID</th><th>Type</th><th>Codec</th><th>Profile / level</th><th>Format</th><th>Rate</th><th>Field order / layout</th><th>Colour</th><th>Bitrate</th><th>Language</th></tr></thead><tbody>
+${
+  streams
+    .map(
+      (
+        s,
+      ) => `<tr><td>${s.index}</td><td class="mono">${esc(s.id)}</td><td>${esc(s.codec_type)}</td><td><b>${esc(s.codec_long_name || s.codec_name)}</b></td><td>${esc(s.profile || '')} ${s.level != null && s.level > 0 ? 'L' + s.level : ''}</td>
+<td>${s.codec_type === 'video' ? `${s.width}×${s.height} ${esc(s.pix_fmt)} SAR ${esc(s.sample_aspect_ratio)} DAR ${esc(s.display_aspect_ratio)}` : s.codec_type === 'audio' ? `${esc(s.sample_rate)} Hz ${s.channels} ch ${esc(s.sample_fmt)}` : ''}</td>
+<td class="mono">${esc(s.r_frame_rate || '')}${s.avg_frame_rate && s.avg_frame_rate !== s.r_frame_rate ? ' (avg ' + esc(s.avg_frame_rate) + ')' : ''}</td><td>${esc(s.field_order || s.channel_layout || '')}</td>
+<td>${esc([s.color_range, s.color_space, s.color_primaries, s.color_transfer].filter(Boolean).join(' / '))}</td><td class="num">${s.bit_rate ? fmtRate(+s.bit_rate) : '—'}</td><td>${esc(s.tags?.language || '')}</td></tr>`,
+    )
+    .join('') || '<tr><td colspan="11">FFprobe data not available.</td></tr>'
+}</tbody></table></div>`;
+    return html;
+  },
+  scte(r) {
+    const events = r.scte35 || [];
+    if (!events.length) {
+      const advertised = [
+        ...new Set(
+          (r.pmts || [])
+            .flatMap((pmt) => pmt.streams || [])
+            .filter(
+              (stream) =>
+                stream.kind === 'scte35' || stream.stream_type === 0x86,
+            )
+            .map((stream) => stream.pid),
+        ),
+      ];
+      if (!advertised.length)
+        return '<p style="margin-top:12px">No SCTE-35 sections decoded and no SCTE-35 PID advertised in the captured PMTs.</p>';
+      const pids = advertised.map((pid) => {
+        const packets =
+          (r.pids || []).find((row) => row.pid === pid)?.packets ??
+          r.pid_packets?.[pid] ??
+          0;
+        return `PID ${pid} (${hex(pid)}): ${packets.toLocaleString()} packets captured`;
+      });
+      return `<p style="margin-top:12px">SCTE-35 is advertised in the PMT. ${pids.join('; ')}. No SCTE-35 sections decoded in this capture. An event-driven SCTE-35 PID can remain silent between cues.</p>`;
+    }
+    return `<div class="table-wrap"><table><thead><tr><th>Received</th><th>Source</th><th>PID</th><th>Command</th><th>Event ID</th><th>Out</th><th>Immediate</th><th>Splice PTS</th><th>Pre-roll</th><th>Duration</th><th>Auto return</th><th>Segmentation</th><th>Position</th><th>CRC</th><th></th></tr></thead><tbody>
+${events.map((e, i) => scteRow(e, { name: 'file' }, i, ` <button data-sframe="${i}">Show frame</button>`).replace(`data-scte="${i}"`, `data-rscte="${i}"`)).join('')}</tbody></table></div>`;
+  },
+  graphs(r) {
+    const g = r.graphs;
+    if (!g || !g.duration_s)
+      return `<p style="margin-top:12px">${(r.analyzer_version || 0) < 4 ? 'This analysis predates the graphs. Press Re-analyze to build them.' : 'No graphs: the capture has no continuous PCR to build a time base from.'}</p>`;
+    const acc = g.pcr_accuracy,
+      kpi = (k, v, bad) =>
+        `<div class="kpi"><span>${k}</span><strong style="${bad ? 'color:var(--red)' : ''}">${esc(v)}</strong></div>`;
+    let html = `<p class="hint-text">Times are stream time from the PCR clock (${fmtSec(g.duration_s)} in total). ${acc.applicable ? '' : '<b>PCR accuracy is not applicable here:</b> the stream has no null packets, so it is variable bitrate and the constant-rate model does not hold. '}Decoder buffer figures use a byte-accurate model of the elementary stream buffer: bytes received by the PCR time of each decode minus the access units already removed.</p>`;
+    html += Chart.card(
+      'g-acc',
+      'PCR accuracy',
+      acc.applicable
+        ? 'TR 101 290 limit ±500 ns'
+        : 'reference only (VBR stream)',
+    );
+    html += Chart.card(
+      'g-int',
+      'PCR interval',
+      'recommended ≤ 40 ms, hard limit 100 ms',
+    );
+    for (const b of g.buffers) {
+      const over = b.limit_bytes && b.peak_bytes > b.limit_bytes;
+      html += `<h3>PID ${b.pid} (${hex(b.pid)}) · ${esc(b.name)}</h3><div class="kpis">${[
+        kpi('Peak fullness', fmtBytes(b.peak_bytes), over),
+        kpi('Buffer size', b.limit_bytes ? fmtBytes(b.limit_bytes) : 'unknown'),
+        kpi(
+          'Peak vs size',
+          b.limit_bytes
+            ? Math.round((b.peak_bytes * 100) / b.limit_bytes) + ' %'
+            : '—',
+          over,
+        ),
+        kpi('Lowest after removal', fmtBytes(b.min_after_bytes)),
+        kpi('Median buffer delay', fmtNum(b.median_delay_ms, 0) + ' ms'),
+        kpi('Underflows', b.reliable ? b.underflows : 'n/a', b.underflows > 0),
+      ].join('')}</div>`;
+      html += `<p class="hint-text">${b.limit_source ? `Size reference: ${esc(b.limit_source)}. ` : 'No buffer size is signalled for this stream. '}${b.reliable ? (b.underflows ? `<b style="color:var(--red)">${b.underflows} access unit(s) were incomplete at their decode time</b>; the first ones are marked in red and listed under PCR &amp; timing.` : 'Every access unit was complete by its decode time.') : `<b>DTS and PCR do not share a time base here</b> (median delay ${fmtNum(b.median_delay_ms, 0)} ms), so buffer fullness is not meaningful for this PID.`}</p>`;
+      html += Chart.card(
+        `g-buf-${b.pid}`,
+        `Decoder buffer fullness, PID ${b.pid}`,
+        'just before and just after each access unit is removed',
+      );
+      html += Chart.card(
+        `g-del-${b.pid}`,
+        `Buffer delay, PID ${b.pid}`,
+        'DTS minus arrival of the first byte; below 0 is an underflow',
+      );
+    }
+    return html;
+  },
+  audio(r) {
+    return `<div id="audio-panel" class="audio-panel"><p style="margin-top:12px">Loading…</p></div>`;
+  },
+  raw(r) {
+    return `<pre>${esc(JSON.stringify(r, null, 2))}</pre>`;
+  },
+};
+const scanLabel = (r) =>
+  Object.values(r.video_scan || {})
+    .map(
+      (v) =>
+        `${(v.resolution || '').split('x')[1] || '?'}${v.scan_type === 'progressive' ? 'p' : v.scan_type === 'interlaced' ? 'i' : v.scan_type === 'mixed' ? 'p/i' : ''}${v.frame_rate ? Math.round(v.frame_rate * 100) / 100 : ''}${v.scan_type === 'unknown' ? ' ?' : ''}`,
+    )
+    .join(' · ') || '—';
+function scanTable(r) {
+  const rows = Object.values(r.video_scan || {});
+  if (!rows.length) return '';
+  const chip = (t) =>
+    t === 'progressive'
+      ? pill('PROGRESSIVE', 'ok')
+      : t === 'interlaced'
+        ? pill('INTERLACED', 'warn')
+        : t === 'mixed'
+          ? pill('MIXED', 'warn')
+          : pill('UNKNOWN', 'muted-pill');
+  return `<h3>Scan type</h3><div class="table-wrap"><table><thead><tr><th class="num">PID</th><th>Codec</th><th>Scan</th><th>Format</th><th class="num">Frame rate</th><th>Field order</th><th>Evidence</th></tr></thead><tbody>${rows
+    .map(
+      (
+        v,
+      ) => `<tr><td class="num">${v.pid}</td><td>${esc(v.codec)}</td><td>${chip(v.scan_type)}</td>
+<td>${esc(v.resolution || '—')}${v.scan_type === 'interlaced' ? ' (interlaced frames)' : ''}</td><td class="num">${v.frame_rate ? fmtNum(v.frame_rate, 2) + ' fps' : '—'}${v.scan_type === 'interlaced' && v.frame_rate ? ` (${fmtNum(v.frame_rate * 2, 2)} fields/s)` : ''}</td>
+<td>${esc(v.field_dominance || (v.top_field_first != null && v.scan_type === 'interlaced' ? (v.top_field_first ? 'top field first' : 'bottom field first') : '—'))}</td><td class="wrap">${esc(v.detail || '')} <span class="mono">[${esc(v.source)}]</span></td></tr>`,
+    )
+    .join('')}</tbody></table></div>`;
+}
+const REPORT_AFTER = {
+  graphs(r) {
+    const g = r.graphs;
+    if (!g || !g.duration_s) return;
+    const acc = g.pcr_accuracy,
+      int = g.pcr_interval;
+    Chart.draw('g-acc', {
+      series: [
+        {
+          name: 'accuracy (min to max)',
+          x: acc.x,
+          lo: acc.min,
+          hi: acc.max,
+          color: '#285ea8',
+        },
+      ],
+      fmtY: (v) => fmtNum(v, 0) + ' ns',
+      hlines: acc.applicable
+        ? [
+            { y: acc.limit_ns, label: '+500 ns' },
+            { y: -acc.limit_ns, label: '−500 ns' },
+          ]
+        : [],
+    });
+    Chart.draw('g-int', {
+      series: [
+        {
+          name: 'interval (min to max)',
+          x: int.x,
+          lo: int.min,
+          hi: int.max,
+          color: '#157b91',
+        },
+      ],
+      fmtY: (v) => fmtNum(v, 1) + ' ms',
+      zeroBase: true,
+      hlines: [
+        { y: int.limit_ms, label: '40 ms', color: '#c17a16' },
+        { y: int.hard_limit_ms, label: '100 ms' },
+      ],
+    });
+    g.buffers.forEach((b, i) => {
+      const color = COLORS[i % COLORS.length],
+        marks = (b.first_underflows || []).map((u) => ({ x: u.x }));
+      Chart.draw(`g-buf-${b.pid}`, {
+        series: [
+          {
+            name: 'before removal (peak)',
+            x: b.occupancy.x,
+            y: b.occupancy.max,
+            color,
+            width: 1.8,
+          },
+          {
+            name: 'after removal (lowest)',
+            x: b.after_removal.x,
+            y: b.after_removal.min,
+            color: '#7a8691',
+            width: 1.2,
+          },
+        ],
+        fmtY: fmtBytes,
+        zeroBase: true,
+        hlines: b.limit_bytes
+          ? [
+              {
+                y: b.limit_bytes,
+                label: `buffer size ${fmtBytes(b.limit_bytes)}`,
+              },
+            ]
+          : [],
+        markers: marks,
+      });
+      Chart.draw(`g-del-${b.pid}`, {
+        series: [
+          {
+            name: 'delay (min to max)',
+            x: b.delay_ms.x,
+            lo: b.delay_ms.min,
+            hi: b.delay_ms.max,
+            color,
+          },
+        ],
+        fmtY: (v) => fmtNum(v, 0) + ' ms',
+        hlines: [{ y: 0, label: 'underflow below this', color: '#c33d32' }],
+        markers: marks,
+      });
+    });
+  },
+  audio(r) {
+    loadAudio(false);
+  },
+};
+
+/* ------------------------------------------------------------ audio levels */
+const AUDIO = { timer: null };
+async function loadAudio(start, force = false) {
+  const panel = $('#audio-panel'),
+    path = state.report?.path;
+  clearTimeout(AUDIO.timer);
+  if (!panel || !path || state.reportTab !== 'audio') return;
+  try {
+    const st = start
+      ? await api('/api/audio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path, force }),
+        })
+      : await api('/api/audio?path=' + encodeURIComponent(path));
+    if (st.status === 'complete') return renderAudio(st.result);
+    if (st.status === 'running') {
+      panel.innerHTML = `<p style="margin-top:12px">Measuring audio levels… ${Math.round((st.progress || 0) * 100)} %</p><div class="bar" style="max-width:420px"><i style="width:${Math.round((st.progress || 0) * 100)}%"></i></div><p class="hint-text">Every audio PID is decoded once, at low priority, so live inputs are not affected.</p>`;
+      AUDIO.timer = setTimeout(() => loadAudio(false), 1500);
+      return;
+    }
+    panel.innerHTML = `<div class="audio-start"><p>${st.status === 'failed' ? `<b style="color:var(--red)">Audio analysis failed:</b> ${esc(st.error)}` : 'Measure the level of every audio channel: peak, RMS, true peak, silence, clipping and EBU R128 loudness over time.'}</p>
+<button class="primary" id="audio-run">${st.status === 'failed' ? 'Try again' : 'Measure audio levels'}</button><p class="hint-text">All audio PIDs are decoded once, at low priority. The result is cached for this file.</p></div>`;
+    $('#audio-run').onclick = () => loadAudio(true, true);
+  } catch (e) {
+    panel.innerHTML = `<p style="color:var(--red);margin-top:12px">${esc(e.message)}</p>`;
+  }
+}
+const dB = (v) => (v <= -119.9 ? '−∞' : fmtNum(v, 1));
+function renderAudio(result) {
+  const panel = $('#audio-panel');
+  if (!result.streams.length) {
+    panel.innerHTML =
+      '<p style="margin-top:12px">No audio streams found in this file.</p>';
+    return;
+  }
+  const th = result.thresholds || {};
+  let html = `<div class="toolbar-actions" style="margin:10px 0"><button id="audio-redo">Re-measure</button><span class="hint-text">Silence below ${th.silence_dbfs} dBFS · clipping at or above ${th.clip_dbfs} dBFS · levels in 100 ms windows</span></div>`;
+  result.streams.forEach((s, n) => {
+    if (s.error) {
+      html += `<div class="psi-card"><header><strong>Audio stream ${s.index}</strong><span>PID ${s.pid ?? '?'}</span></header><p style="padding:8px 12px;color:var(--red)">${esc(s.error)}</p></div>`;
+      return;
+    }
+    const L = s.loudness,
+      kpi = (k, v, bad) =>
+        `<div class="kpi"><span>${k}</span><strong style="${bad ? 'color:var(--red)' : ''}">${esc(v)}</strong></div>`;
+    const issues = [];
+    s.channel_levels.forEach((c) => {
+      if (c.dead)
+        issues.push(
+          `Channel ${c.name} is silent for the whole file (peak below ${th.silence_dbfs} dBFS).`,
+        );
+      else if (c.silent_percent > 5)
+        issues.push(
+          `Channel ${c.name} is silent for ${c.silent_s} s (${c.silent_percent} %) while other channels carry audio.`,
+        );
+      if (c.clipped_frames)
+        issues.push(
+          `Channel ${c.name} reaches digital full scale in ${c.clipped_frames} window(s): clipping.`,
+        );
+    });
+    if (L.true_peak_dbtp > -1)
+      issues.push(
+        `True peak ${fmtNum(L.true_peak_dbtp, 1)} dBTP is above the EBU R128 limit of −1 dBTP.`,
+      );
+    const live = s.channel_levels.filter((c) => !c.dead);
+    if (live.length >= 2 && s.channels === 2) {
+      const d = Math.abs(live[0].rms_dbfs - live[1].rms_dbfs);
+      if (d > 6)
+        issues.push(
+          `Left and right differ by ${fmtNum(d, 1)} dB RMS: unbalanced stereo.`,
+        );
+    }
+    html += `<div class="psi-card"><header><strong>Audio PID ${s.pid ?? '?'} (${s.pid != null ? hex(s.pid) : '?'})</strong><span>${esc(s.codec)}</span><span>${esc(s.layout || '')} · ${s.channels} ch</span><span>${s.sample_rate} Hz</span><span>${fmtSec(s.duration_s)}</span></header>
+<div class="kpis" style="padding:10px 12px">${[
+      kpi(
+        'Integrated loudness',
+        L.integrated_lufs != null
+          ? fmtNum(L.integrated_lufs, 1) + ' LUFS'
+          : '—',
+      ),
+      kpi('Loudness range', fmtNum(L.range_lu, 1) + ' LU'),
+      kpi(
+        'True peak',
+        fmtNum(L.true_peak_dbtp, 1) + ' dBTP',
+        L.true_peak_dbtp > -1,
+      ),
+      kpi('Momentary max', fmtNum(L.momentary_max_lufs, 1) + ' LUFS'),
+      kpi('Short-term max', fmtNum(L.short_term_max_lufs, 1) + ' LUFS'),
+    ].join('')}</div>
+${issues.length ? `<ul class="audio-issues">${issues.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : '<p class="hint-text" style="padding:0 12px">No silent channels, clipping or true-peak overs.</p>'}
+<div class="table-wrap" style="margin:8px 0 0;border:0;border-top:1px solid var(--line)"><table><thead><tr><th>Ch</th><th>Name</th><th class="num">Peak dBFS</th><th class="num">True peak dBTP</th><th class="num">RMS dBFS</th><th style="min-width:200px">Level</th><th class="num">Silent</th><th class="num">Clipped</th><th>Status</th></tr></thead><tbody>
+${s.channel_levels
+  .map(
+    (
+      c,
+    ) => `<tr><td>${c.channel}</td><td><b>${esc(c.name)}</b></td><td class="num">${dB(c.peak_dbfs)}</td><td class="num">${dB(c.true_peak_dbtp)}</td><td class="num">${dB(c.rms_dbfs)}</td>
+<td><span class="meter"><i class="rms" style="width:${Math.max(0, Math.min(100, ((c.rms_dbfs + 80) / 80) * 100))}%"></i><b class="pk" style="left:${Math.max(0, Math.min(100, ((c.peak_dbfs + 80) / 80) * 100))}%"></b></span></td>
+<td class="num">${c.silent_percent}%</td><td class="num">${c.clipped_frames}</td><td>${c.dead ? pill('SILENT', 'bad') : c.clipped_frames ? pill('CLIPPING', 'bad') : c.silent_percent > 5 ? pill('GAPS', 'warn') : pill('OK', 'ok')}</td></tr>`,
+  )
+  .join('')}</tbody></table></div>
+${Chart.card(`a-${n}-rms`, 'RMS level per channel', 'dBFS')}${Chart.card(`a-${n}-peak`, 'Peak level per channel', 'dBFS, highest sample in each interval')}${Chart.card(`a-${n}-lufs`, 'Loudness over time', 'EBU R128 momentary (400 ms) and short-term (3 s)')}</div>`;
+  });
+  panel.innerHTML = html;
+  $('#audio-redo').onclick = () => loadAudio(true, true);
+  result.streams.forEach((s, n) => {
+    if (s.error) return;
+    const names = s.channel_names,
+      ser = s.series,
+      colors = [
+        '#285ea8',
+        '#c33d32',
+        '#167b5b',
+        '#7a8691',
+        '#c17a16',
+        '#7b4fb0',
+        '#157b91',
+        '#a0447a',
+      ];
+    const lines = (key) =>
+      names.map((name, i) => ({
+        name,
+        x: ser.x,
+        y: ser[key][name],
+        color: colors[i % colors.length],
+        width: 1.3,
+      }));
+    Chart.draw(`a-${n}-rms`, {
+      series: lines('rms'),
+      fmtY: (v) => fmtNum(v, 0) + ' dB',
+      clampY: [-90, 3],
+    });
+    Chart.draw(`a-${n}-peak`, {
+      series: lines('peak'),
+      fmtY: (v) => fmtNum(v, 0) + ' dB',
+      clampY: [-90, 3],
+      hlines: [{ y: -1, label: '−1 dBFS', color: '#c17a16' }],
+    });
+    Chart.draw(`a-${n}-lufs`, {
+      series: [
+        {
+          name: 'momentary',
+          x: ser.x,
+          y: ser.momentary,
+          color: '#285ea8',
+          width: 1.1,
+        },
+        {
+          name: 'short-term',
+          x: ser.x,
+          y: ser.short_term,
+          color: '#c17a16',
+          width: 1.8,
+        },
+      ],
+      fmtY: (v) => fmtNum(v, 0) + ' LUFS',
+      clampY: [-70, 0],
+      hlines: [
+        { y: -23, label: '−23 LUFS (EBU R128)', color: '#167b5b' },
+        { y: -24, label: '−24 LUFS (ATSC A/85)', color: '#7b4fb0' },
+      ],
+    });
+  });
+}
+async function analyzePath(path) {
+  if (!path) return toast('Choose a capture first');
+  try {
+    const r = await api('/api/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+    toast(`Analysis #${r.analysis_id} started`);
+    await loadAnalyses();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+$('#analyze-btn').onclick = () => analyzePath($('#analyze-file').value);
+let metaSave = null;
+function openMetaDialog({ heading, file, meta = {}, submit, onSave }) {
+  const form = $('#meta-form');
+  form.reset();
+  $('#meta-heading').textContent = heading;
+  $('#meta-file').textContent = file;
+  for (const key of ['title', 'reference', 'description'])
+    form.elements[key].value = meta[key] || '';
+  $('#meta-submit').textContent = submit;
+  $('#meta-error').textContent = '';
+  metaSave = onSave;
+  $('#meta-dialog').showModal();
+  form.elements.title.focus();
+}
+$('#close-meta').onclick = $('#cancel-meta').onclick = () =>
+  $('#meta-dialog').close();
+$('#meta-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target),
+    data = {
+      title: f.get('title'),
+      reference: f.get('reference'),
+      description: f.get('description'),
+    };
+  $('#meta-submit').disabled = true;
+  try {
+    await metaSave(data);
+    $('#meta-dialog').close();
+  } catch (x) {
+    $('#meta-error').textContent = x.message;
+  } finally {
+    $('#meta-submit').disabled = false;
+  }
+};
+function editCaptureMeta(path, meta) {
+  openMetaDialog({
+    heading: 'Recording details',
+    file: path,
+    meta,
+    submit: 'Save',
+    onSave: async (data) => {
+      await api('/api/capture/meta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path, ...data }),
+      });
+      toast('Recording details saved');
+      await Promise.all([loadFiles(), loadAnalyses()]);
+      if (state.report?.path === path) await openReport(state.report.id);
+      Insp.refreshNames();
+    },
+  });
+}
+function uploadCapture(f, meta) {
+  const xhr = new XMLHttpRequest(),
+    bar = $('#upload-progress');
+  xhr.open('POST', '/api/upload');
+  xhr.setRequestHeader('X-Filename', f.name);
+  for (const [key, value] of Object.entries(meta))
+    xhr.setRequestHeader(
+      'X-Capture-' + key[0].toUpperCase() + key.slice(1),
+      encodeURIComponent(value || ''),
+    );
+  xhr.upload.onprogress = (ev) => {
+    bar.style.width = (ev.loaded / ev.total) * 100 + '%';
+  };
+  xhr.onload = async () => {
+    bar.style.width = '0';
+    try {
+      const r = JSON.parse(xhr.responseText);
+      if (xhr.status >= 400) throw new Error(r.error);
+      toast(`Uploaded; analysis #${r.analysis_id} started`);
+      await loadAnalyses();
+      await loadFiles();
+    } catch (x) {
+      toast(x.message);
+    }
+  };
+  xhr.onerror = () => {
+    bar.style.width = '0';
+    toast('Upload failed');
+  };
+  xhr.send(f);
+}
+$('#upload-file').onchange = (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  openMetaDialog({
+    heading: 'Upload capture',
+    file: `${f.name} · ${fmtBytes(f.size)}`,
+    meta: { title: f.name.replace(/\.[^.]+$/, '') },
+    submit: 'Upload and analyze',
+    onSave: async (data) => uploadCapture(f, data),
+  });
+};
+
+/* ------------------------------------------------------------ video inspector */
+const GOP_START = new Set(['IDR', 'I', 'I(closed)', 'CRA', 'BLA']);
+const Insp = {
+  src: { a: null, b: null },
+  n: 0,
+  offsets: { a: 0, b: 0 },
+  mode: 'split',
+  split: 0.5,
+  opacity: 0.5,
+  gain: 4,
+  zoom: 'fit',
+  token: 0,
+  images: { a: null, b: null },
+  info: { a: null, b: null },
+  cache: new Map(),
+  playing: false,
+  playKind: null,
+  proxies: { a: null, b: null },
+  canvas: $('#stage'),
+  ctx: $('#stage').getContext('2d', { willReadFrequently: true }),
+
+  async open(side, path, n = null) {
+    show('inspector');
+    const box = $(`.source[data-side="${side}"]`);
+    box.querySelector('.src-file').value = path;
+    await this.loadSource(side, path);
+    if (n != null) this.go(n);
+  },
+  async openAtScte(path, event) {
+    await this.open('a', path);
+    const idx = this.src.a?.index;
+    if (!idx) return;
+    const target =
+      event.detail?.splice_time?.pts_time ?? event.video_pts_at_arrival;
+    if (target == null) return;
+    let best = 0,
+      bestD = Infinity;
+    const M = 2 ** 33;
+    idx.pts.forEach((p, i) => {
+      let d = Math.abs((((p - target) % M) + M) % M);
+      d = Math.min(d, M - d);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    this.go(best);
+    toast(
+      `Frame ${best} — ${event.detail?.splice_time?.pts_time != null ? 'splice point PTS' : 'SCTE-35 arrival (splice_immediate)'}`,
+    );
+  },
+  async loadSource(side, path) {
+    const box = $(`.source[data-side="${side}"]`),
+      streamSel = box.querySelector('.src-stream');
+    this.stop();
+    this.src[side] = null;
+    this.images[side] = null;
+    this.proxies[side] = null;
+    if (!path) {
+      streamSel.innerHTML = '';
+      box.querySelector('.src-meta').textContent = '';
+      this.renderRecordings();
+      this.render();
+      return;
+    }
+    try {
+      this.message('Probing…');
+      const info = await api(
+        '/api/media/info?path=' + encodeURIComponent(path),
+      );
+      const videos = info.streams.filter((s) => s.type === 'video');
+      if (!videos.length) throw new Error('No video stream in this file');
+      streamSel.innerHTML = videos
+        .map(
+          (s) =>
+            `<option value="${s.index}">PID ${s.pid} (${hex(s.pid)}) · ${esc(s.codec)} ${s.width}×${s.height} ${s.fps ? s.fps.toFixed(2) : ''} ${s.field_order && s.field_order !== 'progressive' ? 'i' : 'p'}${s.program != null ? ' · prog ' + s.program : ''}</option>`,
+        )
+        .join('');
+      await this.loadStream(side, path, +streamSel.value);
+    } catch (e) {
+      this.message(e.message);
+      toast(e.message);
+    }
+  },
+  async loadStream(side, path, stream) {
+    this.message('Indexing frames…');
+    const index = await api(
+      `/api/media/index?path=${encodeURIComponent(path)}&stream=${stream}`,
+    );
+    this.src[side] = {
+      path,
+      stream,
+      index,
+      gops: index.types
+        ? index.types
+            .map((t, i) => (GOP_START.has(t) ? i : -1))
+            .filter((i) => i >= 0)
+        : index.key,
+    };
+    const s = index.stream;
+    this.describeSource(side);
+    for (const key of reportVideoMetadata.keys())
+      if (key.endsWith('|' + path)) reportVideoMetadata.delete(key);
+    if (
+      s.field_order &&
+      !['progressive', 'unknown'].includes(s.field_order) &&
+      side === 'a' &&
+      $('#deint').value === 'off'
+    )
+      $('#deint').value = 'auto';
+    const master = this.src.a || this.src.b;
+    this.updateRange();
+    const firstKey = index.key?.[0] ?? 0;
+    // Captures that start mid-GOP have no references for the first pictures; open on the first keyframe.
+    if (this.n === 0 && side === this.masterSide() && firstKey > 0) {
+      toast(
+        `Capture starts mid-GOP: frames 0–${firstKey - 1} precede the first keyframe and cannot be fully decoded. Opening frame ${firstKey}.`,
+      );
+      return this.go(firstKey);
+    }
+    this.go(Math.min(this.n, this.timelineMax()));
+  },
+  message(text) {
+    const m = $('#stage-msg');
+    m.textContent = text || '';
+    m.style.display = text ? 'block' : 'none';
+  },
+  deintParams() {
+    return `deint=${$('#deint').value}&parity=${$('#parity').value}`;
+  },
+  master() {
+    return this.src.a || this.src.b;
+  },
+  masterSide() {
+    return this.src.a ? 'a' : 'b';
+  },
+  frameFor(side) {
+    const s = this.src[side];
+    if (!s) return null;
+    const n = this.n + this.offsets[side];
+    return n >= 0 && n < s.index.count ? n : null;
+  },
+  timelineMax() {
+    const ends = ['a', 'b']
+      .filter((s) => this.src[s])
+      .map((s) => this.src[s].index.count - 1 - this.offsets[s]);
+    return Math.max(0, ...ends);
+  },
+  updateRange() {
+    const max = this.timelineMax();
+    $('#scrub').max = max;
+    $('#frame-n').max = max;
+  },
+  setOffset(side, value) {
+    this.offsets[side] = Math.round(+value || 0);
+    $(`#${side}-offset`).value = this.offsets[side];
+    this.updateRange();
+    this.stop();
+    this.go(Math.min(this.n, this.timelineMax()));
+  },
+
+  async fetchFrame(side, n) {
+    const s = this.src[side],
+      fmt = $('#fmt').value,
+      deint = this.deintParams();
+    const key = `${s.path}|${s.stream}|${n}|${fmt}|${deint}`;
+    if (this.cache.has(key)) {
+      const v = this.cache.get(key);
+      this.cache.delete(key);
+      this.cache.set(key, v);
+      return v;
+    }
+    const r = await fetch(
+      `/api/media/frame?path=${encodeURIComponent(s.path)}&stream=${s.stream}&n=${n}&fmt=${fmt}&index=${s.index.version || 4}&${deint}`,
+    );
+    if (!r.ok)
+      throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    const info = JSON.parse(r.headers.get('X-Frame-Info') || '{}');
+    const bitmap = await createImageBitmap(await r.blob());
+    const value = { bitmap, info };
+    this.cache.set(key, value);
+    while (this.cache.size > 80) {
+      const [k, v] = this.cache.entries().next().value;
+      v.bitmap.close?.();
+      this.cache.delete(k);
+    }
+    return value;
+  },
+  async go(n) {
+    const m = this.master();
+    if (!m) return;
+    this.n = Math.max(0, Math.min(n, this.timelineMax()));
+    this.renderGopMaps();
+    $('#frame-n').value = this.n;
+    $('#scrub').value = this.n;
+    this.showTime();
+    const token = ++this.token;
+    this.message('Decoding…');
+    const tasks = ['a', 'b'].map(async (side) => {
+      const fn = this.frameFor(side);
+      if (!this.src[side]) {
+        this.images[side] = null;
+        this.info[side] = null;
+        return;
+      }
+      if (fn == null) {
+        this.images[side] = null;
+        this.info[side] = { error: 'out of range' };
+        return;
+      }
+      try {
+        const f = await this.fetchFrame(side, fn);
+        if (token === this.token) {
+          this.images[side] = f.bitmap;
+          this.info[side] = f.info;
+        }
+      } catch (e) {
+        if (token === this.token) {
+          this.images[side] = null;
+          this.info[side] = { n: fn, error: e.message };
+        }
+      }
+    });
+    await Promise.all(tasks);
+    if (token !== this.token) return;
+    this.message('');
+    this.render();
+    this.renderInfo();
+    if (!this.playing)
+      ['a', 'b'].forEach((side) => {
+        const fn = this.frameFor(side);
+        if (fn != null && this.src[side] && fn + 1 < this.src[side].index.count)
+          this.fetchFrame(side, fn + 1).catch(() => {});
+      });
+  },
+  gopOf(side, f) {
+    const g = this.src[side].gops,
+      count = this.src[side].index.count;
+    let lo = 0,
+      hi = g.length - 1,
+      k = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (g[mid] <= f) {
+        k = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    const start = k >= 0 ? g[k] : 0,
+      end = (k + 1 < g.length ? g[k + 1] : count) - 1;
+    return { k, total: g.length, start, end };
+  },
+  renderGopMaps() {
+    for (const side of ['a', 'b']) {
+      const box = $(`.gop-map[data-side="${side}"]`),
+        s = this.src[side];
+      if (!s) {
+        box.innerHTML = '';
+        continue;
+      }
+      const f = Math.max(
+        0,
+        Math.min(this.n + this.offsets[side], s.index.count - 1),
+      );
+      const out = this.n + this.offsets[side] !== f;
+      const { k, total, start, end } = this.gopOf(side, f);
+      const access = s.index.access?.[start];
+      const gopStatus = ['IDR', 'BLA', 'I(closed)'].includes(access)
+        ? 'closed entry'
+        : s.index.gop_closed?.[start] === false
+          ? 'open'
+          : access === 'CRA'
+            ? 'CRA; open leading pictures allowed'
+            : 'not established (I-picture is not an IDR)';
+      const MAX = 400,
+        from = end - start + 1 > MAX ? Math.max(start, f - MAX / 2) : start,
+        to = Math.min(end, from + MAX - 1);
+      const types = (s.index.types || []).map((type, i) =>
+          ['IDR', 'CRA', 'BLA', 'I(closed)'].includes(s.index.access?.[i])
+            ? s.index.access[i]
+            : type,
+        ),
+        sizes = s.index.size,
+        lead = new Set(s.index.leading || []);
+      let maxSize = 1;
+      for (let i = from; i <= to; i++) maxSize = Math.max(maxSize, sizes[i]);
+      const label = (t) =>
+        t === 'IDR'
+          ? 'IDR'
+          : t === 'I(closed)'
+            ? 'I'
+            : (t || '?').replace('P/B', 'PB');
+      const cls = (t) =>
+        t === 'IDR'
+          ? 't-IDR'
+          : ['I', 'I(closed)', 'CRA', 'BLA'].includes(t)
+            ? 't-I'
+            : t === 'P'
+              ? 't-P'
+              : t === 'B'
+                ? 't-B'
+                : 't-x';
+      const counts = {};
+      let cells = '',
+        pattern = '';
+      for (let i = from; i <= to; i++) {
+        const t = types[i] || (s.index.key.includes(i) ? 'I' : '?');
+        counts[label(t)] = (counts[label(t)] || 0) + 1;
+        pattern += t === 'IDR' ? '[IDR]' : label(t)[0];
+        cells += `<div class="gop-cell ${cls(t)} ${i === f && !out ? 'cur' : ''} ${lead.has(i) ? 'lead' : ''}" data-f="${i}" title="frame ${i} · ${esc(t)}${t === 'I(closed)' ? ' (closed GOP)' : ''} · ${fmtBytes(sizes[i])} · ${fmtSec(s.index.t[i])}${lead.has(i) ? ' · not decodable (before first keyframe)' : ''}"><span>${label(t)}</span><i class="sz" style="height:${Math.max(2, Math.round((14 * sizes[i]) / maxSize))}px"></i></div>`;
+      }
+      box.innerHTML = `<div class="gop-head"><span class="tag ${side}">${side.toUpperCase()}</span>
+<button data-gop="-1" title="Previous GOP">◀ GOP</button><b>GOP ${k + 1}/${total}</b><button data-gop="1" title="Next GOP">GOP ▶</button>
+<span>frames ${start}–${end} · length ${end - start + 1}${to - from < end - start ? ` (showing ${from}–${to})` : ''} · ${Object.entries(
+        counts,
+      )
+        .map(([t, c]) => `${t}×${c}`)
+        .join(' ')}</span>
+<span class="pattern" title="${esc(pattern)}">${esc(pattern)}</span>${out ? '<span style="color:#f08a7d">current position is outside this source</span>' : ''}</div><div class="gop-evidence">Current GOP: ${esc(gopStatus)}</div><div class="gop-cells">${cells}</div>`;
+      box.querySelectorAll('[data-f]').forEach(
+        (c) =>
+          (c.onclick = () => {
+            this.stop();
+            this.go(+c.dataset.f - this.offsets[side]);
+          }),
+      );
+      box.querySelectorAll('[data-gop]').forEach(
+        (b) =>
+          (b.onclick = () => {
+            const g = s.gops,
+              idx = Math.max(0, Math.min(k + +b.dataset.gop, g.length - 1));
+            this.stop();
+            this.go((g[idx] ?? 0) - this.offsets[side]);
+          }),
+      );
+      box
+        .querySelector('.cur')
+        ?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    }
+  },
+  renderInfo() {
+    const ptype = (i, s) => {
+      const t = this.typeOf(i, s);
+      return `<span class="fbadge-pt pt ${t === 'IDR' ? 'pt-IDR' : ['I', 'P', 'B'].includes(t) ? 'pt-' + t : 'pt-other'}">${esc(t)}${i.key && t !== 'IDR' ? ' key' : ''}</span>`;
+    };
+    const line = (side, cls) => {
+      const s = this.src[side],
+        i = this.info[side];
+      if (!s)
+        return `<span class="${cls}">${side.toUpperCase()}</span> — no source`;
+      if (!i) return `<span class="${cls}">${side.toUpperCase()}</span> …`;
+      if (i.error)
+        return `<span class="${cls}">${side.toUpperCase()}</span> frame ${i.n ?? '—'}: <span style="color:#f08a7d">${esc(i.error)}</span>`;
+      const seg = s.index.segment_starts.filter((x) => x <= i.n).length - 1;
+      return `<span class="${cls}"><b>${side.toUpperCase()}</b></span> <b>${esc(this.titleOf(side))}</b> · frame <b>${i.n}</b>/${s.index.count - 1} · picture type ${ptype(i, s)} · ${fmtSec(i.t)} · PTS ${i.pts} · ${fmtBytes(i.size)}<br>${esc(i.interlace || '')}${i.deinterlacer && i.deinterlacer !== 'off' ? ` · deinterlaced with ${esc(i.deinterlacer)}` : ''} · checksum ${esc(i.checksum || '')} · segment ${seg}${i.exact === false ? ' · <span style="color:#f08a7d">not exact</span>' : ''}${i.reference_warning ? '<br><span style="color:#f08a7d">Decoder reported reference/concealment warnings in the preceding decode history.</span>' : ''}${i.n < (s.index.key?.[0] ?? 0) ? `<br><span style="color:#f08a7d">Before the first keyframe (frame ${s.index.key[0]}): the capture starts mid-GOP, references are missing and the picture is incomplete.</span>` : ''}`;
+    };
+    $('#info-a').innerHTML = line('a', 'a');
+    $('#info-b').innerHTML = line('b', 'b');
+    this.renderRecordings();
+    this.renderBadges();
+  },
+  fileOf(side) {
+    const s = this.src[side];
+    return s ? state.files.find((file) => file.path === s.path) : null;
+  },
+  titleOf(side) {
+    const s = this.src[side];
+    if (!s) return '';
+    return this.fileOf(side)?.meta?.title || s.path.split('/').pop();
+  },
+  refreshNames() {
+    for (const side of ['a', 'b'])
+      if (this.src[side]) this.describeSource(side);
+    this.renderInfo();
+  },
+  describeSource(side) {
+    const s = this.src[side],
+      index = s.index;
+    $(`.source[data-side="${side}"] .src-meta`).textContent =
+      `${this.titleOf(side)} · ${index.count} decoded frames · ${index.key.length} keyframes · ${index.segments} segment(s) · ${index.stream.field_order || ''}`;
+  },
+  renderRecordings() {
+    const block = (side) => {
+      const s = this.src[side];
+      if (!s)
+        return `<div><h4><span class="${side}">${side.toUpperCase()}</span> · no recording loaded</h4></div>`;
+      const file = this.fileOf(side) || {},
+        m = file.meta || {},
+        st = s.index.stream || {},
+        times = s.index.t || [],
+        duration = times.length ? times[times.length - 1] : null;
+      return `<div><h4><span class="${side}">${side.toUpperCase()}</span> · ${esc(this.titleOf(side))}${m.reference ? ` · ID ${esc(m.reference)}` : ''}</h4>
+${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ? 'saved ' + fmtTime(file.mtime) + ' · ' : ''}${esc(st.codec || '')} ${st.width || ''}×${st.height || ''} ${esc(st.field_order || '')} · PID ${st.pid ?? '—'} · ${s.index.count} frames${duration != null ? ' · ' + fmtSec(duration) : ''}${m.source ? `<br>${esc(m.source)}` : ''}${m.description ? `<p>${esc(m.description)}</p>` : ''}<br><a href="#" data-edit-side="${side}">${m.title || m.description ? 'Edit details' : 'Add name / description'}</a></div>`;
+    };
+    const box = $('#rec-info');
+    box.innerHTML =
+      this.src.a || this.src.b ? block('a') + block('b') : '';
+    box.querySelectorAll('[data-edit-side]').forEach(
+      (link) =>
+        (link.onclick = (ev) => {
+          ev.preventDefault();
+          const side = link.dataset.editSide;
+          editCaptureMeta(this.src[side].path, this.fileOf(side)?.meta || {});
+        }),
+    );
+  },
+  renderBadges() {
+    const show = $('#badges').checked,
+      mode = this.mode;
+    for (const side of ['a', 'b']) {
+      const el = $('#badge-' + side),
+        i = this.info[side],
+        s = this.src[side];
+      const visible =
+        show &&
+        s &&
+        i &&
+        !(mode === 'a' && side === 'b') &&
+        !(mode === 'b' && side === 'a');
+      el.style.display = visible ? 'block' : 'none';
+      if (!visible) continue;
+      el.className = `fbadge ${side} ${mode === 'b' && side === 'b' ? 'left' : side === 'a' ? 'left' : 'right'}`;
+      el.innerHTML = i.error
+        ? `${side.toUpperCase()} · ${esc(this.titleOf(side))} · frame ${i.n ?? '—'} · not decodable`
+        : `${side.toUpperCase()} · ${esc(this.titleOf(side))}<span class="pt ${this.typeOf(i, s) === 'IDR' ? 'pt-IDR' : ['I', 'P', 'B'].includes(i.pict_type) ? 'pt-' + i.pict_type : 'pt-other'}">${esc(this.typeOf(i, s))}</span>#${i.n}${i.key && this.typeOf(i, s) !== 'IDR' ? ' · key' : ''} · ${fmtSec(i.t)}`;
+    }
+  },
+  typeOf(info, src) {
+    const indexed = src?.index.access?.[info.n] || src?.index.types?.[info.n];
+    return indexed === 'IDR'
+      ? 'IDR'
+      : indexed === 'I(closed)'
+        ? 'I (closed GOP)'
+        : info.pict_type || indexed || '?';
+  },
+  async save(what) {
+    const stamp = (n) => String(n).padStart(6, '0');
+    const download = (blob, name) => {
+      const u = URL.createObjectURL(blob);
+      const l = document.createElement('a');
+      l.href = u;
+      l.download = name;
+      l.click();
+      setTimeout(() => URL.revokeObjectURL(u), 1000);
+    };
+    if (what === 'view') {
+      if (!this.canvas.width) return toast('Nothing to save');
+      const parts = ['a', 'b']
+        .filter((s) => this.src[s] && this.frameFor(s) != null)
+        .map(
+          (s) =>
+            `${s.toUpperCase()}${stamp(this.frameFor(s))}${this.info[s]?.pict_type || ''}`,
+        );
+      this.canvas.toBlob(
+        (b) => download(b, `compare_${this.mode}_${parts.join('_')}.png`),
+        'image/png',
+      );
+      return;
+    }
+    const s = this.src[what],
+      n = this.frameFor(what);
+    if (!s || n == null) return toast(`No ${what.toUpperCase()} frame to save`);
+    try {
+      const r = await fetch(
+        `/api/media/frame?path=${encodeURIComponent(s.path)}&stream=${s.stream}&n=${n}&fmt=png&index=${s.index.version || 4}&${this.deintParams()}`,
+      );
+      if (!r.ok)
+        throw new Error(
+          (await r.json().catch(() => ({}))).error || r.statusText,
+        );
+      const info = JSON.parse(r.headers.get('X-Frame-Info') || '{}');
+      const base = s.path
+        .split('/')
+        .pop()
+        .replace(/\.[^.]+$/, '');
+      download(
+        await r.blob(),
+        `${base}_pid${s.index.stream.pid}_frame${stamp(n)}_${info.pict_type || 'X'}_pts${info.pts}.png`,
+      );
+    } catch (e) {
+      toast(e.message);
+    }
+  },
+  async openAtByte(path, byte) {
+    await this.open('a', path);
+    const idx = this.src.a?.index;
+    if (!idx?.pos) return;
+    let best = 0;
+    idx.pos.forEach((p, i) => {
+      if (p <= byte && p > idx.pos[best]) best = i;
+    });
+    this.go(best - this.offsets.a);
+    toast(`Frame ${best} — nearest picture at or before byte ${byte}`);
+  },
+
+  sources() {
+    if (this.playKind === 'video')
+      return {
+        a: this.src.a ? $('#vid-a') : null,
+        b: this.src.b ? $('#vid-b') : null,
+      };
+    return { a: this.images.a, b: this.images.b };
+  },
+  dims(img) {
+    return img
+      ? [img.videoWidth || img.width, img.videoHeight || img.height]
+      : [0, 0];
+  },
+  render() {
+    const { a, b } = this.sources(),
+      c = this.canvas,
+      x = this.ctx;
+    const [aw, ah] = this.dims(a),
+      [bw, bh] = this.dims(b);
+    const W = aw || bw,
+      H = ah || bh;
+    if (!W || !H) {
+      c.width = c.height = 0;
+      if (!this.master())
+        this.message('Choose a video source for A and optionally B.');
+      return;
+    }
+    const mode =
+      !b && this.mode !== 'a' ? 'a' : !a && this.mode !== 'b' ? 'b' : this.mode;
+    const cw = mode === 'sbs' ? W * 2 : W;
+    if (c.width !== cw || c.height !== H) {
+      c.width = cw;
+      c.height = H;
+    }
+    x.save();
+    x.globalCompositeOperation = 'source-over';
+    x.globalAlpha = 1;
+    x.fillStyle = '#000';
+    x.fillRect(0, 0, cw, H);
+    const drawB = (sx, sy, sw, sh, dx, dy, dw, dh) =>
+      x.drawImage(
+        b,
+        (sx * bw) / W,
+        (sy * bh) / H,
+        (sw * bw) / W,
+        (sh * bh) / H,
+        dx,
+        dy,
+        dw,
+        dh,
+      );
+    if (mode === 'a') x.drawImage(a, 0, 0, W, H);
+    else if (mode === 'b') drawB(0, 0, W, H, 0, 0, W, H);
+    else if (mode === 'sbs') {
+      x.drawImage(a, 0, 0, W, H);
+      drawB(0, 0, W, H, W, 0, W, H);
+    } else if (mode === 'split') {
+      const s = Math.round(W * this.split);
+      x.drawImage(a, 0, 0, W, H);
+      if (s < W) drawB(s, 0, W - s, H, s, 0, W - s, H);
+      this.divider(s, H);
+    } else if (mode === 'overlay') {
+      x.drawImage(a, 0, 0, W, H);
+      x.globalAlpha = this.opacity;
+      drawB(0, 0, W, H, 0, 0, W, H);
+    } else if (mode === 'diff') {
+      x.drawImage(a, 0, 0, W, H);
+      x.globalCompositeOperation = 'difference';
+      drawB(0, 0, W, H, 0, 0, W, H);
+      x.globalCompositeOperation = 'source-over';
+      if (this.gain > 1) {
+        const d = x.getImageData(0, 0, W, H),
+          p = d.data,
+          g = this.gain;
+        for (let i = 0; i < p.length; i += 4) {
+          p[i] = p[i] * g;
+          p[i + 1] = p[i + 1] * g;
+          p[i + 2] = p[i + 2] * g;
+        }
+        x.putImageData(d, 0, 0);
+      }
+    } else if (mode === 'butterfly') {
+      const half = Math.floor(W / 2),
+        sx = Math.max(
+          0,
+          Math.min(Math.round(W * this.split - half / 2), W - half),
+        );
+      x.drawImage(a, sx, 0, half, H, 0, 0, half, H);
+      x.save();
+      x.translate(W, 0);
+      x.scale(-1, 1);
+      drawB(sx, 0, half, H, 0, 0, W - half, H);
+      x.restore();
+      this.divider(half, H);
+    }
+    x.restore();
+    this.fit();
+  },
+  divider(xpos, H) {
+    const x = this.ctx;
+    x.save();
+    x.globalAlpha = 0.85;
+    x.fillStyle = '#20a98a';
+    x.fillRect(xpos, 0, 1, H);
+    x.restore();
+  },
+  fit() {
+    const c = this.canvas,
+      wrap = $('#stage-wrap');
+    if (!c.width) return;
+    let scale;
+    if (this.zoom === 'fit')
+      scale = Math.min(
+        (wrap.clientWidth - 4) / c.width,
+        (wrap.clientHeight - 4) / c.height,
+      );
+    else scale = +this.zoom;
+    c.style.width = Math.round(c.width * scale) + 'px';
+    c.style.height = Math.round(c.height * scale) + 'px';
+    c.classList.toggle('pixelated', scale >= 2);
+    wrap.classList.toggle('zoomed', this.zoom !== 'fit');
+  },
+
+  step(what) {
+    const m = this.master();
+    if (!m) return;
+    const keys = this.src[this.masterSide()].gops,
+      off = this.offsets[this.masterSide()],
+      cur = this.n + off;
+    let n = this.n;
+    if (what === 'first') n = 0;
+    else if (what === 'last') n = this.timelineMax();
+    else if (what === 'gop') n = (keys.find((k) => k > cur) ?? cur) - off;
+    else if (what === '-gop')
+      n = ([...keys].reverse().find((k) => k < cur) ?? off) - off;
+    else n += +what;
+    this.stop();
+    this.go(n);
+  },
+  showTime() {
+    const m = this.master(),
+      fn = this.frameFor(this.masterSide());
+    const frames = ['a', 'b']
+      .filter((s) => this.src[s])
+      .map((s) => `${s.toUpperCase()}#${this.frameFor(s) ?? '—'}`)
+      .join(' ');
+    $('#frame-time').textContent =
+      `${fn != null ? fmtSec(m.index.t[fn]) : '—'} / ${fmtSec(m.index.t[m.index.count - 1])} · ${frames}`;
+  },
+
+  async play() {
+    if (this.playing) return this.stop();
+    const m = this.master();
+    if (!m) return;
+    const ready = await this.ensureProxies();
+    this.playing = true;
+    $('#play-btn').textContent = '❚❚';
+    if (ready) return this.playVideo();
+    this.playKind = 'frames';
+    this.playFrames();
+  },
+  async ensureProxies() {
+    const deint = $('#deint').value,
+      parity = $('#parity').value;
+    const sides = ['a', 'b'].filter((s) => this.src[s]);
+    const statuses = await Promise.all(
+      sides.map((s) =>
+        api('/api/media/proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            path: this.src[s].path,
+            stream: this.src[s].stream,
+            deint,
+            parity,
+          }),
+        }),
+      ),
+    );
+    sides.forEach((s, i) => (this.proxies[s] = statuses[i]));
+    if (statuses.every((x) => x.status === 'complete')) return true;
+    const failed = statuses.find((x) => x.status === 'failed');
+    if (failed) toast('Proxy failed: ' + failed.error);
+    else {
+      toast(
+        'Building browser playback proxy in the background; frame-by-frame playback meanwhile.',
+      );
+      this.pollProxies();
+    }
+    return false;
+  },
+  async pollProxies() {
+    clearTimeout(this.proxyTimer);
+    const pending = ['a', 'b'].filter(
+      (s) => this.proxies[s] && this.proxies[s].status === 'running',
+    );
+    if (!pending.length) return;
+    for (const s of pending)
+      this.proxies[s] = await api(
+        '/api/media/proxy/' + this.proxies[s].key,
+      ).catch(() => this.proxies[s]);
+    const p = pending
+      .map(
+        (s) =>
+          `${s.toUpperCase()} ${Math.round((this.proxies[s].progress || 0) * 100)}%`,
+      )
+      .join(' · ');
+    $('#info-m').innerHTML = `Playback proxy: ${esc(p)}`;
+    if (
+      ['a', 'b']
+        .filter((s) => this.proxies[s])
+        .every((s) => this.proxies[s].status === 'complete')
+    ) {
+      $('#info-m').innerHTML =
+        'Playback proxy ready — press ▶ for real-time synchronized playback.';
+      return;
+    }
+    this.proxyTimer = setTimeout(() => this.pollProxies(), 1500);
+  },
+  proxyTime(side, n) {
+    const s = this.src[side],
+      p = this.proxies[side];
+    return Math.max(
+      0,
+      s.index.t[n] - (p?.source_first_frame || 0) + (p?.proxy_video_start || 0),
+    );
+  },
+  frameAt(side, time) {
+    const s = this.src[side],
+      p = this.proxies[side],
+      t = time - (p?.proxy_video_start || 0) + (p?.source_first_frame || 0),
+      arr = s.index.t;
+    let lo = 0,
+      hi = arr.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (arr[mid] < t) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo > 0 && Math.abs(arr[lo - 1] - t) < Math.abs(arr[lo] - t)
+      ? lo - 1
+      : lo;
+  },
+  async playVideo() {
+    this.playKind = 'video';
+    const va = $('#vid-a'),
+      vb = $('#vid-b'),
+      sides = ['a', 'b'].filter((s) => this.src[s]);
+    const video = { a: va, b: vb };
+    await Promise.all(
+      sides.map(
+        (s) =>
+          new Promise((res) => {
+            const v = video[s],
+              url = `/media/proxy/${this.proxies[s].key}.mp4`;
+            if (!v.src.endsWith(url)) v.src = url;
+            const n = Math.max(
+              0,
+              Math.min(this.n + this.offsets[s], this.src[s].index.count - 1),
+            );
+            v.currentTime = this.proxyTime(s, n);
+            v.addEventListener('seeked', res, { once: true });
+            setTimeout(res, 1500);
+          }),
+      ),
+    );
+    va.muted = !this.src.a;
+    vb.muted = true;
+    const master = this.src.a ? va : vb;
+    const startA = va.currentTime,
+      startB = vb.currentTime;
+    sides.forEach((s) => video[s].play().catch((e) => toast(e.message)));
+    const fpsB = this.src.b?.index.stream.fps || 30;
+    const loop = () => {
+      if (!this.playing || this.playKind !== 'video') return;
+      if (this.src.a && this.src.b && !vb.paused) {
+        const want = startB + (va.currentTime - startA);
+        if (Math.abs(vb.currentTime - want) > 1.5 / fpsB) vb.currentTime = want;
+      }
+      const side = this.masterSide();
+      this.n = Math.max(
+        0,
+        this.frameAt(side, master.currentTime) - this.offsets[side],
+      );
+      const shown = this.n;
+      $('#scrub').value = this.n;
+      $('#frame-n').value = this.n;
+      this.showTime();
+      if (shown !== this.mapN) {
+        this.mapN = shown;
+        this.renderGopMaps();
+      }
+      this.render();
+      if (master.ended) return this.stop();
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  },
+  async playFrames() {
+    const m = this.master();
+    while (
+      this.playing &&
+      this.playKind === 'frames' &&
+      this.n < this.timelineMax()
+    ) {
+      const started = performance.now();
+      await this.go(this.n + 1);
+      await new Promise((r) =>
+        setTimeout(
+          r,
+          Math.max(
+            0,
+            1000 / (m.index.stream.fps || 30) - (performance.now() - started),
+          ),
+        ),
+      );
+    }
+    if (this.playKind === 'frames') this.stop();
+  },
+  stop() {
+    const wasVideo = this.playKind === 'video';
+    this.playing = false;
+    $('#play-btn').textContent = '▶';
+    if (wasVideo) {
+      $('#vid-a').pause();
+      $('#vid-b').pause();
+      const side = this.masterSide();
+      this.playKind = null;
+      if (this.src[side])
+        this.go(
+          this.frameAt(
+            side,
+            (side === 'a' ? $('#vid-a') : $('#vid-b')).currentTime,
+          ) - this.offsets[side],
+        );
+    } else this.playKind = null;
+  },
+  async metrics() {
+    if (!this.src.a || !this.src.b) return toast('Load both A and B');
+    const an = this.frameFor('a'),
+      bn = this.frameFor('b');
+    if (an == null || bn == null) return toast('Frame out of range');
+    $('#info-m').textContent = 'Measuring…';
+    try {
+      const r = await api(
+        `/api/media/metrics?a=${encodeURIComponent(this.src.a.path)}&as=${this.src.a.stream}&an=${an}&b=${encodeURIComponent(this.src.b.path)}&bs=${this.src.b.stream}&bn=${bn}&${this.deintParams()}`,
+      );
+      const p = r.psnr || {},
+        s = r.ssim || {};
+      $('#info-m').innerHTML =
+        `<b>A#${an} vs B#${bn}</b><br>PSNR Y ${fmtNum(p.y, 2)} U ${fmtNum(p.u, 2)} V ${fmtNum(p.v, 2)} · avg <b>${fmtNum(p.average, 2)} dB</b><br>SSIM Y ${fmtNum(s.y, 4)} · all <b>${fmtNum(s.all, 4)}</b>`;
+    } catch (e) {
+      $('#info-m').textContent = e.message;
+    }
+  },
+  setMode(mode) {
+    this.mode = mode;
+    $$('#mode-bar button').forEach((b) =>
+      b.classList.toggle('active', b.dataset.mode === mode),
+    );
+    $('#split-ctl').classList.toggle(
+      'hidden',
+      !['split', 'butterfly'].includes(mode),
+    );
+    $('#opacity-ctl').classList.toggle('hidden', mode !== 'overlay');
+    $('#gain-ctl').classList.toggle('hidden', mode !== 'diff');
+    this.canvas.style.cursor = ['split', 'butterfly'].includes(mode)
+      ? 'ew-resize'
+      : 'default';
+    this.render();
+    this.renderBadges();
+  },
+};
+
+$$('.source').forEach((box) => {
+  const side = box.dataset.side;
+  box.querySelector('.src-file').onchange = (e) =>
+    Insp.loadSource(side, e.target.value);
+  box.querySelector('.src-stream').onchange = (e) =>
+    Insp.loadStream(
+      side,
+      box.querySelector('.src-file').value,
+      +e.target.value,
+    ).catch((x) => toast(x.message));
+});
+$$('#mode-bar button').forEach(
+  (b) => (b.onclick = () => Insp.setMode(b.dataset.mode)),
+);
+$('#split').oninput = (e) => {
+  Insp.split = e.target.value / 100;
+  Insp.render();
+};
+$('#opacity').oninput = (e) => {
+  Insp.opacity = e.target.value / 100;
+  Insp.render();
+};
+$('#gain').onchange = (e) => {
+  Insp.gain = +e.target.value;
+  Insp.render();
+};
+$('#zoom').onchange = (e) => {
+  Insp.zoom = e.target.value;
+  Insp.fit();
+};
+$('#deint').onchange = $('#parity').onchange = () => {
+  Insp.cache.clear();
+  Insp.stop();
+  Insp.proxies = { a: null, b: null };
+  Insp.go(Insp.n);
+};
+$('#fmt').onchange = () => Insp.go(Insp.n);
+$('#metrics-btn').onclick = () => Insp.metrics();
+$$('[data-save]').forEach((b) => (b.onclick = () => Insp.save(b.dataset.save)));
+$('#badges').onchange = () => Insp.renderBadges();
+$('#play-btn').onclick = () => Insp.play();
+$$('[data-step]').forEach((b) => (b.onclick = () => Insp.step(b.dataset.step)));
+$('#frame-n').onchange = (e) => {
+  Insp.stop();
+  Insp.go(+e.target.value);
+};
+let scrubTimer;
+$('#scrub').oninput = (e) => {
+  Insp.stop();
+  clearTimeout(scrubTimer);
+  const n = +e.target.value;
+  Insp.n = n;
+  Insp.showTime();
+  $('#frame-n').value = n;
+  scrubTimer = setTimeout(() => Insp.go(n), 120);
+};
+$$('.offset').forEach(
+  (input) =>
+    (input.onchange = (e) =>
+      Insp.setOffset(input.dataset.side, e.target.value)),
+);
+$$('[data-off]').forEach(
+  (b) =>
+    (b.onclick = () => {
+      const [side, delta] = b.dataset.off.split(':');
+      Insp.setOffset(side, Insp.offsets[side] + +delta);
+    }),
+);
+$('#reset-offsets').onclick = () => {
+  Insp.offsets = { a: 0, b: 0 };
+  $('#a-offset').value = 0;
+  Insp.setOffset('b', 0);
+};
+$('#fs-btn').onclick = () =>
+  document.fullscreenElement
+    ? document.exitFullscreen()
+    : $('#insp-main')
+        .requestFullscreen()
+        .catch((e) => toast(e.message));
+document.addEventListener('fullscreenchange', () =>
+  requestAnimationFrame(() => Insp.fit()),
+);
+window.addEventListener('resize', () => {
+  drawCharts();
+  drawAlarmChart();
+  Insp.fit();
+});
+(() => {
+  let dragging = false;
+  const setSplit = (ev) => {
+    if (!['split', 'butterfly'].includes(Insp.mode)) return;
+    const r = Insp.canvas.getBoundingClientRect();
+    Insp.split = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+    $('#split').value = Math.round(Insp.split * 100);
+    Insp.render();
+  };
+  Insp.canvas.addEventListener('pointerdown', (ev) => {
+    dragging = true;
+    Insp.canvas.setPointerCapture(ev.pointerId);
+    setSplit(ev);
+  });
+  Insp.canvas.addEventListener('pointermove', (ev) => dragging && setSplit(ev));
+  Insp.canvas.addEventListener('pointerup', () => (dragging = false));
+})();
+document.addEventListener('keydown', (ev) => {
+  if (
+    !$('#inspector').classList.contains('active') ||
+    ev.target.closest('input,select,textarea') ||
+    ev.metaKey ||
+    ev.ctrlKey
+  )
+    return;
+  const map = {
+    ArrowRight: ev.shiftKey ? 'gop' : '1',
+    ArrowLeft: ev.shiftKey ? '-gop' : '-1',
+    Home: 'first',
+    End: 'last',
+  };
+  if (map[ev.key]) {
+    ev.preventDefault();
+    Insp.step(map[ev.key]);
+  } else if (ev.key === ' ') {
+    ev.preventDefault();
+    Insp.play();
+  } else if (ev.key === 'f' || ev.key === 'F') $('#fs-btn').click();
+  else if ('1234567'.includes(ev.key))
+    Insp.setMode(
+      ['a', 'b', 'sbs', 'split', 'overlay', 'diff', 'butterfly'][+ev.key - 1],
+    );
+});
+
+/* ------------------------------------------------------------ stream dialog / refresh */
+$('#add-stream').onclick = () => openStreamDialog(null);
+async function openStreamDialog(s) {
+  const form = $('#stream-form'),
+    list = await api('/api/interfaces').catch(() => []);
+  form.reset();
+  $('#interface-select').innerHTML =
+    '<option value="">System default</option>' +
+    list
+      .map(
+        (i) =>
+          `<option value="${esc(i.name)}">${esc(i.name)} · ${esc(i.address)}</option>`,
+      )
+      .join('');
+  form.dataset.mode = s ? 'edit' : 'add';
+  $('#stream-title').textContent = s ? `Edit input · ${s.name}` : 'Add input';
+  $('#stream-submit').textContent = s ? 'Save changes' : 'Add input';
+  form.elements.id.readOnly = !!s;
+  $('#stream-note').textContent = s
+    ? 'Saving restarts monitoring of this input: live counters, the rolling buffer and the 1-hour bitrate graph start again. Stored alarms and history are kept.'
+    : '';
+  if (s) {
+    if (
+      s.interface &&
+      ![...$('#interface-select').options].some((o) => o.value === s.interface)
+    )
+      $('#interface-select').insertAdjacentHTML(
+        'beforeend',
+        `<option value="${esc(s.interface)}">${esc(s.interface)} (not found)</option>`,
+      );
+    for (const key of [
+      'name',
+      'id',
+      'url',
+      'interface',
+      'capture_seconds',
+      'bitrate_tolerance_percent',
+      'df_limit_ms',
+      'pcr_jitter_limit_ms',
+      'srt_latency_ms',
+    ])
+      if (s[key] != null) form.elements[key].value = s[key];
+    form.elements.expected_mbps.value = s.expected_bitrate_bps
+      ? +(s.expected_bitrate_bps / 1e6).toFixed(6)
+      : 0;
+    form.elements.enabled.checked =
+      s.enabled !== false && s.status !== 'disabled';
+    form.elements.pcr_accuracy_alarm.checked = s.pcr_accuracy_alarm !== false;
+  }
+  updateSrtFields();
+  $('#stream-dialog').showModal();
+}
+function updateSrtFields() {
+  $('#srt-latency-field').classList.toggle(
+    'hidden',
+    !/^srt:\/\//i.test($('#stream-form').elements.url.value.trim()),
+  );
+}
+$('#stream-form').elements.url.addEventListener('input', updateSrtFields);
+$('#close-dialog').onclick = $('#cancel-dialog').onclick = () =>
+  $('#stream-dialog').close();
+$('#close-capture').onclick = $('#cancel-capture').onclick = () =>
+  $('#capture-dialog').close();
+function updateCaptureMode() {
+  const mode = $('#capture-form').elements.mode.value;
+  $('#trigger-fields').classList.toggle('hidden', mode !== 'trigger');
+  $$('#capture-form [data-for]').forEach((e) =>
+    e.classList.toggle('hidden', !e.dataset.for.split(' ').includes(mode)),
+  );
+  $('#capture-submit').textContent =
+    { trigger: 'Arm trigger', buffer: 'Save snapshot' }[mode] || 'Start';
+}
+$$('#capture-form input[name="mode"]').forEach(
+  (r) => (r.onchange = updateCaptureMode),
+);
+$('#capture-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target),
+    id = e.target.dataset.id,
+    mode = f.get('mode'),
+    analyze = f.has('analyze'),
+    meta = {
+      title: f.get('m_title'),
+      reference: f.get('m_reference'),
+      description: f.get('m_description'),
+    };
+  if (mode === 'trigger') {
+    const body = {
+      stream_id: id,
+      meta,
+      scte35: f.has('t_scte35'),
+      scte35_commands: f.getAll('t_commands'),
+      packet_loss: f.has('t_loss'),
+      alarm: f.has('t_alarm'),
+      alarm_priority: +f.get('t_priority'),
+      alarm_codes: String(f.get('t_codes') || '')
+        .split(/[\s,]+/)
+        .filter(Boolean),
+      pre_s: +f.get('t_pre'),
+      post_s: +f.get('t_post') * +f.get('t_unit'),
+      analyze,
+      rearm: f.has('t_rearm'),
+      cooldown_s: +f.get('t_cooldown') || 0,
+    };
+    try {
+      const t = await api('/api/capture/trigger', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      $('#capture-dialog').close();
+      toast(`Trigger armed: ${triggerText(t)}`);
+      await refresh();
+    } catch (x) {
+      toast(x.message);
+    }
+    return;
+  }
+  const body = { stream_id: id, analyze, meta };
+  if (mode === 'buffer') body.mode = 'buffer';
+  else
+    Object.assign(body, {
+      mode: 'record',
+      include_buffer: f.has('include_buffer'),
+      duration_s:
+        mode === 'record' ? +f.get('duration') * +f.get('unit') : null,
+    });
+  try {
+    const r = await api('/api/capture', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    $('#capture-dialog').close();
+    if (mode === 'buffer') {
+      toast(
+        `Buffer saved${r.analysis_id ? `; analysis #${r.analysis_id} started` : ''}`,
+      );
+      if (r.analysis_id) show('analysis');
+      await loadAnalyses();
+      await loadFiles();
+    } else {
+      toast(
+        `Recording ${r.name} started${r.duration_s ? ` for ${fmtSec(r.duration_s).slice(0, 8)}` : ' — press Stop on the card to finish'}`,
+      );
+      await refresh();
+    }
+  } catch (x) {
+    toast(x.message);
+  }
+};
+$('#stream-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target),
+    d = Object.fromEntries(f),
+    editing = e.target.dataset.mode === 'edit';
+  const expectedMbps = d.expected_mbps.trim() === '' ? 0 : +d.expected_mbps;
+  if (!Number.isFinite(expectedMbps) || expectedMbps < 0)
+    return toast('Expected bitrate must be 0, blank, or a positive Mb/s value');
+  const body = {
+    id: d.id,
+    name: d.name.trim(),
+    url: d.url.trim(),
+    interface: d.interface,
+    enabled: f.has('enabled'),
+    expected_bitrate_bps: Math.round(expectedMbps * 1e6),
+    bitrate_tolerance_percent: +d.bitrate_tolerance_percent,
+    capture_seconds: +d.capture_seconds,
+    df_limit_ms: +d.df_limit_ms,
+    pcr_jitter_limit_ms: +d.pcr_jitter_limit_ms,
+    pcr_accuracy_alarm: f.has('pcr_accuracy_alarm'),
+    srt_latency_ms: Math.round(+d.srt_latency_ms || 0),
+  };
+  if (!editing && state.streams.some((s) => s.id === body.id))
+    return toast(
+      `An input with ID "${body.id}" already exists; use Edit on its card`,
+    );
+  try {
+    await api('/api/streams', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    $('#stream-dialog').close();
+    toast(`${body.name} ${editing ? 'updated' : 'added'}`);
+    await refresh();
+  } catch (x) {
+    toast(x.message);
+  }
+};
+$('#refresh').onclick = () => refresh();
+$('#graph-stream').onchange = loadGraph;
+
+async function refresh() {
+  if (refreshPending) return;
+  refreshPending = true;
+  try {
+    const s = await api('/api/status');
+    state.streams = s.streams;
+    renderStatus();
+    if ($('#overview').classList.contains('active') && $('#graph-stream').value)
+      loadGraph();
+    const view = $$('.view.active')[0]?.id;
+    if (view === 'alarms') {
+      const alarmsLive =
+        !state.alarmTimeline ||
+        ($('#af-auto').checked && $('#af-range').value === 'last');
+      await (alarmsLive ? loadAlarms() : loadFacets());
+    } else if (view === 'scte35') await loadScte();
+    else if (view === 'analysis') await loadAnalyses();
+    else if (view === 'health') await loadHealth();
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    refreshPending = false;
+  }
+}
+setInterval(
+  () => ($('#clock').textContent = new Date().toLocaleString()),
+  1000,
+);
+setInterval(() => {
+  if (!document.hidden && !Insp.playing) refresh();
+}, 5000);
+setInterval(refreshThumbnails, 1000);
+Insp.setMode('split');
+refresh();
+loadFiles();
+
+let importPreview = null,
+  healthPending = false;
+function resetImportPreview() {
+  importPreview = null;
+  $('#import-confirm').checked = false;
+  $('#import-confirm-label').classList.add('hidden');
+  $('#import-preview').classList.add('hidden');
+  $('#import-apply').disabled = true;
+  $('#import-message').textContent = '';
+}
+$('#import-inputs').onclick = () => {
+  $('#import-form').reset();
+  resetImportPreview();
+  $('#import-dialog').showModal();
+};
+$('#import-close').onclick = () => $('#import-dialog').close();
+$('#import-file').onchange = resetImportPreview;
+$('#import-confirm').onchange = () => {
+  $('#import-apply').disabled = !$('#import-confirm').checked || !importPreview;
+};
+$('#export-inputs').onclick = () => {
+  if (
+    !confirm(
+      'Export input settings? URLs can contain SRT passphrases or other credentials. Keep the spreadsheet private.',
+    )
+  )
+    return;
+  const link = document.createElement('a');
+  link.href = '/api/inputs/export?format=' + $('#export-format').value;
+  link.download = 'streamscope-inputs.' + $('#export-format').value;
+  link.click();
+};
+$('#import-form').onsubmit = async (event) => {
+  event.preventDefault();
+  resetImportPreview();
+  const file = $('#import-file').files[0];
+  if (
+    !file ||
+    !/\.(xls|xlsx)$/i.test(file.name) ||
+    file.size > 2 * 1024 * 1024
+  ) {
+    $('#import-message').textContent =
+      'Choose an .xls or .xlsx file no larger than 2 MiB.';
+    return;
+  }
+  $('#import-check').disabled = true;
+  $('#import-message').textContent = 'Checking workbook…';
+  try {
+    const result = await api('/api/inputs/import', {
+      method: 'POST',
+      body: file,
+    });
+    $('#import-preview').innerHTML =
+      `<table><thead><tr><th>Row</th><th>Action</th><th>ID</th><th>Name</th><th>URL</th><th>Interface</th><th>Enabled</th><th>SRT latency</th></tr></thead><tbody>${result.changes
+        .map((item) => {
+          const c = item.config;
+          return `<tr><td>${item.row}</td><td>${esc(item.action)}</td><td>${esc(c.id)}</td><td>${esc(c.name)}</td><td class="wrap">${esc(c.url)}</td><td>${esc(c.interface || 'default')}</td><td>${yesno(c.enabled)}</td><td>${c.srt_latency_ms} ms</td></tr>`;
+        })
+        .join('')}</tbody></table>`;
+    $('#import-preview').classList.remove('hidden');
+    if (result.errors.length) {
+      $('#import-message').textContent = result.errors
+        .map(
+          (item) =>
+            `${item.row ? 'Row ' + item.row + ': ' : ''}${item.message}`,
+        )
+        .join('\n');
+      return;
+    }
+    importPreview = result;
+    $('#import-message').textContent =
+      `${result.changes.filter((item) => item.action === 'add').length} additions · ${result.changes.filter((item) => item.action === 'update').length} updates · ${result.changes.filter((item) => item.action === 'unchanged').length} unchanged`;
+    $('#import-confirm-label').classList.remove('hidden');
+  } catch (error) {
+    $('#import-message').textContent = error.message;
+  } finally {
+    $('#import-check').disabled = false;
+  }
+};
+$('#import-apply').onclick = async () => {
+  if (!importPreview || !$('#import-confirm').checked) return;
+  $('#import-apply').disabled = $('#import-check').disabled = true;
+  $('#import-file').disabled = true;
+  try {
+    const response = await fetch('/api/inputs/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rows: importPreview.rows,
+        revision: importPreview.revision,
+        confirmation: 'IMPORT',
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.applied)
+      throw new Error(
+        result.error ||
+          result.errors?.map((item) => item.message).join('; ') ||
+          'Import failed',
+      );
+    $('#import-dialog').close();
+    toast('Input list imported.');
+    await refresh();
+  } catch (error) {
+    resetImportPreview();
+    $('#import-message').textContent =
+      error.message + ' Preview again before applying.';
+  } finally {
+    $('#import-file').disabled = $('#import-check').disabled = false;
+  }
+};
+
+$('#health-refresh').onclick = loadHealth;
+$('#health-range').onchange = () => {
+  for (const id of ['health-cpu', 'health-memory'])
+    delete Chart.specs.get(id)?.zoom;
+  loadHealth();
+};
+$('#health-severity').onchange = () => renderHealthEvents();
+let healthEvents = [];
+function renderHealthEvents() {
+  const level = $('#health-severity').value,
+    rank = { critical: 2, warning: 1, info: 0 },
+    min = level === 'critical' ? 2 : level === 'warning' ? 1 : 0,
+    rows = healthEvents.filter((e) => (rank[e.severity] ?? 0) >= min);
+  $('#health-events').innerHTML = rows.length
+    ? rows
+        .map(
+          (e) =>
+            `<tr><td class="mono">${esc(new Date(e.ts * 1000).toLocaleString())}</td><td><span class="badge sev-${esc(e.severity)}">${esc(e.severity)}</span></td><td>${esc(e.source)}</td><td class="mono">${esc(e.code)}</td><td class="wrap">${esc(e.message)}</td></tr>`,
+        )
+        .join('')
+    : `<tr><td colspan="5" class="health-good">No ${level === 'all' ? '' : level === 'critical' ? 'critical ' : 'critical or warning '}events in the selected range.</td></tr>`;
+}
+function healthTime(t, span, full = false) {
+  const d = new Date(t * 1000);
+  if (full) return d.toLocaleString();
+  if (span > 2 * 86400)
+    return d.toLocaleString([], {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  return d.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(span < 3600 ? { second: '2-digit' } : {}),
+  });
+}
+function drawHealthChart(id, series, hlines) {
+  const previous = Chart.specs.get(id);
+  Chart.draw(id, {
+    series,
+    hlines,
+    zeroBase: true,
+    clampY: [0, 100],
+    fmtY: (v) => fmtNum(v, 1) + '%',
+    fmtX: healthTime,
+    hidden: previous?.hidden,
+    zoom: previous?.zoom,
+  });
+}
+async function loadHealth() {
+  if (healthPending) return;
+  healthPending = true;
+  try {
+    const h = await api(`/api/health?range=${$('#health-range').value}`);
+    if (h.error) throw new Error(h.error);
+    if (!h.cpu) {
+      $('#health-error').textContent = 'Waiting for the first server sample…';
+      return;
+    }
+    $('#health-error').textContent = '';
+    $('#health-host').textContent =
+      `${h.hostname} · ${h.platform} · StreamScope ${h.version}`;
+    $('#health-updated').textContent = `Sample ${fmtTime(h.at)}`;
+    const stat = (label, value, sub) =>
+      `<div class="fleet-stat"><span>${label}</span><strong>${value}</strong><small>${sub}</small></div>`;
+    const pct = (value) => fmtNum(value, 1) + '%';
+    const minDisk = Math.min(...h.disks.map((d) => d.free_bytes));
+    $('#health-summary').innerHTML =
+      stat('CPU · host', pct(h.cpu.percent), `${h.cpu.cores} logical cores`) +
+      stat(
+        'Memory available',
+        fmtBytes(h.memory.available_bytes),
+        `${pct(h.memory.used_percent)} used`,
+      ) +
+      stat('Minimum disk free', fmtBytes(minDisk), 'configured storage paths') +
+      stat(
+        'Inputs live',
+        `${h.inputs.live} / ${h.inputs.enabled}`,
+        `${h.inputs.configured} configured · ${fmtRate(h.inputs.bitrate_bps)}`,
+      );
+    const alerts = [];
+    if (Date.now() / 1000 - h.at > 15) alerts.push('Health sample is stale.');
+    if (h.cpu.percent >= 90) alerts.push('Host CPU usage is above 90%.');
+    if (h.memory.used_percent >= 90)
+      alerts.push('Available memory is below 10%.');
+    for (const disk of h.disks)
+      if (disk.free_bytes < 2 * 1024 ** 3 || disk.used_percent >= 90)
+        alerts.push(
+          `${disk.label}: low disk space (${fmtBytes(disk.free_bytes)} free).`,
+        );
+    if (h.inputs.socket_drops_recent > 0)
+      alerts.push('UDP receiver is currently dropping packets.');
+    if (h.inputs.live < h.inputs.enabled)
+      alerts.push(
+        `${h.inputs.enabled - h.inputs.live} enabled input(s) have no live signal.`,
+      );
+    for (const receiver of h.receivers || []) {
+      if (receiver.lag_ms > 500)
+        alerts.push(
+          `${receiver.id}: receiver is ${fmtNum(receiver.lag_ms, 0)} ms behind packet arrival.`,
+        );
+      if (receiver.telemetry_drops || receiver.telemetry_error)
+        alerts.push(
+          `${receiver.id}: telemetry is incomplete${receiver.telemetry_error ? ' (' + receiver.telemetry_error + ')' : ''}.`,
+        );
+      if (receiver.snapshot_age_s > 5)
+        alerts.push(`${receiver.id}: receiver status is stale.`);
+    }
+    $('#health-alerts').innerHTML = alerts.length
+      ? alerts.map((text) => `<p>${esc(text)}</p>`).join('')
+      : '<p class="health-good">No current resource warnings.</p>';
+    const resource = (label, value) =>
+      `<div><span>${label}</span><strong>${value}</strong></div>`;
+    $('#health-resources').innerHTML =
+      resource(
+        'Load · 1 / 5 / 15 min',
+        h.cpu.load.map((v) => fmtNum(v, 2)).join(' / '),
+      ) +
+      resource('Physical memory', fmtBytes(h.memory.total_bytes)) +
+      resource(
+        'Swap · used / total',
+        `${fmtBytes(h.swap.used_bytes)} / ${fmtBytes(h.swap.total_bytes)}`,
+      ) +
+      resource('Host uptime', fmtDuration(h.uptime_s)) +
+      resource('StreamScope uptime', fmtDuration(h.service_uptime_s));
+    $('#health-disks').innerHTML = h.disks
+      .map(
+        (d) =>
+          `<tr><td>${esc(d.label)}</td><td class="wrap mono">${esc(d.path)}</td><td class="num">${fmtBytes(d.free_bytes)}</td><td class="num">${fmtBytes(d.total_bytes)}</td><td><meter min="0" max="100" low="75" high="90" optimum="0" value="${d.used_percent}" aria-label="${esc(d.label)} disk used"></meter> ${pct(d.used_percent)}</td></tr>`,
+      )
+      .join('');
+    $('#health-network').innerHTML = h.interfaces
+      .map(
+        (n) =>
+          `<tr><td class="mono">${esc(n.name)}</td><td>${n.up ? 'up' : 'down'}${n.speed_mbps > 0 ? ` · ${n.speed_mbps} Mb/s` : ''}</td><td class="num">${fmtBytes(n.rx_bytes)}</td><td class="num">${fmtBytes(n.tx_bytes)}</td><td class="num">${n.rx_errors} / ${n.rx_drops}</td><td class="num">${n.tx_errors} / ${n.tx_drops}</td></tr>`,
+      )
+      .join('');
+    $('#health-service').innerHTML =
+      resource(
+        'Main process CPU · 100% = one core',
+        pct(h.process.cpu_percent),
+      ) +
+      resource('Main process memory', fmtBytes(h.process.rss_bytes)) +
+      resource(
+        'All StreamScope processes · CPU / memory',
+        `${pct(h.process.tree_cpu_percent)} of host / ${fmtBytes(h.process.tree_rss_bytes)} (${h.process.tree_processes} processes)`,
+      ) +
+      resource('Threads / PID', `${h.process.threads} / ${h.process.pid}`) +
+      resource('UDP socket drops · total', h.inputs.socket_drops_total) +
+      resource(
+        'UDP socket drops · latest interval',
+        h.inputs.socket_drops_recent,
+      ) +
+      resource('Reconnects · total', h.inputs.reconnects) +
+      resource(
+        'Captures / armed triggers',
+        `${h.inputs.recording} / ${h.inputs.armed}`,
+      ) +
+      resource('Running analyses', h.inputs.running_analyses);
+    $('#health-receivers').innerHTML = (h.receivers || [])
+      .map(
+        (r) =>
+          `<tr><td>${esc(r.id)}</td><td>${esc(r.status)}</td><td class="num">${r.pid || '—'}</td><td class="num">${r.cpu_percent == null ? '—' : pct(r.cpu_percent)}</td><td class="num">${fmtBytes(r.rss_bytes)}</td><td class="num">${r.lag_ms == null ? 'n/a' : fmtNum(r.lag_ms, 1) + ' ms'}</td><td class="num">${r.sample_interval_s == null ? '—' : fmtNum(r.sample_interval_s, 2) + ' s'}</td><td class="num">${r.socket_drops}</td><td class="num">${r.restarts}</td><td>${r.telemetry_error ? esc(r.telemetry_error) : r.telemetry_drops ? esc(r.telemetry_drops + ' updates lost') : 'ok'}</td></tr>`,
+      )
+      .join('');
+    const history = h.history || [],
+      xs = history.map((p) => p.t),
+      line = (name, key, color, width = 2) => ({
+        name,
+        color,
+        width,
+        x: xs,
+        y: history.map((p) => p[key]),
+      });
+    drawHealthChart(
+      'health-cpu',
+      [
+        line('Host CPU (average)', 'cpu', '#285ea8'),
+        ...(history.some((p) => p.cpu_max != null && p.cpu_max !== p.cpu)
+          ? [line('Host CPU (peak)', 'cpu_max', '#9db7dc', 1)]
+          : []),
+        line('StreamScope CPU', 'app_cpu', '#c06a1b'),
+      ],
+      [{ y: 90, label: 'alert 90%', color: '#c33d32' }],
+    );
+    drawHealthChart(
+      'health-memory',
+      [
+        line('Host memory used', 'memory', '#167b5b'),
+        line('StreamScope memory', 'app_memory', '#8a4fb0'),
+        line('Swap used', 'swap', '#c33d32', 1.4),
+      ],
+      [{ y: 90, label: 'alert 90%', color: '#c33d32' }],
+    );
+    const last = history[history.length - 1] || {};
+    $('#health-cpu-label').textContent = last.t
+      ? `now: host ${fmtNum(last.cpu, 1)}% · StreamScope ${fmtNum(last.app_cpu, 1)}% · load ${fmtNum(last.load1, 2)}`
+      : '';
+    $('#health-memory-label').textContent = last.t
+      ? `now: host ${fmtNum(last.memory, 1)}% · StreamScope ${fmtBytes(h.process.tree_rss_bytes)} · swap ${fmtNum(last.swap, 1)}%`
+      : '';
+    healthEvents = h.events || [];
+    renderHealthEvents();
+    const recentCritical = healthEvents.filter(
+      (e) => e.severity === 'critical' && Date.now() / 1000 - e.ts < 3600,
+    ).length;
+    if (recentCritical)
+      $('#health-alerts').insertAdjacentHTML(
+        'afterbegin',
+        `<p>${recentCritical} critical event(s) in the last hour — see Critical events below.</p>`,
+      );
+  } catch (error) {
+    $('#health-error').textContent = error.message;
+  } finally {
+    healthPending = false;
+  }
+}

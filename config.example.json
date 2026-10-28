@@ -1,0 +1,25 @@
+{
+  "http_bind": "0.0.0.0",
+  "http_port": 80,
+  "access_log": false,
+  "database": "/tsanalyser/lib/streamscope/streamscope.db",
+  "capture_dir": "/tsanalyser/lib/streamscope/captures",
+  "upload_dir": "/tsanalyser/lib/streamscope/uploads",
+  "cache_dir": "/tsanalyser/lib/streamscope/cache",
+  "media_dirs": [],
+  "max_upload_bytes": 53687091200,
+  "rcvbuf_bytes": 134217728,
+  "retention_days": 30,
+  "streams": [
+    {
+      "id": "example",
+      "name": "Example multicast",
+      "url": "udp://239.1.1.1:5000",
+      "interface": "eth0",
+      "enabled": false,
+      "expected_bitrate_bps": 0,
+      "bitrate_tolerance_percent": 15.0,
+      "capture_seconds": 60
+    }
+  ]
+}

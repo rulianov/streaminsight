@@ -1,0 +1,641 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+
+class Store:
+    NETWORK_COLUMNS = (
+        "iat_jitter_ms",
+        "iat_max_ms",
+        "df_ms",
+        "mlr_pps",
+        "loss_ts_packets",
+        "pcr_oj_ms",
+        "pcr_ac_ns",
+        "pcr_drift_ppm",
+        "rtp_jitter_ms",
+        "receiver_lag_ms",
+        "sample_interval_s",
+        "socket_drops",
+        "socket_drops_total",
+        "telemetry_drops",
+        "receiver_cpu_percent",
+        "receiver_rss_bytes",
+    )
+
+    def __init__(self, path: str | Path, retention_days: int = 30) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.retention_days = retention_days
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS metrics (
+                ts REAL NOT NULL, stream_id TEXT NOT NULL, bitrate_bps REAL NOT NULL,
+                packets INTEGER NOT NULL, cc_errors INTEGER NOT NULL, tei_errors INTEGER NOT NULL,
+                sync_errors INTEGER NOT NULL, rtp_loss INTEGER NOT NULL, pcr_interval_max_ms REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS metrics_stream_ts ON metrics(stream_id, ts);
+            CREATE TABLE IF NOT EXISTS alarms (
+                id INTEGER PRIMARY KEY, ts REAL NOT NULL, stream_id TEXT NOT NULL,
+                priority INTEGER NOT NULL, code TEXT NOT NULL, message TEXT NOT NULL,
+                pid INTEGER, value REAL, acknowledged INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS alarms_stream_ts ON alarms(stream_id, ts);
+            CREATE TABLE IF NOT EXISTS scte35 (
+                id INTEGER PRIMARY KEY, ts REAL NOT NULL, stream_id TEXT NOT NULL,
+                command TEXT NOT NULL, event_id INTEGER, pts_time INTEGER, data TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS analyses (
+                id INTEGER PRIMARY KEY, ts REAL NOT NULL, path TEXT NOT NULL, status TEXT NOT NULL,
+                result TEXT, error TEXT
+            );
+            CREATE TABLE IF NOT EXISTS pid_metrics (
+                ts REAL NOT NULL, stream_id TEXT NOT NULL, pid INTEGER NOT NULL, bitrate REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS pid_metrics_stream_ts ON pid_metrics(stream_id, ts);
+            CREATE TABLE IF NOT EXISTS host_metrics (
+                ts REAL NOT NULL, cpu REAL, app_cpu REAL, memory REAL, app_memory REAL,
+                swap REAL, load1 REAL
+            );
+            CREATE INDEX IF NOT EXISTS host_metrics_ts ON host_metrics(ts);
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY, ts REAL NOT NULL, severity TEXT NOT NULL,
+                source TEXT NOT NULL, code TEXT NOT NULL, message TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+            CREATE TABLE IF NOT EXISTS capture_meta (
+                path TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', reference TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '',
+                created REAL NOT NULL, updated REAL NOT NULL
+            );
+        """)
+        existing = {row[1] for row in self.db.execute("PRAGMA table_info(metrics)")}
+        for column in self.NETWORK_COLUMNS:
+            if column not in existing:
+                self.db.execute(f"ALTER TABLE metrics ADD COLUMN {column} REAL")
+        self.db.execute(
+            "UPDATE analyses SET status='failed', error='Service restarted before analysis completed' WHERE status='running'"
+        )
+        self.db.commit()
+
+    def metric(self, stream_id: str, sample: dict[str, Any]) -> None:
+        net = sample.get("network") or {}
+        extra = [sample.get(c, net.get(c)) for c in self.NETWORK_COLUMNS]
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO metrics(ts,stream_id,bitrate_bps,packets,cc_errors,tei_errors,sync_errors,rtp_loss,"
+                f"pcr_interval_max_ms,{','.join(self.NETWORK_COLUMNS)}) VALUES({','.join('?' * (9 + len(extra)))})",
+                (
+                    sample.get("sampled_at", time.time()),
+                    stream_id,
+                    sample["bitrate_bps"],
+                    sample["packets"],
+                    sample["cc_errors"],
+                    sample["tei_errors"],
+                    sample["sync_errors"],
+                    sample["rtp_loss"],
+                    sample["pcr_interval_max_ms"],
+                    *extra,
+                ),
+            )
+            self.db.commit()
+
+    def pid_metrics(self, stream_id: str, ts: float, rates: dict[int, float]) -> None:
+        with self.lock:
+            self.db.executemany(
+                "INSERT INTO pid_metrics VALUES(?,?,?,?)",
+                [(ts, stream_id, pid, rate) for pid, rate in rates.items()],
+            )
+            self.db.commit()
+
+    def metric_series(
+        self, stream_id: str, since: float, bucket: float
+    ) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT CAST(ts/? AS INTEGER)*? AS t, AVG(bitrate_bps) AS bitrate_bps, MAX(iat_jitter_ms) AS iat_jitter_ms, "
+                "MAX(iat_max_ms) AS iat_max_ms, MAX(df_ms) AS df_ms, MAX(mlr_pps) AS mlr_pps, "
+                "SUM(loss_ts_packets) AS loss_ts_packets, MAX(pcr_oj_ms) AS pcr_oj_ms, MAX(pcr_ac_ns) AS pcr_ac_ns, "
+                "AVG(pcr_drift_ppm) AS pcr_drift_ppm, MAX(rtp_jitter_ms) AS rtp_jitter_ms, "
+                "MAX(receiver_lag_ms) AS receiver_lag_ms, MAX(sample_interval_s) AS sample_interval_s, "
+                "SUM(socket_drops) AS socket_drops, MAX(socket_drops_total) AS socket_drops_total, "
+                "MAX(telemetry_drops) AS telemetry_drops, "
+                "MAX(receiver_cpu_percent) AS receiver_cpu_percent, MAX(receiver_rss_bytes) AS receiver_rss_bytes, "
+                "MAX(pcr_interval_max_ms) AS pcr_interval_max_ms "
+                "FROM metrics WHERE stream_id=? AND ts>=? GROUP BY t ORDER BY t",
+                (bucket, bucket, stream_id, since),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def pid_rows(self, stream_id: str, since: float) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT ts,pid,bitrate FROM pid_metrics WHERE stream_id=? AND ts>=? ORDER BY ts",
+                (stream_id, since),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def alarm(
+        self,
+        stream_id: str,
+        priority: int,
+        code: str,
+        message: str,
+        pid: int | None = None,
+        value: float | int | None = None,
+        timestamp: float | None = None,
+    ) -> None:
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO alarms(ts,stream_id,priority,code,message,pid,value) VALUES(?,?,?,?,?,?,?)",
+                (
+                    timestamp if timestamp is not None else time.time(),
+                    stream_id,
+                    priority,
+                    code,
+                    message,
+                    pid,
+                    value,
+                ),
+            )
+            self.db.commit()
+
+    def host_metric(self, sample: dict[str, Any]) -> None:
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO host_metrics(ts,cpu,app_cpu,memory,app_memory,swap,load1) VALUES(?,?,?,?,?,?,?)",
+                tuple(
+                    sample.get(k)
+                    for k in (
+                        "t",
+                        "cpu",
+                        "app_cpu",
+                        "memory",
+                        "app_memory",
+                        "swap",
+                        "load1",
+                    )
+                ),
+            )
+            self.db.commit()
+
+    def host_series(self, since: float, bucket: float) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT MIN(ts) AS t, AVG(cpu) AS cpu, MAX(cpu) AS cpu_max, AVG(app_cpu) AS app_cpu, "
+                "MAX(memory) AS memory, MAX(app_memory) AS app_memory, MAX(swap) AS swap, "
+                "AVG(load1) AS load1 FROM host_metrics WHERE ts>=? "
+                "GROUP BY CAST(ts/? AS INTEGER) ORDER BY t",
+                (since, bucket),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def last_host_sample(self) -> float | None:
+        with self.lock:
+            row = self.db.execute("SELECT MAX(ts) FROM host_metrics").fetchone()
+        return row[0] if row else None
+
+    def event(
+        self,
+        severity: str,
+        source: str,
+        code: str,
+        message: str,
+        timestamp: float | None = None,
+    ) -> None:
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO events(ts,severity,source,code,message) VALUES(?,?,?,?,?)",
+                (timestamp or time.time(), severity, source, code, message),
+            )
+            self.db.commit()
+
+    def last_event(self, codes: tuple[str, ...]) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.db.execute(
+                f"SELECT * FROM events WHERE code IN ({','.join('?' * len(codes))}) ORDER BY ts DESC LIMIT 1",
+                codes,
+            ).fetchone()
+        return dict(row) if row else None
+
+    HEALTH_ALARMS = {
+        "RECEIVER_RESTART": "critical",
+        "RECEIVER_DROPS": "critical",
+        "INPUT_FAILED": "critical",
+        "RECEIVER_BACKLOG": "warning",
+        "SRT_DROPPED": "warning",
+        "INPUT_RECONNECT": "warning",
+    }
+
+    def health_events(self, since: float, limit: int = 500) -> list[dict[str, Any]]:
+        """Host/service events merged with the input alarms that point at receiver health."""
+        codes = tuple(self.HEALTH_ALARMS)
+        with self.lock:
+            events = self.db.execute(
+                "SELECT ts,severity,source,code,message FROM events WHERE ts>=? ORDER BY ts DESC LIMIT ?",
+                (since, limit),
+            ).fetchall()
+            alarms = self.db.execute(
+                f"SELECT ts,stream_id,code,message FROM alarms WHERE ts>=? AND code IN ({','.join('?' * len(codes))}) "
+                "ORDER BY ts DESC LIMIT ?",
+                (since, *codes, limit),
+            ).fetchall()
+        merged = [dict(row) for row in events] + [
+            {
+                "ts": row["ts"],
+                "severity": self.HEALTH_ALARMS[row["code"]],
+                "source": f"input {row['stream_id']}",
+                "code": row["code"],
+                "message": row["message"],
+            }
+            for row in alarms
+        ]
+        return sorted(merged, key=lambda item: item["ts"], reverse=True)[:limit]
+
+    def scte35(self, stream_id: str, event: dict[str, Any]) -> None:
+        summary = event.get("summary", {})
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO scte35(ts,stream_id,command,event_id,pts_time,data) VALUES(?,?,?,?,?,?)",
+                (
+                    event.get("timestamp", time.time()),
+                    stream_id,
+                    event.get("command", "unknown"),
+                    summary.get("event_id"),
+                    summary.get("pts_time"),
+                    json.dumps(event),
+                ),
+            )
+            self.db.commit()
+
+    def create_analysis(self, path: str) -> int:
+        with self.lock:
+            cursor = self.db.execute(
+                "INSERT INTO analyses(ts,path,status) VALUES(?,?,?)",
+                (time.time(), path, "running"),
+            )
+            self.db.commit()
+            return int(cursor.lastrowid)
+
+    def finish_analysis(
+        self, analysis_id: int, result: dict[str, Any] | None, error: str | None = None
+    ) -> None:
+        with self.lock:
+            self.db.execute(
+                "UPDATE analyses SET status=?,result=?,error=? WHERE id=?",
+                (
+                    "failed" if error else "complete",
+                    json.dumps(result) if result else None,
+                    error,
+                    analysis_id,
+                ),
+            )
+            self.db.commit()
+
+    def clean_database(self, analysis_id: int | None = None) -> dict[str, Any]:
+        with self.lock:
+            if analysis_id is None:
+                if self.db.execute(
+                    "SELECT 1 FROM analyses WHERE status='running' LIMIT 1"
+                ).fetchone():
+                    raise ValueError(
+                        "wait for running analyses to finish before clearing the database"
+                    )
+                tables = ("analyses", "alarms", "scte35", "metrics", "pid_metrics")
+                with self.db:
+                    deleted = {
+                        table: self.db.execute(f"DELETE FROM {table}").rowcount
+                        for table in tables
+                    }
+            else:
+                row = self.db.execute(
+                    "SELECT status FROM analyses WHERE id=?", (analysis_id,)
+                ).fetchone()
+                if row is None:
+                    raise ValueError("analysis record does not exist")
+                if row["status"] == "running":
+                    raise ValueError(
+                        "wait for this analysis to finish before deleting it"
+                    )
+                with self.db:
+                    deleted = {
+                        "analyses": self.db.execute(
+                            "DELETE FROM analyses WHERE id=?", (analysis_id,)
+                        ).rowcount
+                    }
+            result: dict[str, Any] = {"deleted": deleted}
+            try:
+                self.db.execute("VACUUM")
+                checkpoint = self.db.execute(
+                    "PRAGMA wal_checkpoint(TRUNCATE)"
+                ).fetchone()
+                if checkpoint[0]:
+                    result["warning"] = (
+                        "records deleted; WAL truncation deferred because the database is busy"
+                    )
+            except sqlite3.Error as exc:
+                result["warning"] = (
+                    f"records deleted, but database compaction failed: {exc}"
+                )
+            return result
+
+    def delete_stream_history(
+        self, stream_id: str, batch: int = 5000
+    ) -> dict[str, Any]:
+        """Delete one input's stored rows in short batches: live receivers write metrics through the same lock."""
+        deleted = {}
+        for table in ("metrics", "pid_metrics", "alarms", "scte35"):
+            total = 0
+            while True:
+                with self.lock, self.db:
+                    count = self.db.execute(
+                        f"DELETE FROM {table} WHERE rowid IN "
+                        f"(SELECT rowid FROM {table} WHERE stream_id=? LIMIT ?)",
+                        (stream_id, batch),
+                    ).rowcount
+                total += count
+                if count < batch:
+                    break
+                time.sleep(0.005)
+            deleted[table] = total
+        return {"deleted": deleted}
+
+    def rows(
+        self,
+        table: str,
+        stream_id: str | None = None,
+        since: float | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        if table not in {"metrics", "alarms", "scte35", "analyses"}:
+            raise ValueError("invalid table")
+        clauses, values = [], []
+        if stream_id and table != "analyses":
+            clauses.append("stream_id=?")
+            values.append(stream_id)
+        if since:
+            clauses.append("ts>=?")
+            values.append(since)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        columns = "id,ts,path,status,error" if table == "analyses" else "*"
+        with self.lock:
+            rows = self.db.execute(
+                f"SELECT {columns} FROM {table}{where} ORDER BY ts DESC LIMIT ?",
+                (*values, limit),
+            ).fetchall()
+        result = [dict(row) for row in rows]
+        if table == "scte35":
+            for item in result:
+                item["data"] = json.loads(item["data"])
+        if table == "analyses":
+            meta = self.capture_meta()
+            for item in result:
+                item["capture"] = meta.get(item["path"])
+        return result
+
+    # ------------------------------------------------------------ capture descriptions
+    def set_capture_meta(
+        self,
+        path: str,
+        title: str,
+        reference: str,
+        description: str,
+        source: str | None = None,
+    ) -> dict[str, Any]:
+        now = time.time()
+        with self.lock:
+            self.db.execute(
+                "INSERT INTO capture_meta(path,title,reference,description,source,created,updated) "
+                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET title=excluded.title, "
+                "reference=excluded.reference, description=excluded.description, updated=excluded.updated, "
+                "source=CASE WHEN excluded.source='' THEN capture_meta.source ELSE excluded.source END",
+                (path, title, reference, description, source or "", now, now),
+            )
+            self.db.commit()
+        return self.capture_meta()[path]
+
+    def capture_meta(self) -> dict[str, dict[str, Any]]:
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM capture_meta").fetchall()
+        return {row["path"]: dict(row) for row in rows}
+
+    def delete_capture_meta(self, path: str) -> None:
+        with self.lock:
+            self.db.execute("DELETE FROM capture_meta WHERE path=?", (path,))
+            self.db.commit()
+
+    # ------------------------------------------------------------ SCTE-35 filtering
+    @staticmethod
+    def _scte_labels(event: dict[str, Any]) -> list[str]:
+        return [
+            f"{d.get('segmentation_type_hex', '')} {d.get('segmentation_type', '')}".strip()
+            for d in event.get("descriptors") or []
+            if d.get("tag") == 2
+        ]
+
+    def scte35_list(self, f: dict[str, Any], limit: int = 2000) -> list[dict[str, Any]]:
+        clauses, values = ["ts>=?", "ts<=?"], [
+            f.get("since") or 0,
+            f.get("until") or time.time() + 60,
+        ]
+        for column in ("stream_id", "command", "event_id"):
+            if f.get(column) not in (None, ""):
+                clauses.append(f"{column}=?")
+                values.append(f[column])
+        if f.get("q"):
+            escaped = (
+                str(f["q"])
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_")
+            )
+            clauses.append("data LIKE ? ESCAPE '\\'")
+            values.append(f"%{escaped}%")
+        post = any(
+            f.get(k) not in (None, "")
+            for k in ("pid", "immediate", "out_of_network", "segmentation")
+        ) or f.get("crc_bad")
+        with self.lock:
+            rows = self.db.execute(
+                f"SELECT * FROM scte35 WHERE {' AND '.join(clauses)} ORDER BY ts DESC LIMIT ?",
+                (*values, 50000 if post else limit),
+            ).fetchall()
+        result = []
+        for row in rows:
+            event = json.loads(row["data"])
+            detail = event.get("detail") or {}
+            if f.get("pid") not in (None, "") and event.get("pid") != int(f["pid"]):
+                continue
+            if f.get("immediate") in ("1", "0") and bool(
+                detail.get("splice_immediate")
+            ) != (f["immediate"] == "1"):
+                continue
+            if f.get("out_of_network") in ("1", "0") and bool(
+                detail.get("out_of_network")
+            ) != (f["out_of_network"] == "1"):
+                continue
+            if f.get("segmentation") and not any(
+                str(f["segmentation"]).lower() in label.lower()
+                for label in self._scte_labels(event)
+            ):
+                continue
+            if f.get("crc_bad") and event.get("crc_ok") is not False:
+                continue
+            item = dict(row)
+            item["data"] = event
+            result.append(item)
+            if len(result) >= limit:
+                break
+        return result
+
+    def scte35_facets(self) -> dict[str, Any]:
+        with self.lock:
+            streams = self.db.execute(
+                "SELECT stream_id, COUNT(*) AS count FROM scte35 GROUP BY stream_id ORDER BY count DESC"
+            ).fetchall()
+            commands = self.db.execute(
+                "SELECT command, COUNT(*) AS count FROM scte35 GROUP BY command ORDER BY count DESC"
+            ).fetchall()
+            recent = self.db.execute(
+                "SELECT data FROM scte35 ORDER BY ts DESC LIMIT 5000"
+            ).fetchall()
+        pids, labels = Counter(), Counter()
+        for row in recent:
+            event = json.loads(row["data"])
+            if event.get("pid") is not None:
+                pids[event["pid"]] += 1
+            labels.update(self._scte_labels(event))
+        return {
+            "streams": [dict(r) for r in streams],
+            "commands": [dict(r) for r in commands],
+            "pids": [
+                {"pid": pid, "count": count} for pid, count in sorted(pids.items())
+            ],
+            "segmentation_types": [
+                {"label": label, "count": count}
+                for label, count in labels.most_common()
+            ],
+        }
+
+    def analysis(self, analysis_id: int) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.db.execute(
+                "SELECT * FROM analyses WHERE id=?", (analysis_id,)
+            ).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        item["result"] = json.loads(item["result"]) if item["result"] else None
+        item["capture"] = self.capture_meta().get(item["path"])
+        return item
+
+    @staticmethod
+    def _alarm_where(f: dict[str, Any]) -> tuple[str, list[Any]]:
+        clauses, values = ["ts>=?", "ts<=?"], [f["since"], f["until"]]
+        for column in ("stream_id", "code", "priority", "pid"):
+            if f.get(column) not in (None, ""):
+                clauses.append(f"{column}=?")
+                values.append(f[column])
+        # A type selection is whole priority groups OR individual alarm codes.
+        groups, codes = list(f.get("priorities") or []), list(f.get("codes") or [])
+        if groups or codes:
+            parts = []
+            if groups:
+                parts.append(f"priority IN ({','.join('?' * len(groups))})")
+                values.extend(groups)
+            if codes:
+                parts.append(f"code IN ({','.join('?' * len(codes))})")
+                values.extend(codes)
+            clauses.append("(" + " OR ".join(parts) + ")")
+        return " WHERE " + " AND ".join(clauses), values
+
+    def alarm_list(self, f: dict[str, Any], limit: int = 2000) -> list[dict[str, Any]]:
+        where, values = self._alarm_where(f)
+        with self.lock:
+            rows = self.db.execute(
+                f"SELECT * FROM alarms{where} ORDER BY ts DESC LIMIT ?",
+                (*values, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def alarm_summary(self, f: dict[str, Any]) -> list[dict[str, Any]]:
+        where, values = self._alarm_where(f)
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT stream_id, code, pid, MIN(priority) AS priority, COUNT(*) AS count, MIN(ts) AS first_ts, MAX(ts) AS last_ts, "
+                "(SELECT message FROM alarms b WHERE b.stream_id=a.stream_id AND b.code=a.code AND b.pid IS a.pid ORDER BY ts DESC LIMIT 1) AS last_message "
+                f"FROM alarms a{where} GROUP BY stream_id, code, pid ORDER BY priority, count DESC",
+                values,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def alarm_timeline(self, f: dict[str, Any], bucket: float) -> list[dict[str, Any]]:
+        where, values = self._alarm_where(f)
+        with self.lock:
+            rows = self.db.execute(
+                f"SELECT CAST((ts-?)/? AS INTEGER) AS b, code, MIN(priority) AS priority, COUNT(*) AS count "
+                f"FROM alarms{where} GROUP BY b, code ORDER BY b",
+                (f["since"], bucket, *values),
+            ).fetchall()
+        return [
+            {
+                "t": f["since"] + row["b"] * bucket,
+                "code": row["code"],
+                "priority": row["priority"],
+                "count": row["count"],
+            }
+            for row in rows
+        ]
+
+    def alarm_facets(self, since: float | None = None) -> dict[str, Any]:
+        since = since or 0
+        with self.lock:
+            codes = self.db.execute(
+                "SELECT code, MIN(priority) AS priority, COUNT(*) AS count FROM alarms WHERE ts>=? "
+                "GROUP BY code ORDER BY priority, code",
+                (since,),
+            ).fetchall()
+            streams = self.db.execute(
+                "SELECT stream_id, COUNT(*) AS count FROM alarms WHERE ts>=? GROUP BY stream_id "
+                "ORDER BY stream_id",
+                (since,),
+            ).fetchall()
+            pids = self.db.execute(
+                "SELECT pid, COUNT(*) AS count FROM alarms WHERE ts>=? AND pid IS NOT NULL GROUP BY pid "
+                "ORDER BY pid",
+                (since,),
+            ).fetchall()
+            p1 = self.db.execute(
+                "SELECT COUNT(*) FROM alarms WHERE priority=1 AND ts>=?",
+                (time.time() - 3600,),
+            ).fetchone()[0]
+        return {
+            "codes": [dict(r) for r in codes],
+            "streams": [dict(r) for r in streams],
+            "pids": [dict(r) for r in pids],
+            "p1_last_hour": p1,
+        }
+
+    def prune(self) -> None:
+        cutoff = time.time() - self.retention_days * 86400
+        with self.lock:
+            for table in (
+                "metrics",
+                "alarms",
+                "scte35",
+                "analyses",
+                "pid_metrics",
+                "host_metrics",
+                "events",
+            ):
+                self.db.execute(f"DELETE FROM {table} WHERE ts < ?", (cutoff,))
+            self.db.commit()
