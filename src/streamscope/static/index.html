@@ -3,16 +3,16 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>StreamScope</title>
+    <title>StreamInsight</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
     <header>
       <div class="brand">
-        <span class="signal-mark"></span><strong>StreamScope</strong
+        <span class="signal-mark"></span><strong>StreamInsight</strong
         ><span>Transport assurance</span>
       </div>
-      <div id="clock"></div>
+      <div class="clock-controls"><label>Clock <select id="clock-format" aria-label="Clock format"><option value="auto">System / browser</option><option value="24">24-hour</option><option value="12">12-hour</option></select></label><div id="clock"></div></div>
     </header>
     <nav>
       <button class="tab active" data-view="overview">Overview</button>
@@ -110,8 +110,15 @@
                 <option value="86400">24 hours</option>
                 <option value="604800">7 days</option>
                 <option value="2592000">30 days</option>
+                <option value="custom">Custom</option>
               </select>
             </div>
+          </div>
+          <div class="history-window" id="graph-window">
+            <label>From <input id="graph-from" type="datetime-local" step="1"></label>
+            <label>To <input id="graph-to" type="datetime-local" step="1"></label>
+            <button type="button" id="graph-apply">Apply window</button>
+            <button type="button" id="graph-reset" title="Reset zoom to the selected preset">Reset zoom</button>
           </div>
           <canvas id="bitrate-chart" height="260"></canvas>
           <div id="pid-legend" class="legend"></div>
@@ -202,7 +209,7 @@
               <canvas id="health-cpu" height="220"></canvas>
               <div class="legend" id="health-cpu-legend"></div>
               <p class="mono hint">
-                Host = every process on the machine · StreamScope = service,
+                Host = every process on the machine · StreamInsight = service,
                 receivers and decoders · Move over the chart for time and values
                 · drag to zoom · double-click to reset
               </p>
@@ -217,7 +224,7 @@
               <canvas id="health-memory" height="220"></canvas>
               <div class="legend" id="health-memory-legend"></div>
               <p class="mono hint">
-                Host used excludes cache and buffers · StreamScope = resident
+                Host used excludes cache and buffers · StreamInsight = resident
                 memory of all its processes · Swap = % of swap space
               </p>
             </div>
@@ -298,7 +305,7 @@
           </div>
         </section>
         <section class="health-band">
-          <h2>StreamScope</h2>
+          <h2>StreamInsight</h2>
           <div id="health-service" class="health-resources"></div>
         </section>
         <section class="health-band">
@@ -340,14 +347,15 @@
           <label
             >Time range
             <select id="af-range">
-              <option value="last" selected>Last N minutes</option>
+              <option value="last" selected>Last duration</option>
               <option value="custom">Custom from / to</option>
             </select></label
           >
           <label id="af-last"
-            >Minutes
+            >Duration
             <input id="af-minutes" type="number" min="1" max="43200" value="15"
           /></label>
+          <label id="af-unit-label">Unit <select id="af-unit"><option value="1">Minutes</option><option value="60">Hours</option><option value="1440">Days</option></select></label>
           <span class="segmented" id="af-presets"
             ><button data-min="5">5m</button><button data-min="15">15m</button
             ><button data-min="60">1h</button><button data-min="360">6h</button
@@ -856,6 +864,13 @@
         <button type="button" class="icon srt-close" aria-label="Close">
           ×
         </button>
+      </div>
+      <div class="history-window srt-window">
+        <label>Time range <select id="srt-range"><option value="900">15 min</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400">24 hours</option><option value="604800">7 days</option><option value="2592000">30 days</option><option value="custom">Custom</option></select></label>
+        <label>From <input id="srt-from" type="datetime-local" step="1"></label>
+        <label>To <input id="srt-to" type="datetime-local" step="1"></label>
+        <button type="button" id="srt-apply">Apply window</button>
+        <button type="button" id="srt-reset">Reset zoom</button>
       </div>
       <div id="srt-body"></div>
     </dialog>

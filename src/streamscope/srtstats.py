@@ -92,6 +92,10 @@ class SrtStats:
                                                                     sum(r["packetsUnique"] for r in last)), 3)}
             return delta
 
+    def latest_point(self) -> dict[str, Any] | None:
+        with self.lock:
+            return dict(self.history[-1]) if self.history else None
+
     def report(self, configured_latency_ms: int) -> dict[str, Any]:
         now = time.time()
         with self.lock:

@@ -49,7 +49,21 @@ const fmtBytes = (n) =>
         : n >= 1024
           ? (n / 1024).toFixed(1) + ' KiB'
           : n + ' B';
-const fmtTime = (t) => (t ? new Date(t * 1000).toLocaleString() : '—');
+let clockFormat = localStorage.getItem('streaminsight.clockFormat') || 'auto';
+const clockOptions = () => clockFormat === 'auto' ? {} : {hourCycle: clockFormat === '24' ? 'h23' : 'h12'};
+const fmtClock = (date, full = false, options = {}) => new Intl.DateTimeFormat(undefined, {
+  ...(full ? {year: 'numeric', month: 'numeric', day: 'numeric'} : {}),
+  hour: 'numeric', minute: '2-digit', second: '2-digit', ...options, ...clockOptions(),
+}).format(date);
+const fmtTime = (t) => (t ? fmtClock(new Date(t * 1000), true) : '—');
+$('#clock-format').value = clockFormat;
+$('#clock-format').onchange = () => {
+  clockFormat = $('#clock-format').value;
+  localStorage.setItem('streaminsight.clockFormat', clockFormat);
+  $('#clock').textContent = fmtClock(new Date(), true);
+  drawCharts(); drawAlarmChart(); refresh();
+  if ($('#srt-dialog').open) renderSrt();
+};
 const fmtSec = (s) =>
   s == null
     ? '—'
@@ -311,7 +325,7 @@ function renderStatus() {
   $('#filter-attention-count').textContent = degraded;
   $('#filter-disabled-count').textContent = disabled;
   $('#overview-updated').textContent =
-    `Updated ${new Date().toLocaleTimeString()}`;
+    `Updated ${fmtClock(new Date())}`;
   const query = $('#stream-search').value.trim().toLowerCase();
   const visible = state.streams
     .filter((s) => {
@@ -495,7 +509,7 @@ ${[...scte]
   if (t.eligible) refreshThumbnails();
 }
 /* ------------------------------------------------------------ SRT link statistics */
-const SRT = { id: null, timer: null };
+const SRT = { id: null, timer: null, selected: new Map(), request: 0 };
 const fmtDuration = (s) =>
   s == null
     ? '—'
@@ -530,25 +544,29 @@ $('#srt-dialog').addEventListener('click', (event) => {
   if (event.target.closest('.srt-close')) $('#srt-dialog').close();
 });
 async function renderSrt() {
+  if (historyDragging) return;
   const id = SRT.id,
     s = state.streams.find((x) => x.id === id),
     m = s?.metrics || {};
   let r;
+  const window = selectedWindow('srt');
+  if (!id || !window) return;
+  const request = ++SRT.request;
   try {
-    r = await api(`/api/streams/${encodeURIComponent(id)}/srt`);
+    r = await api(`/api/streams/${encodeURIComponent(id)}/srt?${windowQuery(window)}`);
   } catch (e) {
     r = { available: false, reason: e.message };
   }
-  if (!$('#srt-dialog').open || SRT.id !== id) return;
+  if (!$('#srt-dialog').open || SRT.id !== id || request !== SRT.request) return;
   const kpi = (label, value, cls = '', title = '') =>
     `<div class="kpi ${cls}" title="${esc(title)}"><span>${label}</span><strong>${value}</strong></div>`;
-  const own = `<div class="kpis">${kpi('RTP loss after SRT (total)', m.rtp_loss ?? 0, m.rtp_loss ? 'kpi-warn' : '', 'Measured by StreamScope from RTP sequence numbers inside the SRT payload: what SRT could not recover.')}${kpi('Continuity errors', m.cc_errors ?? 0, m.cc_errors ? 'kpi-warn' : '')}${kpi('Reconnects (total)', s?.reconnects ?? 0)}${kpi('TS bitrate', fmtRate(m.bitrate_bps || 0))}</div>`;
+  const own = `<div class="kpis">${kpi('RTP loss after SRT (total)', m.rtp_loss ?? 0, m.rtp_loss ? 'kpi-warn' : '', 'Measured by StreamInsight from RTP sequence numbers inside the SRT payload: what SRT could not recover.')}${kpi('Continuity errors', m.cc_errors ?? 0, m.cc_errors ? 'kpi-warn' : '')}${kpi('Reconnects (total)', s?.reconnects ?? 0)}${kpi('TS bitrate', fmtRate(m.bitrate_bps || 0))}</div>`;
   const head = `<p class="eyebrow">SRT LINK · ${esc(id)}</p><h2>${esc(s?.name || id)}</h2><p class="url">${esc(s?.url || '')}${s?.srt_latency_ms ? ` · latency ${s.srt_latency_ms} ms configured` : ''}</p>`;
   $('#srt-title').innerHTML = head;
   const scroll = $('#srt-dialog').scrollTop;
   if (!r.available) {
     $('#srt-body').innerHTML =
-      `<div class="srt-verdict off"><b>LINK STATISTICS UNAVAILABLE</b><span>${esc(r.reason || '')}</span></div><h3>Measured by StreamScope</h3>${own}`;
+      `<div class="srt-verdict off"><b>LINK STATISTICS UNAVAILABLE</b><span>${esc(r.reason || '')}</span></div><h3>Measured by StreamInsight</h3>${own}`;
     $('#srt-dialog').scrollTop = scroll;
     return;
   }
@@ -565,7 +583,7 @@ async function renderSrt() {
       ? link.bandwidth_mbps / link.rate_mbps
       : null;
   const totals = [
-    ['Received (unique)', 'packetsUnique', 'Packets delivered to StreamScope.'],
+    ['Received (unique)', 'packetsUnique', 'Packets delivered to StreamInsight.'],
     [
       'Lost on the network',
       'packetsLost',
@@ -588,7 +606,9 @@ async function renderSrt() {
     ],
   ];
   $('#srt-body').innerHTML =
-    `<div class="srt-verdict ${r.verdict}"><b>${label}</b><span>${r.connected ? `Connected for ${fmtDuration(r.connected_s)}` : 'Not connected'} · receiver ${esc(r.tool)} · reconnects in 15 min: ${r.reconnects_15m}</span></div>
+    `<p class="history-coverage">${esc(coverageLabel(r.history, window))} · ${r.resolution_s} s buckets</p>
+  <h3>Selected window</h3><div class="kpis">${kpi('Network loss', r.history.length ? fmtNum(r.window?.loss_percent ?? 0, 2) + ' %' : '—')}${kpi('Lost before ARQ', r.history.length ? r.window?.packetsLost ?? 0 : '—')}${kpi('Retransmitted', r.history.length ? r.window?.packetsRetransmitted ?? 0 : '—')}${kpi('Unrecovered', r.history.length ? r.window?.packetsDropped ?? 0 : '—')}${kpi('Belated', r.history.length ? r.window?.packetsBelated ?? 0 : '—')}${kpi('RTT min / avg / max', `${fmtMs(r.window?.rtt_ms?.min)} / ${fmtMs(r.window?.rtt_ms?.avg)} / ${fmtMs(r.window?.rtt_ms?.max)}`)}</div>
+  <h3>Live link health · last 60 s / 15 min</h3><div class="srt-verdict ${r.verdict}"><b>${label}</b><span>${r.connected ? `Connected for ${fmtDuration(r.connected_s)}` : 'Not connected'} · receiver ${esc(r.tool)} · reconnects in 15 min: ${r.reconnects_15m}</span></div>
 <ul class="srt-reasons">${r.reasons.map((x) => `<li class="${x.level}">${esc(x.text)}</li>`).join('') || '<li class="good">No unrecovered packets, network loss below 1% and latency above the recommendation.</li>'}</ul>
 <h3>Delivery · what reaches the decoder</h3><div class="kpis">
 ${kpi('Unrecovered · 60 s', a.packetsDropped, a.packetsDropped ? 'kpi-bad' : '', 'Packets SRT could not recover in time.')}${kpi('Unrecovered · 15 min', b.packetsDropped, b.packetsDropped ? 'kpi-warn' : '')}${kpi('Unrecovered · connection', c.packetsDropped, c.packetsDropped ? 'kpi-warn' : '')}${kpi('Belated · 15 min', b.packetsBelated, b.packetsBelated ? 'kpi-warn' : '')}</div>
@@ -596,36 +616,41 @@ ${kpi('Unrecovered · 60 s', a.packetsDropped, a.packetsDropped ? 'kpi-bad' : ''
 ${kpi('Loss · 60 s', `${fmtNum(a.loss_percent, 2)} %`, a.loss_percent > 1 ? 'kpi-warn' : '', 'Share of packets missing on arrival. SRT recovers them if the latency allows.')}${kpi('Loss · 15 min', `${fmtNum(b.loss_percent, 2)} %`, b.loss_percent > 1 ? 'kpi-warn' : '')}${kpi('Retransmitted · 60 s', `${fmtNum(a.retransmit_percent, 2)} %`)}${kpi('RTT now', fmtMs(rtt.now))}${kpi('RTT min / avg / max · 15 min', `${fmtMs(rtt.min)} / ${fmtMs(rtt.avg)} / ${fmtMs(rtt.max)}`)}${kpi('Link capacity estimate', link.bandwidth_mbps != null ? `${fmtNum(link.bandwidth_mbps, 1)} Mb/s${headroom ? ` · ${fmtNum(headroom, 1)}× stream` : ''}` : '—', '', 'libsrt packet-pair estimate; noisy, use as a hint only.')}</div>
 <h3>Latency · buffer</h3><div class="kpis">
 ${kpi('Configured here', lat.configured_ms ? `${lat.configured_ms} ms` : 'default (120 ms)')}${kpi('Effective (negotiated)', lat.negotiated_ms != null ? `${lat.negotiated_ms} ms` : '—', '', 'The higher of the sender and receiver settings.')}${kpi('Recommended', `${lat.recommended_ms} ms`, lat.negotiated_ms != null && lat.negotiated_ms < lat.recommended_ms ? 'kpi-warn' : '', `${lat.rtt_multiplier}× average RTT for ${fmtNum(lat.worst_minute_loss_percent, 2)}% worst-minute loss (Haivision guidance), never below the 120 ms SRT default.`)}${kpi('Receive buffer', fmtMs(link.buffer_ms))}${kpi('Received rate', link.rate_mbps != null ? `${fmtNum(link.rate_mbps, 2)} Mb/s` : '—')}</div>
-<div class="graph-head"><h3>RTT and receive buffer · 15 min</h3></div><canvas id="srt-rtt-chart" height="170"></canvas><div class="legend" id="srt-rtt-legend"></div>
-<div class="graph-head"><h3>Packets per second · 15 min</h3></div><canvas id="srt-pkt-chart" height="170"></canvas><div class="legend" id="srt-pkt-legend"></div>
+<div class="graph-head"><h3>RTT and receive buffer · selected window</h3></div><canvas id="srt-rtt-chart" height="170"></canvas><div class="legend" id="srt-rtt-legend"></div>
+<div class="graph-head"><h3>Average packets per second · selected window</h3></div><canvas id="srt-pkt-chart" height="170"></canvas><div class="legend" id="srt-pkt-legend"></div>
 <h3>Counters</h3><div class="table-wrap"><table><thead><tr><th>Packets</th><th class="num">Last 60 s</th><th class="num">Last 15 min</th><th class="num">This connection</th><th class="num">Since service start</th><th>Meaning</th></tr></thead><tbody>
 ${totals.map(([name, key, text]) => `<tr><td><b>${name}</b></td>${[a, b, c, t].map((w) => `<td class="num">${Number(w[key] || 0).toLocaleString()}</td>`).join('')}<td class="wrap">${text}</td></tr>`).join('')}</tbody></table></div>
-<h3>Measured by StreamScope</h3>${own}
+<h3>Measured by StreamInsight</h3>${own}
 <p class="muted-text">How to read this: network loss is normal on the internet as long as SRT recovers it. Unrecovered packets mean retransmissions arrive too late: raise the latency towards the recommendation. High loss with no unrecovered packets means the link is degrading but still covered. Rising RTT or a receive buffer far below the latency points to congestion.</p>`;
   $('#srt-dialog').scrollTop = scroll;
-  const rows = r.history.filter((row) => row.connected);
+  const rows = r.history.filter((row) => row.connected !== false);
   const series = (key, name, color, width = 1.5) => ({
     name,
     color,
     width,
     points: rows
       .filter((row) => row[key] != null)
-      .map((row) => [row.t, row[key]]),
+      .map((row) => [row.t, key.startsWith('packets') ? row[key] / Math.max(1, row.seconds || 1) : row[key]]),
   });
   const draw = (canvas, legend, lines, fmt) => {
-    $('#' + legend).innerHTML = lines
-      .map(
-        (l) =>
-          `<label><i style="background:${l.color}"></i>${esc(l.name)}</label>`,
-      )
-      .join('');
-    drawLines($('#' + canvas), lines, fmt);
+    const render = () => {
+      const selected = SRT.selected.get(canvas);
+      $('#' + legend).innerHTML = `<button type="button" data-metric="all" class="${selected ? '' : 'active'}">All</button>` + lines.map(line => `<button type="button" data-metric="${esc(line.name)}" class="${selected === line.name ? 'active' : ''}" aria-pressed="${selected === line.name}"><i style="background:${line.color}"></i>${esc(line.name)}</button>`).join('');
+      const visible = selected ? lines.filter(line => line.name === selected) : lines;
+      drawLines($('#' + canvas), visible, fmt, false, {...window, fitY: true, gap: r.resolution_s * 3}, (since, until) => applyWindow('srt', since, until));
+      $$('#' + legend + ' button').forEach(button => button.onclick = () => {
+        SRT.selected.set(canvas, button.dataset.metric === 'all' ? null : button.dataset.metric);
+        render();
+      });
+    };
+    render();
   };
   draw(
     'srt-rtt-chart',
     'srt-rtt-legend',
     [
       series('rtt_ms', 'RTT', '#285ea8', 2),
+      series('rtt_max_ms', 'RTT peak', '#7b4fb0'),
       series('buffer_ms', 'Receive buffer', '#167b5b'),
       series('latency_ms', 'Effective latency', '#c33d32', 1),
     ],
@@ -774,24 +799,69 @@ async function cardAction(id, act) {
   }
 }
 state.pidHidden = new Set();
+const historyViews = {graph: {bounds: null, preset: 900}, srt: {bounds: null, preset: 900}};
+let historyDragging = false;
+function selectedWindow(prefix) {
+  const view = historyViews[prefix], range = $('#' + prefix + '-range').value;
+  if (range === 'custom') return view.bounds || view.last;
+  const until = Date.now() / 1000, since = until - Number(range);
+  view.last = {since, until};
+  $('#' + prefix + '-from').value = toLocalInput(since);
+  $('#' + prefix + '-to').value = toLocalInput(until);
+  return view.last;
+}
+function applyWindow(prefix, since, until) {
+  if (!Number.isFinite(since) || !Number.isFinite(until) || until <= since || until - since > 30 * 86400) {
+    toast('Choose a valid time window of up to 30 days'); return;
+  }
+  historyViews[prefix].bounds = {since, until};
+  $('#' + prefix + '-range').value = 'custom';
+  $('#' + prefix + '-from').value = toLocalInput(since);
+  $('#' + prefix + '-to').value = toLocalInput(until);
+  prefix === 'graph' ? loadGraph() : renderSrt();
+}
+function windowQuery(window) { return new URLSearchParams({since: window.since, until: window.until}).toString(); }
+function coverageLabel(rows, window) {
+  const range = `${fmtTime(window.since)} → ${fmtTime(window.until)}`;
+  return rows.length ? `${range} · recorded ${fmtTime(rows[0].t)} → ${fmtTime(rows[rows.length - 1].t)}` : `${range} · no recorded samples`;
+}
+for (const prefix of ['graph', 'srt']) {
+  $('#' + prefix + '-apply').onclick = () => applyWindow(prefix, Date.parse($('#' + prefix + '-from').value) / 1000, Date.parse($('#' + prefix + '-to').value) / 1000);
+  $('#' + prefix + '-range').onchange = () => {
+    const range = $('#' + prefix + '-range').value;
+    if (range === 'custom') historyViews[prefix].bounds = historyViews[prefix].last;
+    else {historyViews[prefix].bounds = null; historyViews[prefix].preset = +range;}
+    prefix === 'graph' ? loadGraph() : renderSrt();
+  };
+  $('#' + prefix + '-reset').onclick = () => {
+    $('#' + prefix + '-range').value = historyViews[prefix].preset;
+    historyViews[prefix].bounds = null;
+    prefix === 'graph' ? loadGraph() : renderSrt();
+  };
+}
 async function loadGraph() {
+  if (historyDragging) return;
   const id = $('#graph-stream').value;
   if (!id) return;
-  const seconds = +$('#graph-range').value;
+  const window = selectedWindow('graph');
+  if (!window) return;
+  const query = windowQuery(window);
+  const request = state.graphRequest = (state.graphRequest || 0) + 1;
   renderNetTable();
   try {
     const [rates, series] = await Promise.all([
       api(
-        `/api/streams/${encodeURIComponent(id)}/bitrates?seconds=${seconds}`,
+        `/api/streams/${encodeURIComponent(id)}/bitrates?${query}`,
       ).catch((e) => ({ error: e.message, samples: [], names: {} })),
-      api(`/api/streams/${encodeURIComponent(id)}/series?seconds=${seconds}`),
+      api(`/api/streams/${encodeURIComponent(id)}/series?${query}`),
     ]);
+    if (request !== state.graphRequest) return;
     state.rates = rates;
+    state.graphWindow = window;
     state.series = series;
-    const average = rates.resolution_s * 5;
     $('#graph-label').textContent = rates.error
       ? rates.error
-      : `${rates.samples.length} samples · ${rates.resolution_s} s raw · ${average < 60 ? average + '-s' : average / 60 + '-min'} rolling average`;
+      : `${coverageLabel(rates.samples, window)} · ${rates.samples.length} samples · ${rates.resolution_s} s buckets`;
     drawCharts();
   } catch (e) {
     toast(e.message);
@@ -851,6 +921,8 @@ function drawCharts() {
       lines.filter((l) => !state.pidHidden.has(l.key)),
       fmtRate,
       $('#graph-log').checked,
+      {...state.graphWindow, gap: r.resolution_s * 3},
+      (since, until) => applyWindow('graph', since, until),
     );
   }
   const s = state.series,
@@ -876,7 +948,8 @@ function drawCharts() {
             ]
           : [],
       });
-    drawLines($('#net-chart'), lines, (v) => fmtNum(v, 2));
+    drawLines($('#net-chart'), lines, (v) => fmtNum(v, 2), false,
+      {...state.graphWindow, gap: s.bucket_s * 3}, (since, until) => applyWindow('graph', since, until));
   }
 }
 function sizeCanvas(c) {
@@ -891,7 +964,37 @@ function sizeCanvas(c) {
   }
   return { w, h, dpr };
 }
-function drawLines(c, lines, fmtY, log = false) {
+function bindHistoryPlot(c, onRange) {
+  c.onpointerdown = event => {
+    if (event.button !== 0 || !c._plot) return;
+    const point = Math.max(c._plot.left, Math.min(event.clientX - c.getBoundingClientRect().left, c._plot.left + c._plot.width));
+    c._drag = {start: point, image: c.getContext('2d').getImageData(0, 0, c.width, c.height)};
+    historyDragging = true; c.setPointerCapture(event.pointerId);
+  };
+  c.onpointermove = event => {
+    const plot = c._plot; if (!plot) return;
+    const point = Math.max(plot.left, Math.min(event.clientX - c.getBoundingClientRect().left, plot.left + plot.width));
+    const stamp = plot.since + (point - plot.left) / plot.width * (plot.until - plot.since);
+    c.title = fmtTime(stamp);
+    if (c._drag) {
+      const context = c.getContext('2d'); context.putImageData(c._drag.image, 0, 0);
+      context.fillStyle = '#285ea833';
+      context.fillRect(Math.min(point, c._drag.start), 10, Math.abs(point - c._drag.start), +c.dataset.h - 32);
+    }
+  };
+  c.onpointerup = event => {
+    const drag = c._drag, plot = c._plot; c._drag = null; historyDragging = false;
+    if (!drag || !plot) return;
+    c.getContext('2d').putImageData(drag.image, 0, 0);
+    const point = Math.max(plot.left, Math.min(event.clientX - c.getBoundingClientRect().left, plot.left + plot.width));
+    if (Math.abs(point - drag.start) < 8) return;
+    const stamp = x => plot.since + (x - plot.left) / plot.width * (plot.until - plot.since);
+    onRange(stamp(Math.min(point, drag.start)), stamp(Math.max(point, drag.start)));
+  };
+  c.onpointercancel = () => {if (c._drag) c.getContext('2d').putImageData(c._drag.image, 0, 0); c._drag = null; historyDragging = false;};
+}
+function drawLines(c, lines, fmtY, log = false, bounds = null, onRange = null) {
+  if (bounds) lines = lines.map(line => ({...line, points: line.points.filter(point => point[0] >= bounds.since && point[0] <= bounds.until)}));
   if (log) {
     lines = lines.map((l) => ({
       ...l,
@@ -907,7 +1010,7 @@ function drawLines(c, lines, fmtY, log = false) {
   x.clearRect(0, 0, w, h);
   x.font = '11px monospace';
   const all = lines.flatMap((l) => l.points);
-  if (!all.length) {
+  if (!all.length && !bounds) {
     x.fillStyle = '#66717d';
     x.fillText('No samples for this range yet', 12, 30);
     return;
@@ -916,15 +1019,20 @@ function drawLines(c, lines, fmtY, log = false) {
   let t0 = Infinity,
     t1 = -Infinity,
     max = 1e-9,
-    min = 0;
+    min = bounds?.fitY ? Infinity : 0;
   for (const [t, v] of all) {
     if (t < t0) t0 = t;
     if (t > t1) t1 = t;
     if (v > max) max = v;
     if (v < min) min = v;
   }
+  if (bounds) {t0 = bounds.since; t1 = bounds.until;}
+  if (!Number.isFinite(min)) min = 0;
   t1 = Math.max(t1, t0 + 1);
-  max *= 1.08;
+  if (bounds?.fitY) {
+    const padding = Math.max((max - min) * .08, Math.abs(max) * .01, .01);
+    min = Math.max(0, min - padding); max += padding;
+  } else max *= 1.08;
   const L = 82,
     B = 22,
     px = (t) => L + ((w - L - 8) * (t - t0)) / (t1 - t0),
@@ -943,7 +1051,7 @@ function drawLines(c, lines, fmtY, log = false) {
   for (let i = 0; i <= 4; i++) {
     const t = t0 + ((t1 - t0) * i) / 4;
     x.fillText(
-      new Date(t * 1000).toLocaleTimeString(),
+      fmtClock(new Date(t * 1000), false, t1 - t0 >= 86400 ? {month: 'short', day: 'numeric', second: undefined} : {}),
       Math.min(px(t) - 25, w - 70),
       h - 5,
     );
@@ -954,13 +1062,16 @@ function drawLines(c, lines, fmtY, log = false) {
     x.setLineDash(l.dash || []);
     x.beginPath();
     l.points.forEach((p, i) =>
-      i ? x.lineTo(px(p[0]), py(p[1])) : x.moveTo(px(p[0]), py(p[1])),
+      i && (!bounds?.gap || p[0] - l.points[i - 1][0] <= bounds.gap) ? x.lineTo(px(p[0]), py(p[1])) : x.moveTo(px(p[0]), py(p[1])),
     );
     x.stroke();
   });
   x.setLineDash([]);
+  if (!all.length) {x.fillStyle = '#66717d'; x.fillText('No recorded samples in this window', L + 10, 30);}
+  c._plot = {left: L, width: w - L - 8, since: t0, until: t1};
+  c.dataset.since = t0; c.dataset.until = t1; c.dataset.yMin = min; c.dataset.yMax = max;
+  if (onRange) bindHistoryPlot(c, onRange);
 }
-$('#graph-range').onchange = loadGraph;
 $('#graph-log').onchange = drawCharts;
 $('#net-metric').onchange = drawCharts;
 
@@ -992,7 +1103,9 @@ function alarmRange() {
       throw new Error('Choose a valid From / To range');
     return { since: from, until: to };
   }
-  return { minutes: Math.max(1, +$('#af-minutes').value || 15) };
+  const minutes = Number($('#af-minutes').value) * Number($('#af-unit').value);
+  if (!Number.isFinite(minutes) || minutes < 1 || minutes > 43200) throw new Error('Choose a duration between 1 minute and 30 days');
+  return { minutes };
 }
 function alarmQuery() {
   const p = new URLSearchParams(),
@@ -1009,7 +1122,8 @@ function saveAlarmPrefs() {
   localStorage.setItem(
     'streamscope.alarmFilters',
     JSON.stringify({
-      minutes: $('#af-minutes').value,
+      minutes: Number($('#af-minutes').value) * Number($('#af-unit').value),
+      unit: $('#af-unit').value,
       stream: $('#af-stream').value,
       priorities: [...AF.sel.priorities],
       codes: [...AF.sel.codes],
@@ -1023,7 +1137,11 @@ function restoreAlarmPrefs() {
     const p = JSON.parse(
       localStorage.getItem('streamscope.alarmFilters') || '{}',
     );
-    if (p.minutes) $('#af-minutes').value = p.minutes;
+    if (p.minutes) {
+      $('#af-unit').value = ['1', '60', '1440'].includes(String(p.unit)) ? String(p.unit) : '1';
+      $('#af-minutes').value = Number(p.minutes) / Number($('#af-unit').value);
+      $('#af-minutes').max = 43200 / Number($('#af-unit').value);
+    }
     AF.pending = p;
     AF.sel.priorities = new Set((p.priorities || []).map(Number));
     AF.sel.codes = new Set(p.codes || []);
@@ -1388,7 +1506,7 @@ function drawAlarmChart() {
       d = new Date(t * 1000);
     x.fillText(
       (tl.until - tl.since > 86400 ? d.toLocaleDateString() + ' ' : '') +
-        d.toLocaleTimeString(),
+        fmtClock(d),
       Math.min(L + (W * i) / 5 - 20, w - 120),
       h - 5,
     );
@@ -1457,7 +1575,7 @@ function drawAlarmChart() {
     const s = g.stacks[i],
       t = g.since + i * g.bucket;
     c.title =
-      `${new Date(t * 1000).toLocaleString()} (+${g.bucket}s)\n` +
+      `${fmtTime(t)} (+${g.bucket}s)\n` +
       (Object.entries(s)
         .map(([k, v]) => `${k}: ${v}`)
         .join('\n') || 'no alarms');
@@ -1475,6 +1593,7 @@ function drawAlarmChart() {
     AF.zoomStack.push({
       range: $('#af-range').value,
       minutes: $('#af-minutes').value,
+      unit: $('#af-unit').value,
       from: $('#af-from').value,
       to: $('#af-to').value,
     });
@@ -1488,6 +1607,7 @@ function drawAlarmChart() {
 function syncRangeInputs() {
   const custom = $('#af-range').value === 'custom';
   $('#af-last').classList.toggle('hidden', custom);
+  $('#af-unit-label').classList.toggle('hidden', custom);
   $('#af-presets').classList.toggle('hidden', custom);
   $('#af-from-l').classList.toggle('hidden', !custom);
   $('#af-to-l').classList.toggle('hidden', !custom);
@@ -1495,7 +1615,7 @@ function syncRangeInputs() {
     const now = Date.now() / 1000;
     $('#af-to').value = toLocalInput(now);
     $('#af-from').value = toLocalInput(
-      now - 60 * (+$('#af-minutes').value || 15),
+      now - 60 * (+$('#af-minutes').value || 15) * Number($('#af-unit').value),
     );
   }
 }
@@ -1506,7 +1626,11 @@ $('#af-range').onchange = () => {
 $$('#af-presets [data-min]').forEach(
   (b) =>
     (b.onclick = () => {
-      $('#af-minutes').value = b.dataset.min;
+      const minutes = Number(b.dataset.min);
+      const unit = minutes >= 1440 && minutes % 1440 === 0 ? 1440 : minutes >= 60 && minutes % 60 === 0 ? 60 : 1;
+      $('#af-unit').value = String(unit);
+      $('#af-minutes').value = minutes / unit;
+      $('#af-minutes').max = 43200 / unit;
       saveAlarmPrefs();
       loadAlarms();
     }),
@@ -1515,9 +1639,10 @@ $('#af-apply').onclick = () => {
   saveAlarmPrefs();
   loadAlarms();
 };
-$$('#af-stream,#af-minutes').forEach(
+$$('#af-stream,#af-minutes,#af-unit').forEach(
   (el) =>
     (el.onchange = () => {
+      $('#af-minutes').max = 43200 / Number($('#af-unit').value);
       renderChips();
       saveAlarmPrefs();
       loadAlarms();
@@ -1527,6 +1652,8 @@ $('#af-auto').onchange = saveAlarmPrefs;
 $('#af-reset').onclick = () => {
   $('#af-range').value = 'last';
   $('#af-minutes').value = 15;
+  $('#af-unit').value = '1';
+  $('#af-minutes').max = 43200;
   $('#af-stream').value = '';
   AF.pid = '';
   AF.sel.priorities.clear();
@@ -1543,6 +1670,8 @@ $('#at-zoom-out').onclick = () => {
   if (!z) return;
   $('#af-range').value = z.range;
   $('#af-minutes').value = z.minutes;
+  $('#af-unit').value = z.unit || '1';
+  $('#af-minutes').max = 43200 / Number($('#af-unit').value);
   $('#af-from').value = z.from;
   $('#af-to').value = z.to;
   syncRangeInputs();
@@ -3236,6 +3365,7 @@ const Insp = {
   images: { a: null, b: null },
   info: { a: null, b: null },
   cache: new Map(),
+  pendingFrames: new Map(),
   playing: false,
   playKind: null,
   proxies: { a: null, b: null },
@@ -3393,6 +3523,12 @@ const Insp = {
       this.cache.set(key, v);
       return v;
     }
+    if (this.pendingFrames.has(key)) return this.pendingFrames.get(key);
+    const request = this.loadFrame(key, s, n, fmt, deint);
+    this.pendingFrames.set(key, request);
+    try { return await request; } finally { this.pendingFrames.delete(key); }
+  },
+  async loadFrame(key, s, n, fmt, deint) {
     const r = await fetch(
       `/api/media/frame?path=${encodeURIComponent(s.path)}&stream=${s.stream}&n=${n}&fmt=${fmt}&index=${s.index.version || 4}&${deint}`,
     );
@@ -3402,10 +3538,12 @@ const Insp = {
     const bitmap = await createImageBitmap(await r.blob());
     const value = { bitmap, info };
     this.cache.set(key, value);
-    while (this.cache.size > 80) {
-      const [k, v] = this.cache.entries().next().value;
-      v.bitmap.close?.();
-      this.cache.delete(k);
+    const bytes = () => [...this.cache.values()].reduce((total, frame) => total + frame.bitmap.width * frame.bitmap.height * 4, 0);
+    for (const [cachedKey, frame] of this.cache) {
+      if (this.cache.size <= 80 && bytes() <= 96 * 1024 * 1024) break;
+      if (frame === value || Object.values(this.images).includes(frame.bitmap)) continue;
+      frame.bitmap.close?.();
+      this.cache.delete(cachedKey);
     }
     return value;
   },
@@ -4439,7 +4577,7 @@ async function refresh() {
   }
 }
 setInterval(
-  () => ($('#clock').textContent = new Date().toLocaleString()),
+  () => ($('#clock').textContent = fmtClock(new Date(), true)),
   1000,
 );
 setInterval(() => {
@@ -4479,7 +4617,7 @@ $('#export-inputs').onclick = () => {
     return;
   const link = document.createElement('a');
   link.href = '/api/inputs/export?format=' + $('#export-format').value;
-  link.download = 'streamscope-inputs.' + $('#export-format').value;
+  link.download = 'streaminsight-inputs.' + $('#export-format').value;
   link.click();
 };
 $('#import-form').onsubmit = async (event) => {
@@ -4579,25 +4717,27 @@ function renderHealthEvents() {
     ? rows
         .map(
           (e) =>
-            `<tr><td class="mono">${esc(new Date(e.ts * 1000).toLocaleString())}</td><td><span class="badge sev-${esc(e.severity)}">${esc(e.severity)}</span></td><td>${esc(e.source)}</td><td class="mono">${esc(e.code)}</td><td class="wrap">${esc(e.message)}</td></tr>`,
+            `<tr><td class="mono">${esc(fmtTime(e.ts))}</td><td><span class="badge sev-${esc(e.severity)}">${esc(e.severity)}</span></td><td>${esc(e.source)}</td><td class="mono">${esc(e.code)}</td><td class="wrap">${esc(e.message)}</td></tr>`,
         )
         .join('')
     : `<tr><td colspan="5" class="health-good">No ${level === 'all' ? '' : level === 'critical' ? 'critical ' : 'critical or warning '}events in the selected range.</td></tr>`;
 }
 function healthTime(t, span, full = false) {
   const d = new Date(t * 1000);
-  if (full) return d.toLocaleString();
+  if (full) return fmtClock(d, true);
   if (span > 2 * 86400)
     return d.toLocaleString([], {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
+      ...clockOptions(),
     });
   return d.toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
     ...(span < 3600 ? { second: '2-digit' } : {}),
+    ...clockOptions(),
   });
 }
 function drawHealthChart(id, series, hlines) {
@@ -4625,7 +4765,7 @@ async function loadHealth() {
     }
     $('#health-error').textContent = '';
     $('#health-host').textContent =
-      `${h.hostname} · ${h.platform} · StreamScope ${h.version}`;
+      `${h.hostname} · ${h.platform} · StreamInsight ${h.version}`;
     $('#health-updated').textContent = `Sample ${fmtTime(h.at)}`;
     const stat = (label, value, sub) =>
       `<div class="fleet-stat"><span>${label}</span><strong>${value}</strong><small>${sub}</small></div>`;
@@ -4688,7 +4828,7 @@ async function loadHealth() {
         `${fmtBytes(h.swap.used_bytes)} / ${fmtBytes(h.swap.total_bytes)}`,
       ) +
       resource('Host uptime', fmtDuration(h.uptime_s)) +
-      resource('StreamScope uptime', fmtDuration(h.service_uptime_s));
+      resource('StreamInsight uptime', fmtDuration(h.service_uptime_s));
     $('#health-disks').innerHTML = h.disks
       .map(
         (d) =>
@@ -4708,7 +4848,7 @@ async function loadHealth() {
       ) +
       resource('Main process memory', fmtBytes(h.process.rss_bytes)) +
       resource(
-        'All StreamScope processes · CPU / memory',
+        'All StreamInsight processes · CPU / memory',
         `${pct(h.process.tree_cpu_percent)} of host / ${fmtBytes(h.process.tree_rss_bytes)} (${h.process.tree_processes} processes)`,
       ) +
       resource('Threads / PID', `${h.process.threads} / ${h.process.pid}`) +
@@ -4745,7 +4885,7 @@ async function loadHealth() {
         ...(history.some((p) => p.cpu_max != null && p.cpu_max !== p.cpu)
           ? [line('Host CPU (peak)', 'cpu_max', '#9db7dc', 1)]
           : []),
-        line('StreamScope CPU', 'app_cpu', '#c06a1b'),
+        line('StreamInsight CPU', 'app_cpu', '#c06a1b'),
       ],
       [{ y: 90, label: 'alert 90%', color: '#c33d32' }],
     );
@@ -4753,17 +4893,17 @@ async function loadHealth() {
       'health-memory',
       [
         line('Host memory used', 'memory', '#167b5b'),
-        line('StreamScope memory', 'app_memory', '#8a4fb0'),
+        line('StreamInsight memory', 'app_memory', '#8a4fb0'),
         line('Swap used', 'swap', '#c33d32', 1.4),
       ],
       [{ y: 90, label: 'alert 90%', color: '#c33d32' }],
     );
     const last = history[history.length - 1] || {};
     $('#health-cpu-label').textContent = last.t
-      ? `now: host ${fmtNum(last.cpu, 1)}% · StreamScope ${fmtNum(last.app_cpu, 1)}% · load ${fmtNum(last.load1, 2)}`
+      ? `now: host ${fmtNum(last.cpu, 1)}% · StreamInsight ${fmtNum(last.app_cpu, 1)}% · load ${fmtNum(last.load1, 2)}`
       : '';
     $('#health-memory-label').textContent = last.t
-      ? `now: host ${fmtNum(last.memory, 1)}% · StreamScope ${fmtBytes(h.process.tree_rss_bytes)} · swap ${fmtNum(last.swap, 1)}%`
+      ? `now: host ${fmtNum(last.memory, 1)}% · StreamInsight ${fmtBytes(h.process.tree_rss_bytes)} · swap ${fmtNum(last.swap, 1)}%`
       : '';
     healthEvents = h.events || [];
     renderHealthEvents();

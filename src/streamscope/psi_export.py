@@ -57,7 +57,7 @@ def to_generic_xml(sections: list[dict[str, Any]], source: str = "") -> str:
     """Lossless TSDuck XML: generic tables reproduce the exact section bytes when compiled with tstabcomp."""
     out = ['<?xml version="1.0" encoding="UTF-8"?>', "<tsduck>"]
     if source:
-        out.append(f"  <!-- StreamScope PSI/SI export of {source.replace('--', '- -')} -->")
+        out.append(f"  <!-- StreamInsight PSI/SI export of {source.replace('--', '- -')} -->")
     groups: list[list[dict[str, Any]]] = []
     for s in sections:
         data = bytes.fromhex(s["hex"])
@@ -106,5 +106,5 @@ def to_decoded_xml(sections: list[dict[str, Any]], source: str = "") -> tuple[st
             return to_generic_xml(sections, source), "generic (tstabcomp failed: " + process.stderr.strip()[:200] + ")"
         text = xml.read_text(encoding="utf-8")
     summary = "\n".join(f"       {_comment(s)}" for s in sections)
-    header = f"  <!-- StreamScope PSI/SI export of {source.replace('--', '- -')} (decoded by TSDuck tstabcomp)\n{summary}\n  -->\n"
+    header = f"  <!-- StreamInsight PSI/SI export of {source.replace('--', '- -')} (decoded by TSDuck tstabcomp)\n{summary}\n  -->\n"
     return text.replace("<tsduck>\n", "<tsduck>\n" + header, 1), "decoded (TSDuck)"

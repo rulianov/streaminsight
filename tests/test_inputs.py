@@ -362,6 +362,37 @@ class OptionalBitrateTests(unittest.TestCase):
             store.db.close()
 
 
+class HistoryWindowTests(unittest.TestCase):
+    def test_explicit_bounds_and_legacy_seconds(self) -> None:
+        from streamscope.app import history_window
+
+        self.assertEqual(history_window({"since": "120", "until": "180"}), (120, 180))
+        self.assertEqual(history_window({"until": "3600", "seconds": "60"}), (3540, 3600))
+        for values in ({"since": "nan"}, {"since": "1", "until": "1"},
+                       {"since": "1", "until": "9999999"}):
+            with self.assertRaises(ValueError):
+                history_window(values)
+
+    def test_long_range_aggregation_and_persistent_srt(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "history.db")
+            for stamp, rtt in ((120, 5), (121, 15), (180, 20)):
+                store.pid_metrics("a", stamp, {256: rtt * 1000})
+                store.srt_metric("a", {"t": stamp, "connected": True, "rtt_ms": rtt,
+                                      "packetsUnique": 100, "packetsLost": 2})
+            pids = store.pid_rows("a", 120, 180, 300)
+            self.assertEqual(len(pids), 1)
+            self.assertAlmostEqual(pids[0]["bitrate"], 40000 / 3)
+            rows = store.srt_history("a", 120, 179, 60)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual((rows[0]["rtt_ms"], rows[0]["rtt_min_ms"], rows[0]["rtt_max_ms"], rows[0]["packetsLost"]), (10, 5, 15, 4))
+            store.db.close()
+            store = Store(Path(directory) / "history.db")
+            self.assertEqual(len(store.srt_history("a", 120, 180, 60)), 2)
+            self.assertEqual(store.delete_stream_history("a")["deleted"]["srt_metrics"], 2)
+            store.db.close()
+
+
 class BitrateGraphTests(unittest.TestCase):
     def test_packet_backlog_uses_arrival_time_not_drain_time(self) -> None:
         self.assertEqual(_rate_interval(100.0, 104.0, 0.2), 4.0)
@@ -676,6 +707,18 @@ class InputEditTests(unittest.TestCase):
             return response.status, response.read()
 
         try:
+            status, body = request("GET", "/")
+            self.assertEqual(status, 200)
+            self.assertIn(b"<title>StreamInsight</title>", body)
+            self.assertIn(b"<strong>StreamInsight</strong", body)
+            self.assertNotIn(b"StreamScope", body)
+            status, body = request("GET", "/app.js")
+            self.assertEqual(status, 200)
+            self.assertIn(b"streamscope.alarmFilters", body)
+            self.assertIn(b"streaminsight-inputs.", body)
+            status, body = request("GET", "/styles.css")
+            self.assertEqual(status, 200)
+            self.assertIn(b"--brand: #ffdb1c", body)
             status, workbook = request("GET", "/api/inputs/export")
             self.assertEqual(status, 200)
             self.assertEqual(len(read_inputs(workbook)), 2)
@@ -919,7 +962,7 @@ class InputEditTests(unittest.TestCase):
         result = store.delete_stream_history("a", batch=3)
         self.assertEqual(
             result["deleted"],
-            {"metrics": 7, "pid_metrics": 2, "alarms": 7, "scte35": 1},
+            {"metrics": 7, "pid_metrics": 2, "alarms": 7, "scte35": 1, "srt_metrics": 0},
         )
         self.assertEqual(
             len(store.rows("metrics", "a"))
@@ -1146,6 +1189,99 @@ class SrtLinkStatsTests(unittest.TestCase):
 
 
 class ThumbnailTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg not installed")
+    def test_truncated_last_keyframe_uses_previous_complete_picture(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "complete.ts"
+            binary = shutil.which("ffmpeg")
+            subprocess.run([binary, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                            "testsrc2=size=352x288:rate=25", "-t", "3", "-c:v", "libx264",
+                            "-g", "25", "-keyint_min", "25", "-sc_threshold", "0",
+                            "-f", "mpegts", str(path)], check=True, capture_output=True)
+            raw = path.read_bytes()
+            probe = subprocess.run([shutil.which("ffprobe"), "-v", "quiet", "-select_streams", "v:0",
+                                    "-show_packets", "-show_entries", "packet=pos,flags", "-of", "json", str(path)],
+                                   check=True, capture_output=True)
+            packets = json.loads(probe.stdout)["packets"]
+            key = [i for i, packet in enumerate(packets[:-1]) if "K" in packet.get("flags", "")][-1]
+            end = ((int(packets[key]["pos"]) + int(packets[key + 1]["pos"])) // 2 // 188) * 188
+            reference = subprocess.run([binary, "-hide_banner", "-loglevel", "error", "-threads", "2",
+                                        "-i", str(path), "-map", "0:v:0", "-an", "-vf",
+                                        "select=eq(key\\,1),scale=480:-2:flags=fast_bilinear", "-fps_mode", "passthrough",
+                                        "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"],
+                                       check=True, capture_output=True).stdout
+            first = reference.find(b"\xff\xd8")
+            second = reference.find(b"\xff\xd8", first + 2)
+            expected_end = reference.find(b"\xff\xd9", second + 2)
+            expected = reference[second:expected_end + 2]
+            store = Store(Path(directory) / "test.db")
+            worker = StreamWorker(StreamConfig(id="thumb", name="Thumb", url="udp://127.0.0.1:1"), store, Path(directory))
+            worker.ring.append((time.time(), raw[:end]))
+            worker._make_thumbnail()
+            self.assertIsNotNone(worker.thumbnail(), worker.thumbnail_error)
+            self.assertEqual(worker.thumbnail(), expected)
+            store.db.close()
+
+    def test_final_partial_keyframe_is_not_published(self) -> None:
+        from streamscope.monitor import _complete_thumbnail
+
+        first, last = b"\xff\xd8complete\xff\xd9", b"\xff\xd8partial\xff\xd9"
+        line = lambda pts, key: f"[showinfo@out] pts: {pts} iskey:{key} type:I checksum:ABCDEF12"
+        log = "\n".join((line(0, 1), line(1, 0), line(2, 1)))
+        self.assertEqual(_complete_thumbnail(first + last, log), first)
+        self.assertEqual(_complete_thumbnail(first + last, log + "\n" + line(3, 0)), last)
+        with self.assertRaisesRegex(ValueError, "followed by another picture"):
+            _complete_thumbnail(first, line(0, 1))
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            _complete_thumbnail(first, log)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg not installed")
+    def test_interlaced_thumbnail_matches_full_reference_decode(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "interlaced.ts"
+            binary = shutil.which("ffmpeg")
+            subprocess.run([binary, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                            "testsrc2=size=352x288:rate=25", "-t", "5", "-c:v", "libx264",
+                            "-flags", "+ilme+ildct", "-x264-params", "tff=1:open-gop=1:keyint=50",
+                            "-f", "mpegts", str(path)], check=True, capture_output=True)
+            store = Store(Path(directory) / "test.db")
+            worker = StreamWorker(StreamConfig(id="thumb", name="Thumb", url="udp://127.0.0.1:1"), store, Path(directory))
+            raw = path.read_bytes()
+            for name, payload in (("complete", raw), ("mid-gop", raw[(len(raw) // 6 // 188) * 188:])):
+                with self.subTest(buffer=name):
+                    path.write_bytes(payload)
+                    worker.ring.clear()
+                    worker.ring.append((time.time(), payload))
+                    worker.thumbnail_jpeg = None
+                    worker._make_thumbnail()
+                    reference = subprocess.run([binary, "-hide_banner", "-loglevel", "error", "-threads", "2",
+                                                "-i", str(path), "-map", "0:v:0", "-an", "-sn", "-vf",
+                                                "select=eq(key\\,1),scale=480:-2:flags=fast_bilinear", "-fps_mode", "passthrough",
+                                                "-q:v", "7", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"],
+                                               check=True, capture_output=True).stdout
+                    start, end = reference.rfind(b"\xff\xd8"), reference.rfind(b"\xff\xd9")
+                    self.assertIsNotNone(worker.thumbnail(), worker.thumbnail_error)
+                    self.assertEqual(worker.thumbnail(), reference[start:end + 2])
+            store.db.close()
+
+    def test_thumbnail_decodes_references_and_keeps_previous_on_failure(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "t.db")
+            worker = StreamWorker(StreamConfig(id="thumb", name="Thumb", url="udp://127.0.0.1:1"), store, Path(directory))
+            worker.ring.append((time.time(), b"\x47" + bytes(187)))
+            worker.thumbnail_jpeg = b"previous-clean-frame"
+            failure = subprocess.CompletedProcess([], 1, b"", b"damaged frame")
+            with patch("streamscope.monitor.shutil.which", side_effect=lambda name: "/bin/ffmpeg" if name == "ffmpeg" else None), patch("streamscope.monitor.subprocess.run", return_value=failure) as decode:
+                worker._make_thumbnail()
+            command = decode.call_args.args[0]
+            self.assertNotIn("-skip_frame", command)
+            self.assertIn("showinfo@out,select=eq(key\\,1),scale=480:-2:flags=fast_bilinear", command)
+            self.assertEqual(command[command.index("-err_detect") + 1], "careful")
+            self.assertEqual(worker.thumbnail(), b"previous-clean-frame")
+            store.db.close()
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg not installed")
     def test_spts_thumbnail_generates_and_mpts_is_rejected(self) -> None:
         from streamscope.analyzer import iter_ts_packets

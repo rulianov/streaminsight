@@ -1,3 +1,3 @@
-"""StreamScope MPEG-TS monitoring service."""
+"""StreamInsight MPEG-TS monitoring service."""
 
 __version__ = "0.1.0"

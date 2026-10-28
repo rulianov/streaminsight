@@ -62,6 +62,14 @@ class Store:
                 ts REAL NOT NULL, stream_id TEXT NOT NULL, pid INTEGER NOT NULL, bitrate REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS pid_metrics_stream_ts ON pid_metrics(stream_id, ts);
+            CREATE TABLE IF NOT EXISTS srt_metrics (
+                ts REAL NOT NULL, stream_id TEXT NOT NULL, samples INTEGER NOT NULL,
+                rtt_sum REAL NOT NULL, rtt_n INTEGER NOT NULL, rtt_min REAL, rtt_max REAL,
+                buffer_sum REAL NOT NULL, latency_sum REAL NOT NULL, rate_sum REAL NOT NULL,
+                packets_unique INTEGER NOT NULL, packets_lost INTEGER NOT NULL,
+                packets_dropped INTEGER NOT NULL, packets_retransmitted INTEGER NOT NULL,
+                packets_belated INTEGER NOT NULL, PRIMARY KEY(stream_id, ts)
+            );
             CREATE TABLE IF NOT EXISTS host_metrics (
                 ts REAL NOT NULL, cpu REAL, app_cpu REAL, memory REAL, app_memory REAL,
                 swap REAL, load1 REAL
@@ -109,6 +117,9 @@ class Store:
             )
             self.db.commit()
 
+        if sample.get("srt"):
+            self.srt_metric(stream_id, sample["srt"])
+
     def pid_metrics(self, stream_id: str, ts: float, rates: dict[int, float]) -> None:
         with self.lock:
             self.db.executemany(
@@ -118,7 +129,7 @@ class Store:
             self.db.commit()
 
     def metric_series(
-        self, stream_id: str, since: float, bucket: float
+        self, stream_id: str, since: float, bucket: float, until: float | None = None
     ) -> list[dict[str, Any]]:
         with self.lock:
             rows = self.db.execute(
@@ -131,16 +142,54 @@ class Store:
                 "MAX(telemetry_drops) AS telemetry_drops, "
                 "MAX(receiver_cpu_percent) AS receiver_cpu_percent, MAX(receiver_rss_bytes) AS receiver_rss_bytes, "
                 "MAX(pcr_interval_max_ms) AS pcr_interval_max_ms "
-                "FROM metrics WHERE stream_id=? AND ts>=? GROUP BY t ORDER BY t",
-                (bucket, bucket, stream_id, since),
+                "FROM metrics WHERE stream_id=? AND ts>=? AND ts<=? GROUP BY t ORDER BY t",
+                (bucket, bucket, stream_id, since, until if until is not None else time.time()),
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def pid_rows(self, stream_id: str, since: float) -> list[dict[str, Any]]:
+    def srt_metric(self, stream_id: str, point: dict[str, Any]) -> None:
+        if not point.get("connected") or point.get("stale"):
+            return
+        rtt = point.get("rtt_ms")
+        stamp = int(point["t"] // 60) * 60
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT INTO srt_metrics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(stream_id,ts) DO UPDATE SET samples=samples+1,"
+                "rtt_sum=rtt_sum+excluded.rtt_sum,rtt_n=rtt_n+excluded.rtt_n,"
+                "rtt_min=CASE WHEN rtt_min IS NULL THEN excluded.rtt_min WHEN excluded.rtt_min IS NULL THEN rtt_min ELSE MIN(rtt_min,excluded.rtt_min) END,"
+                "rtt_max=CASE WHEN rtt_max IS NULL THEN excluded.rtt_max WHEN excluded.rtt_max IS NULL THEN rtt_max ELSE MAX(rtt_max,excluded.rtt_max) END,"
+                "buffer_sum=buffer_sum+excluded.buffer_sum,latency_sum=latency_sum+excluded.latency_sum,rate_sum=rate_sum+excluded.rate_sum,"
+                "packets_unique=packets_unique+excluded.packets_unique,packets_lost=packets_lost+excluded.packets_lost,"
+                "packets_dropped=packets_dropped+excluded.packets_dropped,packets_retransmitted=packets_retransmitted+excluded.packets_retransmitted,"
+                "packets_belated=packets_belated+excluded.packets_belated",
+                (stamp, stream_id, 1, rtt or 0, int(rtt is not None), rtt, rtt,
+                 point.get("buffer_ms") or 0, point.get("latency_ms") or 0, point.get("rate_mbps") or 0,
+                 *(point.get(key, 0) for key in ("packetsUnique", "packetsLost", "packetsDropped", "packetsRetransmitted", "packetsBelated"))),
+            )
+
+    def srt_history(self, stream_id: str, since: float, until: float, bucket: int) -> list[dict[str, Any]]:
+        bucket = max(60, bucket)
         with self.lock:
             rows = self.db.execute(
-                "SELECT ts,pid,bitrate FROM pid_metrics WHERE stream_id=? AND ts>=? ORDER BY ts",
-                (stream_id, since),
+                "SELECT CAST(ts/? AS INTEGER)*? AS t,SUM(samples) AS seconds,SUM(rtt_n) AS rtt_samples,"
+                "SUM(rtt_sum)/NULLIF(SUM(rtt_n),0) AS rtt_ms,MIN(rtt_min) AS rtt_min_ms,MAX(rtt_max) AS rtt_max_ms,"
+                "SUM(buffer_sum)/SUM(samples) AS buffer_ms,SUM(latency_sum)/SUM(samples) AS latency_ms,"
+                "SUM(rate_sum)/SUM(samples) AS rate_mbps,SUM(packets_unique) AS packetsUnique,"
+                "SUM(packets_lost) AS packetsLost,SUM(packets_dropped) AS packetsDropped,"
+                "SUM(packets_retransmitted) AS packetsRetransmitted,SUM(packets_belated) AS packetsBelated "
+                "FROM srt_metrics WHERE stream_id=? AND ts>=? AND ts<=? GROUP BY CAST(ts/? AS INTEGER) ORDER BY t",
+                (bucket, bucket, stream_id, int(since // 60) * 60, until, bucket),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def pid_rows(self, stream_id: str, since: float, until: float | None = None,
+                 bucket: int = 60) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT CAST(ts/? AS INTEGER)*? AS ts,pid,AVG(bitrate) AS bitrate "
+                "FROM pid_metrics WHERE stream_id=? AND ts>=? AND ts<=? GROUP BY CAST(ts/? AS INTEGER),pid ORDER BY ts",
+                (bucket, bucket, stream_id, since, until if until is not None else time.time(), bucket),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -310,7 +359,7 @@ class Store:
                     raise ValueError(
                         "wait for running analyses to finish before clearing the database"
                     )
-                tables = ("analyses", "alarms", "scte35", "metrics", "pid_metrics")
+                tables = ("analyses", "alarms", "scte35", "metrics", "pid_metrics", "srt_metrics")
                 with self.db:
                     deleted = {
                         table: self.db.execute(f"DELETE FROM {table}").rowcount
@@ -353,7 +402,7 @@ class Store:
     ) -> dict[str, Any]:
         """Delete one input's stored rows in short batches: live receivers write metrics through the same lock."""
         deleted = {}
-        for table in ("metrics", "pid_metrics", "alarms", "scte35"):
+        for table in ("metrics", "pid_metrics", "alarms", "scte35", "srt_metrics"):
             total = 0
             while True:
                 with self.lock, self.db:
@@ -634,6 +683,7 @@ class Store:
                 "scte35",
                 "analyses",
                 "pid_metrics",
+                "srt_metrics",
                 "host_metrics",
                 "events",
             ):

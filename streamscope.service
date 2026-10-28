@@ -1,5 +1,5 @@
 [Unit]
-Description=StreamScope MPEG-TS monitoring service
+Description=StreamInsight MPEG-TS monitoring service
 After=network-online.target
 Wants=network-online.target
 

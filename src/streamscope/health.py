@@ -87,7 +87,7 @@ class HealthSampler:
                 "info",
                 "service",
                 "SERVICE_STOP",
-                f"StreamScope stopped cleanly (pid {os.getpid()})",
+                f"StreamInsight stopped cleanly (pid {os.getpid()})",
             )
 
     def _service_start(self) -> None:
@@ -105,7 +105,7 @@ class HealthSampler:
                 "HOST_REBOOT",
                 f"Host booted at {stamp(boot)}; last sample before it {stamp(last_sample)}"
                 + (
-                    "; StreamScope was not stopped cleanly (power loss or hard reset)"
+                    "; StreamInsight was not stopped cleanly (power loss or hard reset)"
                     if unclean
                     else ""
                 ),
@@ -116,14 +116,14 @@ class HealthSampler:
                 "critical",
                 "service",
                 "SERVICE_CRASH",
-                "Previous StreamScope run ended without a clean shutdown (crash, OOM kill or SIGKILL)"
+                "Previous StreamInsight run ended without a clean shutdown (crash, OOM kill or SIGKILL)"
                 + (f"; last health sample {stamp(last_sample)}" if last_sample else ""),
             )
         self.store.event(
             "info",
             "service",
             "SERVICE_START",
-            f"StreamScope {version('streamscope')} started (pid {os.getpid()})",
+            f"StreamInsight {version('streamscope')} started (pid {os.getpid()})",
         )
 
     def _event(self, severity: str, source: str, code: str, message: str) -> None:

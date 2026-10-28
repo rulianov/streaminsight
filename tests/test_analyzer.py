@@ -347,7 +347,7 @@ class StoreTests(unittest.TestCase):
             store.finish_analysis(second, None, "test failure")
             result = store.clean_database()
             self.assertNotIn("warning", result)
-            self.assertEqual(result["deleted"], dict.fromkeys(("analyses", "alarms", "scte35", "metrics", "pid_metrics"), 1))
+            self.assertEqual(result["deleted"], {**dict.fromkeys(("analyses", "alarms", "scte35", "metrics", "pid_metrics"), 1), "srt_metrics": 0})
             for table in result["deleted"]:
                 self.assertEqual(store.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
             self.assertEqual(store.db.execute("PRAGMA freelist_count").fetchone()[0], 0)

@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from .analyzer import SrtDeframer, TsAnalyzer, strip_rtp
+from .media import _showinfo
 from .health import HealthSampler
 from .psi import SPLICE_COMMANDS
 from .receiver import ProcessWorker
@@ -112,6 +113,26 @@ def srt_url(url: str, latency_ms: int, microseconds: bool) -> str:
     else:
         return url
     return urlunparse(parsed._replace(query=urlencode(query)))
+
+
+def _complete_thumbnail(data: bytes, log: str) -> bytes:
+    decoded = _showinfo(log)
+    keys = [index for index, frame in enumerate(decoded) if frame["key"]]
+    images = []
+    position = 0
+    while True:
+        start = data.find(b"\xff\xd8", position)
+        end = data.find(b"\xff\xd9", start + 2) if start >= 0 else -1
+        if end < 0:
+            break
+        images.append(data[start:end + 2])
+        position = end + 2
+    if len(images) != len(keys):
+        raise ValueError("thumbnail frame metadata does not match decoded images")
+    for index, image in reversed(list(zip(keys, images))):
+        if index + 1 < len(decoded):
+            return image
+    raise ValueError("waiting for a complete keyframe followed by another picture")
 
 
 def join_multicast_group(sock: socket.socket, group: str, interface: str) -> None:
@@ -679,10 +700,10 @@ class StreamWorker(threading.Thread):
                         value=self.receiver_lag_ms,
                     )
                 self._history(sample)
-                self.store.metric(self.config.id, sample)
                 self._check_alarms(previous, sample)
                 if self.srt_stats and self.srt_tool == "srt-live-transmit":
                     srt_delta = self.srt_stats.tick(time.time())
+                    sample["srt"] = self.srt_stats.latest_point()
                     if srt_delta["packetsDropped"]:
                         self._alarm(
                             1,
@@ -691,6 +712,7 @@ class StreamWorker(threading.Thread):
                             "(retransmission arrived after the latency window); consider a higher SRT latency",
                             value=srt_delta["packetsDropped"],
                         )
+                self.store.metric(self.config.id, sample)
                 for event in self.analyzer.scte35[self.scte35_index :]:
                     self.store.scte35(self.config.id, event)
                     self._maybe_trigger("scte35", event.get("command", ""))
@@ -800,7 +822,7 @@ class StreamWorker(threading.Thread):
                 "available": False,
                 "tool": self.srt_tool or "starting",
                 "reason": "SRT link statistics need srt-live-transmit (package srt). This input is received with "
-                "FFmpeg, which does not expose libsrt counters; only StreamScope's own loss counters are shown.",
+                "FFmpeg, which does not expose libsrt counters; only StreamInsight's own loss counters are shown.",
             }
         return {
             **self.srt_stats.report(self.config.srt_latency_ms),
@@ -1210,9 +1232,13 @@ class StreamWorker(threading.Thread):
                 "-hide_banner",
                 "-nostdin",
                 "-loglevel",
-                "error",
-                "-skip_frame",
-                "nokey",
+                "info",
+                "-threads",
+                "2",
+                "-err_detect",
+                "careful",
+                "-fflags",
+                "+discardcorrupt",
                 "-i",
                 str(path),
                 "-map",
@@ -1220,7 +1246,9 @@ class StreamWorker(threading.Thread):
                 "-an",
                 "-sn",
                 "-vf",
-                "scale=480:-2:flags=fast_bilinear",
+                "showinfo@out,select=eq(key\\,1),scale=480:-2:flags=fast_bilinear",
+                "-fps_mode",
+                "passthrough",
                 "-q:v",
                 "7",
                 "-f",
@@ -1234,17 +1262,17 @@ class StreamWorker(threading.Thread):
             result = subprocess.run(
                 command, capture_output=True, timeout=15, check=False
             )
-            data = result.stdout
-            start, end = data.rfind(b"\xff\xd8"), data.rfind(b"\xff\xd9")
-            if result.returncode or start < 0 or end < start:
+            log = result.stderr.decode(errors="replace")
+            if result.returncode:
                 detail = result.stderr.decode(errors="replace").strip().splitlines()
                 raise ValueError(
                     detail[-1]
                     if detail
                     else "no decodable video frame in recent buffer"
                 )
+            image = _complete_thumbnail(result.stdout, log)
             with self.thumbnail_lock:
-                self.thumbnail_jpeg = data[start : end + 2]
+                self.thumbnail_jpeg = image
                 self.thumbnail_at = time.time()
                 self.thumbnail_error = ""
         except Exception as exc:
@@ -1803,23 +1831,31 @@ class MonitorManager:
             raise ValueError("stream is not running")
         return self.workers[stream_id].disarm_trigger()
 
-    def bitrate_history(self, stream_id: str, seconds: int) -> dict[str, Any]:
+    def bitrate_history(self, stream_id: str, seconds: int, since: float | None = None,
+                        until: float | None = None) -> dict[str, Any]:
         worker = self.workers.get(stream_id)
-        if seconds <= HISTORY_SECONDS:
-            if not worker:
-                raise ValueError("stream is not running")
-            return worker.bitrate_history(seconds)
-        rows = self.store.pid_rows(stream_id, time.time() - seconds)
+        now = time.time()
+        until = until if until is not None else now
+        since = since if since is not None else until - seconds
+        resolution = max(60, int((until - since) / 900 / 60 + 0.999) * 60)
+        if worker and since >= now - HISTORY_SECONDS:
+            live = worker.bitrate_history(min(HISTORY_SECONDS, int(now - since) + 2))
+            live["samples"] = [s for s in live["samples"] if since <= s["t"] <= until]
+            live.update({"since": since, "until": until})
+            return live
+        rows = self.store.pid_rows(stream_id, since, until, resolution)
         samples: dict[float, dict[str, Any]] = {}
         for row in rows:
             item = samples.setdefault(row["ts"], {"t": row["ts"], "ts": 0, "pids": {}})
             item["pids"][row["pid"]] = round(row["bitrate"])
             item["ts"] += round(row["bitrate"])
-        return condense_pids(
+        result = condense_pids(
             sorted(samples.values(), key=lambda s: s["t"]),
             worker.pid_names() if worker else {},
-            60,
+            resolution,
         )
+        result.update({"since": since, "until": until})
+        return result
 
     def thumbnail(self, stream_id: str) -> tuple[dict[str, Any], bytes | None]:
         worker = self.workers.get(stream_id)
@@ -1836,8 +1872,24 @@ class MonitorManager:
     def pid_stats(self, stream_id: str, seconds: int) -> dict[str, Any]:
         return self._worker(stream_id).pid_stats(seconds)
 
-    def srt_report(self, stream_id: str) -> dict[str, Any]:
-        return self._worker(stream_id).srt_report()
+    def srt_report(self, stream_id: str, since: float | None = None,
+                   until: float | None = None) -> dict[str, Any]:
+        report = self._worker(stream_id).srt_report()
+        until = until if until is not None else time.time()
+        since = since if since is not None else until - 900
+        bucket = max(60, int((until - since) / 900 / 60 + 0.999) * 60)
+        rows = self.store.srt_history(stream_id, since, until, bucket)
+        totals = {key: sum(row[key] for row in rows) for key in (
+            "packetsUnique", "packetsLost", "packetsDropped", "packetsRetransmitted", "packetsBelated")}
+        received = totals["packetsUnique"] + totals["packetsLost"]
+        rtts = [row for row in rows if row["rtt_ms"] is not None]
+        rtt_samples = sum(row["rtt_samples"] for row in rtts)
+        rtt = {"min": min((row["rtt_min_ms"] for row in rtts), default=None),
+               "avg": sum(row["rtt_ms"] * row["rtt_samples"] for row in rtts) / rtt_samples if rtt_samples else None,
+               "max": max((row["rtt_max_ms"] for row in rtts), default=None)}
+        report.update({"history": rows, "since": since, "until": until, "resolution_s": bucket,
+                   "window": {**totals, "rtt_ms": rtt, "loss_percent": totals["packetsLost"] * 100 / received if received else 0}})
+        return report
 
     def delete_stream_history(
         self, stream_id: str, reset_counters: bool = False

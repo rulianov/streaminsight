@@ -1,8 +1,18 @@
-# StreamScope
+# StreamInsight
 
-StreamScope is a Linux MPEG-TS monitoring and analysis service for small broadcast/IP facilities. One server monitors up to 10 simultaneous inputs, records 30 days of metrics and alarms, keeps rolling packet buffers, captures streams on demand, and analyzes live or offline transport-stream files from a web UI.
+StreamInsight is a Linux MPEG-TS monitoring and analysis service for small broadcast/IP facilities. One server monitors up to 10 simultaneous inputs, records 30 days of metrics and alarms, keeps rolling packet buffers, captures streams on demand, and analyzes live or offline transport-stream files from a web UI.
+
+StreamInsight retains the `streamscope` Python package, command, systemd service, configuration/data paths and saved browser preferences for upgrade compatibility. The `streaminsight` command is also available after installation. Existing installations do not need a data migration or renamed service. The UI uses brand-inspired yellow accents; alarm and stream-health colors retain their operational meanings.
 
 ## Capabilities
+
+Clock display defaults to the browser's locale preference; the header also offers saved 12-hour and 24-hour overrides for systems whose clock preference is not exposed by the browser. Times use the browser's local timezone.
+
+Overview and SRT graphs support presets, explicit From/To windows (up to 30 days), and dragging horizontally to zoom. Reset zoom returns to the previous preset. The axis always shows the requested interval, with the recorded coverage reported separately; missing history is not fabricated. SRT legend buttons isolate a metric and rescale its Y-axis; **All** restores the other metrics.
+
+SRT history is now stored as minute summaries under the configured retention policy, including RTT minimum/maximum and packet counters. Historical RTT and counter summaries apply to the selected window; live health verdicts remain labeled separately. SRT data recorded before this feature cannot be recovered. Alarm durations accept minutes, hours or days and retain legacy saved filters.
+
+Thumbnail generation decodes references before selecting keyframes, rather than skipping reference pictures/fields at the decoder. A keyframe is published only after a following picture has been decoded: a rolling buffer can end inside a picture, and FFmpeg can conceal that incomplete picture while still exiting successfully. A failed decode or unverifiable candidate keeps the previous clean image. Inspector frame requests share in-flight work and its decoded-image cache is capped near 96 MiB; image formats and exact-frame selection are unchanged.
 
 - UDP multicast with an explicitly selected receive interface
 - Per-socket multicast-group isolation (`IP_MULTICAST_ALL=0` on Linux), so inputs sharing one UDP port only receive their configured group
@@ -41,7 +51,7 @@ StreamScope is a Linux MPEG-TS monitoring and analysis service for small broadca
 - PSI/SI export of every unique section found (PAT, CAT, PMT, NIT, SDT, BAT, EIT, TDT/TOT, ATSC PSIP, SCTE-35): TSDuck XML decoded (via `tstabcomp` when installed), TSDuck XML lossless generic (exact bytes), or binary section file; all, per PID/table, or a single section. Verified: both XML forms recompile with `tstabcomp` to byte-identical sections.
 - SQLite storage with automatic retention pruning
 
-StreamScope targets a dedicated Linux server. There is no fixed input count limit; capacity depends on aggregate packet rate, CPU, receive buffers and rolling-buffer memory. Each enabled input runs in its own supervised process, so inputs do not share a Python interpreter lock. It is not intended to replace a compliance recorder or a full distributed monitoring platform.
+StreamInsight targets a dedicated Linux server. There is no fixed input count limit; capacity depends on aggregate packet rate, CPU, receive buffers and rolling-buffer memory. Each enabled input runs in its own supervised process, so inputs do not share a Python interpreter lock. It is not intended to replace a compliance recorder or a full distributed monitoring platform.
 
 ## Requirements
 
@@ -57,7 +67,7 @@ StreamScope targets a dedicated Linux server. There is no fixed input count limi
 
 ## Installation
 
-These steps install StreamScope as a systemd service. Run them as root on the server. Adjust `DATA` once; every later step uses it.
+These steps install StreamInsight as a systemd service. Run them as root on the server. Adjust `DATA` once; every later step uses it.
 
 ### 1. Install prerequisites
 
@@ -128,7 +138,7 @@ EOF
 sysctl --system | grep rmem_max
 ```
 
-StreamScope requests `rcvbuf_bytes` (default 128 MiB) per input and shows what it actually received in **Overview > Receive buffer**, with a count of datagrams the kernel dropped. Linux reports twice the requested value for `SO_RCVBUF`; nine inputs can therefore use up to about 2.25 GiB of receive-buffer memory. Reduce the setting if host memory is constrained.
+StreamInsight requests `rcvbuf_bytes` (default 128 MiB) per input and shows what it actually received in **Overview > Receive buffer**, with a count of datagrams the kernel dropped. Linux reports twice the requested value for `SO_RCVBUF`; nine inputs can therefore use up to about 2.25 GiB of receive-buffer memory. Reduce the setting if host memory is constrained.
 
 For multicast, each input socket joins only its configured group. Linux's `IP_MULTICAST_ALL` socket option is disabled per socket; without this, Linux can deliver every group joined on the host to every `SO_REUSEADDR` socket sharing the UDP port, mixing channels and saturating the receiver.
 
@@ -274,7 +284,7 @@ Health includes each receiver's PID, CPU, memory, kernel receive lag, sample int
 
 There is no absolute zero-loss guarantee: network loss, a failed host, exhausted memory, a stalled disk or insufficient aggregate CPU can still cause loss. Add capacity based on measured receive lag and drops, not just total CPU percent. Stop active captures and triggers before deployment.
 
-The **Health** tab samples the host every five seconds on a background thread and shows CPU usage and load averages, available memory, swap, uptime, free/total disk space for capture/upload/database/cache paths, interface link state and cumulative error/drop counters, and StreamScope process CPU/memory/threads. Samples are stored in the database (same retention as metrics) and drawn as two charts over 15 minutes to 7 days: **CPU** (host average and peak, % of all cores, and StreamScope = service + receivers + decoders) and **Memory** (host used, StreamScope resident memory and swap, % of RAM/swap). Each chart has a colour legend (click to hide a series), hover shows time and values, drag zooms and double-click resets.
+The **Health** tab samples the host every five seconds on a background thread and shows CPU usage and load averages, available memory, swap, uptime, free/total disk space for capture/upload/database/cache paths, interface link state and cumulative error/drop counters, and StreamInsight process CPU/memory/threads. Samples are stored in the database (same retention as metrics) and drawn as two charts over 15 minutes to 7 days: **CPU** (host average and peak, % of all cores, and StreamInsight = service + receivers + decoders) and **Memory** (host used, StreamInsight resident memory and swap, % of RAM/swap). Each chart has a colour legend (click to hide a series), hover shows time and values, drag zooms and double-click resets.
 
 **Critical events** lists, for the selected range: service starts/stops, unclean exits (`SERVICE_CRASH`: the previous run never logged a clean stop) and host reboots; kernel UDP receive-buffer drops (`/proc/net/snmp` RcvbufErrors, host-wide), network backlog drops (`/proc/net/softnet_stat`), NIC receive drops/errors and link down; out-of-memory kills (`/proc/vmstat`); CPU ≥ 90 % for 15 s, memory ≥ 90 %, swap ≥ 50 % and disk free ≤ 10 % with recovery events; and the receiver alarms `RECEIVER_RESTART`, `RECEIVER_DROPS`, `INPUT_FAILED` (critical) and `RECEIVER_BACKLOG`, `SRT_DROPPED`, `INPUT_RECONNECT` (warning). Counter events are aggregated to at most one per minute.
 
@@ -282,22 +292,22 @@ The page also shows live/enabled input counts, aggregate bitrate, UDP socket dro
 
 ### SRT inputs
 
-StreamScope connects as an SRT caller (`srt://host:port`, add SRT options such as `?passphrase=...&streamid=...` if the source needs them). When `srt-live-transmit` is installed it receives SRT and reports libsrt statistics; otherwise FFmpeg is used. Either way only the SRT transport is handled: the payload is passed through unchanged, so PIDs, continuity counters, PCR and tables are exactly what the source sends, and results match other analyzers. Many encoders and gateways send **RTP/TS over SRT** (a 12-byte RTP header before every 7 TS packets); StreamScope detects this framing automatically, strips the RTP headers and uses the RTP sequence numbers for exact loss, reordering and duplicate counts. The card's network table shows which framing was detected. Plain TS over SRT is re-aligned to 188-byte packets; a real loss of sync is counted once per event.
+StreamInsight connects as an SRT caller (`srt://host:port`, add SRT options such as `?passphrase=...&streamid=...` if the source needs them). When `srt-live-transmit` is installed it receives SRT and reports libsrt statistics; otherwise FFmpeg is used. Either way only the SRT transport is handled: the payload is passed through unchanged, so PIDs, continuity counters, PCR and tables are exactly what the source sends, and results match other analyzers. Many encoders and gateways send **RTP/TS over SRT** (a 12-byte RTP header before every 7 TS packets); StreamInsight detects this framing automatically, strips the RTP headers and uses the RTP sequence numbers for exact loss, reordering and duplicate counts. The card's network table shows which framing was detected. Plain TS over SRT is re-aligned to 188-byte packets; a real loss of sync is counted once per event.
 
-**SRT latency** is set per input in milliseconds (**Edit > SRT latency**; 0 = SRT default 120 ms). StreamScope writes it in the unit each receiver expects (milliseconds for `srt-live-transmit`, microseconds for FFmpeg), replacing any `latency=` in the URL. Both ends negotiate and use the higher value.
+**SRT latency** is set per input in milliseconds (**Edit > SRT latency**; 0 = SRT default 120 ms). StreamInsight writes it in the unit each receiver expects (milliseconds for `srt-live-transmit`, microseconds for FFmpeg), replacing any `latency=` in the URL. Both ends negotiate and use the higher value.
 
 **SRT link statistics**: click the SRT line on the input card (or **SRT link statistics** in the input detail). The window refreshes every 2 s and shows a verdict with reasons, then:
 
 - _Delivery_: unrecovered packets (dropped by the receiver because the retransmission arrived after the latency window; these are visible errors) and belated retransmissions, for 60 s, 15 min and the connection.
 - _Network_: loss before retransmission (%), retransmitted share, RTT now and min/avg/max, libsrt's link-capacity estimate.
 - _Latency and buffer_: configured, effective (negotiated) and recommended latency, and the receive buffer. The recommendation is the RTT multiplier for the worst one-minute loss (3× up to 1 %, 4× up to 3 %, 6× up to 7 %, 8× up to 10 %, else 10×; Haivision guidance) times the average RTT, never below 120 ms.
-- 15-minute charts of RTT/buffer/latency and lost/retransmitted/unrecovered/belated packets per second, a counter table, and StreamScope's own RTP loss after SRT for cross-checking.
+- 15-minute charts of RTT/buffer/latency and lost/retransmitted/unrecovered/belated packets per second, a counter table, and StreamInsight's own RTP loss after SRT for cross-checking.
 
 Verdict: **PROBLEM** if disconnected, any unrecovered packet in the last 60 s, or more than one reconnect in 15 min; **CHECK** for unrecovered packets earlier in the 15 min, network loss above 1 %, belated packets, one reconnect, or latency below the recommendation; otherwise **HEALTHY**. Every second with unrecovered packets also raises `SRT_DROPPED` (P1). Link statistics are kept in memory for 15 minutes.
 
-If the source stops, the receiver exits, or no data arrives for 10 s, StreamScope raises `INPUT_RECONNECT` (P1, with the reason) and reconnects after 1, 2, 5, 10 and then every 30 s, indefinitely. The card shows `reconnecting (n)` and the reason. Continuity and PCR tracking restart after a reconnect, so the gap is reported once instead of as a burst of CC/PCR errors.
+If the source stops, the receiver exits, or no data arrives for 10 s, StreamInsight raises `INPUT_RECONNECT` (P1, with the reason) and reconnects after 1, 2, 5, 10 and then every 30 s, indefinitely. The card shows `reconnecting (n)` and the reason. Continuity and PCR tracking restart after a reconnect, so the gap is reported once instead of as a burst of CC/PCR errors.
 
-Many SRT sources accept only one caller. While StreamScope is connected, a second receiver (for example another analyzer or a test `ffmpeg`) may be refused or receive nothing.
+Many SRT sources accept only one caller. While StreamInsight is connected, a second receiver (for example another analyzer or a test `ffmpeg`) may be refused or receive nothing.
 
 ### Capturing a live input
 
@@ -327,7 +337,7 @@ Only one recording can run per input at a time.
 
 ### Rolling buffer with a stop trigger
 
-Choose **Rolling buffer with a stop trigger** in the capture dialog to save a capture around an event instead of recording continuously. The input already keeps a rolling buffer in memory (its **Rolling capture** setting, 10 to 600 s). When the trigger fires, StreamScope writes the buffered seconds before the event and keeps recording for the time after it, then optionally analyzes the file.
+Choose **Rolling buffer with a stop trigger** in the capture dialog to save a capture around an event instead of recording continuously. The input already keeps a rolling buffer in memory (its **Rolling capture** setting, 10 to 600 s). When the trigger fires, StreamInsight writes the buffered seconds before the event and keeps recording for the time after it, then optionally analyzes the file.
 
 Trigger conditions (any selected one fires):
 
@@ -410,7 +420,7 @@ The Inspector indexes full decoded display frames, not PES packets or individual
 
 The GOP strip distinguishes confirmed IDR/BLA closed entries and MPEG-2 closed/open flags from ordinary I-pictures, which alone do not prove closed-GOP independence. CRA entries allow leading pictures. Reference-B pictures or HEVC temporal-layer IDs are shown as hierarchy evidence; absent evidence is labeled not established rather than guessed. The format metadata reflects the decoded stream format, not a per-frame SPS-change audit.
 
-**TS / original** in the toolbar (selected capture) and in each report header downloads the capture without transcoding, with HTTP byte-range support. **PCAP** downloads a same-basename `.pcap`/`.pcapng` sidecar when an original network capture exists; otherwise the report shows "PCAP not recorded". StreamScope does not reconstruct original packet headers, arrival timing or discarded packets from TS. No synthetic PCAP is presented as wire evidence.
+**TS / original** in the toolbar (selected capture) and in each report header downloads the capture without transcoding, with HTTP byte-range support. **PCAP** downloads a same-basename `.pcap`/`.pcapng` sidecar when an original network capture exists; otherwise the report shows "PCAP not recorded". StreamInsight does not reconstruct original packet headers, arrival timing or discarded packets from TS. No synthetic PCAP is presented as wire evidence.
 
 The Inspector shows the recording name of A and B in the source bar, the frame info and the on-image badges, and a recording panel below the frames with name, ID, description, origin, file, size, codec, frame count and duration.
 

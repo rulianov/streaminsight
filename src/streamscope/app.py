@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import math
 import re
 import signal
 import threading
@@ -20,6 +21,14 @@ from .monitor import MonitorManager, clean_capture_meta, network_interfaces
 
 MAX_UPLOAD_BYTES = 50 << 30
 DECODE_SLOTS = threading.BoundedSemaphore(media.DECODE_CONCURRENCY)
+
+
+def history_window(query: dict[str, str], default: int = 900) -> tuple[float, float]:
+    until = float(query.get("until", time.time()))
+    since = float(query["since"]) if "since" in query else until - max(10, min(int(query.get("seconds", default)), 30 * 86400))
+    if not all(math.isfinite(value) for value in (since, until)) or since < 0 or until <= since or until - since > 30 * 86400:
+        raise ValueError("choose a valid time window of up to 30 days")
+    return since, until
 
 
 class IndexCache:
@@ -132,7 +141,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                     content_type,
                     headers={
                         "Cache-Control": "no-store",
-                        "Content-Disposition": f'attachment; filename="streamscope-inputs.{format}"',
+                        "Content-Disposition": f'attachment; filename="streaminsight-inputs.{format}"',
                     },
                 )
             elif path == "/api/interfaces":
@@ -220,21 +229,22 @@ class ApiHandler(BaseHTTPRequestHandler):
                 seconds = max(10, min(int(query.get("seconds", 900)), 3600))
                 self._json(self.manager.pid_stats(path.split("/")[3], seconds))
             elif path.startswith("/api/streams/") and path.endswith("/srt"):
-                self._json(self.manager.srt_report(path.split("/")[3]))
+                since, until = history_window(query)
+                self._json(self.manager.srt_report(path.split("/")[3], since, until))
             elif path.startswith("/api/streams/") and path.endswith("/series"):
-                seconds = max(60, min(int(query.get("seconds", 3600)), 30 * 86400))
-                bucket = max(1, seconds // 900)
+                since, until = history_window(query, 3600)
+                bucket = max(1, int((until - since) / 900))
                 self._json(
                     {
                         "bucket_s": bucket,
                         "rows": self.manager.store.metric_series(
-                            path.split("/")[3], time.time() - seconds, bucket
+                            path.split("/")[3], since, bucket, until
                         ),
                     }
                 )
             elif path.startswith("/api/streams/") and path.endswith("/bitrates"):
-                seconds = max(10, min(int(query.get("seconds", 600)), 30 * 86400))
-                self._json(self.manager.bitrate_history(path.split("/")[3], seconds))
+                since, until = history_window(query, 600)
+                self._json(self.manager.bitrate_history(path.split("/")[3], int(until - since), since, until))
             elif path == "/api/capture/download":
                 capture = self.manager.capture_download(
                     query.get("path", ""), query.get("format", "ts")
@@ -686,7 +696,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="StreamScope MPEG-TS monitoring service"
+        description="StreamInsight MPEG-TS monitoring service"
     )
     parser.add_argument("--config", default="/etc/streamscope/config.json")
     args = parser.parse_args()
@@ -713,7 +723,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
     print(
-        f"StreamScope listening on http://{server.server_address[0]}:{server.server_address[1]}"
+        f"StreamInsight listening on http://{server.server_address[0]}:{server.server_address[1]}"
     )
     try:
         server.serve_forever()
