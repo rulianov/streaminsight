@@ -22,7 +22,7 @@ DESCRIPTOR_NAMES = {
     0x48: "service", 0x52: "stream_identifier", 0x56: "teletext", 0x59: "subtitling",
     0x5F: "private_data_specifier", 0x66: "data_broadcast_id", 0x6A: "AC-3 (DVB)", 0x7A: "enhanced_AC-3 (DVB)",
     0x7C: "AAC (DVB)", 0x81: "AC-3 audio (ATSC)", 0x86: "caption_service", 0x87: "content_advisory",
-    0x8A: "cue_identifier", 0xA0: "extended_channel_name", 0xCC: "E-AC-3 audio (ATSC)",
+    0x8A: "cue_identifier", 0xA0: "extended_channel_name", 0xB0: "DOVI_video_stream", 0xCC: "E-AC-3 audio (ATSC)",
 }
 CUE_STREAM_TYPES = {0x00: "splice_insert/null/schedule", 0x01: "all commands", 0x02: "segmentation",
                     0x03: "tiered splicing", 0x04: "tiered segmentation"}

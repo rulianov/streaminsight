@@ -102,6 +102,300 @@ def _rate(value: str | None) -> float | None:
     return float(num) / float(den or 1) if float(den or 1) else None
 
 
+HDR_SAMPLE_SECONDS = 10
+HDR_SAMPLE_KEYFRAMES = 6
+TRANSFERS = {
+    "smpte2084": ("PQ", "SMPTE ST 2084 (PQ)"),
+    "arib-std-b67": ("HLG", "ARIB STD-B67 (HLG)"),
+    "bt709": ("SDR", "BT.709"),
+    "smpte170m": ("SDR", "BT.601 (SMPTE 170M)"),
+    "bt470bg": ("SDR", "BT.470 BG"),
+    "bt470m": ("SDR", "BT.470 M"),
+    "bt2020-10": ("SDR", "BT.2020 10-bit (SDR)"),
+    "bt2020-12": ("SDR", "BT.2020 12-bit (SDR)"),
+    "iec61966-2-1": ("SDR", "sRGB"),
+    "iec61966-2-4": ("SDR", "xvYCC"),
+    "linear": ("SDR", "Linear"),
+    "smpte240m": ("SDR", "SMPTE 240M"),
+    "smpte428": ("SDR", "SMPTE ST 428 (DCI)"),
+}
+PRIMARIES = {
+    "bt709": "BT.709",
+    "bt2020": "BT.2020",
+    "smpte170m": "BT.601 525 (SMPTE 170M)",
+    "bt470bg": "BT.601 625 (BT.470 BG)",
+    "bt470m": "BT.470 M",
+    "smpte431": "DCI-P3",
+    "smpte432": "Display P3 (D65)",
+    "smpte240m": "SMPTE 240M",
+    "film": "Film",
+}
+MATRICES = {
+    "bt709": "BT.709",
+    "bt2020nc": "BT.2020 non-constant luminance",
+    "bt2020c": "BT.2020 constant luminance",
+    "smpte170m": "BT.601 (SMPTE 170M)",
+    "bt470bg": "BT.601 (BT.470 BG)",
+    "ictcp": "ICtCp",
+    "gbr": "RGB (identity)",
+    "fcc": "FCC",
+    "smpte240m": "SMPTE 240M",
+}
+# CIE 1931 xy chromaticities as R, G, B, white point.
+GAMUTS = {
+    "BT.2020": ((0.708, 0.292), (0.170, 0.797), (0.131, 0.046), (0.3127, 0.3290)),
+    "P3-D65": ((0.680, 0.320), (0.265, 0.690), (0.150, 0.060), (0.3127, 0.3290)),
+    "DCI-P3": ((0.680, 0.320), (0.265, 0.690), (0.150, 0.060), (0.314, 0.351)),
+    "BT.709": ((0.640, 0.330), (0.300, 0.600), (0.150, 0.060), (0.3127, 0.3290)),
+}
+DV_COMPATIBILITY = {
+    0: "no cross-compatible base layer",
+    1: "HDR10-compatible base layer",
+    2: "SDR BT.709-compatible base layer",
+    4: "HLG-compatible base layer",
+    6: "Blu-ray HDR10-compatible base layer",
+}
+
+
+def _fraction(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        num, _, den = str(value).partition("/")
+        return float(num) / float(den or 1) if float(den or 1) else None
+    except ValueError:
+        return None
+
+
+def _signalled(value: Any) -> str | None:
+    return None if value in (None, "", "unknown", "unspecified", "reserved") else str(value)
+
+
+def _gamut(points: list[tuple[float, float]]) -> str:
+    for name, ref in GAMUTS.items():
+        if all(abs(a - b) <= 0.002 for p, r in zip(points, ref) for a, b in zip(p, r)):
+            return name
+    return "custom"
+
+
+def _mastering(side: dict[str, Any]) -> dict[str, Any] | None:
+    keys = ("red", "green", "blue", "white_point")
+    points = [(_fraction(side.get(k + "_x")), _fraction(side.get(k + "_y"))) for k in keys]
+    result: dict[str, Any] = {
+        "max_luminance": _fraction(side.get("max_luminance")),
+        "min_luminance": _fraction(side.get("min_luminance")),
+    }
+    if all(x is not None and y is not None for x, y in points):
+        result.update(
+            {k: [round(x, 4), round(y, 4)] for k, (x, y) in zip(keys, points)}
+        )
+        result["gamut"] = _gamut(points)  # type: ignore[arg-type]
+    return result if any(v is not None for v in result.values()) else None
+
+
+def _hdr_frames(path: Path, stream: int, cache_dir: Path | None) -> dict[str, Any]:
+    """Sample decoded key frames for SEI/OBU-derived HDR side data."""
+    cached = None
+    if cache_dir is not None:
+        key = _file_key(path, stream, "hdr-v1", HDR_SAMPLE_SECONDS, _decoder_revision())
+        cached = cache_dir / "hdr" / f"{key}.json"
+        if cached.is_file():
+            try:
+                return json.loads(cached.read_text())
+            except (OSError, ValueError):
+                pass
+    try:
+        process = subprocess.run(
+            _low(
+                [
+                    _tool("ffprobe"),
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    str(stream),
+                    "-skip_frame",
+                    "nokey",
+                    "-read_intervals",
+                    f"%+{HDR_SAMPLE_SECONDS}",
+                    "-show_entries",
+                    "frame=key_frame,pts_time,color_range,color_space,color_primaries,"
+                    "color_transfer,chroma_location:frame_side_data_list",
+                    "-of",
+                    "json",
+                    str(path),
+                ]
+            ),
+            capture_output=True,
+            text=True,
+            timeout=45,
+            check=False,
+        )
+        frames = json.loads(process.stdout or "{}").get("frames", [])
+        result = {"frames": frames[:HDR_SAMPLE_KEYFRAMES], "sampled": len(frames)}
+        if process.returncode and not frames:
+            result["error"] = (process.stderr.strip() or "ffprobe failed")[:300]
+    except (subprocess.TimeoutExpired, ValueError) as exc:
+        return {"frames": [], "sampled": 0, "error": str(exc)[:300]}
+    if cached is not None and "error" not in result:
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cached.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(result))
+        tmp.replace(cached)
+    return result
+
+
+def color_info(
+    stream: dict[str, Any], sample: dict[str, Any], bit_depth: int | None
+) -> dict[str, Any]:
+    """Merge stream colour signalling and sampled frame side data into an HDR verdict."""
+    frames = sample.get("frames") or []
+    first = frames[0] if frames else {}
+
+    def field(name: str) -> tuple[str | None, str]:
+        if _signalled(stream.get(name)):
+            return str(stream[name]), "stream"
+        if _signalled(first.get(name)):
+            return str(first[name]), "frame"
+        return None, "not signalled"
+
+    transfer, transfer_src = field("color_transfer")
+    primaries, _ = field("color_primaries")
+    matrix, _ = field("color_space")
+    color_range, _ = field("color_range")
+    chroma_location, _ = field("chroma_location")
+    mastering = cll = dovi = ambient = None
+    dynamic: dict[str, int] = {}
+    side_types: set[str] = set()
+    mastering_values: set[str] = set()
+    for frame in frames:
+        seen: set[str] = set()
+        for side in frame.get("side_data_list") or []:
+            kind = str(side.get("side_data_type") or "")
+            side_types.add(kind)
+            low = kind.lower()
+            if low.startswith("mastering display"):
+                value = _mastering(side)
+                if value:
+                    mastering = mastering or value
+                    mastering_values.add(json.dumps(value, sort_keys=True))
+            elif low.startswith("content light level"):
+                cll = cll or {
+                    "max_cll": side.get("max_content"),
+                    "max_fall": side.get("max_average"),
+                }
+            elif "2094-40" in low or "hdr10+" in low:
+                seen.add("HDR10+ (SMPTE ST 2094-40)")
+            elif "vivid" in low or "cuva" in low:
+                seen.add("HDR Vivid (CUVA 005)")
+            elif "dolby vision" in low or "dovi" in low:
+                seen.add("Dolby Vision RPU")
+            elif low.startswith("ambient viewing"):
+                ambient = {
+                    "illuminance_lux": _fraction(side.get("ambient_illuminance")),
+                    "light_x": _fraction(side.get("ambient_light_x")),
+                    "light_y": _fraction(side.get("ambient_light_y")),
+                }
+        for kind in seen:
+            dynamic[kind] = dynamic.get(kind, 0) + 1
+    for side in stream.get("side_data_list") or []:
+        kind = str(side.get("side_data_type") or "")
+        low = kind.lower()
+        if "dovi" in low or "dolby vision" in low:
+            dovi = {
+                "version": f"{side.get('dv_version_major', '?')}.{side.get('dv_version_minor', '?')}",
+                "profile": side.get("dv_profile"),
+                "level": side.get("dv_level"),
+                "rpu": bool(side.get("rpu_present_flag")),
+                "el": bool(side.get("el_present_flag")),
+                "bl": bool(side.get("bl_present_flag")),
+                "compatibility_id": side.get("dv_bl_signal_compatibility_id"),
+            }
+            dovi["compatibility"] = DV_COMPATIBILITY.get(
+                dovi["compatibility_id"], "unknown compatibility"
+            )
+        elif low.startswith("mastering display") and not mastering:
+            mastering = _mastering(side)
+        elif low.startswith("content light level") and not cll:
+            cll = {"max_cll": side.get("max_content"), "max_fall": side.get("max_average")}
+    family = TRANSFERS.get(transfer or "", (None, None))[0]
+    hdr10plus = "HDR10+ (SMPTE ST 2094-40)" in dynamic
+    if dovi or "Dolby Vision RPU" in dynamic:
+        profile = dovi.get("profile") if dovi else None
+        compat = dovi.get("compatibility_id") if dovi else None
+        name = "Dolby Vision"
+        if profile is not None:
+            name += f" profile {profile}" + (f".{compat}" if profile in (8, 9) and compat else "")
+        fallback = {1: "HDR10", 2: "SDR", 4: "HLG", 6: "HDR10"}.get(compat)
+        if not fallback and family == "HLG":
+            fallback = "HLG"
+        elif not fallback and family == "PQ" and profile != 5:
+            fallback = "HDR10+" if hdr10plus else "HDR10" if (mastering or cll) else "PQ10"
+        label = name + (f" · {fallback} fallback" if fallback else "")
+        category = "HDR"
+    elif family == "PQ":
+        label = "HDR10+" if hdr10plus else "HDR10" if (mastering or cll) else "PQ10"
+        if "HDR Vivid (CUVA 005)" in dynamic:
+            label = "HDR Vivid (PQ)"
+        category = "HDR"
+    elif family == "HLG":
+        label = "HLG" + (" · HDR Vivid" if "HDR Vivid (CUVA 005)" in dynamic else "")
+        category = "HDR"
+    elif primaries == "bt2020":
+        label, category = "SDR · wide colour gamut (BT.2020)", "SDR"
+    elif family == "SDR" or primaries or matrix:
+        standard = PRIMARIES.get(primaries or "") or MATRICES.get(matrix or "") or "BT.709"
+        label, category = f"SDR · {standard}", "SDR"
+    else:
+        label, category = "SDR (colour not signalled)", "unknown"
+    warnings = []
+    if category == "HDR" and bit_depth is not None and bit_depth < 10:
+        warnings.append(f"{bit_depth}-bit video with an HDR transfer function; HDR expects ≥10-bit.")
+    if family in ("PQ", "HLG") and primaries and primaries != "bt2020":
+        warnings.append(f"HDR transfer signalled with {PRIMARIES.get(primaries, primaries)} primaries; BT.2100 uses BT.2020.")
+    if family in ("PQ", "HLG") and matrix and matrix not in ("bt2020nc", "bt2020c", "ictcp"):
+        warnings.append(f"HDR transfer signalled with {MATRICES.get(matrix, matrix)} matrix; BT.2100 uses BT.2020 NCL/CL or ICtCp.")
+    if category == "HDR" and color_range == "pc":
+        warnings.append("Full range signalled; broadcast HDR is normally limited (narrow) range.")
+    if family is None and transfer is None:
+        warnings.append("Transfer characteristics not signalled in the VUI; decoders will assume a default.")
+    if family != "PQ" and (mastering or cll) and not dovi:
+        warnings.append("Static HDR metadata present but transfer is not PQ; it will normally be ignored.")
+    if family == "PQ" and not (mastering or cll) and not dovi and not dynamic:
+        warnings.append("PQ without mastering display or content light level metadata (PQ10); displays use default tone mapping.")
+    if cll and mastering and cll.get("max_cll") and mastering.get("max_luminance") and cll["max_cll"] > mastering["max_luminance"]:
+        warnings.append("MaxCLL exceeds the mastering display peak luminance.")
+    if cll and cll.get("max_cll") and cll.get("max_fall") and cll["max_fall"] > cll["max_cll"]:
+        warnings.append("MaxFALL exceeds MaxCLL; content light level metadata is inconsistent.")
+    if cll and cll.get("max_cll") == 0 and cll.get("max_fall") == 0:
+        warnings.append("Content light level metadata is present but zero (unknown).")
+    if len(mastering_values) > 1:
+        warnings.append("Mastering display metadata changes between sampled key frames.")
+    if transfer_src == "frame":
+        warnings.append("Colour description found in decoded frames but not in the stream parameters.")
+    return {
+        "category": category,
+        "format": label,
+        "transfer": transfer,
+        "transfer_name": TRANSFERS.get(transfer or "", (None, transfer))[1],
+        "primaries": primaries,
+        "primaries_name": PRIMARIES.get(primaries or "", primaries),
+        "matrix": matrix,
+        "matrix_name": MATRICES.get(matrix or "", matrix),
+        "range": {"tv": "limited (narrow)", "pc": "full"}.get(color_range or "", color_range),
+        "chroma_location": chroma_location,
+        "bit_depth": bit_depth,
+        "mastering_display": mastering,
+        "content_light_level": cll,
+        "dolby_vision": dovi,
+        "dynamic_metadata": dynamic,
+        "ambient_viewing": ambient,
+        "side_data_types": sorted(t for t in side_types if t),
+        "sampled_keyframes": sample.get("sampled", 0),
+        "sample_error": sample.get("error"),
+        "warnings": warnings,
+    }
+
+
 def probe(path: Path, cache_dir: Path | None = None) -> dict[str, Any]:
     process = subprocess.run(
         [
@@ -191,6 +485,9 @@ def probe(path: Path, cache_dir: Path | None = None) -> dict[str, Any]:
                     "sar": s.get("sample_aspect_ratio"),
                     "dar": s.get("display_aspect_ratio"),
                 }
+            )
+            item["color"] = color_info(
+                s, _hdr_frames(path, s["index"], cache_dir), item["bit_depth"]
             )
         elif s.get("codec_type") == "audio":
             item.update(

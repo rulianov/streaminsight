@@ -143,3 +143,74 @@ class MediaJobSafetyTests(unittest.TestCase):
             with self.assertRaises(ValueError): jobs.artifact(key, "../secret")
             with self.assertRaises(ValueError): jobs.artifact(key, "other.zip")
             with self.assertRaises(ValueError): jobs.status("not-a-key")
+
+
+class HdrTests(unittest.TestCase):
+    BT2020 = {"color_range": "tv", "color_space": "bt2020nc", "color_primaries": "bt2020"}
+    MASTERING = {"side_data_type": "Mastering display metadata", "red_x": "34000/50000", "red_y": "16000/50000",
+                 "green_x": "13250/50000", "green_y": "34500/50000", "blue_x": "7500/50000", "blue_y": "3000/50000",
+                 "white_point_x": "15635/50000", "white_point_y": "16450/50000",
+                 "min_luminance": "50/10000", "max_luminance": "10000000/10000"}
+    CLL = {"side_data_type": "Content light level metadata", "max_content": 1000, "max_average": 400}
+
+    def info(self, stream, sides=(), depth=10):
+        from streamscope.media import color_info
+        return color_info(stream, {"frames": [{"side_data_list": list(sides)}], "sampled": 1}, depth)
+
+    def test_classification(self):
+        pq = {**self.BT2020, "color_transfer": "smpte2084"}
+        hdr10 = self.info(pq, [self.MASTERING, self.CLL])
+        self.assertEqual(hdr10["format"], "HDR10")
+        self.assertEqual(hdr10["mastering_display"]["gamut"], "P3-D65")
+        self.assertEqual(hdr10["mastering_display"]["max_luminance"], 1000)
+        self.assertEqual(hdr10["content_light_level"], {"max_cll": 1000, "max_fall": 400})
+        self.assertEqual(hdr10["warnings"], [])
+        self.assertEqual(self.info(pq)["format"], "PQ10")
+        plus = self.info(pq, [self.MASTERING, {"side_data_type": "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"}])
+        self.assertEqual(plus["format"], "HDR10+")
+        self.assertEqual(self.info({**self.BT2020, "color_transfer": "arib-std-b67"})["format"], "HLG")
+        dv = {**pq, "side_data_list": [{"side_data_type": "DOVI configuration record", "dv_version_major": 1,
+              "dv_version_minor": 0, "dv_profile": 8, "dv_level": 6, "rpu_present_flag": 1, "el_present_flag": 0,
+              "bl_present_flag": 1, "dv_bl_signal_compatibility_id": 1}]}
+        dovi = self.info(dv, [self.MASTERING])
+        self.assertEqual(dovi["format"], "Dolby Vision profile 8.1 · HDR10 fallback")
+        self.assertEqual(dovi["dolby_vision"]["compatibility"], "HDR10-compatible base layer")
+        self.assertEqual(self.info({**dv, "color_transfer": "arib-std-b67", "side_data_list": [{**dv["side_data_list"][0], "dv_bl_signal_compatibility_id": 4}]})["format"],
+                         "Dolby Vision profile 8.4 · HLG fallback")
+        self.assertEqual(self.info({**self.BT2020, "color_transfer": "bt709"})["format"], "SDR · wide colour gamut (BT.2020)")
+        self.assertEqual(self.info({"color_space": "bt709", "color_primaries": "bt709", "color_transfer": "bt709"}, depth=8)["format"], "SDR · BT.709")
+        self.assertEqual(self.info({}, depth=8)["category"], "unknown")
+
+    def test_consistency_warnings(self):
+        bad = self.info({"color_range": "pc", "color_space": "bt709", "color_primaries": "bt709", "color_transfer": "smpte2084"},
+                        [self.MASTERING, {**self.CLL, "max_content": 2000, "max_average": 3000}], depth=8)
+        text = " ".join(bad["warnings"])
+        for phrase in ("8-bit", "primaries", "matrix", "Full range", "MaxCLL exceeds", "MaxFALL exceeds"):
+            self.assertIn(phrase, text)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg not installed")
+    def test_real_hevc_hdr10_and_hlg(self):
+        from streamscope.media import probe
+        ffmpeg = shutil.which("ffmpeg")
+        if "libx265" not in subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout:
+            self.skipTest("libx265 not available")
+        params = {
+            "hdr10": "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400:hdr10=1:repeat-headers=1:log-level=error",
+            "hlg": "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:repeat-headers=1:log-level=error",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            found = {}
+            for name, value in params.items():
+                path = root / f"{name}.ts"
+                subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25",
+                                "-t", "1", "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-x265-params", value, "-f", "mpegts", str(path)],
+                               check=True, capture_output=True)
+                video = next(s for s in probe(path, root / "cache")["streams"] if s["type"] == "video")
+                found[name] = video["color"]
+            self.assertEqual(found["hdr10"]["format"], "HDR10")
+            self.assertEqual(found["hdr10"]["content_light_level"], {"max_cll": 1000, "max_fall": 400})
+            self.assertEqual(found["hdr10"]["mastering_display"]["gamut"], "P3-D65")
+            self.assertEqual(found["hlg"]["format"], "HLG")
+            self.assertEqual(found["hlg"]["bit_depth"], 10)
+            self.assertTrue(list((root / "cache" / "hdr").glob("*.json")))

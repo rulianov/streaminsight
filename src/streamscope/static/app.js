@@ -2804,6 +2804,46 @@ ${Object.entries(r.pes_timing || {})
           })
           .join('')}</tbody></table></div>`
       : `<p class="muted-text">${extra?.error ? esc('Source format unavailable: ' + extra.error) : 'Loading source format…'}</p>`;
+    const nits = (v) =>
+      v == null ? '—' : `${+v >= 10 ? Math.round(+v) : +(+v).toFixed(4)} cd/m²`;
+    const xy = (p) => (p ? `${p[0].toFixed(4)}, ${p[1].toFixed(4)}` : '—');
+    const colourCard = (stream) => {
+      const c = stream.color;
+      if (!c) return '';
+      const m = c.mastering_display;
+      const l = c.content_light_level;
+      const dv = c.dolby_vision;
+      const dyn = Object.entries(c.dynamic_metadata || {});
+      const tone = c.category === 'HDR' ? 'hdr' : c.category === 'SDR' ? 'ok' : 'muted-pill';
+      const rows = [
+        ['Dynamic range', c.category],
+        ['Transfer (EOTF)', c.transfer ? `${c.transfer_name} · ${c.transfer}` : 'not signalled'],
+        ['Colour primaries', c.primaries ? `${c.primaries_name} · ${c.primaries}` : 'not signalled'],
+        ['Matrix coefficients', c.matrix ? `${c.matrix_name} · ${c.matrix}` : 'not signalled'],
+        ['Range', c.range || 'not signalled'],
+        ['Bit depth / sampling', `${c.bit_depth ?? '?'}-bit · ${stream.chroma_sampling || '?'} · ${stream.pix_fmt || ''}`],
+        ['Chroma location', c.chroma_location || 'not signalled'],
+        ['Mastering display', m ? `${m.gamut || 'primaries not given'} · ${nits(m.min_luminance)} – ${nits(m.max_luminance)}` : 'not present'],
+        m?.red ? ['Mastering primaries (x, y)', `R ${xy(m.red)} · G ${xy(m.green)} · B ${xy(m.blue)} · WP ${xy(m.white_point)}`] : null,
+        ['MaxCLL / MaxFALL', l ? `${l.max_cll ?? '—'} / ${l.max_fall ?? '—'} cd/m²` : 'not present'],
+        dv
+          ? ['Dolby Vision configuration', `profile ${dv.profile ?? '?'} · level ${dv.level ?? '?'} · version ${dv.version} · ${dv.compatibility} (ID ${dv.compatibility_id ?? '?'}) · layers ${[dv.bl && 'BL', dv.el && 'EL', dv.rpu && 'RPU'].filter(Boolean).join('+') || 'none'}`]
+          : null,
+        ['Dynamic metadata', dyn.length ? dyn.map(([k, n]) => `${k} in ${n}/${Math.min(c.sampled_keyframes, 6)} sampled key frames`).join(' · ') : 'none found'],
+        c.ambient_viewing ? ['Ambient viewing environment', `${c.ambient_viewing.illuminance_lux ?? '?'} lux · xy ${c.ambient_viewing.light_x ?? '?'}, ${c.ambient_viewing.light_y ?? '?'}`] : null,
+        ['Frame side data', (c.side_data_types || []).join(' · ') || 'none'],
+        ['Sampled', c.sample_error ? `frame sampling failed: ${c.sample_error}` : `${c.sampled_keyframes} key frame(s) in the first 10 s`],
+      ].filter(Boolean);
+      return `<div class="psi-card"><header><strong>PID ${stream.pid} · ${esc(stream.codec || '')}</strong><span class="pill ${tone}">${esc(c.format)}</span></header><dl class="kv">${rows
+        .map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`)
+        .join('')}</dl>${(c.warnings || []).map((w) => `<p class="hdr-warning"><span class="pill warn">check</span> ${esc(w)}</p>`).join('')}</div>`;
+    };
+    const colourSection = formats.some((stream) => stream.color)
+      ? `<h3>HDR &amp; colour</h3>${formats.map(colourCard).join('')}`
+      : '';
+    const colourByPid = new Map(
+      formats.map((stream) => [String(stream.pid), stream.color]),
+    );
     const hist = (h) => {
       const e = Object.entries(h || {})
         .sort((a, b) => b[1] - a[1])
@@ -2812,6 +2852,7 @@ ${Object.entries(r.pes_timing || {})
     };
     let html =
       sourceFormat +
+      colourSection +
       scanTable(r) +
       Object.entries(
         r.video_structure || r.h264_structure
@@ -2876,7 +2917,7 @@ ${
       ) => `<tr><td>${s.index}</td><td class="mono">${esc(s.id)}</td><td>${esc(s.codec_type)}</td><td><b>${esc(s.codec_long_name || s.codec_name)}</b></td><td>${esc(s.profile || '')} ${s.level != null && s.level > 0 ? 'L' + s.level : ''}</td>
 <td>${s.codec_type === 'video' ? `${s.width}×${s.height} ${esc(s.pix_fmt)} SAR ${esc(s.sample_aspect_ratio)} DAR ${esc(s.display_aspect_ratio)}` : s.codec_type === 'audio' ? `${esc(s.sample_rate)} Hz ${s.channels} ch ${esc(s.sample_fmt)}` : ''}</td>
 <td class="mono">${esc(s.r_frame_rate || '')}${s.avg_frame_rate && s.avg_frame_rate !== s.r_frame_rate ? ' (avg ' + esc(s.avg_frame_rate) + ')' : ''}</td><td>${esc(s.field_order || s.channel_layout || '')}</td>
-<td>${esc([s.color_range, s.color_space, s.color_primaries, s.color_transfer].filter(Boolean).join(' / '))}</td><td class="num">${s.bit_rate ? fmtRate(+s.bit_rate) : '—'}</td><td>${esc(s.tags?.language || '')}</td></tr>`,
+<td>${s.codec_type === 'video' && colourByPid.get(String(parseInt(s.id, 16)))?.format ? `<b>${esc(colourByPid.get(String(parseInt(s.id, 16))).format)}</b><br>` : ''}${esc([s.color_range, s.color_space, s.color_primaries, s.color_transfer].filter(Boolean).join(' / '))}</td><td class="num">${s.bit_rate ? fmtRate(+s.bit_rate) : '—'}</td><td>${esc(s.tags?.language || '')}</td></tr>`,
     )
     .join('') || '<tr><td colspan="11">FFprobe data not available.</td></tr>'
 }</tbody></table></div>`;
