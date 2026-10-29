@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from . import media, psi_export, spreadsheets
 from .monitor import MonitorManager, clean_capture_meta, network_interfaces
+from .media_jobs import MediaJobs
 
 MAX_UPLOAD_BYTES = 50 << 30
 DECODE_SLOTS = threading.BoundedSemaphore(media.DECODE_CONCURRENCY)
@@ -52,6 +53,7 @@ class IndexCache:
 
 
 class ApiHandler(BaseHTTPRequestHandler):
+    jobs: MediaJobs
     manager: MonitorManager
     proxies: media.ProxyManager
     indexes = IndexCache()
@@ -267,6 +269,13 @@ class ApiHandler(BaseHTTPRequestHandler):
                 )
             elif path == "/api/audio":
                 self._json(self.manager.audio_levels(query.get("path") or ""))
+            elif path.startswith("/api/media/jobs/"):
+                self._json(self.jobs.status(path.rsplit("/", 1)[-1]))
+            elif path.startswith("/api/media/captions/"):
+                parts = path.split("/")
+                if len(parts) != 6:
+                    raise ValueError("invalid caption export path")
+                self._serve_file(self.jobs.artifact(parts[4], parts[5]), "application/octet-stream", download=True)
             elif path == "/api/media/info":
                 self._json(
                     media.probe(self._media(query.get("path")), self.manager.cache_dir)
@@ -307,6 +316,18 @@ class ApiHandler(BaseHTTPRequestHandler):
                     raise ValueError("choose an Excel file no larger than 2 MiB")
                 rows = spreadsheets.read_inputs(self.rfile.read(length))
                 self._json({**self.manager.import_streams(rows), "rows": rows})
+            elif path == "/api/media/align":
+                data = self._request_json()
+                search = float(data.get("search_s", 60))
+                if not math.isfinite(search) or not 1 <= search <= 120:
+                    raise ValueError("Alignment search must be between 1 and 120 seconds")
+                self._json(self.jobs.request("align", {"a": str(self._media(data.get("a"))), "b": str(self._media(data.get("b"))),
+                           "as": int(data.get("as", 0)), "bs": int(data.get("bs", 0)), "search_s": search,
+                           "cache_dir": str(self.manager.cache_dir)}), 202)
+            elif path == "/api/media/captions":
+                data = self._request_json()
+                self._json(self.jobs.request("captions", {"path": str(self._media(data.get("path"))),
+                           "cache_dir": str(self.manager.cache_dir)}), 202)
             elif path == "/api/inputs/apply":
                 data = self._request_json()
                 rows = data.get("rows")
@@ -389,7 +410,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 deint = data.get("deint", data.get("deinterlace"))
                 self._json(
                     self.proxies.request(
-                        source, int(data.get("stream", 0)), deint, data.get("parity")
+                        source, int(data.get("stream", 0)), deint, data.get("parity"), int(data.get("width", 1280))
                     ),
                     202,
                 )
@@ -552,6 +573,8 @@ class ApiHandler(BaseHTTPRequestHandler):
     def _frame(self, query: dict[str, str]) -> None:
         source = self._media(query.get("path"))
         index = self._index(source, query.get("stream"))
+        if query.get("index") is not None and int(query["index"]) != index.get("version"):
+            raise ValueError("Frame index revision changed; reload this video source before decoding")
         fmt = "jpg" if query.get("fmt") == "jpg" else "png"
         with DECODE_SLOTS:
             data, info = media.extract_frame(
@@ -704,6 +727,7 @@ def main() -> None:
     manager.start()
     ApiHandler.manager = manager
     ApiHandler.proxies = media.ProxyManager(manager.cache_dir)
+    ApiHandler.jobs = MediaJobs(manager.cache_dir)
     server = ThreadingHTTPServer(
         (
             manager.settings.get("http_bind", "0.0.0.0"),

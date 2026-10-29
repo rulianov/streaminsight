@@ -26,6 +26,17 @@ async function api(path, opts = {}) {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
+async function mediaJob(task, data, update, active = () => true) {
+  let job = await api('/api/media/' + task, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)});
+  while (active()) {
+    update(job);
+    if (job.status === 'complete') return job;
+    if (job.status === 'failed') throw new Error(job.error || 'Media analysis failed');
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    job = await api('/api/media/jobs/' + job.key);
+  }
+  return null;
+}
 function esc(v) {
   const d = document.createElement('div');
   d.textContent = String(v ?? '');
@@ -2440,6 +2451,7 @@ const REPORT_TABS = [
   ['graphs', 'Graphs'],
   ['video', 'Video & codecs'],
   ['audio', 'Audio levels'],
+  ['captions', 'Captions & subtitles'],
   ['scte', 'SCTE-35'],
   ['raw', 'Raw JSON'],
 ];
@@ -2621,6 +2633,9 @@ function findings(r) {
   return out.sort((a, b) => a[0] - b[0]);
 }
 const REPORT_RENDER = {
+  captions() {
+    return '<div id="caption-panel"><button type="button" id="caption-analyze" class="primary">Analyze captions / subtitles</button><p id="caption-status" role="status"></p></div>';
+  },
   summary(r) {
     const f = findings(r);
     return `<h3>Findings</h3><div class="table-wrap"><table><tbody>${f.map(([p, t]) => `<tr><td><span class="priority p${p}">P${p}</span></td><td class="wrap">${esc(t)}</td></tr>`).join('') || '<tr><td>No issues detected.</td></tr>'}</tbody></table></div>
@@ -2981,6 +2996,7 @@ function scanTable(r) {
     .join('')}</tbody></table></div>`;
 }
 const REPORT_AFTER = {
+  captions() { loadCaptionPanel(); },
   graphs(r) {
     const g = r.graphs;
     if (!g || !g.duration_s) return;
@@ -3103,6 +3119,45 @@ async function loadAudio(start, force = false) {
   }
 }
 const dB = (v) => (v <= -119.9 ? '−∞' : fmtNum(v, 1));
+const captionReports = new Map();
+function renderCaptionResult(job) {
+  const report = job.result;
+  const descriptors = (report.signaling || []).flatMap(pmt => [...(pmt.descriptors || []), ...(pmt.streams || []).flatMap(stream => (stream.descriptors || []).map(descriptor => ({...descriptor, pid: stream.pid})))]);
+  const descriptorRows = descriptors.filter(d => [0x56,0x59,0x46,0x86].includes(d.tag));
+  const link = file => `/api/media/captions/${job.key}/${encodeURIComponent(file)}`;
+  $('#caption-panel').innerHTML = `<h3>Decoder capabilities</h3><p class="mono">${esc(report.backends.ccextractor)} · FFmpeg</p>
+${report.warnings.length ? `<ul class="caption-warnings">${report.warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+<h3>Observed transport payload</h3><div class="table-wrap"><table><thead><tr><th>PID</th><th>Program</th><th>Codec</th><th>Classification</th><th>Payload counters</th><th>708 services / DVB pages</th></tr></thead><tbody>${report.inventory.map(stream=>`<tr><td class="mono">${stream.pid ?? '—'}</td><td>${stream.program ?? '—'}</td><td>${esc(stream.codec)}</td><td class="wrap">${esc(stream.transport?.classification || (stream.type === 'subtitle' ? 'Separate subtitle stream' : 'Not detected'))}</td><td class="wrap mono">${esc(JSON.stringify(stream.transport?.counts || {}))}</td><td class="wrap mono">${esc(JSON.stringify(stream.transport?.cea708_services || stream.transport?.page_ids || []))}</td></tr>`).join('')}</tbody></table></div>
+<h3>Advertised languages and services</h3><div class="table-wrap"><table><thead><tr><th>PID</th><th>Descriptor</th><th>Details</th></tr></thead><tbody>${descriptorRows.map(d=>`<tr><td>${d.pid ?? 'program'}</td><td>${esc(d.name)}</td><td class="wrap mono">${esc(JSON.stringify(d.services || d.subtitles || d.pages))}</td></tr>`).join('') || '<tr><td colspan="3">No caption/subtitle descriptors advertised.</td></tr>'}</tbody></table></div>
+<h3>Decoded text tracks</h3><div class="table-wrap"><table><thead><tr><th>Track</th><th>Cues</th><th>First</th><th>Last</th><th>Min / max duration</th><th>Overlaps</th><th>Invalid durations</th></tr></thead><tbody>${report.tracks.map(track=>`<tr><td>${esc(track.file)}</td><td>${track.cue_count}</td><td>${fmtSec(track.first_s)}</td><td>${fmtSec(track.last_s)}</td><td>${fmtSec(track.duration_min_s)} / ${fmtSec(track.duration_max_s)}</td><td>${track.overlaps}</td><td>${track.invalid_durations}</td></tr>`).join('') || '<tr><td colspan="7">No decoded text cues. See transport findings and decoder warnings.</td></tr>'}</tbody></table></div>
+<h3>Transcript</h3><label>Track<select id="caption-track">${report.tracks.map((track,index)=>`<option value="${index}">${esc(track.file)} (${track.cue_count})</option>`).join('')}</select></label><div class="table-wrap"><table><thead><tr><th>Start</th><th>End</th><th>Text</th><th></th></tr></thead><tbody id="caption-cues"></tbody></table></div>
+<h3>Exports</h3><div class="capture-links">${report.artifacts.map(file=>`<a href="${link(file.file)}" download>${esc(file.file)} (${fmtBytes(file.bytes)})</a>`).join('')}</div><ul class="caption-notes">${report.notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul>`;
+  const render = () => {
+    const track = report.tracks[Number($('#caption-track').value)];
+    $('#caption-cues').innerHTML = track?.cues.slice(0,300).map((cue,index)=>`<tr><td class="mono">${fmtSec(cue.start)}</td><td class="mono">${fmtSec(cue.end)}</td><td class="caption-text">${esc(cue.text)}</td><td><button type="button" data-caption-cue="${index}">Inspect</button></td></tr>`).join('') || '<tr><td colspan="4">No cues in this track.</td></tr>';
+    $$('[data-caption-cue]').forEach(button=>button.onclick=async()=>{
+      const cue=track.cues[Number(button.dataset.captionCue)];
+      await Insp.open('a',report.path);
+      const times=Insp.src.a.index.t,target=times[0]+cue.start;
+      let frame=0;for(let i=1;i<times.length&&Math.abs(times[i]-target)<Math.abs(times[frame]-target);i++)frame=i;
+      Insp.go(frame);
+    });
+  };
+  $('#caption-track').onchange=render;render();
+}
+function loadCaptionPanel() {
+  const report = state.report, key = report.id + '|' + report.ts;
+  if (captionReports.has(key)) return renderCaptionResult(captionReports.get(key));
+  $('#caption-analyze').onclick = async () => {
+    $('#caption-analyze').disabled = true;
+    const active = () => state.report?.id === report.id && state.reportTab === 'captions' && !!$('#caption-status');
+    try {
+      const job = await mediaJob('captions', {path: report.path}, status => {if(active())$('#caption-status').textContent = `${status.status} · ${Math.round((status.progress || 0) * 100)}%`;}, active);
+      if (job) {captionReports.set(key,job);if(active())renderCaptionResult(job);}
+    } catch (error) {if(active())$('#caption-status').textContent=error.message;}
+    finally {if($('#caption-analyze'))$('#caption-analyze').disabled=false;}
+  };
+}
 function renderAudio(result) {
   const panel = $('#audio-panel');
   if (!result.streams.length) {
@@ -3472,6 +3527,7 @@ const Insp = {
       return this.go(firstKey);
     }
     this.go(Math.min(this.n, this.timelineMax()));
+    this.ensureProxies().catch(error => toast(error.message));
   },
   message(text) {
     const m = $('#stage-msg');
@@ -3560,39 +3616,38 @@ const Insp = {
     const tasks = ['a', 'b'].map(async (side) => {
       const fn = this.frameFor(side);
       if (!this.src[side]) {
-        this.images[side] = null;
-        this.info[side] = null;
-        return;
+        return {side, bitmap: null, info: null};
       }
       if (fn == null) {
-        this.images[side] = null;
-        this.info[side] = { error: 'out of range' };
-        return;
+        return {side, bitmap: null, info: {error: 'out of range'}};
       }
       try {
         const f = await this.fetchFrame(side, fn);
-        if (token === this.token) {
-          this.images[side] = f.bitmap;
-          this.info[side] = f.info;
-        }
+        return {side, bitmap: f.bitmap, info: f.info};
       } catch (e) {
-        if (token === this.token) {
-          this.images[side] = null;
-          this.info[side] = { n: fn, error: e.message };
-        }
+        return {side, bitmap: null, info: {n: fn, error: e.message}};
       }
     });
-    await Promise.all(tasks);
+    const pair = await Promise.all(tasks);
     if (token !== this.token) return;
+    for (const frame of pair) {
+      this.images[frame.side] = frame.bitmap;
+      this.info[frame.side] = frame.info;
+    }
     this.message('');
     this.render();
     this.renderInfo();
-    if (!this.playing)
-      ['a', 'b'].forEach((side) => {
-        const fn = this.frameFor(side);
-        if (fn != null && this.src[side] && fn + 1 < this.src[side].index.count)
-          this.fetchFrame(side, fn + 1).catch(() => {});
-      });
+    const generation = this.prefetchGeneration = (this.prefetchGeneration || 0) + 1;
+    const current = this.n;
+    (async () => {
+      for (let ahead = 1; ahead <= 3; ahead++) {
+        if (generation !== this.prefetchGeneration || this.n !== current) return;
+        await Promise.all(['a', 'b'].map(side => {
+          const source = this.src[side], frame = current + ahead + this.offsets[side];
+          return source && frame >= 0 && frame < source.index.count ? this.fetchFrame(side, frame).catch(() => {}) : null;
+        }));
+      }
+    })();
   },
   gopOf(side, f) {
     const g = this.src[side].gops,
@@ -3855,6 +3910,7 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
   },
 
   sources() {
+    if (this.playKind === 'video' && this.pairedPlayback) return {a: this.images.a, b: this.images.b};
     if (this.playKind === 'video')
       return {
         a: this.src.a ? $('#vid-a') : null,
@@ -4008,7 +4064,9 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
     if (this.playing) return this.stop();
     const m = this.master();
     if (!m) return;
+    const request = this.playRequest = (this.playRequest || 0) + 1;
     const ready = await this.ensureProxies();
+    if (request !== this.playRequest) return;
     this.playing = true;
     $('#play-btn').textContent = '❚❚';
     if (ready) return this.playVideo();
@@ -4029,6 +4087,7 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
             stream: this.src[s].stream,
             deint,
             parity,
+            width: Number($('#proxy-width').value),
           }),
         }),
       ),
@@ -4097,16 +4156,63 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
       ? lo - 1
       : lo;
   },
+  pictureRate(side) {
+    const times = this.src[side]?.index.t || [];
+    const intervals = times.slice(1, 200).map((value, i) => value - times[i]).filter(value => value > .0001 && value < 1).sort((a, b) => a - b);
+    return intervals.length ? 1 / intervals[Math.floor(intervals.length / 2)] : 30;
+  },
+  queuePresentedFrame(side, video, metadata) {
+    const number = this.frameAt(side, metadata.mediaTime) - this.offsets[side];
+    if (number < this.n) return;
+    const queue = this.presentationQueues[side], pool = this.presentationPools[side];
+    const canvas = pool.pop() || document.createElement('canvas');
+    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {canvas.width = video.videoWidth; canvas.height = video.videoHeight;}
+    canvas.getContext('2d').drawImage(video, 0, 0);
+    if (queue.has(number)) pool.push(queue.get(number));
+    queue.set(number, canvas);
+    while (queue.size > 4) {const oldest = queue.keys().next().value; pool.push(queue.get(oldest)); queue.delete(oldest);}
+    const matches = [...this.presentationQueues.a.keys()].filter(frame => this.presentationQueues.b.has(frame) && frame >= this.n);
+    if (!matches.length) return;
+    const frame = Math.max(...matches);
+    for (const name of ['a', 'b']) {
+      const previous = this.images[name];
+      this.images[name] = this.presentationQueues[name].get(frame);
+      if (previous?.tagName === 'CANVAS') this.presentationPools[name].push(previous);
+      for (const [key, image] of this.presentationQueues[name]) if (key <= frame) {
+        if (key !== frame) this.presentationPools[name].push(image);
+        this.presentationQueues[name].delete(key);
+      }
+    }
+    this.n = frame;
+    this.lastPairAt = performance.now();
+    this.message('');
+    this.presentedPair = {a: frame + this.offsets.a, b: frame + this.offsets.b};
+    this.render();
+    const now = performance.now();
+    if (!this.lastPresentationUi || now - this.lastPresentationUi > 100) {
+      $('#scrub').value = frame; $('#frame-n').value = frame; this.showTime(); this.lastPresentationUi = now;
+    }
+    if (!this.lastPresentationMap || now - this.lastPresentationMap > 300) {this.renderGopMaps(); this.lastPresentationMap = now;}
+  },
   async playVideo() {
     this.playKind = 'video';
     const va = $('#vid-a'),
       vb = $('#vid-b'),
       sides = ['a', 'b'].filter((s) => this.src[s]);
     const video = { a: va, b: vb };
+    const generation = this.videoGeneration = (this.videoGeneration || 0) + 1;
+    this.pairedPlayback = sides.length === 2;
+    if (this.pairedPlayback && sides.some(side => !video[side].requestVideoFrameCallback)) {
+      this.pairedPlayback = false; this.playKind = 'frames'; return this.playFrames();
+    }
+    this.presentationQueues = {a: new Map(), b: new Map()};
+    this.presentationPools = {a: [], b: []};
+    this.lastPairAt = performance.now();
+    this.resyncingPair = false;
     await Promise.all(
       sides.map(
         (s) =>
-          new Promise((res) => {
+          new Promise((res, reject) => {
             const v = video[s],
               url = `/media/proxy/${this.proxies[s].key}.mp4`;
             if (!v.src.endsWith(url)) v.src = url;
@@ -4114,24 +4220,75 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
               0,
               Math.min(this.n + this.offsets[s], this.src[s].index.count - 1),
             );
-            v.currentTime = this.proxyTime(s, n);
-            v.addEventListener('seeked', res, { once: true });
-            setTimeout(res, 1500);
+            const timer = setTimeout(() => {cleanup(); reject(new Error(`Source ${s.toUpperCase()} could not seek to the aligned frame`));}, 15000);
+            const cleanup = () => {clearTimeout(timer); v.removeEventListener('seeked', done); v.removeEventListener('loadedmetadata', seek);};
+            const done = () => {cleanup(); res();};
+            const seek = () => {
+              const target = this.proxyTime(s, n);
+              if (Math.abs(v.currentTime - target) < .001 && v.readyState >= 2) return done();
+              v.addEventListener('seeked', done, {once: true}); v.currentTime = target;
+            };
+            if (v.readyState >= 1) seek(); else v.addEventListener('loadedmetadata', seek, {once: true});
           }),
       ),
-    );
+    ).catch(error => {this.stop(); throw error;});
+    if (!this.playing || generation !== this.videoGeneration) return;
     va.muted = !this.src.a;
     vb.muted = true;
     const master = this.src.a ? va : vb;
-    const startA = va.currentTime,
-      startB = vb.currentTime;
-    sides.forEach((s) => video[s].play().catch((e) => toast(e.message)));
-    const fpsB = this.src.b?.index.stream.fps || 30;
+    let resuming = false;
+    const bufferedAhead = v => {
+      for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + .05 && v.buffered.end(i) >= v.currentTime) return v.buffered.end(i) - v.currentTime;
+      return 0;
+    };
+    const resume = async () => {
+      if (resuming || sides.every(side => !video[side].paused)) return;
+      if (!this.playing || generation !== this.videoGeneration || sides.some(side => video[side].readyState < 3 || video[side].seeking)) return;
+      if (sides.some(side => bufferedAhead(video[side]) < Math.min(.75, Math.max(0, video[side].duration - video[side].currentTime - .05)))) return;
+      resuming = true;
+      try {await Promise.all(sides.map(side => video[side].play())); this.lastPairAt = performance.now();} catch (error) {this.stop(); toast(error.message);}
+      finally {resuming = false;}
+    };
+    for (const side of sides) {
+      video[side].onwaiting = () => {if (this.playing && generation === this.videoGeneration) sides.forEach(name => video[name].pause());};
+      video[side].oncanplay = resume;
+      if (this.pairedPlayback) {
+        const present = (_, metadata) => {
+          if (!this.playing || generation !== this.videoGeneration) return;
+          this.queuePresentedFrame(side, video[side], metadata);
+          video[side].requestVideoFrameCallback(present);
+        };
+        video[side].requestVideoFrameCallback(present);
+      }
+    }
+    if (this.pairedPlayback) vb.playbackRate = Math.max(.25, Math.min(4, this.pictureRate('a') / this.pictureRate('b')));
+    await resume();
+    const fpsB = this.src.b ? this.pictureRate('b') : 30;
     const loop = () => {
-      if (!this.playing || this.playKind !== 'video') return;
+      if (!this.playing || this.playKind !== 'video' || generation !== this.videoGeneration) return;
       if (this.src.a && this.src.b && !vb.paused) {
-        const want = startB + (va.currentTime - startA);
-        if (Math.abs(vb.currentTime - want) > 1.5 / fpsB) vb.currentTime = want;
+        const frame = this.frameAt('a', va.currentTime) - this.offsets.a + this.offsets.b;
+        const want = this.proxyTime('b', Math.max(0, Math.min(frame, this.src.b.index.count - 1)));
+        if (!vb.seeking && Math.abs(vb.currentTime - want) > 3 / fpsB) vb.currentTime = want;
+      }
+      if (this.pairedPlayback) {
+        if (sides.some(side => video[side].ended)) return this.stop();
+        if (!this.resyncingPair) resume();
+        if (!this.resyncingPair && !va.paused && !vb.paused && !va.seeking && !vb.seeking && performance.now() - this.lastPairAt > 700 && va.readyState >= 3 && vb.readyState >= 3) {
+          this.resyncingPair = true;
+          this.message('Buffering synchronized pair…');
+          const frame = Math.max(this.n, Math.min(this.frameAt('a', va.currentTime) - this.offsets.a, this.frameAt('b', vb.currentTime) - this.offsets.b));
+          Promise.all(sides.map(side => new Promise((resolve, reject) => {
+            const v = video[side]; v.pause();
+            const target = this.proxyTime(side, Math.max(0, Math.min(frame + this.offsets[side], this.src[side].index.count - 1)));
+            const timer = setTimeout(() => {v.removeEventListener('seeked', done); reject(new Error('Could not restore a synchronized pair'));}, 10000);
+            const done = () => {clearTimeout(timer); resolve();};
+            if (Math.abs(v.currentTime - target) < .001 && !v.seeking) done();
+            else {v.addEventListener('seeked', done, {once: true}); v.currentTime = target;}
+          }))).then(() => {if (generation === this.videoGeneration) {this.lastPairAt = performance.now(); this.resyncingPair = false; resume();}})
+            .catch(error => {if (generation === this.videoGeneration) {this.stop(); toast(error.message);}});
+        }
+        requestAnimationFrame(loop); return;
       }
       const side = this.masterSide();
       this.n = Math.max(
@@ -4166,7 +4323,7 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
           r,
           Math.max(
             0,
-            1000 / (m.index.stream.fps || 30) - (performance.now() - started),
+            1000 / this.pictureRate(this.masterSide()) - (performance.now() - started),
           ),
         ),
       );
@@ -4174,6 +4331,8 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
     if (this.playKind === 'frames') this.stop();
   },
   stop() {
+    this.playRequest = (this.playRequest || 0) + 1;
+    this.videoGeneration = (this.videoGeneration || 0) + 1;
     const wasVideo = this.playKind === 'video';
     this.playing = false;
     $('#play-btn').textContent = '▶';
@@ -4265,10 +4424,49 @@ $('#deint').onchange = $('#parity').onchange = () => {
   Insp.go(Insp.n);
 };
 $('#fmt').onchange = () => Insp.go(Insp.n);
+$('#proxy-width').onchange = () => {Insp.stop(); Insp.proxies = {a: null, b: null}; Insp.ensureProxies().catch(error=>toast(error.message));};
 $('#metrics-btn').onclick = () => Insp.metrics();
+$('#align-btn').onclick = () => {
+  if (!Insp.src.a || !Insp.src.b) return toast('Load video A and B first');
+  Insp.stop(); Insp.alignment = null;
+  $('#align-status').textContent = '';
+  $('#align-result').textContent = '';
+  $('#align-apply').disabled = true;
+  $('#align-dialog').showModal();
+};
+$('#align-run').onclick = async () => {
+  const generation = Insp.alignGeneration = (Insp.alignGeneration || 0) + 1;
+  const a = Insp.src.a, b = Insp.src.b;
+  const expected = {a: a.path, b: b.path, as: a.stream, bs: b.stream, aCount: a.index.count, bCount: b.index.count};
+  $('#align-run').disabled = true; $('#align-apply').disabled = true;
+  try {
+    const job = await mediaJob('align', {...expected, search_s: Number($('#align-search').value)},
+      state => {$('#align-status').textContent = `${state.status} · ${Math.round((state.progress || 0) * 100)}%`;},
+      () => $('#align-dialog').open && generation === Insp.alignGeneration);
+    if (!job) return;
+    const result = job.result;
+    Insp.alignment = {result, expected, sources: {a, b}};
+    $('#align-status').textContent = result.reason;
+    $('#align-result').innerHTML = `<div class="kpis"><div class="kpi"><span>B minus A</span><strong>${result.offset_frames} frames</strong></div><div class="kpi"><span>Time offset</span><strong>${fmtNum(result.offset_seconds, 4)} s</strong></div><div class="kpi"><span>Similarity</span><strong>${fmtNum(result.similarity * 100, 2)}%</strong></div></div><div class="table-wrap"><table><thead><tr><th>A frame</th><th>Offset</th><th>Similarity</th></tr></thead><tbody>${result.confirmations.map(row => `<tr><td>${row.a_frame}</td><td>${row.offset_frames}</td><td>${fmtNum(row.similarity * 100, 2)}%</td></tr>`).join('')}</tbody></table></div>`;
+    $('#align-apply').disabled = !result.reliable;
+  } catch (error) {$('#align-status').textContent = error.message;}
+  finally {$('#align-run').disabled = false;}
+};
+$('#align-apply').onclick = async () => {
+  const match = Insp.alignment, a = Insp.src.a, b = Insp.src.b;
+  if (!match?.result.reliable || a !== match.sources.a || b !== match.sources.b || a?.path !== match.expected.a || b?.path !== match.expected.b || a.stream !== match.expected.as || b.stream !== match.expected.bs || a.index.count !== match.expected.aCount || b.index.count !== match.expected.bCount) return toast('Sources changed; run alignment again');
+  const side = $('#align-target').value, lag = match.result.offset_frames;
+  Insp.offsets[side] = side === 'b' ? Insp.offsets.a + lag : Insp.offsets.b - lag;
+  $('#' + side + '-offset').value = Insp.offsets[side];
+  Insp.stop(); Insp.updateRange();
+  const first = Math.max(0, -Insp.offsets.a, -Insp.offsets.b);
+  const last = Math.min(a.index.count - 1 - Insp.offsets.a, b.index.count - 1 - Insp.offsets.b);
+  await Insp.go(Math.max(first, Math.min(Insp.n, last)));
+  $('#align-dialog').close(); toast(`Aligned: ${side.toUpperCase()} offset ${Insp.offsets[side]} frames`);
+};
 $$('[data-save]').forEach((b) => (b.onclick = () => Insp.save(b.dataset.save)));
 $('#badges').onchange = () => Insp.renderBadges();
-$('#play-btn').onclick = () => Insp.play();
+$('#play-btn').onclick = () => Insp.play().catch(error => {Insp.stop(); toast(error.message);});
 $$('[data-step]').forEach((b) => (b.onclick = () => Insp.step(b.dataset.step)));
 $('#frame-n').onchange = (e) => {
   Insp.stop();

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -20,12 +21,18 @@ NICE_LEVEL = 15
 
 
 def run_job(task: str, params: dict[str, Any], progress: Callable[[float], None] | None = None,
-            timeout: float | None = None) -> Any:
+            timeout: float | None = None, isolate: bool = False) -> Any:
     handle, name = tempfile.mkstemp(prefix="streamscope-job-", suffix=".json")
     os.close(handle)
     command = [sys.executable, "-m", "streamscope.worker", task, json.dumps(params), name]
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    timer = threading.Timer(timeout, process.kill) if timeout else None
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=isolate)
+    def terminate():
+        if process.poll() is None:
+            if isolate and os.name == "posix":
+                try: os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError: pass
+            else: process.kill()
+    timer = threading.Timer(timeout, terminate) if timeout else None
     if timer:
         timer.start()
     tail: deque[str] = deque(maxlen=12)
@@ -70,7 +77,18 @@ def _selftest(params: dict[str, Any], progress: Callable[[float], None]) -> Any:
     return {"pid": os.getpid(), "nice": os.nice(0)}
 
 
-TASKS = {"analyze": _analyze, "frame_index": _frame_index, "audio_levels": _audio_levels, "selftest": _selftest}
+def _align(params: dict[str, Any], progress: Callable[[float], None]) -> Any:
+    from .alignment import align
+    return align(params, progress)
+
+
+def _captions(params: dict[str, Any], progress: Callable[[float], None]) -> Any:
+    from .captions import analyze
+    return analyze(params, progress)
+
+
+TASKS = {"analyze": _analyze, "frame_index": _frame_index, "audio_levels": _audio_levels,
+         "align": _align, "captions": _captions, "selftest": _selftest}
 
 
 def main() -> None:

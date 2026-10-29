@@ -141,6 +141,21 @@ def _descriptor_fields(tag: int, b: bytes) -> dict[str, Any]:
         return {"profile": AVC_PROFILES.get(b[0], b[0]), "level": b[2] / 10, "constraint_flags": f"0x{b[1]:02X}"}
     if tag == 0x52:
         return {"component_tag": b[0]}
+    if tag == 0x59:
+        if len(b) % 8:
+            raise ValueError("truncated subtitling descriptor")
+        return {"subtitles": [{"language": _ascii(b[i:i + 3]), "subtitling_type": b[i + 3],
+                               "hearing_impaired": 0x20 <= b[i + 3] <= 0x24,
+                               "composition_page_id": int.from_bytes(b[i + 4:i + 6], "big"),
+                               "ancillary_page_id": int.from_bytes(b[i + 6:i + 8], "big")}
+                              for i in range(0, len(b), 8)]}
+    if tag in (0x56, 0x46):
+        if len(b) % 5:
+            raise ValueError("truncated teletext descriptor")
+        return {"pages": [{"language": _ascii(b[i:i + 3]), "teletext_type": b[i + 3] >> 3,
+                           "subtitle": b[i + 3] >> 3 in (2, 5), "hearing_impaired": b[i + 3] >> 3 == 5,
+                           "magazine": b[i + 3] & 7 or 8, "page": f"{b[i + 3] & 7 or 8}{b[i + 4]:02X}"}
+                          for i in range(0, len(b), 5)]}
     if tag == 0x48:
         provider_len = b[1]
         provider = _ascii(b[2:2 + provider_len])
@@ -161,7 +176,8 @@ def _descriptor_fields(tag: int, b: bytes) -> dict[str, Any]:
             lang = _ascii(b[pos:pos + 3])
             digital = bool(b[pos + 3] & 0x80)
             services.append({"language": lang, "type": "708" if digital else "608",
-                             "service": b[pos + 3] & 0x3F if digital else b[pos + 3] & 1})
+                             "service": b[pos + 3] & 0x3F if digital else b[pos + 3] & 1,
+                             "easy_reader": bool(b[pos + 4] & 0x80), "wide_aspect_ratio": bool(b[pos + 4] & 0x40)})
             pos += 6
         return {"services": services}
     if tag == 0x8A:

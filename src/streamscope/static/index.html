@@ -765,6 +765,8 @@
               </select></label
             >
             <button id="metrics-btn">PSNR / SSIM</button>
+            <label class="inline">Playback<select id="proxy-width"><option value="1280">Balanced 720p preview</option><option value="960">Low-bandwidth 540p preview</option><option value="0">Original dimensions</option></select></label>
+            <button type="button" id="align-btn" title="Find a verified picture-content offset between A and B">Auto-align A/B</button>
             <button data-save="a" title="Save decoded frame A as lossless PNG">
               ⤓ Save A
             </button>
@@ -855,6 +857,14 @@
       </section>
     </main>
 
+    <dialog id="align-dialog">
+      <form method="dialog"><div class="dialog-head"><h2>Align video A / B</h2><button class="icon" aria-label="Close">×</button></div></form>
+      <div class="alignment-body">
+        <div class="field-row"><label>Search range (± seconds)<input id="align-search" type="number" min="1" max="120" value="60"></label><label>Adjust offset for<select id="align-target"><option value="b">Video B</option><option value="a">Video A</option></select></label></div>
+        <p id="align-status" role="status"></p><div id="align-result"></div>
+        <div class="dialog-actions"><button type="button" id="align-run">Find alignment</button><button type="button" id="align-apply" class="primary" disabled>Apply offset</button></div>
+      </div>
+    </dialog>
     <dialog id="stream-detail" class="stream-detail-dialog">
       <div id="stream-detail-body"></div>
     </dialog>

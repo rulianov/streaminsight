@@ -15,6 +15,7 @@ from typing import Any
 from .worker import run_job
 
 FRAME_EPSILON_S = 0.002
+INDEX_VERSION = 6
 NICE = shutil.which("nice")
 IONICE = shutil.which("ionice")
 CPUS = os.cpu_count() or 2
@@ -81,6 +82,19 @@ def _file_key(path: Path, *extra: Any) -> str:
     return _key(path, stat.st_size, stat.st_mtime_ns, *extra)
 
 
+def _decoder_revision() -> tuple[Any, ...]:
+    tools = []
+    for name in ("ffmpeg", "ffprobe"):
+        tool = shutil.which(name)
+        stat = Path(tool).stat() if tool else None
+        tools.append((tool, stat.st_size, stat.st_mtime_ns) if stat else (name, 0, 0))
+    return DECODE_THREADS, tuple(tools)
+
+
+def _index_key(path: Path, stream: int) -> str:
+    return _file_key(path, stream, f"v{INDEX_VERSION}-decoded", _decoder_revision())
+
+
 def _rate(value: str | None) -> float | None:
     if not value or value in ("0/0", "N/A"):
         return None
@@ -138,6 +152,7 @@ def probe(path: Path, cache_dir: Path | None = None) -> dict[str, Any]:
             "type": s.get("codec_type"),
             "codec": s.get("codec_name"),
             "profile": s.get("profile"),
+            "language": s.get("tags", {}).get("language"),
             "program": programs.get(s["index"]),
             "start_time": (
                 float(s["start_time"]) - start if s.get("start_time") else None
@@ -191,7 +206,7 @@ def probe(path: Path, cache_dir: Path | None = None) -> dict[str, Any]:
             cached = (
                 cache_dir
                 / "index"
-                / f"{_file_key(path, item['index'], 'v5-decoded')}.json"
+                / f"{_index_key(path, item['index'])}.json"
             )
             if cached.is_file():
                 item["gop"] = (
@@ -334,7 +349,7 @@ def _picture_types(
 
 
 def frame_index(path: Path, stream: int, cache_dir: Path) -> dict[str, Any]:
-    cache = cache_dir / "index" / f"{_file_key(path, stream, 'v5-decoded')}.json"
+    cache = cache_dir / "index" / f"{_index_key(path, stream)}.json"
     if cache.is_file():
         return json.loads(cache.read_text())
     # Building the index parses the whole file; keep that out of the live process.
@@ -346,7 +361,7 @@ def frame_index(path: Path, stream: int, cache_dir: Path) -> dict[str, Any]:
 
 
 def build_frame_index(path: Path, stream: int, cache_dir: Path) -> dict[str, Any]:
-    cache = cache_dir / "index" / f"{_file_key(path, stream, 'v5-decoded')}.json"
+    cache = cache_dir / "index" / f"{_index_key(path, stream)}.json"
     info = probe(path)
     video = next((s for s in info["streams"] if s["index"] == stream), None)
     if not video or video["type"] != "video":
@@ -497,7 +512,7 @@ def build_frame_index(path: Path, stream: int, cache_dir: Path) -> dict[str, Any
         "count": len(frames),
         "segments": len(segments),
         "decoded_index": True,
-        "version": 5,
+        "version": INDEX_VERSION,
         "decoder_warnings": process.stderr.strip()[-4000:],
         "access": [f.get("access") for f in frames],
         "gop_closed": [f.get("gop_closed") for f in frames],
@@ -617,6 +632,7 @@ def _select(
 
 
 _CACHE_LOCK = threading.Lock()
+_FRAME_LOCKS = [threading.Lock() for _ in range(32)]
 
 
 def _frame_cache_dir(
@@ -631,7 +647,7 @@ def _frame_cache_dir(
         cache_dir
         / "frames"
         / _file_key(
-            path, index["stream"]["index"], index.get("version"), fmt, deint, parity
+            path, index["stream"]["index"], index.get("version"), _decoder_revision(), fmt, deint, parity
         )
     )
 
@@ -779,6 +795,20 @@ def _decode_window(
 
 
 def extract_frame(
+    path: Path,
+    index: dict[str, Any],
+    n: int,
+    fmt: str = "png",
+    deint: str = "off",
+    parity: str = "auto",
+    cache_dir: Path | None = None,
+) -> tuple[bytes, dict[str, Any]]:
+    lock = _FRAME_LOCKS[hash((str(path), index["stream"]["index"], fmt, deint, parity)) % len(_FRAME_LOCKS)]
+    with lock:
+        return _extract_frame(path, index, n, fmt, deint, parity, cache_dir)
+
+
+def _extract_frame(
     path: Path,
     index: dict[str, Any],
     n: int,
@@ -1045,26 +1075,29 @@ class ProxyManager:
         return self.jobs.get(key, {"key": key, "status": "missing"})
 
     def request(
-        self, path: Path, stream: int, deint: str = "off", parity: str = "auto"
+        self, path: Path, stream: int, deint: str = "off", parity: str = "auto", width: int = 1280
     ) -> dict[str, Any]:
+        if width not in (0, 960, 1280):
+            raise ValueError("Playback width must be 960, 1280 or 0 (original)")
         deint, parity = deint_settings(deint, parity)
-        key = _file_key(path, stream, deint, parity, "proxy-v2")
+        key = _file_key(path, stream, deint, parity, width, _index_key(path, stream), "proxy-v5")
         with self.lock:
             current = self.status(key)
             if current["status"] in ("complete", "running"):
                 return current
             self.jobs[key] = {"key": key, "status": "running", "progress": 0.0}
         threading.Thread(
-            target=self._build, args=(key, path, stream, deint, parity), daemon=True
+            target=self._build, args=(key, path, stream, deint, parity, width), daemon=True
         ).start()
         return self.jobs[key]
 
     def _build(
-        self, key: str, path: Path, stream: int, deint: str, parity: str
+        self, key: str, path: Path, stream: int, deint: str, parity: str, width: int = 1280
     ) -> None:
         job = self.jobs[key]
         try:
             info = probe(path)
+            index = frame_index(path, stream, self.dir.parent)
             video = next(s for s in info["streams"] if s["index"] == stream)
             program_audio = next(
                 (
@@ -1083,6 +1116,7 @@ class ProxyManager:
             effective = deint if deint != "off" else ("auto" if interlaced else "off")
             copy = (
                 video["codec"] == "h264"
+                and width == 0
                 and effective == "off"
                 and video.get("pix_fmt") == "yuv420p"
             )
@@ -1096,13 +1130,15 @@ class ProxyManager:
                         if effective != "off"
                         else ""
                     )
-                    + "format=yuv420p",
+                    + (f"scale=w='min(iw,{width})':h=-2," if width else "") + "format=yuv420p",
                     "-c:v",
                     "libx264",
                     "-preset",
                     "veryfast",
                     "-crf",
-                    "16",
+                    "20" if width else "16",
+                    "-tune",
+                    "fastdecode",
                     "-g",
                     "30",
                 ]
@@ -1114,6 +1150,10 @@ class ProxyManager:
                     _tool("ffmpeg"),
                     "-hide_banner",
                     "-nostdin",
+                    "-threads",
+                    str(DECODE_THREADS),
+                    "-filter_threads",
+                    "2",
                     "-y",
                     "-i",
                     str(path),
@@ -1134,6 +1174,10 @@ class ProxyManager:
                 ]
             command += [
                 *video_args,
+                "-fps_mode",
+                "passthrough",
+                "-threads:v",
+                str(DECODE_THREADS),
                 "-movflags",
                 "+faststart",
                 "-progress",
@@ -1164,9 +1208,11 @@ class ProxyManager:
             proxy = probe(temporary)
             proxy_video = next(s for s in proxy["streams"] if s["type"] == "video")
             meta = {
-                "source_first_frame": video.get("start_time") or 0.0,
+                "source_first_frame": index["t"][0],
+                "source_picture_count": index["count"],
                 "proxy_video_start": proxy_video.get("start_time") or 0.0,
                 "copied": copy,
+                "preview_width": width,
                 "created": time.time(),
             }
             (self.dir / f"{key}.json").write_text(json.dumps(meta))

@@ -6,6 +6,22 @@ StreamInsight retains the `streamscope` Python package, command, systemd service
 
 ## Capabilities
 
+### Inspector Alignment And Paired Playback
+
+Load sources A and B, then use **Auto-align A/B > Find alignment**. The worker searches picture content within the selected offset range, verifies the match across independent moving regions, and proposes a frame offset. **Apply offset** adjusts A or B only when the match is reliable and the loaded sources have not changed. Static/repeated or inconsistent content, unmatched picture rates, and index/decode mismatches are rejected rather than guessed. The scan is limited to the first 18,000 decoded pictures; fingerprints and completed results are cached by file revision. Decoded presentation timestamps, not interlaced field-rate metadata, determine the picture cadence.
+
+Indices, numbered-frame caches, playback proxies and alignment fingerprints are revisioned with the decoder configuration. Older cached indices are rebuilt automatically; reload open video sources after an upgrade. Alignment refuses any index/decoded-picture mismatch rather than applying a guessed offset.
+
+Browser playback presents matched A/B frame numbers atomically. Both sides pause during buffering and recover together; one side is never deliberately shown ahead of the other. The **Playback** selector offers balanced 720p, low-bandwidth 540p and original-dimension proxies. These are playback previews only: stepping, PNG export and PSNR/SSIM continue to use original-size frames. New proxies preserve native frame cadence and use the exact Inspector first-picture timeline. Pair prefetch and coalesced cache-window decoding reduce repeated work. Smoothness still depends on browser decoding and network throughput; buffering is preferred to showing mismatched pictures.
+
+### Captions And Subtitles
+
+The TS Analyzer has a **Captions & subtitles** tab. Its explicit analysis action inventories per-PID/program payload and signaling, languages/services, CEA-608 fields, native CEA-708 service blocks, 608 compatibility data in A/53 transport, parity/sequence/truncation errors, DVB subtitle segment/page counts and teletext data units. Advertised descriptors are kept separate from observed payload and successfully decoded cues. Existing saved analyses need not be overwritten to use it.
+
+Text extraction uses CCExtractor (tested native Linux 0.94 C decoder, per-program processing) and FFmpeg. Exports include SRT, WebVTT, supported SCC/native caption binary, raw A/53 blocks, a JSON report, decoder logs and a ZIP bundle. CC1/CC3 and CC2/CC4 are processed separately, as are 708 services. FFmpeg-supported separate text subtitle streams and DVB teletext text extraction are supported. DVB bitmap streams have native-track and PNG/XML exports; optional Tesseract English OCR is explicitly labeled and limited to 200 cues. PGS/DVD bitmap tracks can be exported natively; OCR/rendering for those formats, SCTE-27 rendering, encrypted tracks and burned-in text are not claimed as decoded. No tool supports every subtitle format or arbitrary character set: missing/unsupported decoders and failed partial exports appear as warnings. Full cue files are downloadable even when the transcript preview is capped.
+
+Install `ccextractor`, `ffmpeg`/`ffprobe`, and optionally `tesseract` plus language data in the service PATH. Some official CCExtractor binaries require newer glibc than Rocky 9; use a compatible native package/build rather than replacing libc. NumPy and the `srt` parser are installed with the Python package. Heavy alignment/caption tasks run in a low-priority isolated worker, one at a time, with a bounded queue and timeout. Caption OCR is not ground truth, SRT/WebVTT cannot preserve all 708 styling, and cue timestamps are decoder-relative.
+
 Clock display defaults to the browser's locale preference; the header also offers saved 12-hour and 24-hour overrides for systems whose clock preference is not exposed by the browser. Times use the browser's local timezone.
 
 Overview and SRT graphs support presets, explicit From/To windows (up to 30 days), and dragging horizontally to zoom. Reset zoom returns to the previous preset. The axis always shows the requested interval, with the recorded coverage reported separately; missing history is not fabricated. SRT legend buttons isolate a metric and rescale its Y-axis; **All** restores the other metrics.
