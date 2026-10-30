@@ -23,6 +23,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 from .analyzer import SrtDeframer, TsAnalyzer, strip_rtp
 from .media import _showinfo
 from .health import HealthSampler
+from .notify import Notifier
 from .psi import SPLICE_COMMANDS
 from .receiver import ProcessWorker
 from .srtstats import SrtStats
@@ -1463,6 +1464,14 @@ class MonitorManager:
             },
             store=self.store,
         )
+        self.notifier = Notifier(
+            Path(
+                self.settings.get("notifications_file")
+                or Path(self.settings["database"]).parent / "notifications.json"
+            ),
+            self.streams,
+        )
+        self.store.listeners.append(self.notifier.submit)
 
     def start(self) -> None:
         global SRT_TOOL
@@ -1471,6 +1480,7 @@ class MonitorManager:
             if self.settings.get("srt_receiver", "auto") == "ffmpeg"
             else "auto"
         )
+        self.notifier.start()
         self.health_sampler.start()
         for item in self.settings.get("streams", []):
             config = StreamConfig(**item)
@@ -1478,6 +1488,7 @@ class MonitorManager:
                 self._start_worker(config)
 
     def begin_shutdown(self) -> None:
+        self.notifier.begin_shutdown()
         for worker in list(self.workers.values()):
             worker.stop_event.set()
 
@@ -1488,6 +1499,7 @@ class MonitorManager:
             worker.stop()
         for worker in list(self.workers.values()):
             worker.join(timeout=15)
+        self.notifier.stop()
 
     def _start_worker(self, config: StreamConfig) -> None:
         worker = ProcessWorker(

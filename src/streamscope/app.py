@@ -128,6 +128,8 @@ class ApiHandler(BaseHTTPRequestHandler):
             elif path == "/api/health":
                 range_s = min(max(float(query.get("range") or 900), 300), 30 * 86400)
                 self._json(self.manager.health(range_s))
+            elif path == "/api/notifications":
+                self._json(self.manager.notifier.public())
             elif path == "/api/inputs/export":
                 format = query.get("format", "xls")
                 with self.manager.lock:
@@ -343,6 +345,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(result, 200 if result["applied"] else 400)
             elif path == "/api/streams":
                 self._json(self.manager.save_stream(self._request_json()), 201)
+            elif path in ("/api/notifications", "/api/notifications/test"):
+                data = self._request_json()
+                # JSON-only forces a CORS preflight, so other sites cannot change destinations.
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("send settings as application/json")
+                if path.endswith("/test"):
+                    self._json(self.manager.notifier.test(data.get("channel") or {}))
+                else:
+                    self._json(self.manager.notifier.save(data.get("settings") or {}, data.get("revision")))
             elif re.fullmatch(r"/api/streams/[A-Za-z0-9_-]+/enabled", path):
                 self._json(
                     self.manager.set_enabled(

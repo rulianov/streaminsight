@@ -23,6 +23,9 @@
       <button class="tab" data-view="analysis">TS Analyzer</button>
       <button class="tab" data-view="inspector">Video Inspector</button>
       <button class="tab" data-view="health">Health</button>
+      <button class="tab" data-view="notifications">
+        Notifications <span id="nt-badge" class="badge hidden">off</span>
+      </button>
       <button id="add-stream" class="primary">+ Add input</button>
     </nav>
     <main>
@@ -327,6 +330,165 @@
                 </tr>
               </thead>
               <tbody id="health-receivers"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <section id="notifications" class="view">
+        <div class="fleet-head">
+          <div>
+            <p class="eyebrow">ALERTING</p>
+            <h1>Notifications</h1>
+            <p>
+              Send live alarms, input outages and server health to Microsoft
+              Teams, Slack and Telegram.
+              <a href="/notifications-guide.html" target="_blank" rel="noopener"
+                >Step-by-step setup guide</a
+              >
+            </p>
+          </div>
+          <div class="fleet-head-actions">
+            <label class="nt-switch" title="Master switch for all notifications"
+              ><input type="checkbox" id="nt-enabled" /><span></span
+              ><b id="nt-enabled-label">Off</b></label
+            >
+          </div>
+        </div>
+        <p id="nt-error" role="alert"></p>
+        <div id="nt-summary" class="fleet-summary"></div>
+        <section class="health-band">
+          <div class="graph-head">
+            <div>
+              <h2>Destinations</h2>
+              <span class="muted-text"
+                >Where messages go. Webhook URLs and bot tokens are stored on the
+                server only and never shown again.</span
+              >
+            </div>
+            <button type="button" id="nt-add-channel" class="primary">
+              + Add destination
+            </button>
+          </div>
+          <div id="nt-channels" class="nt-grid"></div>
+        </section>
+        <section class="health-band">
+          <div class="graph-head">
+            <div>
+              <h2>Rules</h2>
+              <span class="muted-text"
+                >What is sent, from which inputs, and how repeats are
+                suppressed. An event matching several rules is sent once per
+                destination.</span
+              >
+            </div>
+            <button type="button" id="nt-add-rule" class="primary">
+              + Add rule
+            </button>
+          </div>
+          <div id="nt-rules" class="nt-grid"></div>
+        </section>
+        <section class="health-band">
+          <div class="graph-head">
+            <div>
+              <h2>Delivery and storm control</h2>
+              <span class="muted-text"
+                >Applies to every destination.</span
+              >
+            </div>
+          </div>
+          <form id="nt-general" class="nt-general">
+            <label
+              >Server name in messages<input
+                name="instance_name"
+                maxlength="60"
+                placeholder="host name"
+            /></label>
+            <label
+              >StreamInsight address for links<input
+                name="public_url"
+                type="url"
+                placeholder="http://10.0.0.10"
+              /><span class="muted-text"
+                >Adds an “Open in StreamInsight” link. Blank = no link.</span
+              ></label
+            >
+            <label
+              >Input down after (seconds)<input
+                name="input_down_after_s"
+                type="number"
+                min="5"
+                max="3600"
+              /><span class="muted-text"
+                >No packets for this long sends “Input down”.</span
+              ></label
+            >
+            <label
+              >Group burst within (seconds)<input
+                name="group_window_s"
+                type="number"
+                min="0"
+                max="120"
+              /><span class="muted-text"
+                >Events in this window become one message. 0 = send
+                immediately.</span
+              ></label
+            >
+            <label
+              >Max messages per destination per minute<input
+                name="max_per_minute"
+                type="number"
+                min="1"
+                max="60"
+              /><span class="muted-text"
+                >Above this, events are held and merged into the next
+                message.</span
+              ></label
+            >
+            <label
+              >Heartbeat URL (optional)<input
+                name="heartbeat_url"
+                type="url"
+                placeholder="https://hc-ping.com/…"
+              /><span class="muted-text"
+                >Pinged while StreamInsight is alive, so an external monitor
+                alerts you if the server or service dies.</span
+              ></label
+            >
+            <label
+              >Heartbeat every (seconds)<input
+                name="heartbeat_interval_s"
+                type="number"
+                min="30"
+                max="3600"
+            /></label>
+            <div class="nt-general-actions">
+              <span id="nt-heartbeat" class="muted-text"></span
+              ><button class="primary" type="submit">Save settings</button>
+            </div>
+          </form>
+        </section>
+        <section class="health-band">
+          <div class="graph-head">
+            <div>
+              <h2>Recent deliveries</h2>
+              <span class="muted-text" id="nt-log-note"
+                >Last 200 since the service started.</span
+              >
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Destination</th>
+                  <th>Result</th>
+                  <th>Message</th>
+                  <th>Detail</th>
+                </tr>
+              </thead>
+              <tbody id="nt-log"></tbody>
             </table>
           </div>
         </section>
@@ -1098,6 +1260,215 @@
         <div class="dialog-actions">
           <button type="button" id="cancel-dialog">Cancel</button
           ><button class="primary" id="stream-submit">Save input</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="nt-channel-dialog">
+      <form id="nt-channel-form">
+        <div class="dialog-head">
+          <div>
+            <h2 id="nt-channel-title">Add destination</h2>
+            <p>Choose the app, paste the connection details, then send a test.</p>
+          </div>
+          <button type="button" class="icon" data-close>×</button>
+        </div>
+        <div class="nt-types" role="radiogroup" aria-label="Destination type">
+          <label class="nt-type teams"
+            ><input type="radio" name="type" value="teams" /><span
+              >Microsoft Teams</span
+            ></label
+          ><label class="nt-type slack"
+            ><input type="radio" name="type" value="slack" /><span
+              >Slack</span
+            ></label
+          ><label class="nt-type telegram"
+            ><input type="radio" name="type" value="telegram" /><span
+              >Telegram</span
+            ></label
+          >
+        </div>
+        <label
+          >Name<input
+            name="name"
+            required
+            maxlength="60"
+            placeholder="NOC channel"
+        /></label>
+        <div data-for="teams slack">
+          <label
+            >Webhook URL<input
+              name="url"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+          /></label>
+        </div>
+        <div data-for="telegram">
+          <label
+            >Bot token<input
+              name="bot_token"
+              type="password"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="123456789:AA…"
+          /></label>
+          <div class="field-row">
+            <label
+              >Chat ID<input
+                name="chat_id"
+                placeholder="-1001234567890"
+                spellcheck="false"
+            /></label>
+            <label
+              >Topic ID (optional)<input
+                name="thread_id"
+                type="number"
+                min="1"
+                placeholder="forum topics only"
+            /></label>
+          </div>
+        </div>
+        <p class="muted-text" id="nt-channel-help"></p>
+        <label class="check"
+          ><input name="enabled" type="checkbox" checked /> Enabled</label
+        >
+        <p id="nt-channel-status" role="status"></p>
+        <div class="dialog-actions">
+          <button type="button" id="nt-channel-test">Send test</button
+          ><span class="spacer"></span
+          ><button type="button" data-close>Cancel</button
+          ><button class="primary" type="submit">Save destination</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="nt-rule-dialog" class="nt-rule-dialog">
+      <form id="nt-rule-form">
+        <div class="dialog-head">
+          <div>
+            <h2 id="nt-rule-title">Add rule</h2>
+            <p>Choose what to send, from which inputs, and to which destinations.</p>
+          </div>
+          <button type="button" class="icon" data-close>×</button>
+        </div>
+        <div class="field-row">
+          <label
+            >Rule name<input
+              name="name"
+              required
+              maxlength="60"
+              placeholder="Critical alarms"
+          /></label>
+          <label class="check" style="align-self: end"
+            ><input name="enabled" type="checkbox" checked /> Rule active</label
+          >
+        </div>
+        <fieldset>
+          <legend>Send to</legend>
+          <div id="nt-rule-channels" class="nt-checks"></div>
+        </fieldset>
+        <fieldset>
+          <legend>Inputs</legend>
+          <div class="nt-inline">
+            <label class="check"
+              ><input type="radio" name="input_scope" value="all" checked /> All
+              inputs, including inputs added later</label
+            ><label class="check"
+              ><input type="radio" name="input_scope" value="some" /> Selected
+              inputs</label
+            >
+          </div>
+          <div id="nt-rule-inputs" class="nt-checks nt-scroll hidden"></div>
+        </fieldset>
+        <fieldset>
+          <legend>What to send</legend>
+          <label class="check"
+            ><input name="input_state" type="checkbox" checked />
+            <span
+              ><b>Input down / restored</b> — one message when an input stops
+              receiving, one when it is back</span
+            ></label
+          >
+          <label class="check"
+            ><input name="alarms" type="checkbox" checked />
+            <span><b>Live alarms</b> — by priority and/or individual type</span></label
+          >
+          <div id="nt-rule-alarm-opts" class="nt-indent">
+            <div class="nt-inline">
+              <label class="check"
+                ><input type="checkbox" name="p1" /><span class="priority p1"
+                  >P1</span
+                >
+                service-affecting</label
+              ><label class="check"
+                ><input type="checkbox" name="p2" /><span class="priority p2"
+                  >P2</span
+                >
+                quality</label
+              ><label class="check"
+                ><input type="checkbox" name="p3" /><span class="priority p3"
+                  >P3</span
+                >
+                advisory</label
+              >
+            </div>
+            <details id="nt-rule-codes-box">
+              <summary>
+                Individual alarm types <span id="nt-rule-codes-count"></span>
+              </summary>
+              <p class="muted-text">
+                Ticked types are sent even if their priority is not selected
+                above.
+              </p>
+              <div id="nt-rule-codes" class="nt-checks nt-codes"></div>
+            </details>
+          </div>
+          <label class="check"
+            ><input name="health" type="checkbox" />
+            <span
+              ><b>Server and service health</b> — crash, reboot, disk, CPU,
+              memory, network, kernel drops</span
+            ></label
+          >
+          <div class="nt-indent">
+            <label class="nt-inline-label"
+              >Minimum severity
+              <select name="health_min_severity">
+                <option value="critical">Critical only</option>
+                <option value="warning" selected>Warning and critical</option>
+                <option value="info">All, including service start/stop</option>
+              </select></label
+            >
+          </div>
+          <label class="check"
+            ><input name="resolved" type="checkbox" checked /> Also send
+            “restored / recovered” messages</label
+          >
+        </fieldset>
+        <fieldset>
+          <legend>Repeated alarms</legend>
+          <label class="nt-inline-label"
+            >Send the same alarm on the same input at most once per
+            <select name="repeat_window_s">
+              <option value="0">no limit (every alarm)</option>
+              <option value="60">1 minute</option>
+              <option value="300">5 minutes</option>
+              <option value="900">15 minutes</option>
+              <option value="1800">30 minutes</option>
+              <option value="3600">1 hour</option>
+              <option value="14400">4 hours</option>
+              <option value="86400">24 hours</option>
+            </select></label
+          >
+          <label class="check"
+            ><input name="repeat_digest" type="checkbox" checked /> At the end of
+            each period, send one summary of the suppressed repeats (“CC errors
+            repeated 57× in 15 min”)</label
+          >
+        </fieldset>
+        <p id="nt-rule-status" role="status"></p>
+        <div class="dialog-actions">
+          <button type="button" data-close>Cancel</button
+          ><button class="primary" type="submit">Save rule</button>
         </div>
       </form>
     </dialog>

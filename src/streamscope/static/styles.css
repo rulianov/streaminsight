@@ -612,6 +612,290 @@ button.danger-text {
   margin-right: 5px;
   vertical-align: -1px;
 }
+/* notifications */
+.nt-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.nt-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line);
+  border-radius: 6px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+}
+.nt-card.off {
+  opacity: 0.62;
+}
+.nt-card.teams {
+  border-left-color: #5b5fc7;
+}
+.nt-card.slack {
+  border-left-color: #611f69;
+}
+.nt-card.telegram {
+  border-left-color: #229ed9;
+}
+.nt-card.rule {
+  border-left-color: var(--brand-border);
+}
+.nt-card > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: auto;
+  padding: 0;
+  background: none;
+  color: inherit;
+  border: 0;
+}
+#nt-summary {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.nt-card > header strong {
+  font-size: 15px;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.nt-card .nt-meta {
+  font: 12px/1.5 var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.nt-card footer {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.nt-card footer .spacer,
+.dialog-actions .spacer {
+  flex: 1;
+}
+.nt-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.nt-tag {
+  font-size: 12px;
+  background: #f0f2f3;
+  border: 1px solid #e1e4e6;
+  border-radius: 10px;
+  padding: 2px 8px;
+}
+.nt-kind {
+  font: 600 11px var(--mono);
+  color: #fff;
+  border-radius: 3px;
+  padding: 2px 6px;
+}
+.nt-kind.teams {
+  background: #5b5fc7;
+}
+.nt-kind.slack {
+  background: #611f69;
+}
+.nt-kind.telegram {
+  background: #229ed9;
+}
+.nt-ok {
+  color: var(--green);
+}
+.nt-bad {
+  color: var(--red);
+}
+.nt-empty {
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  padding: 18px;
+  color: var(--muted);
+  background: var(--panel);
+}
+.nt-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  cursor: pointer;
+  font-size: 13px;
+}
+.nt-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.nt-switch span {
+  width: 42px;
+  height: 24px;
+  border-radius: 12px;
+  background: #b9c0c5;
+  position: relative;
+  transition: background 0.15s;
+}
+.nt-switch span::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: left 0.15s;
+}
+.nt-switch input:checked + span {
+  background: var(--green);
+}
+.nt-switch input:checked + span::after {
+  left: 21px;
+}
+.nt-switch input:focus-visible + span {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.nt-switch.small span {
+  width: 34px;
+  height: 20px;
+}
+.nt-switch.small span::after {
+  width: 14px;
+  height: 14px;
+}
+.nt-switch.small input:checked + span::after {
+  left: 17px;
+}
+.nt-general {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 0 18px;
+}
+.nt-general label {
+  align-content: start;
+}
+.nt-general-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+}
+.nt-types {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.nt-type {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px;
+  text-align: center;
+  cursor: pointer;
+  font-size: 13px;
+}
+.nt-type input {
+  position: absolute;
+  opacity: 0;
+}
+.nt-type:has(input:checked) {
+  border-width: 2px;
+  padding: 9px;
+}
+.nt-type.teams:has(input:checked) {
+  border-color: #5b5fc7;
+  background: #f0f0fb;
+}
+.nt-type.slack:has(input:checked) {
+  border-color: #611f69;
+  background: #f7eff8;
+}
+.nt-type.telegram:has(input:checked) {
+  border-color: #229ed9;
+  background: #eaf6fc;
+}
+.nt-type:has(input:focus-visible) {
+  outline: 2px solid var(--blue);
+}
+.nt-rule-dialog {
+  width: min(720px, calc(100% - 24px));
+  max-height: 92vh;
+}
+.nt-rule-dialog fieldset,
+#nt-channel-dialog fieldset {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin: 12px 0;
+  padding: 4px 12px 8px;
+}
+.nt-rule-dialog legend {
+  font-weight: 700;
+  font-size: 12px;
+  padding: 0 4px;
+}
+.nt-rule-dialog label.check {
+  margin: 8px 0;
+  gap: 6px;
+  font-weight: 500;
+}
+.nt-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 0 12px;
+}
+.nt-checks label.check {
+  margin: 5px 0;
+}
+.nt-scroll {
+  max-height: 180px;
+  overflow: auto;
+}
+.nt-codes {
+  max-height: 220px;
+  overflow: auto;
+}
+.nt-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 18px;
+}
+.nt-indent {
+  margin-left: 24px;
+}
+.nt-indent.disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.nt-inline-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  flex-wrap: wrap;
+}
+.nt-rule-dialog details summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  margin: 6px 0;
+}
+#nt-channel-status,
+#nt-rule-status {
+  min-height: 1.2em;
+  font-size: 13px;
+}
+#nt-error:empty {
+  display: none;
+}
+#nt-error {
+  color: var(--red);
+  font-weight: 600;
+}
 .segmented {
   display: flex;
   flex-wrap: wrap;
@@ -2178,8 +2462,12 @@ button.link {
   color: var(--muted);
 }
 @media (max-width: 900px) {
-  .fleet-summary {
+  .fleet-summary,
+  #nt-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .nt-types {
+    grid-template-columns: 1fr;
   }
   .stream-grid {
     grid-template-columns: 1fr;

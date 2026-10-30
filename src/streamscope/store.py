@@ -34,6 +34,8 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.retention_days = retention_days
         self.lock = threading.Lock()
+        # Called with ("alarm" | "event", record) after each insert; must not block.
+        self.listeners: list[Any] = []
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
@@ -203,11 +205,12 @@ class Store:
         value: float | int | None = None,
         timestamp: float | None = None,
     ) -> None:
+        ts = timestamp if timestamp is not None else time.time()
         with self.lock:
             self.db.execute(
                 "INSERT INTO alarms(ts,stream_id,priority,code,message,pid,value) VALUES(?,?,?,?,?,?,?)",
                 (
-                    timestamp if timestamp is not None else time.time(),
+                    ts,
                     stream_id,
                     priority,
                     code,
@@ -217,6 +220,15 @@ class Store:
                 ),
             )
             self.db.commit()
+        self._notify("alarm", {"ts": ts, "stream_id": stream_id, "priority": priority, "code": code,
+                               "message": message, "pid": pid, "value": value})
+
+    def _notify(self, kind: str, record: dict[str, Any]) -> None:
+        for listener in self.listeners:
+            try:
+                listener(kind, record)
+            except Exception:
+                pass
 
     def host_metric(self, sample: dict[str, Any]) -> None:
         with self.lock:
@@ -267,6 +279,8 @@ class Store:
                 (timestamp or time.time(), severity, source, code, message),
             )
             self.db.commit()
+        self._notify("event", {"ts": timestamp or time.time(), "severity": severity, "source": source,
+                               "code": code, "message": message})
 
     def last_event(self, codes: tuple[str, ...]) -> dict[str, Any] | None:
         with self.lock:

@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>StreamInsight — Notifications setup guide</title>
+    <style>
+      :root {
+        --ink: #202020;
+        --muted: #60636a;
+        --line: #d8dadd;
+        --paper: #f5f5f6;
+        --brand: #ffdb1c;
+        --red: #c33d32;
+        --amber: #c17a16;
+        --blue: #285ea8;
+        --green: #167b5b;
+        --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.6 system-ui, -apple-system, sans-serif; }
+      header { background: #181818; color: #fff; padding: 18px 28px; border-bottom: 4px solid var(--brand); }
+      header h1 { margin: 0; font-size: 22px; }
+      header p { margin: 4px 0 0; color: #c9c9c9; }
+      main { max-width: 980px; margin: 0 auto; padding: 24px 28px 60px; }
+      nav.toc { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 12px 18px; }
+      nav.toc ol { margin: 6px 0; padding-left: 20px; }
+      section { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 6px 24px 18px; margin-top: 18px; }
+      h2 { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+      h3 { margin-top: 22px; }
+      code, kbd, .mono { font-family: var(--mono); font-size: 13px; background: #f0f2f3; padding: 1px 5px; border-radius: 3px; overflow-wrap: anywhere; }
+      pre { background: #1d2125; color: #e8e8e8; padding: 12px 14px; border-radius: 6px; overflow: auto; font: 13px/1.5 var(--mono); }
+      ol li, ul li { margin: 4px 0; }
+      table { border-collapse: collapse; width: 100%; font-size: 14px; }
+      th, td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+      th { background: #f0f2f3; }
+      .note { border-left: 4px solid var(--blue); background: #eef3fa; padding: 8px 12px; border-radius: 4px; }
+      .warn { border-left: 4px solid var(--amber); background: #fdf5e9; padding: 8px 12px; border-radius: 4px; }
+      .tag { display: inline-block; font: 600 12px var(--mono); color: #fff; border-radius: 3px; padding: 1px 6px; }
+      .teams { background: #5b5fc7; } .slack { background: #611f69; } .telegram { background: #229ed9; }
+      .examples { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
+      .msg { border: 1px solid var(--line); border-left: 5px solid var(--line); border-radius: 5px; padding: 8px 12px; font-size: 14px; background: #fff; }
+      .msg b { display: block; }
+      .msg small { color: var(--muted); font-size: 12px; }
+      .msg.c { border-left-color: var(--red); } .msg.w { border-left-color: var(--amber); }
+      .msg.r { border-left-color: #7b4fb0; } .msg.o { border-left-color: var(--green); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>StreamInsight notifications — setup guide</h1>
+      <p>Microsoft Teams · Slack · Telegram · heartbeat monitoring</p>
+    </header>
+    <main>
+      <nav class="toc">
+        <b>Contents</b>
+        <ol>
+          <li><a href="#overview">How notifications work</a></li>
+          <li><a href="#network">Before you start: network access</a></li>
+          <li><a href="#teams">Microsoft Teams</a></li>
+          <li><a href="#slack">Slack</a></li>
+          <li><a href="#telegram">Telegram</a></li>
+          <li><a href="#configure">Configure StreamInsight: destinations and rules</a></li>
+          <li><a href="#storm">Repeats, bursts and storm control</a></li>
+          <li><a href="#heartbeat">Heartbeat: get alerted if StreamInsight itself dies</a></li>
+          <li><a href="#examples">What the messages look like</a></li>
+          <li><a href="#troubleshooting">Troubleshooting</a></li>
+          <li><a href="#security">Security and where settings are stored</a></li>
+        </ol>
+      </nav>
+
+      <section id="overview">
+        <h2>1. How notifications work</h2>
+        <p>Open the <b>Notifications</b> tab. Everything is configured there; no file editing or restart is needed.</p>
+        <ul>
+          <li><b>Destinations</b> are where messages go: a Teams channel or chat, a Slack channel, or a Telegram group, channel or private chat. You can add several of each.</li>
+          <li><b>Rules</b> decide <i>what</i> is sent <i>where</i>. Each rule picks:
+            <ul>
+              <li>one or more destinations;</li>
+              <li>all inputs, or only selected inputs;</li>
+              <li><b>Input down / restored</b> — one message when an input stops receiving and one when it is back;</li>
+              <li><b>Live alarms</b> — by priority (P1, P2, P3) and/or individual alarm types (for example only <code>CC_error</code> and <code>PCR_ACCURACY</code>);</li>
+              <li><b>Server and service health</b> — crash, reboot, disk space, CPU, memory, network interface and kernel packet drops, with a minimum severity;</li>
+              <li>whether recovery messages are sent, and how repeated alarms are suppressed.</li>
+            </ul>
+          </li>
+          <li>The <b>master switch</b> at the top turns all notifications on or off without losing the configuration. Each destination and each rule also has its own on/off switch.</li>
+          <li>An event matching several rules is sent <b>once</b> per destination.</li>
+        </ul>
+        <div class="note">Alarms are still recorded on the Alarms page exactly as before. Notifications only add a copy of selected events to chat apps.</div>
+      </section>
+
+      <section id="network">
+        <h2>2. Before you start: network access</h2>
+        <p>The StreamInsight server sends messages directly with HTTPS (TCP 443). Allow outbound access to the hosts for the apps you use:</p>
+        <table>
+          <tr><th>App</th><th>Hosts</th></tr>
+          <tr><td><span class="tag teams">Teams</span></td><td><code>*.logic.azure.com</code> and <code>*.powerplatform.com</code> (the host is part of your workflow URL)</td></tr>
+          <tr><td><span class="tag slack">Slack</span></td><td><code>hooks.slack.com</code></td></tr>
+          <tr><td><span class="tag telegram">Telegram</span></td><td><code>api.telegram.org</code></td></tr>
+        </table>
+        <p>Quick check from the server:</p>
+        <pre>curl -sS -o /dev/null -w "%{http_code}\n" https://api.telegram.org
+curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
+        <p>Any HTTP status code (for example 302 or 404) means the host is reachable. <code>Could not resolve host</code> or a timeout means DNS or the firewall blocks it.</p>
+      </section>
+
+      <section id="teams">
+        <h2>3. <span class="tag teams">Microsoft Teams</span></h2>
+        <div class="warn">Microsoft retired the old “Incoming Webhook” <i>connectors</i> (Office 365 connectors) in 2026. Use a <b>Workflows</b> webhook as described here. Old <code>…webhook.office.com</code> URLs no longer work.</div>
+        <h3>Create the webhook (about 2 minutes)</h3>
+        <ol>
+          <li>In Teams, go to the <b>team and channel</b> that should receive alerts (for example <i>NOC › Alerts</i>).</li>
+          <li>Hover over the channel name, select <b>More options (…)</b> → <b>Workflows</b>.</li>
+          <li>Search for and select the template <b>Send webhook alerts to a channel</b>.
+            <br /><small>To post to a group chat instead, open the chat and choose <b>Send webhook alerts to a chat</b>. Avoid the “from specific people” / “from people in an org” variants: they require signed requests that a monitoring server cannot provide.</small></li>
+          <li>Give the workflow a name such as <i>StreamInsight alerts</i>. Teams checks your sign-in for the Teams connection; select <b>Next</b>.</li>
+          <li>Confirm the <b>Team</b> and <b>Channel</b>, then select <b>Add workflow</b> (or <b>Save</b>).</li>
+          <li>Teams shows the webhook URL. Select <b>Copy</b>. It looks like
+            <code>https://prod-12.westus.logic.azure.com:443/workflows/…/triggers/manual/paths/invoke?…&amp;sig=…</code>
+            or <code>https://…environment.api.powerplatform.com/…</code>.</li>
+        </ol>
+        <h3>Add it to StreamInsight</h3>
+        <ol>
+          <li><b>Notifications</b> → <b>+ Add destination</b> → <b>Microsoft Teams</b>.</li>
+          <li>Name it (for example <i>NOC Teams</i>) and paste the URL into <b>Webhook URL</b>.</li>
+          <li>Select <b>Send test</b>. A green card “Test notification” appears in the channel within a few seconds.</li>
+          <li>Select <b>Save destination</b>.</li>
+        </ol>
+        <h3>Good to know</h3>
+        <ul>
+          <li>Messages are posted as “<i>your name</i> via Workflows”. The workflow belongs to the person who created it. If that person leaves the company the workflow stops; in the Workflows app open the workflow and add a <b>co-owner</b> (or create it with a service account).</li>
+          <li>To pause Teams delivery temporarily, either switch the destination off in StreamInsight or turn the workflow off in the Teams <b>Workflows</b> app.</li>
+          <li>Private channels are supported. Teams throttles webhooks above about 4 requests per second; StreamInsight’s grouping and rate limit keep well below this.</li>
+          <li>Cards use the full channel width, coloured by severity, with an <b>Open in StreamInsight</b> button when the StreamInsight address is set.</li>
+        </ul>
+      </section>
+
+      <section id="slack">
+        <h2>4. <span class="tag slack">Slack</span></h2>
+        <h3>Create an incoming webhook (about 3 minutes)</h3>
+        <ol>
+          <li>Open <a href="https://api.slack.com/apps" target="_blank" rel="noopener">api.slack.com/apps</a> while signed in to your workspace and select <b>Create New App</b> → <b>From scratch</b>.</li>
+          <li>App name: <i>StreamInsight</i>. Pick your workspace. Select <b>Create App</b>.
+            <br /><small>Optional: under <b>Basic Information → Display Information</b> add an icon so alerts are easy to recognise.</small></li>
+          <li>In the left menu choose <b>Incoming Webhooks</b> and switch <b>Activate Incoming Webhooks</b> on.</li>
+          <li>At the bottom select <b>Add New Webhook to Workspace</b> (in some workspaces: <b>Add New Webhook</b>).</li>
+          <li>Choose the channel, for example <i>#noc-alerts</i>, and select <b>Allow</b>.
+            <br /><small>For a private channel you must be a member of it. If your workspace requires admin approval for apps, Slack sends a request to the admins first.</small></li>
+          <li>Copy the new <b>Webhook URL</b>: <code>https://hooks.slack.com/services/T…/B…/…</code>.</li>
+        </ol>
+        <h3>Add it to StreamInsight</h3>
+        <ol>
+          <li><b>Notifications</b> → <b>+ Add destination</b> → <b>Slack</b>.</li>
+          <li>Name it and paste the URL. Select <b>Send test</b> — a message with a green bar appears in the channel.</li>
+          <li>Select <b>Save destination</b>.</li>
+        </ol>
+        <h3>Good to know</h3>
+        <ul>
+          <li>Each webhook posts to one channel. For a second channel, add another webhook in the same Slack app and another destination in StreamInsight.</li>
+          <li>Slack <i>Workflow Builder</i> webhooks (<code>hooks.slack.com/triggers/…</code>) use a different format and are not supported; use an app incoming webhook (<code>/services/…</code>).</li>
+          <li>If the channel is archived or the app is removed, Slack answers <code>channel_is_archived</code> or <code>no_service</code>; the error appears on the destination card.</li>
+        </ul>
+      </section>
+
+      <section id="telegram">
+        <h2>5. <span class="tag telegram">Telegram</span></h2>
+        <h3>Step 1 — create a bot</h3>
+        <ol>
+          <li>In Telegram, open a chat with <a href="https://t.me/BotFather" target="_blank" rel="noopener"><b>@BotFather</b></a> (check the blue verified tick).</li>
+          <li>Send <kbd>/newbot</kbd>. Enter a display name (for example <i>StreamInsight Alerts</i>) and a username ending in <code>bot</code> (for example <i>acme_streaminsight_bot</i>).</li>
+          <li>BotFather replies with the <b>bot token</b>, for example <code>123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ</code>. Keep it secret: anyone with the token controls the bot.</li>
+        </ol>
+        <h3>Step 2 — add the bot where alerts should appear</h3>
+        <ul>
+          <li><b>Group or supergroup</b> (most common): open the group → group name → <b>Add members</b> → search the bot username → add. Then send any message in the group that mentions the bot, for example <kbd>/start@acme_streaminsight_bot</kbd>, so the bot sees the group.</li>
+          <li><b>Channel</b>: channel settings → <b>Administrators</b> → <b>Add admin</b> → the bot, with permission <b>Post messages</b>. Then post anything in the channel.</li>
+          <li><b>Private chat</b> (alerts only to you): open the bot and press <b>Start</b>.</li>
+        </ul>
+        <h3>Step 3 — find the chat ID</h3>
+        <ol>
+          <li>In a browser open (replace <code>&lt;TOKEN&gt;</code> with your token):
+            <pre>https://api.telegram.org/bot&lt;TOKEN&gt;/getUpdates</pre></li>
+          <li>Find <code>"chat":{"id":…</code> in the response. Groups and channels have negative IDs; supergroups and channels start with <code>-100</code>, for example <code>-1001234567890</code>. A private chat has a positive ID.</li>
+          <li>If the result is empty (<code>"result":[]</code>), send another message in the group mentioning the bot and reload. For a <b>public</b> channel you can also use its <code>@channelname</code> as the chat ID.</li>
+        </ol>
+        <p><b>Forum topics (optional):</b> in a group with topics, open the topic, right-click any message → <b>Copy message link</b>. The link looks like <code>https://t.me/c/1234567890/<b>42</b>/1001</code>; the number after the group (<b>42</b>) is the <b>Topic ID</b>.</p>
+        <h3>Step 4 — add it to StreamInsight</h3>
+        <ol>
+          <li><b>Notifications</b> → <b>+ Add destination</b> → <b>Telegram</b>.</li>
+          <li>Paste the <b>Bot token</b> and <b>Chat ID</b>; add the <b>Topic ID</b> only for forum groups.</li>
+          <li><b>Send test</b>, then <b>Save destination</b>.</li>
+        </ol>
+        <h3>Good to know</h3>
+        <ul>
+          <li>One bot can serve many groups: add the same token several times with different chat IDs.</li>
+          <li>When a group is upgraded to a supergroup its ID changes; Telegram then answers <i>“group chat was upgraded to a supergroup chat”</i>. Look up the new <code>-100…</code> ID with <code>getUpdates</code>.</li>
+          <li>Telegram limits bots to about 20 messages per minute per group; keep <b>Max messages per destination per minute</b> at 10–20.</li>
+          <li>Link previews are disabled so messages stay compact.</li>
+        </ul>
+      </section>
+
+      <section id="configure">
+        <h2>6. Configure StreamInsight: destinations and rules</h2>
+        <ol>
+          <li>Add one or more <b>destinations</b> (sections 3–5) and confirm each with <b>Send test</b>.</li>
+          <li>Select <b>+ Add rule</b>. The new rule starts with a sensible default:
+            <i>all inputs · input down/restored · P1 alarms · health warnings · recovery messages · repeats once per 15 minutes with a summary</i>.</li>
+          <li>Adjust it:
+            <ul>
+              <li><b>Send to</b> — tick the destinations.</li>
+              <li><b>Inputs</b> — <i>All inputs</i> includes inputs added later; <i>Selected inputs</i> limits the rule to the ticked inputs.</li>
+              <li><b>Input down / restored</b> — sent when an input has had no packets for the <b>Input down after</b> time (default 15 s), or its receiver failed. The <code>NO_SIGNAL</code>, <code>INPUT_RECONNECT</code> and <code>INPUT_FAILED</code> alarms are then left out of that rule to avoid two messages for one outage (tick them under individual types if you still want them).</li>
+              <li><b>Live alarms</b> — tick P1/P2/P3 for whole priorities, and/or open <b>Individual alarm types</b> to add specific alarms. A type is sent if its priority <i>or</i> the type itself is ticked.</li>
+              <li><b>Server and service health</b> — <i>Critical only</i> (crash, reboot, out-of-memory, kernel drops, NIC errors), <i>Warning and critical</i> (adds disk space, CPU, swap, NIC drops), or <i>All</i> (adds service start/stop, useful to see deployments and restarts).</li>
+              <li><b>Also send restored / recovered</b> — sends “Input restored” and “Disk space low — recovered” after a problem that was notified.</li>
+              <li><b>Repeated alarms</b> — see section 7.</li>
+            </ul></li>
+          <li><b>Save rule</b>, then switch <b>Notifications</b> on at the top of the page.</li>
+          <li>Under <b>Delivery and storm control</b> set <b>StreamInsight address for links</b> (for example <code>http://192.0.2.159</code>) so every message has an <b>Open in StreamInsight</b> link to the matching page, and optionally a server name shown in messages.</li>
+        </ol>
+        <h3>Suggested rule sets</h3>
+        <table>
+          <tr><th>Rule</th><th>Send to</th><th>Settings</th></tr>
+          <tr><td>On-call critical</td><td>Telegram on-call group</td><td>All inputs · input down/restored · P1 · health critical · repeats once per 30 min + summary</td></tr>
+          <tr><td>NOC quality</td><td>Teams NOC channel</td><td>All inputs · P1 + P2 · health warning · repeats once per 15 min + summary</td></tr>
+          <tr><td>Contribution feeds</td><td>Slack #contribution</td><td>Selected SRT inputs · input down/restored · P1 + <code>PCR_ACCURACY</code> · repeats once per 5 min</td></tr>
+        </table>
+      </section>
+
+      <section id="storm">
+        <h2>7. Repeats, bursts and storm control</h2>
+        <p>Three independent mechanisms prevent a flood of messages:</p>
+        <ol>
+          <li><b>Repeat suppression (per rule).</b> The first occurrence of an alarm type on an input is sent immediately. Further occurrences of the same type on the same input within the chosen period (1 min … 24 h) are counted, not sent. If <b>send one summary</b> is ticked, one message at the end of the period reports them, for example
+            <i>“🔁 HBO East — Continuity errors repeated 57× in 15 min”</i>. While the problem continues you get at most one summary per period; when it stops, nothing more is sent. PIDs are combined, so CC errors on ten PIDs count as one alarm type. Input outages that come and go (“flapping”) are summarised the same way: <i>“Input unstable — 4 more outages in 15 min · Currently receiving”</i>.</li>
+          <li><b>Burst grouping (all destinations).</b> Events arriving within <b>Group burst within</b> seconds (default 5) are combined into one message, for example when a network failure takes down many inputs at once:
+            <i>“🔴 11 notifications · 11 sources”</i> followed by one line per input (up to 8, then “+3 more”). Set it to 0 to send every event immediately.</li>
+          <li><b>Rate limit (per destination).</b> At most <b>Max messages per destination per minute</b> (default 10). Events above the limit are held and merged into the next message — nothing is lost, it is just combined.</li>
+        </ol>
+        <p>In addition, the monitor itself raises the same alarm on the same input and PID at most once every 10 seconds, and host events (CPU, memory, disk) use hysteresis so a value hovering at a limit is reported once.</p>
+      </section>
+
+      <section id="heartbeat">
+        <h2>8. Heartbeat: get alerted if StreamInsight itself dies</h2>
+        <p>A program cannot send a message after it has crashed or the server has lost power. StreamInsight covers this two ways:</p>
+        <ul>
+          <li>On the next start it reports what happened: <b>Service crashed</b> (no clean shutdown) or <b>Server rebooted</b> — enable <i>Server and service health</i> in a rule.</li>
+          <li>For immediate detection, use a <b>heartbeat</b> (“dead man’s switch”): StreamInsight calls a URL every minute; an external service alerts you when the calls stop.</li>
+        </ul>
+        <h3>With Healthchecks.io (free tier, cloud)</h3>
+        <ol>
+          <li>Sign up at <a href="https://healthchecks.io" target="_blank" rel="noopener">healthchecks.io</a> → <b>Add Check</b>. Period: 1 minute, Grace: 3 minutes.</li>
+          <li>Under <b>Integrations</b> connect Slack, Microsoft Teams (Workflows), Telegram, e-mail or SMS.</li>
+          <li>Copy the check’s ping URL (<code>https://hc-ping.com/&lt;uuid&gt;</code>) into <b>Heartbeat URL</b> in StreamInsight and <b>Save settings</b>. The page shows “✓ heartbeat …” after the first ping.</li>
+        </ol>
+        <p>Self-hosted alternatives work the same way, for example <a href="https://github.com/louislam/uptime-kuma" target="_blank" rel="noopener">Uptime Kuma</a> (monitor type <b>Push</b>; paste its push URL). Heartbeats are only sent while notifications are switched on.</p>
+      </section>
+
+      <section id="examples">
+        <h2>9. What the messages look like</h2>
+        <p>Messages are short: a coloured title with the source and what happened, one line of detail, and a small footer with codes, time and server. The colour bar (Slack), card header (Teams) or emoji (all apps) shows severity.</p>
+        <div class="examples">
+          <div class="msg c"><b>🔴 HBO East — Input down</b>No packets for 16 s<br /><small>since Oct 29 14:03:09 EDT · tsanalyser-01 · Open in StreamInsight</small></div>
+          <div class="msg o"><b>✅ HBO East — Input restored</b>Receiving again after 3 min<br /><small>down Oct 29 14:03:09 EDT – 14:06:21 · tsanalyser-01</small></div>
+          <div class="msg c"><b>🔴 SRT MAIN — Continuity errors</b>PID 256 (0x0100): 3 continuity counter errors<br /><small>P1 · CC_error · PID 256 (0x0100) · Oct 29 14:03:21 EDT · tsanalyser-01</small></div>
+          <div class="msg r"><b>🔁 SRT MAIN — Continuity errors repeated 57× in 15 min</b>Last: PID 256 (0x0100): 1 continuity counter error<br /><small>P1 · CC_error · Oct 29 14:03:40 EDT – 14:18:02 · tsanalyser-01</small></div>
+          <div class="msg w"><b>🟠 tsanalyser-01 — Disk space low</b>Captures volume /tsanalyser/lib/streamscope/captures: 8% free<br /><small>DISK_LOW · Oct 29 14:10:00 EDT</small></div>
+          <div class="msg c"><b>🔴 11 notifications · 11 sources</b>🔴 HBO East — Input down<br />🔴 SPORTS1 — Input down<br />… +3 more<br /><small>Oct 29 14:03:09 EDT – 14:03:13 · tsanalyser-01</small></div>
+        </div>
+      </section>
+
+      <section id="troubleshooting">
+        <h2>10. Troubleshooting</h2>
+        <p>Every delivery is listed under <b>Recent deliveries</b> on the Notifications page, and the last error is shown on each destination card. Failed deliveries are retried up to three times (Telegram and Teams “slow down” answers are respected).</p>
+        <table>
+          <tr><th>Message</th><th>Cause and fix</th></tr>
+          <tr><td>connection failed: … timed out / Name or service not known</td><td>The server cannot reach the app. Check DNS and that the firewall allows outbound HTTPS (section 2).</td></tr>
+          <tr><td>Teams: HTTP 400 (invalid request)</td><td>The URL belongs to a workflow that does not start with the Teams webhook trigger. Create it from the <b>Send webhook alerts to a channel</b> template.</td></tr>
+          <tr><td>Teams: HTTP 401 / 403</td><td>The workflow was created from a template that only accepts authenticated requests (“from specific people / people in an org”). Recreate it from <b>Send webhook alerts to a channel</b>.</td></tr>
+          <tr><td>Teams: HTTP 404, or the test succeeds but nothing appears</td><td>The workflow was deleted or turned off, failed, or its owner left. Check the workflow’s run history in the Teams <b>Workflows</b> app, turn it on, add a co-owner, or create a new one and paste the new URL.</td></tr>
+          <tr><td>Slack: HTTP 404 no_service / 403 invalid_token</td><td>The webhook was revoked or the app removed. Add a new webhook (section 4) and paste the new URL.</td></tr>
+          <tr><td>Slack: channel_is_archived / action_prohibited</td><td>The channel was archived or posting is restricted. Use another channel or ask a Slack admin.</td></tr>
+          <tr><td>Telegram: HTTP 401 Unauthorized</td><td>Wrong or revoked bot token. In @BotFather use <kbd>/mybots</kbd> → bot → <b>API Token</b>.</td></tr>
+          <tr><td>Telegram: chat not found</td><td>Wrong chat ID, or the bot was never added to the group/channel. Repeat Telegram steps 2–3.</td></tr>
+          <tr><td>Telegram: bot was kicked / not enough rights</td><td>Add the bot to the group again; in channels it must be an administrator with <b>Post messages</b>.</td></tr>
+          <tr><td>Telegram: message thread not found</td><td>Wrong Topic ID or the topic was deleted. Clear the Topic ID or copy a fresh message link.</td></tr>
+          <tr><td>HTTP 429 Too Many Requests</td><td>The app throttled delivery. Lower <b>Max messages per destination per minute</b>, raise <b>Group burst within</b>, or use a longer repeat period.</td></tr>
+          <tr><td>Nothing is sent, no errors</td><td>Check: the master switch is <b>On</b>; the destination and rule switches are on; the rule includes the input and the alarm priority/type; repeat suppression may be holding repeats (a summary follows at the end of the period). Input-down messages are not sent during the first 30 s after a service start.</td></tr>
+        </table>
+      </section>
+
+      <section id="security">
+        <h2>11. Security and where settings are stored</h2>
+        <ul>
+          <li>Settings are stored on the server in <code>notifications.json</code> next to the database (default <code>/tsanalyser/lib/streamscope/notifications.json</code>; change it with <code>"notifications_file"</code> in <code>config.json</code>). The file is readable only by the service account (mode 0600). It is not part of <code>config.json</code>, so input configuration backups stay free of secrets.</li>
+          <li>Webhook URLs and bot tokens are <b>write-only</b> in the web page: after saving, only the host and the last four characters are shown. To change one, paste the new value; leaving the field blank keeps the saved value.</li>
+          <li>Only genuine Teams (<code>logic.azure.com</code>, <code>powerplatform.com</code>), Slack (<code>hooks.slack.com</code>) and Telegram endpoints are accepted, so alarm data cannot be sent to arbitrary servers. Redirects are not followed.</li>
+          <li>Settings changes require a JSON request, so other web sites open in the operator’s browser cannot change destinations. Anyone who can open StreamInsight can still change its settings, as with inputs — restrict network access to the StreamInsight web port accordingly.</li>
+          <li>Treat webhook URLs and bot tokens like passwords. If one leaks, revoke it in Teams (delete the workflow), Slack (remove the webhook) or Telegram (@BotFather → <kbd>/revoke</kbd>) and paste the new one.</li>
+          <li>Include <code>notifications.json</code> in your server backups; the database backup does not contain it.</li>
+        </ul>
+      </section>
+    </main>
+  </body>
+</html>

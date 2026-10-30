@@ -417,6 +417,19 @@ When two or more inputs are picked, the alarm timeline offers:
 
 Input colour swatches are also shown in the report and alarm log. The selection, layout, scale and highlight setting are remembered in the browser.
 
+## Notifications (Microsoft Teams, Slack, Telegram)
+
+The **Notifications** tab sends selected events to chat apps. Step-by-step setup for each app is in the [notifications setup guide](src/streamscope/static/notifications-guide.html), also served by the UI at `/notifications-guide.html`.
+
+- **Destinations**: Microsoft Teams (Workflows webhook; Office 365 connector webhooks were retired in 2026), Slack (incoming webhook) and Telegram (bot token + chat ID, optional forum topic). Each has **Send test**, an on/off switch and its last delivery result.
+- **Rules**: destinations; all or selected inputs; **Input down / restored** (no packets for the configured time, default 15 s, or receiver failed); **live alarms** by priority (P1/P2/P3) and/or individual type; **server and service health** (crash, reboot, out-of-memory, kernel/NIC drops, disk, CPU, memory, swap, optionally service start/stop) with a minimum severity; recovery messages.
+- **Storm control**: per-rule repeat suppression (same alarm type on the same input at most once per 1 min … 24 h, with an optional end-of-period summary such as “repeated 57× in 15 min”); burst grouping (events within a few seconds become one message); a per-destination messages-per-minute cap that merges excess events instead of dropping them.
+- **Messages** are compact: coloured severity, source and event in the title, one detail line, and a footer with code, PID, time, server name and an **Open in StreamInsight** link (`#alarms/<input>`, `#health`).
+- **Heartbeat URL** (for example Healthchecks.io or Uptime Kuma push) detects a dead service or server from outside; on restart StreamInsight also reports a crash or reboot.
+- A master switch turns everything off without losing configuration. Delivery runs in background threads with retries and never delays alarm recording. **Recent deliveries** lists the last 200 results.
+
+Settings and secrets live in `notifications.json` next to the database (mode 0600; override with `notifications_file` in `config.json`), not in `config.json`. Webhook URLs and bot tokens are write-only in the UI, and only Teams, Slack and Telegram endpoints are accepted.
+
 ## Offline analysis
 
 Use **TS Analyzer** in the UI to:

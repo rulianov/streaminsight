@@ -110,6 +110,7 @@ function show(view) {
   if (view === 'analysis') loadAnalyses();
   if (view === 'overview') refreshThumbnails();
   if (view === 'health') loadHealth();
+  if (view === 'notifications') loadNotifications();
 }
 $$('.tab').forEach((b) => (b.onclick = () => show(b.dataset.view)));
 $('#stream-search').oninput = renderStatus;
@@ -5066,6 +5067,7 @@ async function refresh() {
     } else if (view === 'scte35') await loadScte();
     else if (view === 'analysis') await loadAnalyses();
     else if (view === 'health') await loadHealth();
+    else if (view === 'notifications') await loadNotifications();
   } catch (e) {
     toast(e.message);
   } finally {
@@ -5417,3 +5419,410 @@ async function loadHealth() {
     healthPending = false;
   }
 }
+
+/* ------------------------------------------------------------ notifications */
+const NT = { data: null, channel: null, rule: null, generalDirty: false };
+const NT_TYPES = { teams: 'Microsoft Teams', slack: 'Slack', telegram: 'Telegram' };
+const NT_GUIDE = '/notifications-guide.html';
+const NT_HELP = {
+  teams: `In Teams open the channel’s ••• menu → <b>Workflows</b> → “Send webhook alerts to a channel”, then copy the webhook URL. <a href="${NT_GUIDE}#teams" target="_blank" rel="noopener">Step-by-step</a>`,
+  slack: `Create a Slack app with <b>Incoming Webhooks</b>, add it to a channel and copy the <span class="mono">https://hooks.slack.com/services/…</span> URL. <a href="${NT_GUIDE}#slack" target="_blank" rel="noopener">Step-by-step</a>`,
+  telegram: `Create a bot with <b>@BotFather</b>, add it to your group or channel, then look up the chat ID. <a href="${NT_GUIDE}#telegram" target="_blank" rel="noopener">Step-by-step</a>`,
+};
+const NT_REPEAT = { 0: 'every alarm', 60: '1 min', 300: '5 min', 900: '15 min', 1800: '30 min', 3600: '1 h', 14400: '4 h', 86400: '24 h' };
+const ntCfg = () => NT.data.settings;
+const ntClone = () => JSON.parse(JSON.stringify(ntCfg()));
+const ntKind = (type) => `<span class="nt-kind ${type}">${esc(NT_TYPES[type])}</span>`;
+const ntStreamName = (id) => state.streams.find((s) => s.id === id)?.name || id;
+
+async function loadNotifications() {
+  try {
+    NT.data = await api('/api/notifications');
+    $('#nt-error').textContent = NT.data.load_error || '';
+    renderNotifications();
+  } catch (e) {
+    $('#nt-error').textContent = e.message;
+  }
+}
+async function ntSave(next, message = 'Notification settings saved') {
+  NT.data = await api('/api/notifications', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ settings: next, revision: NT.data.revision }),
+  });
+  NT.generalDirty = false;
+  renderNotifications();
+  if (message) toast(message);
+}
+function ntBadge() {
+  const cfg = NT.data?.settings,
+    badge = $('#nt-badge');
+  if (!cfg) return;
+  const failing = cfg.channels.some((c) => {
+    const s = NT.data.stats[c.id];
+    return c.enabled && s?.last_error && !(s.last_ok > s.last_error_at);
+  });
+  badge.classList.toggle('hidden', !(failing || (!cfg.enabled && cfg.channels.length)));
+  badge.textContent = failing && cfg.enabled ? '!' : 'off';
+  badge.style.background = failing && cfg.enabled ? 'var(--red)' : '';
+  badge.style.color = failing && cfg.enabled ? '#fff' : '';
+}
+function renderNotifications() {
+  const d = NT.data,
+    cfg = d.settings;
+  ntBadge();
+  $('#nt-enabled').checked = cfg.enabled;
+  $('#nt-enabled-label').textContent = cfg.enabled ? 'On' : 'Off';
+  const sent = d.log.filter((l) => l.status === 'sent').length,
+    failed = d.log.filter((l) => l.status === 'failed').length,
+    activeRules = cfg.rules.filter((r) => r.enabled).length;
+  $('#nt-summary').innerHTML = [
+    ['Status', cfg.enabled ? 'On' : 'Off', cfg.enabled ? (activeRules ? 'sending matching events' : 'no active rule yet') : 'nothing is sent'],
+    ['Destinations', `${cfg.channels.filter((c) => c.enabled).length}`, `${cfg.channels.length} configured`],
+    ['Rules', `${activeRules}`, `${cfg.rules.length} configured`],
+    ['Delivered', `${sent}`, failed ? `${failed} failed` : 'no failures'],
+    ['Inputs down', `${d.inputs_down.length}`, d.inputs_down.map(ntStreamName).join(', ') || 'all receiving'],
+  ]
+    .map(([k, v, s]) => `<div class="fleet-stat"><span>${k}</span><strong>${esc(v)}</strong><small>${esc(s)}</small></div>`)
+    .join('');
+  const usedBy = (id) => cfg.rules.filter((r) => r.channels.includes(id)).map((r) => r.name);
+  $('#nt-channels').innerHTML =
+    cfg.channels
+      .map((c) => {
+        const s = d.stats[c.id],
+          failing = s?.last_error && !(s.last_ok > s.last_error_at),
+          status = failing
+            ? `<span class="nt-bad">✕ ${esc(s.last_error)}</span>`
+            : s?.last_ok
+              ? `<span class="nt-ok">✓ delivered ${esc(fmtTime(s.last_ok))}</span>`
+              : 'No messages yet',
+          rules = usedBy(c.id),
+          target = c.type === 'telegram' ? `chat ${c.chat_id}${c.thread_id ? ' · topic ' + c.thread_id : ''} · bot ${c.hint}` : c.hint;
+        return `<article class="nt-card ${c.type} ${c.enabled ? '' : 'off'}"><header>${ntKind(c.type)}<strong>${esc(c.name)}</strong>
+<label class="nt-switch small" title="Enable or pause this destination"><input type="checkbox" data-ch-toggle="${c.id}" ${c.enabled ? 'checked' : ''}><span></span></label></header>
+<div class="nt-meta">${esc(target)}</div><div>${status}</div>
+<div class="nt-meta">${rules.length ? 'Used by: ' + esc(rules.join(', ')) : 'Not used by any rule yet'}</div>
+<footer><button type="button" data-ch-test="${c.id}">Send test</button><span class="spacer"></span><button type="button" data-ch-edit="${c.id}">Edit</button><button type="button" class="danger-text" data-ch-del="${c.id}">Delete</button></footer></article>`;
+      })
+      .join('') ||
+    `<div class="nt-empty">No destinations yet. Add a Microsoft Teams, Slack or Telegram destination, then a rule that uses it. <a href="${NT_GUIDE}" target="_blank" rel="noopener">How to get a webhook URL or bot token</a></div>`;
+  const channelNames = new Map(cfg.channels.map((c) => [c.id, c]));
+  $('#nt-rules').innerHTML =
+    cfg.rules
+      .map((r) => {
+        const tags = [
+          r.inputs.length ? `${r.inputs.length} input${r.inputs.length > 1 ? 's' : ''}: ${r.inputs.slice(0, 3).map(ntStreamName).join(', ')}${r.inputs.length > 3 ? '…' : ''}` : 'All inputs',
+          r.input_state && 'Input down / restored',
+          r.alarms && `Alarms: ${[...r.priorities.map((p) => 'P' + p), ...(r.codes.length ? [`${r.codes.length} type${r.codes.length > 1 ? 's' : ''}`] : [])].join(' + ')}`,
+          r.health && `Health ≥ ${r.health_min_severity}`,
+          r.resolved && 'Recovery messages',
+          r.repeat_window_s ? `Repeats: once per ${NT_REPEAT[r.repeat_window_s] || r.repeat_window_s + ' s'}${r.repeat_digest ? ' + summary' : ''}` : 'Repeats: every alarm',
+        ].filter(Boolean);
+        return `<article class="nt-card rule ${r.enabled ? '' : 'off'}"><header><strong>${esc(r.name)}</strong>
+<label class="nt-switch small" title="Activate or pause this rule"><input type="checkbox" data-rule-toggle="${r.id}" ${r.enabled ? 'checked' : ''}><span></span></label></header>
+<div>→ ${r.channels.map((id) => channelNames.get(id)).filter(Boolean).map((c) => `${ntKind(c.type)} ${esc(c.name)}`).join(' &nbsp; ')}</div>
+<div class="nt-tags">${tags.map((t) => `<span class="nt-tag">${esc(t)}</span>`).join('')}</div>
+<footer><span class="spacer"></span><button type="button" data-rule-edit="${r.id}">Edit</button><button type="button" data-rule-copy="${r.id}">Duplicate</button><button type="button" class="danger-text" data-rule-del="${r.id}">Delete</button></footer></article>`;
+      })
+      .join('') ||
+    `<div class="nt-empty">No rules yet. A good start: <b>all inputs · P1 alarms · input down/restored · server health · repeats once per 15 min</b>.</div>`;
+  if (!NT.generalDirty) {
+    const form = $('#nt-general');
+    for (const key of ['instance_name', 'public_url', 'input_down_after_s', 'group_window_s', 'max_per_minute', 'heartbeat_url', 'heartbeat_interval_s'])
+      form.elements[key].value = cfg[key] ?? '';
+    form.elements.instance_name.placeholder = d.default_instance || 'host name';
+    if (!cfg.public_url) form.elements.public_url.placeholder = location.origin;
+  }
+  const hb = d.heartbeat;
+  $('#nt-heartbeat').innerHTML = !cfg.heartbeat_url
+    ? ''
+    : hb.at
+      ? hb.ok
+        ? `<span class="nt-ok">✓ heartbeat ${esc(fmtTime(hb.at))}</span>`
+        : `<span class="nt-bad">✕ heartbeat failed: ${esc(hb.error)}</span>`
+      : 'Heartbeat not sent yet';
+  $('#nt-log').innerHTML =
+    d.log
+      .map(
+        (l) =>
+          `<tr><td class="mono">${esc(fmtTime(l.ts))}</td><td>${esc(l.channel || '—')}</td><td>${l.status === 'sent' ? pill('sent', 'ok') : pill(l.status, 'bad')}</td><td>${esc(l.title)}${l.count > 1 ? ` <span class="muted-text">(${l.count} events)</span>` : ''}</td><td class="wrap">${esc(l.error || (l.attempts > 1 ? `after ${l.attempts} attempts` : ''))}</td></tr>`,
+      )
+      .join('') || '<tr><td colspan="5">Nothing sent since the service started.</td></tr>';
+  $$('[data-ch-toggle]').forEach(
+    (cb) =>
+      (cb.onchange = () => {
+        const next = ntClone();
+        next.channels.find((c) => c.id === cb.dataset.chToggle).enabled = cb.checked;
+        ntSave(next, cb.checked ? 'Destination enabled' : 'Destination paused').catch((e) => {
+          toast(e.message);
+          loadNotifications();
+        });
+      }),
+  );
+  $$('[data-rule-toggle]').forEach(
+    (cb) =>
+      (cb.onchange = () => {
+        const next = ntClone();
+        next.rules.find((r) => r.id === cb.dataset.ruleToggle).enabled = cb.checked;
+        ntSave(next, cb.checked ? 'Rule activated' : 'Rule paused').catch((e) => {
+          toast(e.message);
+          loadNotifications();
+        });
+      }),
+  );
+  $$('[data-ch-test]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        b.disabled = true;
+        try {
+          await ntTest(cfg.channels.find((c) => c.id === b.dataset.chTest));
+          toast('Test message sent');
+        } catch (e) {
+          toast(e.message);
+        } finally {
+          b.disabled = false;
+          loadNotifications();
+        }
+      }),
+  );
+  $$('[data-ch-edit]').forEach((b) => (b.onclick = () => openChannel(cfg.channels.find((c) => c.id === b.dataset.chEdit))));
+  $$('[data-ch-del]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const next = ntClone(),
+          id = b.dataset.chDel,
+          channel = next.channels.find((c) => c.id === id);
+        next.rules.forEach((r) => (r.channels = r.channels.filter((c) => c !== id)));
+        const orphaned = next.rules.filter((r) => !r.channels.length);
+        if (!confirm(`Delete destination “${channel.name}”?` + (orphaned.length ? `\n\nThese rules send only to it and will be deleted too: ${orphaned.map((r) => r.name).join(', ')}` : ''))) return;
+        next.channels = next.channels.filter((c) => c.id !== id);
+        next.rules = next.rules.filter((r) => r.channels.length);
+        ntSave(next, 'Destination deleted').catch((e) => toast(e.message));
+      }),
+  );
+  $$('[data-rule-edit]').forEach((b) => (b.onclick = () => openRule(cfg.rules.find((r) => r.id === b.dataset.ruleEdit))));
+  $$('[data-rule-copy]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const source = cfg.rules.find((r) => r.id === b.dataset.ruleCopy);
+        openRule({ ...JSON.parse(JSON.stringify(source)), id: undefined, name: source.name + ' (copy)' });
+      }),
+  );
+  $$('[data-rule-del]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const next = ntClone(),
+          rule = next.rules.find((r) => r.id === b.dataset.ruleDel);
+        if (!confirm(`Delete rule “${rule.name}”?`)) return;
+        next.rules = next.rules.filter((r) => r !== rule);
+        ntSave(next, 'Rule deleted').catch((e) => toast(e.message));
+      }),
+  );
+}
+async function ntTest(channel) {
+  return api('/api/notifications/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel }),
+  });
+}
+$('#nt-enabled').onchange = () => {
+  const next = ntClone();
+  next.enabled = $('#nt-enabled').checked;
+  ntSave(next, next.enabled ? (next.rules.some((r) => r.enabled) ? 'Notifications on' : 'Notifications on — add a rule to send something') : 'Notifications off').catch((e) => {
+    toast(e.message);
+    loadNotifications();
+  });
+};
+$('#nt-general').oninput = () => (NT.generalDirty = true);
+$('#nt-general').onsubmit = (ev) => {
+  ev.preventDefault();
+  const form = ev.target,
+    next = ntClone();
+  for (const key of ['instance_name', 'public_url', 'heartbeat_url']) next[key] = form.elements[key].value.trim();
+  for (const key of ['input_down_after_s', 'group_window_s', 'max_per_minute', 'heartbeat_interval_s']) next[key] = Number(form.elements[key].value);
+  ntSave(next).catch((e) => toast(e.message));
+};
+$$('#nt-channel-dialog [data-close], #nt-rule-dialog [data-close]').forEach((b) => (b.onclick = () => b.closest('dialog').close()));
+
+/* destination dialog */
+function channelType() {
+  const form = $('#nt-channel-form'),
+    type = form.elements.type.value || 'teams';
+  $$('#nt-channel-form [data-for]').forEach((el) => el.classList.toggle('hidden', !el.dataset.for.split(' ').includes(type)));
+  $('#nt-channel-help').innerHTML = NT_HELP[type];
+  const saved = NT.channel && NT.channel.type === type;
+  form.elements.url.placeholder = saved && type !== 'telegram'
+    ? `Saved (${NT.channel.hint}) — leave blank to keep`
+    : type === 'slack'
+      ? 'https://hooks.slack.com/services/…'
+      : 'https://….logic.azure.com/workflows/… or …powerplatform.com/…';
+  form.elements.bot_token.placeholder = saved && type === 'telegram' ? `Saved (${NT.channel.hint}) — leave blank to keep` : '123456789:AA…';
+  form.elements.url.required = !saved && type !== 'telegram';
+  form.elements.bot_token.required = !saved && type === 'telegram';
+  form.elements.chat_id.required = type === 'telegram';
+}
+function openChannel(channel) {
+  NT.channel = channel || null;
+  const form = $('#nt-channel-form');
+  form.reset();
+  $('#nt-channel-title').textContent = channel ? `Edit ${channel.name}` : 'Add destination';
+  form.elements.type.value = channel?.type || 'teams';
+  form.elements.name.value = channel?.name || '';
+  form.elements.enabled.checked = channel ? channel.enabled : true;
+  form.elements.chat_id.value = channel?.chat_id || '';
+  form.elements.thread_id.value = channel?.thread_id || '';
+  $('#nt-channel-status').textContent = '';
+  channelType();
+  $('#nt-channel-dialog').showModal();
+}
+function channelDraft() {
+  const f = $('#nt-channel-form').elements,
+    type = f.type.value;
+  return {
+    ...(NT.channel ? { id: NT.channel.id } : {}),
+    type,
+    name: f.name.value.trim(),
+    enabled: f.enabled.checked,
+    ...(type === 'telegram'
+      ? { bot_token: f.bot_token.value.trim(), chat_id: f.chat_id.value.trim(), thread_id: f.thread_id.value ? Number(f.thread_id.value) : null }
+      : { url: f.url.value.trim() }),
+  };
+}
+$$('#nt-channel-form [name="type"]').forEach((r) => (r.onchange = channelType));
+$('#nt-add-channel').onclick = () => openChannel(null);
+$('#nt-channel-test').onclick = async () => {
+  const status = $('#nt-channel-status'),
+    draft = channelDraft();
+  if (!draft.name) draft.name = NT_TYPES[draft.type];
+  status.className = '';
+  status.textContent = 'Sending test message…';
+  try {
+    await ntTest(draft);
+    status.className = 'nt-ok';
+    status.textContent = `✓ Test message sent to ${NT_TYPES[draft.type]} — check that it arrived.`;
+  } catch (e) {
+    status.className = 'nt-bad';
+    status.textContent = '✕ ' + e.message;
+  }
+};
+$('#nt-channel-form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const draft = channelDraft(),
+    next = ntClone(),
+    index = next.channels.findIndex((c) => c.id === draft.id);
+  if (index >= 0) next.channels[index] = draft;
+  else next.channels.push(draft);
+  try {
+    await ntSave(next, 'Destination saved');
+    $('#nt-channel-dialog').close();
+    if (!ntCfg().rules.length) toast('Destination saved — now add a rule that sends to it');
+  } catch (e) {
+    $('#nt-channel-status').className = 'nt-bad';
+    $('#nt-channel-status').textContent = '✕ ' + e.message;
+  }
+};
+
+/* rule dialog */
+function ruleToggles() {
+  const f = $('#nt-rule-form').elements;
+  $('#nt-rule-alarm-opts').classList.toggle('disabled', !f.alarms.checked);
+  f.health_min_severity.closest('.nt-indent').classList.toggle('disabled', !f.health.checked);
+  $('#nt-rule-inputs').classList.toggle('hidden', f.input_scope.value !== 'some');
+  const codes = $$('#nt-rule-codes input:checked').length;
+  $('#nt-rule-codes-count').textContent = codes ? `(${codes} selected)` : '';
+}
+function openRule(rule) {
+  const cfg = ntCfg(),
+    form = $('#nt-rule-form'),
+    f = form.elements;
+  if (!cfg.channels.length) {
+    toast('Add a destination first');
+    return openChannel(null);
+  }
+  NT.rule = rule?.id ? rule : null;
+  rule = rule || { name: 'Critical alarms', enabled: true, channels: cfg.channels.map((c) => c.id), inputs: [], alarms: true, priorities: [1], codes: [], input_state: true, health: true, health_min_severity: 'warning', resolved: true, repeat_window_s: 900, repeat_digest: true };
+  form.reset();
+  $('#nt-rule-title').textContent = NT.rule ? `Edit ${rule.name}` : 'Add rule';
+  $('#nt-rule-status').textContent = '';
+  f.name.value = rule.name;
+  f.enabled.checked = rule.enabled;
+  $('#nt-rule-channels').innerHTML = cfg.channels
+    .map((c) => `<label class="check"><input type="checkbox" data-rc="${c.id}" ${rule.channels.includes(c.id) ? 'checked' : ''}> ${ntKind(c.type)} ${esc(c.name)}${c.enabled ? '' : ' <span class="muted-text">(paused)</span>'}</label>`)
+    .join('');
+  const ids = [...state.streams.map((s) => s.id), ...rule.inputs.filter((id) => !state.streams.some((s) => s.id === id))];
+  $('#nt-rule-inputs').innerHTML = ids
+    .map((id) => `<label class="check"><input type="checkbox" data-ri="${esc(id)}" ${rule.inputs.includes(id) ? 'checked' : ''}> ${esc(ntStreamName(id))}${ntStreamName(id) !== id ? ` <span class="muted-text">${esc(id)}</span>` : ''}</label>`)
+    .join('');
+  f.input_scope.value = rule.inputs.length ? 'some' : 'all';
+  f.alarms.checked = rule.alarms;
+  [1, 2, 3].forEach((p) => (f['p' + p].checked = rule.priorities.includes(p)));
+  const catalog = [...NT.data.catalog.alarms, ...rule.codes.filter((c) => !NT.data.catalog.alarms.some((a) => a.code === c)).map((code) => ({ code, priority: 3, label: code }))];
+  $('#nt-rule-codes').innerHTML = catalog
+    .map((a) => `<label class="check" title="${esc(a.code)}"><input type="checkbox" data-code="${esc(a.code)}" ${rule.codes.includes(a.code) ? 'checked' : ''}><span class="priority p${a.priority}">P${a.priority}</span> ${esc(a.label)}</label>`)
+    .join('');
+  $('#nt-rule-codes-box').open = rule.codes.length > 0;
+  f.input_state.checked = rule.input_state;
+  f.health.checked = rule.health;
+  f.health_min_severity.value = rule.health_min_severity;
+  f.resolved.checked = rule.resolved;
+  f.repeat_window_s.value = String(rule.repeat_window_s);
+  if (f.repeat_window_s.value !== String(rule.repeat_window_s)) f.repeat_window_s.value = '900';
+  f.repeat_digest.checked = rule.repeat_digest;
+  ruleToggles();
+  $('#nt-rule-dialog').showModal();
+}
+$('#nt-rule-form').onchange = ruleToggles;
+$('#nt-add-rule').onclick = () => openRule(null);
+$('#nt-rule-form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const f = ev.target.elements,
+    rule = {
+      ...(NT.rule ? { id: NT.rule.id } : {}),
+      name: f.name.value.trim(),
+      enabled: f.enabled.checked,
+      channels: $$('#nt-rule-channels [data-rc]:checked').map((c) => c.dataset.rc),
+      inputs: f.input_scope.value === 'some' ? $$('#nt-rule-inputs [data-ri]:checked').map((c) => c.dataset.ri) : [],
+      alarms: f.alarms.checked,
+      priorities: [1, 2, 3].filter((p) => f['p' + p].checked),
+      codes: $$('#nt-rule-codes [data-code]:checked').map((c) => c.dataset.code),
+      input_state: f.input_state.checked,
+      health: f.health.checked,
+      health_min_severity: f.health_min_severity.value,
+      resolved: f.resolved.checked,
+      repeat_window_s: Number(f.repeat_window_s.value),
+      repeat_digest: f.repeat_digest.checked,
+    },
+    status = $('#nt-rule-status');
+  if (f.input_scope.value === 'some' && !rule.inputs.length) {
+    status.className = 'nt-bad';
+    status.textContent = '✕ Select at least one input, or choose All inputs.';
+    return;
+  }
+  const next = ntClone(),
+    index = next.rules.findIndex((r) => r.id === rule.id);
+  if (index >= 0) next.rules[index] = rule;
+  else next.rules.push(rule);
+  try {
+    await ntSave(next, ntCfg().enabled ? 'Rule saved' : 'Rule saved — turn notifications on to start sending');
+    $('#nt-rule-dialog').close();
+  } catch (e) {
+    status.className = 'nt-bad';
+    status.textContent = '✕ ' + e.message;
+  }
+};
+loadNotifications();
+
+/* deep links from notifications: #alarms/<input>, #health, #notifications */
+function openFromHash() {
+  const [view, arg] = decodeURIComponent(location.hash.slice(1)).split('/');
+  if (!['overview', 'alarms', 'scte35', 'analysis', 'inspector', 'health', 'notifications'].includes(view)) return;
+  if (view === 'alarms' && arg) {
+    AF.inputs = new Set([arg]);
+    AF.hiddenLanes.clear();
+    saveAlarmPrefs();
+  }
+  show(view);
+}
+window.addEventListener('hashchange', openFromHash);
+openFromHash();
