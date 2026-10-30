@@ -483,6 +483,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             "since": since,
             "until": until,
             "stream_id": query.get("stream_id"),
+            "stream_ids": split("stream_ids"),
             "code": query.get("code"),
             "priority": int(query["priority"]) if query.get("priority") else None,
             "pid": int(query["pid"]) if query.get("pid") else None,

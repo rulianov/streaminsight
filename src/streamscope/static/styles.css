@@ -601,6 +601,17 @@ button.danger-text {
   margin: 6px 12px;
   font-size: 12px;
 }
+.input-tag {
+  white-space: nowrap;
+}
+.input-tag i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: 5px;
+  vertical-align: -1px;
+}
 .segmented {
   display: flex;
   flex-wrap: wrap;

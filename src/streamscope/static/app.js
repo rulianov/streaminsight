@@ -1090,12 +1090,45 @@ $('#net-metric').onchange = drawCharts;
 const AF = {
   zoomStack: [],
   hidden: new Set(),
+  hiddenLanes: new Set(),
+  inputs: new Set(),
+  inputCounts: new Map(),
   timer: null,
   sel: { priorities: new Set(), codes: new Set() },
   codes: [],
   pid: '',
 };
 const PRIORITY_COLORS = { 1: '#c33d32', 2: '#c17a16', 3: '#285ea8' };
+// Colour-blind-safe and distinct from the P1/P2/P3 red, amber and blue.
+const INPUT_COLORS = [
+  '#009e73',
+  '#cc79a7',
+  '#56b4e9',
+  '#7b4fb0',
+  '#157b91',
+  '#8a6d3b',
+  '#5f7d2a',
+  '#a0447a',
+  '#e69f00',
+  '#3d6b8a',
+  '#4f9a8c',
+  '#6b6b6b',
+];
+function inputOrder() {
+  const ids = state.streams.map((s) => s.id);
+  for (const id of [...AF.inputCounts.keys(), ...AF.inputs])
+    if (!ids.includes(id)) ids.push(id);
+  return ids;
+}
+const inputColor = (id) =>
+  INPUT_COLORS[Math.max(0, inputOrder().indexOf(id)) % INPUT_COLORS.length];
+const inputName = (id) => state.streams.find((s) => s.id === id)?.name || id;
+const inputLabel = (id) =>
+  inputName(id) === id ? id : `${inputName(id)} (${id})`;
+const inputCell = (id, label = id) =>
+  `<span class="input-tag"><i style="background:${inputColor(id)}"></i>${esc(label)}</span>`;
+const comparing = () => AF.inputs.size >= 2;
+const selectedInputs = () => inputOrder().filter((id) => AF.inputs.has(id));
 const PRIORITY_NAMES = {
   1: 'P1 · service-affecting',
   2: 'P2 · transport / timing',
@@ -1122,7 +1155,7 @@ function alarmQuery() {
   const p = new URLSearchParams(),
     r = alarmRange();
   for (const [k, v] of Object.entries(r)) p.set(k, v);
-  if ($('#af-stream').value) p.set('stream_id', $('#af-stream').value);
+  if (AF.inputs.size) p.set('stream_ids', [...AF.inputs].join(','));
   if (AF.sel.priorities.size)
     p.set('priorities', [...AF.sel.priorities].join(','));
   if (AF.sel.codes.size) p.set('codes', [...AF.sel.codes].join(','));
@@ -1135,7 +1168,10 @@ function saveAlarmPrefs() {
     JSON.stringify({
       minutes: Number($('#af-minutes').value) * Number($('#af-unit').value),
       unit: $('#af-unit').value,
-      stream: $('#af-stream').value,
+      inputs: [...AF.inputs],
+      layout: $('#at-layout').value,
+      scale: $('#at-scale').value,
+      overlap: $('#at-overlap').checked,
       priorities: [...AF.sel.priorities],
       codes: [...AF.sel.codes],
       pid: AF.pid,
@@ -1154,6 +1190,11 @@ function restoreAlarmPrefs() {
       $('#af-minutes').max = 43200 / Number($('#af-unit').value);
     }
     AF.pending = p;
+    AF.inputs = new Set(p.inputs || (p.stream ? [p.stream] : []));
+    if (['lanes', 'combined'].includes(p.layout))
+      $('#at-layout').value = p.layout;
+    if (['shared', 'lane'].includes(p.scale)) $('#at-scale').value = p.scale;
+    if (p.overlap === false) $('#at-overlap').checked = false;
     AF.sel.priorities = new Set((p.priorities || []).map(Number));
     AF.sel.codes = new Set(p.codes || []);
     AF.pid = p.pid ?? '';
@@ -1251,18 +1292,17 @@ ${items.map((c) => `<label class="picker-item"><input type="checkbox" data-code=
 }
 function typesChanged() {
   renderTypePicker();
+  renderInputPicker();
   renderChips();
   saveAlarmPrefs();
   clearTimeout(AF.typesTimer);
   AF.typesTimer = setTimeout(loadAlarms, 300);
 }
 function renderChips() {
-  const chips = [];
-  if ($('#af-stream').value)
-    chips.push([
-      'stream',
-      `Input: ${$('#af-stream').selectedOptions[0]?.textContent || $('#af-stream').value}`,
-    ]);
+  const chips = selectedInputs().map((id) => [
+    'i:' + id,
+    `Input: ${inputLabel(id)}`,
+  ]);
   [...AF.sel.priorities]
     .sort()
     .forEach((p) => chips.push(['p' + p, `All P${p} types`]));
@@ -1282,8 +1322,10 @@ function renderChips() {
     (b) =>
       (b.onclick = () => {
         const k = b.dataset.chip;
-        if (k === 'stream') $('#af-stream').value = '';
-        else if (k === 'pid') {
+        if (k.startsWith('i:')) {
+          AF.inputs.delete(k.slice(2));
+          AF.hiddenLanes.clear();
+        } else if (k === 'pid') {
           AF.pid = '';
           $('#af-pid').value = '';
         } else if (k.startsWith('c:')) AF.sel.codes.delete(k.slice(2));
@@ -1292,7 +1334,8 @@ function renderChips() {
       }),
   );
   $('#af-chips-clear')?.addEventListener('click', () => {
-    $('#af-stream').value = '';
+    AF.inputs.clear();
+    AF.hiddenLanes.clear();
     AF.pid = '';
     $('#af-pid').value = '';
     AF.sel.priorities.clear();
@@ -1335,6 +1378,73 @@ $('#af-pid').onchange = () => {
   typesChanged();
 };
 
+/* input picker: several inputs are compared lane by lane */
+function renderInputPicker() {
+  const term = $('#af-inputs-search').value.trim().toLowerCase(),
+    ids = selectedInputs();
+  $('#af-inputs-summary').textContent = !ids.length
+    ? 'All inputs'
+    : ids.length === 1
+      ? inputName(ids[0])
+      : `${ids.length} inputs`;
+  $('#af-inputs-btn').classList.toggle('active', ids.length > 0);
+  $('#af-inputs-list').innerHTML =
+    inputOrder()
+      .filter(
+        (id) =>
+          !term ||
+          id.toLowerCase().includes(term) ||
+          inputName(id).toLowerCase().includes(term),
+      )
+      .map(
+        (id) =>
+          `<label class="picker-item"><input type="checkbox" data-input="${esc(id)}" ${AF.inputs.has(id) ? 'checked' : ''}>${inputCell(id, inputLabel(id))}<span class="mono count">${AF.inputCounts.get(id) || 0}</span></label>`,
+      )
+      .join('') || '<p class="hint-text">No input matches.</p>';
+  $$('#af-inputs-list [data-input]').forEach(
+    (cb) =>
+      (cb.onchange = () => {
+        if (cb.checked) AF.inputs.add(cb.dataset.input);
+        else AF.inputs.delete(cb.dataset.input);
+        AF.hiddenLanes.clear();
+        typesChanged();
+      }),
+  );
+}
+function openInputPicker(open) {
+  $('#af-inputs-panel').classList.toggle('hidden', !open);
+  $('#af-inputs-btn').setAttribute('aria-expanded', String(open));
+  if (open) {
+    renderInputPicker();
+    $('#af-inputs-search').focus();
+  }
+}
+$('#af-inputs-btn').onclick = () =>
+  openInputPicker($('#af-inputs-panel').classList.contains('hidden'));
+$('#af-inputs-search').oninput = renderInputPicker;
+document.addEventListener('pointerdown', (ev) => {
+  if (!$('#af-inputs').contains(ev.target)) openInputPicker(false);
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !$('#af-inputs-panel').classList.contains('hidden')) {
+    openInputPicker(false);
+    $('#af-inputs-btn').focus();
+  }
+});
+$$('#af-inputs-panel [data-iquick]').forEach(
+  (b) =>
+    (b.onclick = () => {
+      AF.inputs =
+        b.dataset.iquick === 'alarming'
+          ? new Set(
+              [...AF.inputCounts].filter(([, n]) => n > 0).map(([id]) => id),
+            )
+          : new Set();
+      AF.hiddenLanes.clear();
+      typesChanged();
+    }),
+);
+
 async function loadFacets() {
   let since = null;
   try {
@@ -1346,21 +1456,7 @@ async function loadFacets() {
   const f = await api('/api/alarms/facets' + (since ? `?since=${since}` : ''));
   $('#alarm-count').textContent = f.p1_last_hour;
   $('#alarm-count').title = 'P1 alarms in the last hour';
-  const streams = new Map(state.streams.map((s) => [s.id, s.name]));
-  f.streams.forEach((s) => {
-    if (!streams.has(s.stream_id)) streams.set(s.stream_id, s.stream_id);
-  });
-  const cur = $('#af-stream').value || AF.pending?.stream || '';
-  $('#af-stream').innerHTML =
-    '<option value="">All inputs</option>' +
-    [...streams]
-      .map(
-        ([id, name]) =>
-          `<option value="${esc(id)}">${esc(name === id ? id : `${name} (${id})`)}</option>`,
-      )
-      .join('');
-  if (cur && [...$('#af-stream').options].some((o) => o.value === cur))
-    $('#af-stream').value = cur;
+  AF.inputCounts = new Map(f.streams.map((s) => [s.stream_id, s.count]));
   // Keep selected types in the list even when they have no alarms in this range.
   const counts = new Map(f.codes.map((c) => [c.code, c]));
   for (const code of AF.sel.codes)
@@ -1387,6 +1483,7 @@ async function loadFacets() {
   $('#af-pid').value = String(AF.pid);
   AF.pending = null;
   renderTypePicker();
+  renderInputPicker();
   renderChips();
 }
 const pidCell = (pid) =>
@@ -1420,7 +1517,7 @@ async function loadAlarms() {
         .map(
           (
             r,
-          ) => `<tr class="clickable" title="Show only these alarms" data-rstream="${esc(r.stream_id)}" data-rcode="${esc(r.code)}" data-rpid="${r.pid ?? ''}"><td><span class="priority p${r.priority}">P${r.priority}</span></td><td>${esc(r.stream_id)}</td><td><b>${esc(r.code)}</b></td><td>${pidCell(r.pid)}</td>
+          ) => `<tr class="clickable" title="Show only these alarms" data-rstream="${esc(r.stream_id)}" data-rcode="${esc(r.code)}" data-rpid="${r.pid ?? ''}"><td><span class="priority p${r.priority}">P${r.priority}</span></td><td>${inputCell(r.stream_id)}</td><td><b>${esc(r.code)}</b></td><td>${pidCell(r.pid)}</td>
 <td class="num"><b>${r.count}</b></td><td class="num">${fmtNum(r.count / hours, 1)}</td><td class="mono">${fmtTime(r.first_ts)}</td><td class="mono">${fmtTime(r.last_ts)}</td><td class="wrap">${esc(r.last_message)}</td></tr>`,
         )
         .join('') +
@@ -1430,7 +1527,8 @@ async function loadAlarms() {
     $$('#alarm-report [data-rcode]').forEach(
       (tr) =>
         (tr.onclick = () => {
-          $('#af-stream').value = tr.dataset.rstream;
+          AF.inputs = new Set([tr.dataset.rstream]);
+          AF.hiddenLanes.clear();
           AF.sel.priorities.clear();
           AF.sel.codes = new Set([tr.dataset.rcode]);
           AF.pid = tr.dataset.rpid;
@@ -1438,6 +1536,7 @@ async function loadAlarms() {
         }),
     );
     renderAlarms();
+    renderCompare();
     drawAlarmChart();
   } catch (e) {
     toast(e.message);
@@ -1448,67 +1547,176 @@ function renderAlarms() {
     state.alarms
       .map(
         (x) =>
-          `<tr><td class="mono">${fmtTime(x.ts)}</td><td><span class="priority p${x.priority}">P${x.priority}</span></td><td>${esc(x.stream_id)}</td><td>${esc(x.code)}</td><td>${pidCell(x.pid)}</td><td class="detail">${esc(x.message)}</td></tr>`,
+          `<tr><td class="mono">${fmtTime(x.ts)}</td><td><span class="priority p${x.priority}">P${x.priority}</span></td><td>${inputCell(x.stream_id)}</td><td>${esc(x.code)}</td><td>${pidCell(x.pid)}</td><td class="detail">${esc(x.message)}</td></tr>`,
       )
       .join('') || '<tr><td colspan="6">No alarms.</td></tr>';
+}
+function renderCompare() {
+  const compare = comparing();
+  $('#alarm-compare-wrap').classList.toggle('hidden', !compare);
+  if (!compare) return;
+  const s = state.alarmSummary,
+    tl = state.alarmTimeline,
+    hours = (s.until - s.since) / 3600,
+    buckets = new Map(),
+    shared = new Map();
+  tl.rows.forEach((r) => {
+    const b = Math.round((r.t - tl.since) / tl.bucket_s);
+    if (!buckets.has(b)) buckets.set(b, new Set());
+    buckets.get(b).add(r.stream_id);
+  });
+  buckets.forEach((ids) => {
+    if (ids.size >= 2)
+      ids.forEach((id) => shared.set(id, (shared.get(id) || 0) + 1));
+  });
+  $('#alarm-compare').innerHTML = selectedInputs()
+    .map((id) => {
+      const rows = s.rows.filter((r) => r.stream_id === id),
+        by = { 1: 0, 2: 0, 3: 0 },
+        codes = new Map();
+      rows.forEach((r) => {
+        by[r.priority] = (by[r.priority] || 0) + r.count;
+        codes.set(r.code, (codes.get(r.code) || 0) + r.count);
+      });
+      const total = rows.reduce((a, r) => a + r.count, 0),
+        common = [...codes].sort((a, b) => b[1] - a[1])[0],
+        first = rows.length ? Math.min(...rows.map((r) => r.first_ts)) : null,
+        last = rows.length ? Math.max(...rows.map((r) => r.last_ts)) : null;
+      return `<tr><td>${inputCell(id, inputLabel(id))}</td>${[1, 2, 3].map((p) => `<td class="num">${by[p] ? `<span class="priority p${p}">${by[p]}</span>` : '0'}</td>`).join('')}<td class="num"><b>${total}</b></td><td class="num">${fmtNum(total / hours, 1)}</td><td>${common ? `${esc(common[0])} ×${common[1]}` : '—'}</td><td class="num">${shared.get(id) || 0}</td><td class="mono">${first ? fmtTime(first) : '—'}</td><td class="mono">${last ? fmtTime(last) : '—'}</td></tr>`;
+    })
+    .join('');
 }
 function drawAlarmChart() {
   const tl = state.alarmTimeline;
   if (!tl) return;
-  const byPriority = $('#at-color').value === 'priority';
-  const keyOf = (r) => (byPriority ? 'P' + r.priority : r.code);
-  const keys = [...new Set(tl.rows.map(keyOf))].sort();
+  const mode = $('#at-color').value,
+    byPriority = mode === 'priority',
+    compare = comparing(),
+    lanesMode = compare && $('#at-layout').value === 'lanes';
+  $$('#alarms .compare-only').forEach((el) =>
+    el.classList.toggle('hidden', !compare),
+  );
+  $$('#alarms .lanes-only').forEach((el) =>
+    el.classList.toggle('hidden', !lanesMode),
+  );
+  const keyOf = (r) =>
+    byPriority ? 'P' + r.priority : mode === 'input' ? r.stream_id : r.code;
+  const order = inputOrder();
+  const keys = [...new Set(tl.rows.map(keyOf))].sort(
+    mode === 'input' ? (a, b) => order.indexOf(a) - order.indexOf(b) : undefined,
+  );
   const color = (k) =>
     byPriority
       ? PRIORITY_COLORS[k.slice(1)]
-      : COLORS[keys.indexOf(k) % COLORS.length];
-  const n = Math.ceil((tl.until - tl.since) / tl.bucket_s),
-    stacks = Array.from({ length: n }, () => ({}));
+      : mode === 'input'
+        ? inputColor(k)
+        : COLORS[keys.indexOf(k) % COLORS.length];
+  const label = (k) => (mode === 'input' ? inputName(k) : k);
+  const n = Math.max(1, Math.ceil((tl.until - tl.since) / tl.bucket_s)),
+    lanes = lanesMode ? selectedInputs() : [null],
+    stacks = new Map(
+      lanes.map((id) => [id, Array.from({ length: n }, () => ({}))]),
+    ),
+    active = Array.from({ length: n }, () => new Set());
   tl.rows.forEach((r) => {
-    const i = Math.min(n - 1, Math.floor((r.t - tl.since) / tl.bucket_s));
-    stacks[i][keyOf(r)] = (stacks[i][keyOf(r)] || 0) + r.count;
+    // Server buckets are exact multiples; round avoids float floor errors.
+    const i = Math.max(
+        0,
+        Math.min(n - 1, Math.round((r.t - tl.since) / tl.bucket_s)),
+      ),
+      k = keyOf(r),
+      lane = stacks.get(lanesMode ? r.stream_id : null);
+    if (lane) lane[i][k] = (lane[i][k] || 0) + r.count;
+    if (!AF.hidden.has(k) && !(lanesMode && AF.hiddenLanes.has(r.stream_id)))
+      active[i].add(r.stream_id);
   });
-  const visible = keys.filter((k) => !AF.hidden.has(k));
-  const max = Math.max(
-    1,
-    ...stacks.map((s) => visible.reduce((a, k) => a + (s[k] || 0), 0)),
-  );
+  const visible = keys.filter((k) => !AF.hidden.has(k)),
+    sum = (s) => visible.reduce((a, k) => a + (s[k] || 0), 0),
+    laneMax = new Map(
+      lanes.map((id) => [id, Math.max(1, ...stacks.get(id).map(sum))]),
+    ),
+    max = Math.max(
+      1,
+      ...lanes.filter((id) => !AF.hiddenLanes.has(id)).map((id) => laneMax.get(id)),
+    ),
+    sharedBuckets = active.filter((s) => s.size >= 2).length;
   const c = $('#alarm-chart'),
-    { w, h, dpr } = sizeCanvas(c);
+    laneH = 64,
+    gap = 8,
+    top = 10,
+    B = 22;
+  c.dataset.h = lanesMode ? top + lanes.length * (laneH + gap) - gap + B : 220;
+  const { w, h, dpr } = sizeCanvas(c);
   if (!w) return;
   const x = c.getContext('2d');
   x.scale(dpr, dpr);
   x.font = '11px monospace';
-  const L = 44,
-    B = 22,
+  const L = lanesMode ? 190 : 44,
     W = w - L - 8,
-    H = h - 10 - B,
-    bw = W / n;
-  AF.geom = { L, W, n, since: tl.since, bucket: tl.bucket_s, stacks };
-  x.strokeStyle = '#e1e6e9';
-  x.fillStyle = '#66717d';
-  for (let i = 0; i <= 4; i++) {
-    const v = Math.round((max * i) / 4),
-      y = 10 + H * (1 - v / max);
-    x.beginPath();
-    x.moveTo(L, y);
-    x.lineTo(w, y);
-    x.stroke();
-    x.fillText(String(v), 4, y + 4);
+    H = h - top - B,
+    bw = W / n,
+    rows = lanes.map((id, j) =>
+      lanesMode
+        ? { id, y: top + j * (laneH + gap), h: laneH }
+        : { id, y: top, h: H },
+    );
+  AF.geom = { L, W, n, since: tl.since, bucket: tl.bucket_s, stacks, rows, active, label, lanesMode };
+  if (compare && $('#at-overlap').checked) {
+    x.fillStyle = 'rgba(123, 63, 181, 0.13)';
+    active.forEach((s, i) => {
+      if (s.size >= 2) x.fillRect(L + i * bw, top, Math.max(1, bw), H);
+    });
   }
-  stacks.forEach((s, i) => {
-    let y = 10 + H;
-    visible.forEach((k) => {
-      if (!s[k]) return;
-      const hh = (H * s[k]) / max;
-      x.fillStyle = color(k);
-      x.fillRect(
-        L + i * bw + (bw > 3 ? 0.5 : 0),
-        y - hh,
-        Math.max(1, bw - (bw > 3 ? 1 : 0)),
-        hh,
-      );
-      y -= hh;
+  const perLane = lanesMode && $('#at-scale').value === 'lane';
+  rows.forEach(({ id, y: y0, h: lh }) => {
+    const hidden = id != null && AF.hiddenLanes.has(id),
+      m = perLane ? laneMax.get(id) : max,
+      steps = lanesMode ? 2 : 4;
+    x.strokeStyle = '#e1e6e9';
+    x.fillStyle = '#66717d';
+    x.textAlign = lanesMode ? 'right' : 'left';
+    for (let i = 0; i <= steps; i++) {
+      const v = Math.round((m * i) / steps),
+        y = y0 + lh * (1 - v / m);
+      x.beginPath();
+      x.moveTo(L, y);
+      x.lineTo(w, y);
+      x.stroke();
+      if (!lanesMode || i) x.fillText(String(v), lanesMode ? L - 4 : 4, y + 4);
+    }
+    x.textAlign = 'left';
+    if (lanesMode) {
+      const count = stacks.get(id).reduce((a, s) => a + sum(s), 0);
+      x.fillStyle = hidden ? '#c5ccd1' : inputColor(id);
+      x.fillRect(4, y0 + 6, 10, 10);
+      x.fillStyle = hidden ? '#9aa6ad' : '#1f2a33';
+      x.font = 'bold 12px sans-serif';
+      let name = inputName(id);
+      // Middle ellipsis keeps distinguishing suffixes such as -MAIN / -BACKUP.
+      for (let keep = name.length - 1; keep > 4 && x.measureText(name).width > L - 54; keep--) {
+        const head = Math.ceil(keep / 2);
+        name = inputName(id).slice(0, head) + '…' + inputName(id).slice(head - keep);
+      }
+      x.fillText(name, 18, y0 + 15);
+      x.font = '11px monospace';
+      x.fillStyle = '#66717d';
+      x.fillText(hidden ? 'hidden · click to show' : `${count} alarm${count === 1 ? '' : 's'}`, 18, y0 + 31);
+    }
+    if (hidden) return;
+    stacks.get(id).forEach((s, i) => {
+      let y = y0 + lh;
+      visible.forEach((k) => {
+        if (!s[k]) return;
+        const hh = (lh * s[k]) / m;
+        x.fillStyle = color(k);
+        x.fillRect(
+          L + i * bw + (bw > 3 ? 0.5 : 0),
+          y - hh,
+          Math.max(1, bw - (bw > 3 ? 1 : 0)),
+          hh,
+        );
+        y -= hh;
+      });
     });
   });
   x.fillStyle = '#66717d';
@@ -1526,24 +1734,35 @@ function drawAlarmChart() {
     x.fillStyle = '#20a98a33';
     x.fillRect(
       Math.min(AF.drag.a, AF.drag.b),
-      10,
+      top,
       Math.abs(AF.drag.b - AF.drag.a),
       H,
     );
   }
   $('#at-label').textContent =
-    `${tl.bucket_s >= 60 ? tl.bucket_s / 60 + ' min' : tl.bucket_s + ' s'} buckets · peak ${max} per bucket`;
+    `${tl.bucket_s >= 60 ? tl.bucket_s / 60 + ' min' : tl.bucket_s + ' s'} buckets · peak ${max} per bucket` +
+    (compare ? ` · ${sharedBuckets} shared-time bucket${sharedBuckets === 1 ? '' : 's'}` : '');
+  const legendHint =
+    mode === 'code'
+      ? 'click a legend entry to filter by that alarm type'
+      : 'click a legend entry to show/hide it';
+  $('#at-hint').textContent =
+    'Drag across the chart to zoom into a time range; ' +
+    (lanesMode
+      ? `click an input name to hide its lane, Shift+click to show only that input; ${legendHint}.`
+      : `${legendHint}.`) +
+    (compare ? ' Shaded columns: two or more inputs alarmed in the same bucket.' : '');
   $('#alarm-legend').innerHTML =
     keys
       .map(
         (k) =>
-          `<label class="${AF.hidden.has(k) ? 'dim' : ''}" data-key="${esc(k)}"><i style="background:${color(k)};height:10px"></i>${esc(k)} <span class="mono">${tl.rows.filter((r) => keyOf(r) === k).reduce((a, r) => a + r.count, 0)}</span></label>`,
+          `<label class="${AF.hidden.has(k) ? 'dim' : ''}" data-key="${esc(k)}"><i style="background:${color(k)};height:10px"></i>${esc(label(k))} <span class="mono">${tl.rows.filter((r) => keyOf(r) === k).reduce((a, r) => a + r.count, 0)}</span></label>`,
       )
       .join('') || '<span class="mono">No alarms in this range.</span>';
   $$('#alarm-legend [data-key]').forEach((l) => {
     l.onclick = (ev) => {
       ev.preventDefault();
-      if (!byPriority && !ev.shiftKey) {
+      if (mode === 'code' && !ev.shiftKey) {
         const only =
           AF.sel.codes.size === 1 &&
           AF.sel.codes.has(l.dataset.key) &&
@@ -1558,15 +1777,31 @@ function drawAlarmChart() {
         drawAlarmChart();
       }
     };
-    l.title = byPriority
+    l.title = mode !== 'code'
       ? 'Click to show/hide'
       : 'Click to show only this type (click again for all); Shift+click to show/hide';
   });
 }
 (() => {
   const c = $('#alarm-chart'),
-    xOf = (ev) => ev.clientX - c.getBoundingClientRect().left;
+    xOf = (ev) => ev.clientX - c.getBoundingClientRect().left,
+    yOf = (ev) => ev.clientY - c.getBoundingClientRect().top,
+    rowAt = (g, y) =>
+      g.rows.find((r) => y >= r.y - 4 && y <= r.y + r.h + 4) || null;
   c.addEventListener('pointerdown', (ev) => {
+    const g = AF.geom;
+    if (g?.lanesMode && xOf(ev) < g.L) {
+      const row = rowAt(g, yOf(ev));
+      if (!row) return;
+      const others = g.rows.map((r) => r.id).filter((id) => id !== row.id);
+      if (ev.shiftKey) {
+        const only = others.every((id) => AF.hiddenLanes.has(id)) && !AF.hiddenLanes.has(row.id);
+        AF.hiddenLanes = only ? new Set() : new Set(others);
+      } else if (AF.hiddenLanes.has(row.id)) AF.hiddenLanes.delete(row.id);
+      else AF.hiddenLanes.add(row.id);
+      drawAlarmChart();
+      return;
+    }
     AF.drag = { a: xOf(ev), b: xOf(ev) };
     c.setPointerCapture(ev.pointerId);
   });
@@ -1578,18 +1813,32 @@ function drawAlarmChart() {
       drawAlarmChart();
       return;
     }
-    const i = Math.floor((xOf(ev) - g.L) / (g.W / g.n));
-    if (i < 0 || i >= g.n) {
+    if (g.lanesMode && xOf(ev) < g.L) {
+      c.style.cursor = rowAt(g, yOf(ev)) ? 'pointer' : '';
+      c.title = rowAt(g, yOf(ev))
+        ? `${inputLabel(rowAt(g, yOf(ev)).id)}\nClick to hide/show; Shift+click to show only this input`
+        : '';
+      return;
+    }
+    c.style.cursor = '';
+    const i = Math.floor((xOf(ev) - g.L) / (g.W / g.n)),
+      row = g.lanesMode ? rowAt(g, yOf(ev)) : g.rows[0];
+    if (i < 0 || i >= g.n || !row) {
       c.title = '';
       return;
     }
-    const s = g.stacks[i],
-      t = g.since + i * g.bucket;
+    const s = g.stacks.get(row.id)[i],
+      t = g.since + i * g.bucket,
+      alarming = [...g.active[i]];
     c.title =
+      (row.id != null ? inputLabel(row.id) + '\n' : '') +
       `${fmtTime(t)} (+${g.bucket}s)\n` +
       (Object.entries(s)
-        .map(([k, v]) => `${k}: ${v}`)
-        .join('\n') || 'no alarms');
+        .map(([k, v]) => `${g.label(k)}: ${v}`)
+        .join('\n') || 'no alarms') +
+      (comparing() && alarming.length
+        ? `\nInputs alarming in this bucket: ${alarming.map(inputName).join(', ')}`
+        : '');
   });
   c.addEventListener('pointerup', () => {
     const g = AF.geom,
@@ -1650,7 +1899,7 @@ $('#af-apply').onclick = () => {
   saveAlarmPrefs();
   loadAlarms();
 };
-$$('#af-stream,#af-minutes,#af-unit').forEach(
+$$('#af-minutes,#af-unit').forEach(
   (el) =>
     (el.onchange = () => {
       $('#af-minutes').max = 43200 / Number($('#af-unit').value);
@@ -1665,7 +1914,8 @@ $('#af-reset').onclick = () => {
   $('#af-minutes').value = 15;
   $('#af-unit').value = '1';
   $('#af-minutes').max = 43200;
-  $('#af-stream').value = '';
+  AF.inputs.clear();
+  AF.hiddenLanes.clear();
   AF.pid = '';
   AF.sel.priorities.clear();
   AF.sel.codes.clear();
@@ -1692,6 +1942,13 @@ $('#at-color').onchange = () => {
   AF.hidden.clear();
   drawAlarmChart();
 };
+$$('#at-layout,#at-scale,#at-overlap').forEach(
+  (el) =>
+    (el.onchange = () => {
+      saveAlarmPrefs();
+      drawAlarmChart();
+    }),
+);
 $('#al-csv').onclick = () => {
   const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const rows = [

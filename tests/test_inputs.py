@@ -311,6 +311,22 @@ class PidAlarmTests(unittest.TestCase):
             )
             store.db.close()
 
+    def test_alarm_filters_compare_selected_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "t.db")
+            for stream, code in (("main", "CC_ERROR"), ("main", "PCR_ERROR"), ("backup", "CC_ERROR"), ("other", "CC_ERROR")):
+                store.alarm(stream, 2, code, "x", timestamp=1000.0)
+            base = {"since": 990.0, "until": 1010.0, "stream_ids": ["main", "backup"]}
+            self.assertEqual({r["stream_id"] for r in store.alarm_list(base)}, {"main", "backup"})
+            self.assertEqual(len(store.alarm_summary(base)), 3)
+            timeline = store.alarm_timeline(base, 10)
+            self.assertEqual(
+                sorted((r["stream_id"], r["code"], r["count"]) for r in timeline),
+                [("backup", "CC_ERROR", 1), ("main", "CC_ERROR", 1), ("main", "PCR_ERROR", 1)],
+            )
+            self.assertEqual(len(store.alarm_list({**base, "stream_ids": [], "stream_id": "other"})), 1)
+            store.db.close()
+
 
 class OptionalBitrateTests(unittest.TestCase):
     def test_zero_expected_bitrate_disables_only_bitrate_alarm(self) -> None:

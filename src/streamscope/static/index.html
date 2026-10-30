@@ -368,12 +368,42 @@
           <label id="af-to-l" class="hidden"
             >To <input id="af-to" type="datetime-local" step="1"
           /></label>
-          <label
-            >Input
-            <select id="af-stream">
-              <option value="">All inputs</option>
-            </select></label
-          >
+          <div class="type-picker" id="af-inputs">
+            <span class="picker-label">Inputs</span>
+            <button
+              type="button"
+              id="af-inputs-btn"
+              aria-haspopup="true"
+              aria-expanded="false"
+            >
+              <span id="af-inputs-summary">All inputs</span> ▾
+            </button>
+            <div
+              class="picker-panel hidden"
+              id="af-inputs-panel"
+              role="dialog"
+              aria-label="Choose inputs"
+            >
+              <div class="picker-quick">
+                <button type="button" data-iquick="all">All inputs</button
+                ><button type="button" data-iquick="alarming">
+                  Inputs with alarms</button
+                ><button type="button" data-iquick="none">Clear</button>
+              </div>
+              <input
+                type="search"
+                id="af-inputs-search"
+                placeholder="Find input…"
+                autocomplete="off"
+              />
+              <div id="af-inputs-list" class="picker-list"></div>
+              <p class="hint-text">
+                Pick two or more inputs to compare them in per-input lanes.
+                No selection means all inputs combined. Counts are for the
+                selected time range.
+              </p>
+            </div>
+          </div>
           <div class="type-picker" id="af-types">
             <span class="picker-label">Alarm types</span>
             <button
@@ -430,11 +460,27 @@
               <span id="at-label"></span>
             </div>
             <div class="toolbar-actions">
-              <label class="check" style="margin: 0"
+              <label class="check compare-only hidden" style="margin: 0"
+                >Layout
+                <select id="at-layout">
+                  <option value="lanes">per-input lanes</option>
+                  <option value="combined">combined</option>
+                </select></label
+              ><label class="check lanes-only hidden" style="margin: 0"
+                >Y scale
+                <select id="at-scale">
+                  <option value="shared">shared</option>
+                  <option value="lane">per lane</option>
+                </select></label
+              ><label class="check compare-only hidden" style="margin: 0"
+                ><input id="at-overlap" type="checkbox" checked /> Highlight
+                shared alarm time</label
+              ><label class="check" style="margin: 0"
                 >Colour by
                 <select id="at-color">
                   <option value="code">alarm type</option>
                   <option value="priority">priority</option>
+                  <option value="input">input</option>
                 </select></label
               ><button id="at-zoom-out" title="Back to the previous range">
                 Zoom out
@@ -443,10 +489,32 @@
           </div>
           <canvas id="alarm-chart" height="220"></canvas>
           <div id="alarm-legend" class="legend"></div>
-          <p class="mono" style="font-size: 11px">
+          <p class="mono" style="font-size: 11px" id="at-hint">
             Drag across the chart to zoom into a time range; click a legend
             entry to filter by that alarm type.
           </p>
+        </div>
+        <div id="alarm-compare-wrap" class="hidden">
+          <h3>Input comparison</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Input</th>
+                  <th class="num">P1</th>
+                  <th class="num">P2</th>
+                  <th class="num">P3</th>
+                  <th class="num">Total</th>
+                  <th class="num">Per hour</th>
+                  <th>Most frequent type</th>
+                  <th class="num" title="Time buckets in which this input and at least one other selected input both raised alarms">Shared-time buckets</th>
+                  <th>First</th>
+                  <th>Last</th>
+                </tr>
+              </thead>
+              <tbody id="alarm-compare"></tbody>
+            </table>
+          </div>
         </div>
         <h3>Report — alarms per input, type and PID</h3>
         <div class="table-wrap">

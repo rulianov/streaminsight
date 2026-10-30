@@ -594,6 +594,10 @@ class Store:
             if f.get(column) not in (None, ""):
                 clauses.append(f"{column}=?")
                 values.append(f[column])
+        streams = list(f.get("stream_ids") or [])
+        if streams:
+            clauses.append(f"stream_id IN ({','.join('?' * len(streams))})")
+            values.extend(streams)
         # A type selection is whole priority groups OR individual alarm codes.
         groups, codes = list(f.get("priorities") or []), list(f.get("codes") or [])
         if groups or codes:
@@ -631,13 +635,14 @@ class Store:
         where, values = self._alarm_where(f)
         with self.lock:
             rows = self.db.execute(
-                f"SELECT CAST((ts-?)/? AS INTEGER) AS b, code, MIN(priority) AS priority, COUNT(*) AS count "
-                f"FROM alarms{where} GROUP BY b, code ORDER BY b",
+                f"SELECT CAST((ts-?)/? AS INTEGER) AS b, stream_id, code, MIN(priority) AS priority, COUNT(*) AS count "
+                f"FROM alarms{where} GROUP BY b, stream_id, code ORDER BY b",
                 (f["since"], bucket, *values),
             ).fetchall()
         return [
             {
                 "t": f["since"] + row["b"] * bucket,
+                "stream_id": row["stream_id"],
                 "code": row["code"],
                 "priority": row["priority"],
                 "count": row["count"],

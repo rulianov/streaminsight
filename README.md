@@ -399,12 +399,23 @@ Errors that belong to a PID (CC, transport error, PCR repetition and discontinui
 
 ### Filtering alarms
 
+- **Inputs**: open the picker to tick one or more inputs (search box, alarm count per input for the selected range). **All inputs** clears the selection; **Inputs with alarms** ticks every input that alarmed in the range. No selection means all inputs combined.
 - **Alarm types**: open the picker to tick whole priority groups (P1, P2, P3) or individual types; quick buttons select All, P1 only or P1 + P2, and a search box finds a type. A ticked priority group also includes types that appear later. Counts are for the selected time range.
 - **PID**: shows only alarms raised for that PID.
 - Active filters are shown as chips under the filter bar; click a chip's x to remove it, or **Clear all filters**.
 - Click a report row to show only that input, type and PID; click a timeline legend entry to show only that type (click again for all).
 
 The report groups alarms per input, type and PID. The tab badge counts P1 alarms in the last hour. Alarms are not acknowledged; they are kept for the retention period.
+
+### Comparing inputs
+
+When two or more inputs are picked, the alarm timeline offers:
+
+- **Layout: per-input lanes** (default) — one strip per input on a shared time axis, still coloured by alarm type or priority. Each lane label has the input's fixed colour (by configuration order) and its alarm count; click it to hide/show the lane, Shift+click to show only that input. **Y scale** is shared (fair comparison) or per lane (quiet inputs stay readable). **Combined** stacks all inputs in one chart; **Colour by: input** then colours bars by input.
+- **Highlight shared alarm time** shades every time bucket in which at least two of the shown inputs alarmed, so common upstream events stand out from single-path problems. The hover tooltip lists the inputs alarming in that bucket.
+- An **Input comparison** table: P1/P2/P3 and total counts, alarms per hour, most frequent type, shared-time buckets, first and last alarm per input.
+
+Input colour swatches are also shown in the report and alarm log. The selection, layout, scale and highlight setting are remembered in the browser.
 
 ## Offline analysis
 
