@@ -873,7 +873,11 @@ async function loadGraph() {
     state.series = series;
     $('#graph-label').textContent = rates.error
       ? rates.error
-      : `${coverageLabel(rates.samples, window)} · ${rates.samples.length} samples · ${rates.resolution_s} s buckets`;
+      : `${coverageLabel(rates.samples, window)} · ${rates.samples.length} samples · ${rates.resolution_s} s buckets` +
+        (rates.stored_samples
+          ? ` · ${rates.stored_samples} s before ${fmtClock(new Date(rates.samples[rates.stored_samples]?.t * 1000 || window.until * 1000))} from stored totals (input restarted; per-PID detail not kept at 1 s)`
+          : '') +
+        (rates.resolution_s > 1 ? ' · band = per-bucket min–max' : '');
     drawCharts();
   } catch (e) {
     toast(e.message);
@@ -886,19 +890,26 @@ function drawCharts() {
       .map(Number)
       .sort((a, b) => a - b);
     const smooth = (points) =>
-      points.map((point, i) => [
-        point[0],
-        points
-          .slice(Math.max(0, i - 4), i + 1)
-          .reduce((sum, p) => sum + p[1], 0) / Math.min(i + 1, 5),
-      ]);
+      r.resolution_s > 1
+        ? points
+        : points.map((point, i) => [
+            point[0],
+            points
+              .slice(Math.max(0, i - 4), i + 1)
+              .reduce((sum, p) => sum + p[1], 0) / Math.min(i + 1, 5),
+          ]);
+    const withPids = r.samples.filter((s) => !s.stored || Object.keys(s.pids).length);
     const lines = [
       {
         key: 'ts',
         name: 'TS total',
         color: '#17202a',
         width: 2.5,
-        points: smooth(r.samples.map((s) => [s.t, s.ts])),
+        // Unsmoothed so a short outage is not averaged away.
+        points: r.samples.map((s) => [s.t, s.ts]),
+        band: r.samples.some((s) => s.ts_min != null)
+          ? r.samples.filter((s) => s.ts_min != null).map((s) => [s.t, s.ts_min, s.ts_max])
+          : null,
       },
     ];
     pids.forEach((pid, i) =>
@@ -910,7 +921,7 @@ function drawCharts() {
             : `PID ${pid} (${hex(pid)}) ${r.names[pid] || 'not in PSI'}`,
         color: pid < 0 ? '#9aa6ad' : COLORS[i % COLORS.length],
         width: 1.5,
-        points: smooth(r.samples.map((s) => [s.t, s.pids[pid] || 0])),
+        points: smooth(withPids.map((s) => [s.t, s.pids[pid] || 0])),
       }),
     );
     $('#pid-legend').innerHTML = lines
@@ -1006,11 +1017,14 @@ function bindHistoryPlot(c, onRange) {
   c.onpointercancel = () => {if (c._drag) c.getContext('2d').putImageData(c._drag.image, 0, 0); c._drag = null; historyDragging = false;};
 }
 function drawLines(c, lines, fmtY, log = false, bounds = null, onRange = null) {
-  if (bounds) lines = lines.map(line => ({...line, points: line.points.filter(point => point[0] >= bounds.since && point[0] <= bounds.until)}));
+  if (bounds) lines = lines.map(line => ({...line, points: line.points.filter(point => point[0] >= bounds.since && point[0] <= bounds.until),
+    band: line.band?.filter(point => point[0] >= bounds.since && point[0] <= bounds.until)}));
   if (log) {
+    const lg = (v) => Math.log10(Math.max(v, 1));
     lines = lines.map((l) => ({
       ...l,
-      points: l.points.map(([t, v]) => [t, Math.log10(Math.max(v, 1))]),
+      points: l.points.map(([t, v]) => [t, lg(v)]),
+      band: l.band?.map(([t, lo, hi]) => [t, lg(lo), lg(hi)]),
     }));
     const raw = fmtY;
     fmtY = (v) => raw(10 ** v);
@@ -1021,7 +1035,7 @@ function drawLines(c, lines, fmtY, log = false, bounds = null, onRange = null) {
   x.scale(dpr, dpr);
   x.clearRect(0, 0, w, h);
   x.font = '11px monospace';
-  const all = lines.flatMap((l) => l.points);
+  const all = lines.flatMap((l) => [...l.points, ...(l.band || []).map(([t, , hi]) => [t, hi])]);
   if (!all.length && !bounds) {
     x.fillStyle = '#66717d';
     x.fillText('No samples for this range yet', 12, 30);
@@ -1068,6 +1082,26 @@ function drawLines(c, lines, fmtY, log = false, bounds = null, onRange = null) {
       h - 5,
     );
   }
+  lines.forEach((l) => {
+    if (!l.band?.length) return;
+    x.fillStyle = l.color + '2e';
+    let run = [];
+    const flush = () => {
+      if (run.length > 1) {
+        x.beginPath();
+        run.forEach(([t, , hi], i) => (i ? x.lineTo(px(t), py(hi)) : x.moveTo(px(t), py(hi))));
+        [...run].reverse().forEach(([t, lo]) => x.lineTo(px(t), py(lo)));
+        x.closePath();
+        x.fill();
+      } else if (run.length === 1) x.fillRect(px(run[0][0]) - 1, py(run[0][2]), 2, py(run[0][1]) - py(run[0][2]));
+      run = [];
+    };
+    l.band.forEach((p, i) => {
+      if (i && bounds?.gap && p[0] - l.band[i - 1][0] > bounds.gap) flush();
+      run.push(p);
+    });
+    flush();
+  });
   lines.forEach((l) => {
     x.strokeStyle = l.color;
     x.lineWidth = l.width;

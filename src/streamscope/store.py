@@ -185,6 +185,16 @@ class Store:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def bitrate_series(self, stream_id: str, since: float, until: float, bucket: int) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT CAST(ts/? AS INTEGER)*? AS t, AVG(bitrate_bps) AS avg, MIN(bitrate_bps) AS min, "
+                "MAX(bitrate_bps) AS max FROM metrics WHERE stream_id=? AND ts>=? AND ts<=? "
+                "GROUP BY CAST(ts/? AS INTEGER) ORDER BY t",
+                (bucket, bucket, stream_id, since, until, bucket),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def pid_rows(self, stream_id: str, since: float, until: float | None = None,
                  bucket: int = 60) -> list[dict[str, Any]]:
         with self.lock:

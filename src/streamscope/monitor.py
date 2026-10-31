@@ -423,7 +423,22 @@ class StreamWorker(threading.Thread):
             self.aligner.reset()
             self.analyzer.last_cc.clear()
             self.analyzer.last_pcr.clear()
-            self.stop_event.wait(delay)
+            deadline = time.monotonic() + delay
+            while not self.stop_event.wait(min(1.0, max(0.0, deadline - time.monotonic()))):
+                if time.monotonic() >= deadline:
+                    break
+                self._idle_sample()
+
+    def _idle_sample(self) -> None:
+        """Record 0 b/s while waiting to reconnect, so the outage is a drop rather than a gap in graphs."""
+        if not self.last_sample:
+            return
+        sample = {**self.last_sample, **{column: None for column in Store.NETWORK_COLUMNS}}
+        sample.update(sampled_at=time.time(), bitrate_bps=0.0, pid_bitrate={}, loss_ts_packets=0,
+                      mlr_pps=0.0, socket_drops=0, socket_drops_total=self.socket_drops,
+                      sample_interval_s=1.0, network={}, srt=None)
+        self._history(sample)
+        self.store.metric(self.config.id, sample)
 
     def _srt_session(self) -> str:
         tool = shutil.which("srt-live-transmit") if SRT_TOOL != "ffmpeg" else None
@@ -1852,15 +1867,27 @@ class MonitorManager:
         resolution = max(60, int((until - since) / 900 / 60 + 0.999) * 60)
         if worker and since >= now - HISTORY_SECONDS:
             live = worker.bitrate_history(min(HISTORY_SECONDS, int(now - since) + 2))
-            live["samples"] = [s for s in live["samples"] if since <= s["t"] <= until]
-            live.update({"since": since, "until": until})
+            samples = [s for s in live["samples"] if since <= s["t"] <= until]
+            # In-memory history restarts with the receiver; fill the earlier part from stored 1 s totals.
+            start = samples[0]["t"] if samples else until
+            stored = [
+                {"t": row["t"], "ts": round(row["avg"]), "pids": {}, "stored": True}
+                for row in self.store.bitrate_series(stream_id, since, min(start - 0.5, until), 1)
+            ] if start - since > 2 else []
+            live.update({"samples": stored + samples, "since": since, "until": until,
+                         "stored_samples": len(stored)})
             return live
         rows = self.store.pid_rows(stream_id, since, until, resolution)
         samples: dict[float, dict[str, Any]] = {}
         for row in rows:
             item = samples.setdefault(row["ts"], {"t": row["ts"], "ts": 0, "pids": {}})
             item["pids"][row["pid"]] = round(row["bitrate"])
-            item["ts"] += round(row["bitrate"])
+        # TS total comes from the 1 s table so a short outage still shows as the bucket minimum.
+        for row in self.store.bitrate_series(stream_id, since, until, resolution):
+            item = samples.setdefault(row["t"], {"t": row["t"], "pids": {}, "stored": True})
+            item.update(ts=round(row["avg"]), ts_min=round(row["min"]), ts_max=round(row["max"]))
+        for item in samples.values():
+            item.setdefault("ts", sum(item["pids"].values()))
         result = condense_pids(
             sorted(samples.values(), key=lambda s: s["t"]),
             worker.pid_names() if worker else {},
