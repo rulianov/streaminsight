@@ -87,8 +87,13 @@ def _captions(params: dict[str, Any], progress: Callable[[float], None]) -> Any:
     return analyze(params, progress)
 
 
+def _pq(params: dict[str, Any], progress: Callable[[float], None]) -> Any:
+    from .pq import run
+    return run(params, progress)
+
+
 TASKS = {"analyze": _analyze, "frame_index": _frame_index, "audio_levels": _audio_levels,
-         "align": _align, "captions": _captions, "selftest": _selftest}
+         "align": _align, "captions": _captions, "pq": _pq, "selftest": _selftest}
 
 
 def main() -> None:

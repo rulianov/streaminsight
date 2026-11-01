@@ -24,11 +24,12 @@ from urllib.parse import urlparse
 ALARMS: dict[str, tuple[int, str]] = {
     "NO_SIGNAL": (1, "No signal"),
     "INPUT_FAILED": (1, "Input failed"),
-    "INPUT_RECONNECT": (1, "SRT connection lost"),
+    "INPUT_RECONNECT": (1, "SRT/RIST connection lost"),
     "PACKET_LOSS": (1, "Packet loss"),
     "RECEIVER_DROPS": (1, "Receiver socket drops"),
     "RECEIVER_RESTART": (1, "Receiver restarted"),
     "SRT_DROPPED": (1, "SRT packets dropped"),
+    "RIST_LOST": (1, "RIST packets lost"),
     "TS_sync_loss": (1, "TS sync loss"),
     "PAT_error": (1, "PAT error"),
     "PMT_error": (1, "PMT error"),
@@ -709,7 +710,7 @@ class Notifier:
         if status == "failed":
             return f"Input failed: {error}" if error else "Input failed"
         if status == "reconnecting":
-            return "SRT connection lost; reconnecting"
+            return "SRT/RIST connection lost; reconnecting"
         if status == "restarting":
             return "Receiver restarting"
         if status == "unresponsive":

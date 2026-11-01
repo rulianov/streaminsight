@@ -306,6 +306,7 @@ class Store:
         "INPUT_FAILED": "critical",
         "RECEIVER_BACKLOG": "warning",
         "SRT_DROPPED": "warning",
+        "RIST_LOST": "warning",
         "INPUT_RECONNECT": "warning",
     }
 

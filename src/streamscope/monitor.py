@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import select
 import shutil
 import socket
@@ -26,6 +27,7 @@ from .health import HealthSampler
 from .notify import Notifier
 from .psi import SPLICE_COMMANDS
 from .receiver import ProcessWorker
+from .riststats import RIST_DEFAULT_BUFFER_MS, RistStats, parse_line as parse_rist_line
 from .srtstats import SrtStats
 from .store import Store
 from .worker import run_job
@@ -45,6 +47,10 @@ class StreamConfig:
     pcr_jitter_limit_ms: float = 25.0
     pcr_accuracy_alarm: bool = True
     srt_latency_ms: int = 0
+    link_mode: str = "caller"
+    passphrase: str = ""
+    encryption_bits: int = 0
+    rist_buffer_ms: int = 0
 
 
 SO_TIMESTAMPNS = getattr(
@@ -58,10 +64,18 @@ SRT_BACKOFF_S = (1, 2, 5, 10, 30)
 # "auto" prefers srt-live-transmit, which exposes libsrt link statistics; "ffmpeg" forces the FFmpeg receiver.
 SRT_TOOL = "auto"
 SRT_STATS_EVERY_PACKETS = 200
+LINK_SCHEMES = {"srt", "rist"}
+# Passed unencoded inside SRT URLs and on the ristreceiver command line, so URL delimiters are excluded.
+PASSPHRASE_RE = re.compile(r"[A-Za-z0-9!$()*+,\-./:;<>@\[\]^_{|}~]+")
+PASSPHRASE_LENGTH = {"srt": (10, 79), "rist": (1, 128)}
+ENCRYPTION_BITS = {"srt": (0, 128, 192, 256), "rist": (128, 256)}
 THUMBNAIL_SLOTS = threading.BoundedSemaphore(2)
 THUMBNAIL_SECONDS = 5.0
 THUMBNAIL_INTERVAL_S = 1.0
 HISTORY_SECONDS = 3600
+# FFmpeg cannot decode these from TS, so no preview is attempted.
+UNDECODABLE_VIDEO = {"av1": "AV1 in TS: FFmpeg has no TS demuxer support for AV1",
+                     "jpegxs": "JPEG XS: no decoder in the installed FFmpeg"}
 MAX_RECORD_SECONDS = 24 * 3600
 MIN_FREE_BYTES = 2 << 30
 CAPTURE_META_LIMITS = {"title": 120, "reference": 64, "description": 2000}
@@ -114,6 +128,100 @@ def srt_url(url: str, latency_ms: int, microseconds: bool) -> str:
     else:
         return url
     return urlunparse(parsed._replace(query=urlencode(query)))
+
+
+def public_config(item: dict[str, Any]) -> dict[str, Any]:
+    """Input settings as shown to clients: the passphrase is never sent back."""
+    result = {key: value for key, value in item.items() if key != "passphrase"}
+    result["passphrase_set"] = bool(item.get("passphrase"))
+    return result
+
+
+def srt_input_url(config: StreamConfig, microseconds: bool) -> str:
+    """SRT URL for the receiver: latency, listener mode and (for srt-live-transmit) the passphrase."""
+    url = srt_url(config.url, config.srt_latency_ms, microseconds)
+    extra = []
+    if config.link_mode == "listener":
+        parsed = urlparse(url)
+        if not parsed.hostname and microseconds:
+            url = urlunparse(parsed._replace(netloc=f"0.0.0.0:{parsed.port}"))
+        extra.append("mode=listener")
+    if config.passphrase and not microseconds:
+        extra.append(f"passphrase={config.passphrase}")
+        if config.encryption_bits:
+            extra.append(f"pbkeylen={config.encryption_bits // 8}")
+    if not extra:
+        return url
+    return url + ("&" if "?" in url else "?") + "&".join(extra)
+
+
+def rist_command(tool: str, config: StreamConfig, port: int) -> list[str]:
+    """ristreceiver in main profile, delivering the stream to a private loopback UDP port."""
+    parsed = urlparse(config.url)
+    listener = config.link_mode == "listener"
+    host = parsed.hostname or ("0.0.0.0" if listener else "")
+    if ":" in host:
+        host = f"[{host}]"
+    params = [p for p in parsed.query.split("&") if p and not (config.rist_buffer_ms and p.startswith("buffer="))]
+    if config.rist_buffer_ms:
+        params.append(f"buffer={config.rist_buffer_ms}")
+    url = f"rist://{'@' if listener else ''}{host}:{parsed.port}" + ("?" + "&".join(params) if params else "")
+    command = [tool, "-p", "1", "-S", "1000", "-v", "6", "-i", url, "-o", f"udp://127.0.0.1:{port}"]
+    if config.passphrase:
+        command += ["-s", config.passphrase, "-e", str(config.encryption_bits)]
+    return command
+
+
+def link_settings(config: StreamConfig) -> StreamConfig:
+    """Move mode and encryption out of an SRT/RIST URL into the input settings, then validate them."""
+    parsed = urlparse(config.url)
+    scheme = parsed.scheme.lower()
+    names = {"mode": "mode", "passphrase": "secret", "pbkeylen": "bits"} if scheme == "srt" else {
+        "secret": "secret", "aes-type": "bits"}
+    found, keep = {}, []
+    for part in (p for p in parsed.query.split("&") if p):
+        key, _, value = part.partition("=")
+        if key.lower() in names:
+            found[names[key.lower()]] = value
+        else:
+            keep.append(part)
+    if scheme == "rist" and "@" in parsed.netloc:
+        found["mode"] = "listener"
+    if found:
+        config.url = urlunparse(parsed._replace(netloc=parsed.netloc.rpartition("@")[2], query="&".join(keep)))
+    if "mode" in found:
+        if found["mode"].lower() not in ("caller", "listener"):
+            raise ValueError(f"{scheme.upper()} mode must be caller or listener")
+        config.link_mode = found["mode"].lower()
+    if "secret" in found:
+        config.passphrase = found["secret"]
+    if "bits" in found:
+        if not found["bits"].isdigit():
+            raise ValueError("encryption key length must be a number")
+        config.encryption_bits = int(found["bits"]) * (8 if scheme == "srt" else 1)
+    if config.link_mode not in ("caller", "listener"):
+        raise ValueError("connection mode must be caller or listener")
+    if type(config.passphrase) is not str or type(config.encryption_bits) is not int:
+        raise ValueError("passphrase must be text and the key length a whole number")
+    if config.passphrase:
+        low, high = PASSPHRASE_LENGTH[scheme]
+        if not low <= len(config.passphrase) <= high:
+            raise ValueError(f"{scheme.upper()} passphrase must be {low} to {high} characters")
+        if not PASSPHRASE_RE.fullmatch(config.passphrase):
+            raise ValueError("passphrase may contain letters, digits and !$()*+,-./:;<>@[]^_{|}~ "
+                             "(no spaces, quotes, &, #, ?, % or =)")
+        if config.encryption_bits not in ENCRYPTION_BITS[scheme]:
+            raise ValueError("RIST encryption must be AES-128 or AES-256" if scheme == "rist"
+                             else "SRT key length must be auto, AES-128, AES-192 or AES-256")
+    elif config.encryption_bits:
+        raise ValueError("enter the passphrase to use encryption")
+    if scheme == "rist":
+        if type(config.rist_buffer_ms) is not int or not (
+                config.rist_buffer_ms == 0 or 50 <= config.rist_buffer_ms <= 30000):
+            raise ValueError("RIST buffer must be 0 (librist default, 1000 ms) or a whole number from 50 to 30000 ms")
+    else:
+        config.rist_buffer_ms = 0
+    return config
 
 
 def _complete_thumbnail(data: bytes, log: str) -> bytes:
@@ -305,6 +413,7 @@ class StreamWorker(threading.Thread):
         self.reconnects = 0
         self.aligner: SrtDeframer | None = None
         self.srt_stats: SrtStats | None = None
+        self.rist_stats: RistStats | None = None
         self.srt_tool = ""
         self.resyncs_seen = 0
         self.thumbnail_jpeg: bytes | None = None
@@ -333,10 +442,10 @@ class StreamWorker(threading.Thread):
             scheme = urlparse(self.config.url).scheme.lower()
             if scheme in {"udp", "rtp"}:
                 self._run_udp()
-            elif scheme == "srt":
-                self._run_srt()
+            elif scheme in LINK_SCHEMES:
+                self._run_link(scheme)
             else:
-                raise ValueError("URL scheme must be udp, rtp, or srt")
+                raise ValueError("URL scheme must be udp, rtp, srt or rist")
         except Exception as exc:
             self.status = "failed"
             self.error = str(exc)
@@ -398,29 +507,36 @@ class StreamWorker(threading.Thread):
         finally:
             sock.close()
 
-    def _run_srt(self) -> None:
-        self.aligner = SrtDeframer()
-        self.srt_stats = SrtStats()
+    def _run_link(self, protocol: str) -> None:
+        if protocol == "srt":
+            self.aligner = SrtDeframer()
+            stats = self.srt_stats = SrtStats()
+            session = self._srt_session
+        else:
+            stats = self.rist_stats = RistStats()
+            session = self._rist_session
         failures = 0
         while not self.stop_event.is_set():
             started = time.monotonic()
-            reason = self._srt_session()
+            reason = session()
             if self.stop_event.is_set():
                 break
             failures = 0 if time.monotonic() - started > 60 else failures + 1
-            delay = SRT_BACKOFF_S[min(failures, len(SRT_BACKOFF_S) - 1)]
-            self.srt_stats.disconnected()
+            # A listener must be back quickly: the caller cannot connect while it is down.
+            delay = SRT_BACKOFF_S[0 if self.config.link_mode == "listener" else min(failures, len(SRT_BACKOFF_S) - 1)]
+            stats.disconnected()
             self.reconnects += 1
             self.status = "reconnecting"
             self.error = reason
             self._alarm(
                 1,
                 "INPUT_RECONNECT",
-                f"SRT input lost ({reason}); reconnecting in {delay} s "
+                f"{protocol.upper()} input lost ({reason}); reconnecting in {delay} s "
                 f"(reconnect #{self.reconnects})",
             )
             # The gap is reported by INPUT_RECONNECT; do not count it again as CC or PCR errors.
-            self.aligner.reset()
+            if self.aligner:
+                self.aligner.reset()
             self.analyzer.last_cc.clear()
             self.analyzer.last_pcr.clear()
             deadline = time.monotonic() + delay
@@ -454,7 +570,7 @@ class StreamWorker(threading.Thread):
                 "-pf:json",
                 f"-statsout:/dev/fd/{stats_write}",
                 "-ll:error",
-                srt_url(self.config.url, self.config.srt_latency_ms, False),
+                srt_input_url(self.config, False),
                 "file://con",
             ]
             self.srt_tool = "srt-live-transmit"
@@ -467,10 +583,16 @@ class StreamWorker(threading.Thread):
                 "-nostdin",
                 "-loglevel",
                 "error",
+                *(
+                    ["-passphrase", self.config.passphrase]
+                    + (["-pbkeylen", str(self.config.encryption_bits // 8)] if self.config.encryption_bits else [])
+                    if self.config.passphrase
+                    else []
+                ),
                 "-f",
                 "data",
                 "-i",
-                srt_url(self.config.url, self.config.srt_latency_ms, True),
+                srt_input_url(self.config, True),
                 "-map",
                 "0",
                 "-c",
@@ -567,7 +689,8 @@ class StreamWorker(threading.Thread):
                         else "no response from the SRT peer"
                     )
                 return f"{self.srt_tool} exited with code {process.returncode}"
-            if time.monotonic() - state["last"] > SRT_STALL_S:
+            waiting = self.status == "connecting" and self.config.link_mode == "listener"
+            if not waiting and time.monotonic() - state["last"] > SRT_STALL_S:
                 return f"no data for {SRT_STALL_S:g} s"
             return None
 
@@ -585,6 +708,109 @@ class StreamWorker(threading.Thread):
             process.stderr.close()
             if stats_reader:
                 stats_reader.join(timeout=2)
+
+    def _rist_session(self) -> str:
+        tool = shutil.which("ristreceiver")
+        self.srt_tool = "ristreceiver"
+        self.timestamp_source = "none (RIST is re-buffered by ristreceiver)"
+        if not tool:
+            return "ristreceiver is not installed (package rist-tools)"
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, self.rcvbuf_requested)
+        self.rcvbuf_bytes = sock.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+        count_drops = False
+        if SO_RXQ_OVFL:
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, SO_RXQ_OVFL, 1)
+                count_drops = True
+            except OSError:
+                pass
+        sock.bind(("127.0.0.1", 0))
+        sock.setblocking(False)
+        try:
+            process = subprocess.Popen(
+                rist_command(tool, self.config, sock.getsockname()[1]),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                bufsize=0,
+            )
+        except OSError as exc:
+            sock.close()
+            return f"cannot start ristreceiver: {exc}"
+        assert process.stdout is not None
+        log: deque[str] = deque(maxlen=20)
+
+        def drain() -> None:  # statistics and log share one pipe; an unread pipe blocks ristreceiver
+            for raw in iter(process.stdout.readline, b""):
+                line = raw.decode(errors="replace").strip()
+                flow = parse_rist_line(line)
+                if flow is not None:
+                    self.rist_stats.feed(flow)
+                elif "[ERROR]" in line or "[WARNING]" in line:
+                    log.append(line.split("] ", 1)[-1])
+
+        drainer = threading.Thread(target=drain, name=f"rist-log-{self.config.id}", daemon=True)
+        drainer.start()
+        state = {"last": time.monotonic(), "started": time.monotonic()}
+        self.status = "connecting"
+
+        def read() -> list[tuple[bytes, None]]:
+            units: list[tuple[bytes, None]] = []
+            while len(units) < 500:
+                try:
+                    if count_drops:
+                        data, ancillary, _, _ = sock.recvmsg(65535, 64)
+                        for level, kind, payload in ancillary:
+                            if level == socket.SOL_SOCKET and kind == SO_RXQ_OVFL and len(payload) >= 4:
+                                self.socket_drops = struct.unpack("I", payload[:4])[0]
+                    else:
+                        data = sock.recv(65535)
+                except BlockingIOError:
+                    break
+                units.append((data, None))
+            if units:
+                state["last"] = time.monotonic()
+                self.status, self.error = "running", ""
+            return units
+
+        def crypto_problem() -> str:
+            text = " ".join(log)
+            if "without keysize" in text:
+                return "the sender encrypts the stream: set its passphrase and AES key length on this input"
+            if "Malformed packet" in text or "NONCE" in text:
+                return "cannot decrypt the stream: check that the passphrase and AES key length match the sender"
+            return ""
+
+        def ended() -> str | None:
+            if process.poll() is not None:
+                drainer.join(timeout=2)
+                detail = log[-1] if log else ""
+                return f"ristreceiver exited with code {process.returncode}" + (f": {detail}" if detail else "")
+            now = time.monotonic()
+            if self.status == "running":
+                if now - state["last"] > SRT_STALL_S:
+                    return f"no data for {SRT_STALL_S:g} s"
+            elif now - state["started"] > SRT_STALL_S:
+                problem = crypto_problem()
+                if self.config.link_mode == "caller":
+                    detail = next((line for line in reversed(log) if line), "")
+                    return problem or "no response from the RIST sender" + (f" ({detail})" if detail else "")
+                self.error = problem  # a listener keeps waiting for the sender
+            return None
+
+        try:
+            return self._receive(read, sock.fileno(), ended) or "stopped"
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+            drainer.join(timeout=2)
+            process.stdout.close()
+            sock.close()
 
     def _receive(self, read, fd: int | None = None, ended=None) -> str | None:
         last_tick = time.monotonic()
@@ -728,6 +954,19 @@ class StreamWorker(threading.Thread):
                             "(retransmission arrived after the latency window); consider a higher SRT latency",
                             value=srt_delta["packetsDropped"],
                         )
+                if self.rist_stats:
+                    rist_delta = self.rist_stats.tick(
+                        time.time(), self.config.rist_buffer_ms or RIST_DEFAULT_BUFFER_MS
+                    )
+                    sample["srt"] = self.rist_stats.latest_point()
+                    if rist_delta["packetsDropped"]:
+                        self._alarm(
+                            1,
+                            "RIST_LOST",
+                            f"{rist_delta['packetsDropped']} RIST packet(s) not recovered in time "
+                            "(retransmission missed the buffer window); consider a larger RIST buffer",
+                            value=rist_delta["packetsDropped"],
+                        )
                 self.store.metric(self.config.id, sample)
                 for event in self.analyzer.scte35[self.scte35_index :]:
                     self.store.scte35(self.config.id, event)
@@ -831,8 +1070,10 @@ class StreamWorker(threading.Thread):
         }
 
     def srt_report(self) -> dict[str, Any]:
+        if self.rist_stats:
+            return {**self.rist_stats.report(self.config.rist_buffer_ms), "tool": "ristreceiver"}
         if not self.srt_stats:
-            raise ValueError("this input is not an SRT input")
+            raise ValueError("this input is not an SRT or RIST input")
         if self.srt_tool != "srt-live-transmit":
             return {
                 "available": False,
@@ -842,6 +1083,7 @@ class StreamWorker(threading.Thread):
             }
         return {
             **self.srt_stats.report(self.config.srt_latency_ms),
+            "protocol": "SRT",
             "tool": self.srt_tool,
         }
 
@@ -1180,6 +1422,8 @@ class StreamWorker(threading.Thread):
                 "reason": f"Expected one video PID; found {len(videos)}",
             }
         video = videos[0]
+        if video.get("codec") in UNDECODABLE_VIDEO:
+            return {"eligible": False, "reason": UNDECODABLE_VIDEO[video["codec"]]}
         return {
             "eligible": True,
             "program": number,
@@ -1408,7 +1652,7 @@ class StreamWorker(threading.Thread):
                 if self.status == "running"
                 else 0.0
             ),
-            **asdict(self.config),
+            **public_config(asdict(self.config)),
             "status": self.status,
             "error": self.error,
             "last_packet_at": self.last_packet_at,
@@ -1436,7 +1680,7 @@ class StreamWorker(threading.Thread):
             "srt": (
                 self.srt_stats.summary
                 if self.srt_stats and self.srt_tool == "srt-live-transmit"
-                else None
+                else self.rist_stats.summary if self.rist_stats else None
             ),
         }
 
@@ -1535,7 +1779,7 @@ class MonitorManager:
                 self.workers[stream_id].state()
                 if stream_id in self.workers
                 else {
-                    **item,
+                    **public_config(item),
                     "status": "restarting" if item.get("enabled", True) else "disabled",
                 }
             )
@@ -1562,11 +1806,29 @@ class MonitorManager:
             raise ValueError("stream id may contain letters, numbers, '-' and '_'")
         if not config.name.strip() or not config.url.strip():
             raise ValueError("name and URL are required")
-        if urlparse(config.url).scheme.lower() not in {"udp", "rtp", "srt"}:
-            raise ValueError("URL scheme must be udp://, rtp:// or srt://")
+        scheme = urlparse(config.url).scheme.lower()
+        if scheme not in {"udp", "rtp", *LINK_SCHEMES}:
+            raise ValueError("URL scheme must be udp://, rtp://, srt:// or rist://")
+        if scheme in LINK_SCHEMES:
+            config = link_settings(config)
+        elif config.link_mode != "caller" or config.passphrase or config.encryption_bits or config.rist_buffer_ms:
+            raise ValueError("connection mode, encryption and RIST buffer apply only to SRT and RIST inputs")
         parsed = urlparse(config.url)
-        if not parsed.hostname or not parsed.port or not 1 <= parsed.port <= 65535:
-            raise ValueError("input URL requires a host and valid port")
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        if not port or not 1 <= port <= 65535:
+            raise ValueError("input URL requires a valid port")
+        if parsed.hostname:
+            if config.link_mode == "listener":
+                try:
+                    socket.inet_pton(socket.AF_INET6 if ":" in parsed.hostname else socket.AF_INET, parsed.hostname)
+                except OSError as exc:
+                    raise ValueError("a listener URL may only contain a local IP address to bind to, or none "
+                                     "(e.g. srt://:9000 or rist://0.0.0.0:8000)") from exc
+        elif config.link_mode != "listener":
+            raise ValueError("input URL requires a host (a listener may leave it empty)")
         for key in ("enabled", "pcr_accuracy_alarm"):
             if key in data and type(data[key]) is not bool:
                 raise ValueError(f"{key} must be true or false")
@@ -1616,7 +1878,7 @@ class MonitorManager:
         return (
             self.workers[config.id].state()
             if config.enabled
-            else {**asdict(config), "status": "disabled"}
+            else {**public_config(asdict(config)), "status": "disabled"}
         )
 
     def import_streams(
@@ -1674,7 +1936,7 @@ class MonitorManager:
                     errors.append({"row": number, "message": str(exc)})
             result = {
                 "revision": signature,
-                "changes": changes,
+                "changes": [{**item, "config": public_config(item["config"])} for item in changes],
                 "errors": errors,
                 "applied": False,
             }
@@ -2108,5 +2370,13 @@ class MonitorManager:
 
     def _write_config(self) -> None:
         temporary = self.config_path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(self.settings, indent=2) + "\n")
+        try:
+            mode = self.config_path.stat().st_mode & 0o660
+        except FileNotFoundError:
+            mode = 0o640
+        # Inputs can hold SRT/RIST passphrases: never leave the file readable by other users.
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as handle:
+            os.fchmod(handle.fileno(), mode)
+            handle.write(json.dumps(self.settings, indent=2) + "\n")
         temporary.replace(self.config_path)

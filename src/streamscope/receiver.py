@@ -70,6 +70,12 @@ class TelemetryStore:
         self.emit("pid_metrics", *args, **kwargs)
 
 
+def _public(config) -> dict[str, Any]:
+    from .monitor import public_config
+
+    return public_config(asdict(config))
+
+
 def _receiver_main(
     config: dict[str, Any],
     settings: dict[str, Any],
@@ -211,7 +217,7 @@ class ProcessWorker(threading.Thread):
         self.telemetry_error = ""
         self.rpc_active = False
         self.snapshot = {
-            **asdict(config),
+            **_public(config),
             "status": "starting",
             "recording": None,
             "trigger": None,
@@ -350,7 +356,7 @@ class ProcessWorker(threading.Thread):
                 failures = 0 if time.monotonic() - started > 60 else failures + 1
                 with self.lock:
                     self.snapshot = {
-                        **asdict(self.config),
+                        **_public(self.config),
                         "status": "restarting",
                         "recording": None,
                         "trigger": None,

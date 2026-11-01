@@ -566,6 +566,16 @@ def _picture_type(es: bytes, codec: str) -> str | None:
                 return "BLA"
             if kind <= 9:
                 return "P/B"
+        elif codec == "vvc" and len(header) >= 2 and not header[0] & 0x80:
+            kind = header[1] >> 3
+            if kind in (7, 8):
+                return "IDR"
+            if kind == 9:
+                return "CRA"
+            if kind == 10:
+                return "GDR"
+            if kind <= 3:
+                return "P/B"
         elif codec in ("mpeg2video", "mpeg1video"):
             if header[0] == 0xB8 and len(header) >= 5:
                 closed_gop = bool(header[4] & 0x40)
@@ -579,7 +589,7 @@ def _picture_type(es: bytes, codec: str) -> str | None:
 def _picture_types(
     path: Path, pid: int, codec: str, positions: list[int], metadata: bool = False
 ) -> list[Any]:
-    if codec not in ("h264", "hevc", "mpeg2video", "mpeg1video"):
+    if codec not in ("h264", "hevc", "vvc", "mpeg2video", "mpeg1video"):
         return [None] * len(positions)
     types: list[str | None] = []
     with path.open("rb") as handle:
@@ -637,6 +647,9 @@ def _picture_types(
                                 and len(header) > 1
                                 and (header[0] >> 1) & 63 <= 31
                             ):
+                                traits["temporal_id"] = (header[1] & 7) - 1
+                                break
+                            if codec == "vvc" and len(header) > 1 and not header[0] & 0x80 and header[1] >> 3 <= 11:
                                 traits["temporal_id"] = (header[1] & 7) - 1
                                 break
                         found = traits

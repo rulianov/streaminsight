@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from . import media, psi_export, spreadsheets
 from .monitor import MonitorManager, clean_capture_meta, network_interfaces
 from .media_jobs import MediaJobs
+from .pq_jobs import PqJobs
 
 MAX_UPLOAD_BYTES = 50 << 30
 DECODE_SLOTS = threading.BoundedSemaphore(media.DECODE_CONCURRENCY)
@@ -54,6 +55,7 @@ class IndexCache:
 
 class ApiHandler(BaseHTTPRequestHandler):
     jobs: MediaJobs
+    pq: PqJobs
     manager: MonitorManager
     proxies: media.ProxyManager
     indexes = IndexCache()
@@ -273,6 +275,19 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(self.manager.audio_levels(query.get("path") or ""))
             elif path.startswith("/api/media/jobs/"):
                 self._json(self.jobs.status(path.rsplit("/", 1)[-1]))
+            elif path == "/api/pq/files":
+                self._json(self.pq.files())
+            elif path == "/api/pq/probe":
+                self._json(self.pq.probe(query.get("path")))
+            elif path == "/api/pq/jobs":
+                self._json(self.pq.list())
+            elif re.fullmatch(r"/api/pq/jobs/[0-9a-f-]+/csv", path):
+                name, body = self.pq.csv(path.split("/")[4])
+                self._send(body, "text/csv; charset=utf-8", headers={
+                    "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),
+                    "Cache-Control": "no-store"})
+            elif re.fullmatch(r"/api/pq/jobs/[0-9a-f-]+", path):
+                self._json(self.pq.get(path.rsplit("/", 1)[-1]))
             elif path.startswith("/api/media/captions/"):
                 parts = path.split("/")
                 if len(parts) != 6:
@@ -330,6 +345,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                 data = self._request_json()
                 self._json(self.jobs.request("captions", {"path": str(self._media(data.get("path"))),
                            "cache_dir": str(self.manager.cache_dir)}), 202)
+            elif path == "/api/pq/jobs":
+                self._json(self.pq.submit(self._request_json()), 202)
             elif path == "/api/inputs/apply":
                 data = self._request_json()
                 rows = data.get("rows")
@@ -432,7 +449,9 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         try:
-            if self.path == "/api/capture":
+            if re.fullmatch(r"/api/pq/jobs/[0-9a-f-]+", self.path):
+                self._json(self.pq.delete(self.path.rsplit("/", 1)[-1]))
+            elif self.path == "/api/capture":
                 self._json(self.manager.delete_capture(self._request_json()["path"]))
             elif self.path == "/api/capture/trigger":
                 self._json(
@@ -740,6 +759,13 @@ def main() -> None:
     ApiHandler.manager = manager
     ApiHandler.proxies = media.ProxyManager(manager.cache_dir)
     ApiHandler.jobs = MediaJobs(manager.cache_dir)
+    pq_dir = Path(manager.settings.get("pq_dir") or Path(manager.settings["database"]).parent / "pq")
+    for folder in ("references", "outputs"):
+        (pq_dir / folder).mkdir(parents=True, exist_ok=True)
+    ApiHandler.pq = PqJobs(manager.cache_dir, {"PQ references": pq_dir / "references",
+                                               "PQ outputs": pq_dir / "outputs",
+                                               "Captures": manager.capture_dir, "Uploads": manager.upload_dir},
+                           manager.settings.get("pq_threads"))
     server = ThreadingHTTPServer(
         (
             manager.settings.get("http_bind", "0.0.0.0"),
@@ -764,6 +790,7 @@ def main() -> None:
     try:
         server.serve_forever()
     finally:
+        ApiHandler.pq.stop()
         manager.stop()
         manager.store.prune()
         server.server_close()

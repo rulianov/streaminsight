@@ -384,7 +384,7 @@ class GraphTests(unittest.TestCase):
             path = Path(directory) / "synthetic.ts"
             path.write_bytes(b"".join(self.packets(100, 50, with_pat=True)))
             result = analyze_file(path)
-        self.assertEqual(result["analyzer_version"], 4)
+        self.assertEqual(result["analyzer_version"], 5)
         buffers = {b["pid"]: b for b in result["graphs"]["buffers"]}
         self.assertEqual(buffers[0x100]["peak_bytes"], 3 * 736)
         self.assertEqual(buffers[0x100]["name"], "H.264/AVC video")
@@ -766,15 +766,13 @@ class DeinterlaceTests(unittest.TestCase):
                     "-t",
                     "2",
                     "-vf",
-                    "tinterlace=interleave_top,format=yuv420p",
+                    "tinterlace=interleave_top,setfield=tff,format=yuv420p",
                     "-c:v",
                     "mpeg2video",
                     "-b:v",
                     "2M",
                     "-flags",
                     "+ildct+ilme",
-                    "-top",
-                    "1",
                     "-f",
                     "mpegts",
                     str(path),

@@ -36,7 +36,8 @@ Thumbnail generation decodes references before selecting keyframes, rather than 
 - Per-socket multicast-group isolation (`IP_MULTICAST_ALL=0` on Linux), so inputs sharing one UDP port only receive their configured group
 - UDP unicast
 - RTP multicast/unicast with RTP sequence-loss detection
-- SRT inputs (caller) through `srt-live-transmit` (libsrt link statistics: RTT, loss, retransmissions, unrecovered packets, latency recommendation) or FFmpeg, received byte-for-byte without re-multiplexing, with configurable latency and automatic reconnection
+- SRT inputs, caller or listener, with AES-128/192/256 encryption, through `srt-live-transmit` (libsrt link statistics: RTT, loss, retransmissions, unrecovered packets, latency recommendation) or FFmpeg, received byte-for-byte without re-multiplexing, with configurable latency and automatic reconnection
+- RIST inputs (main profile), caller or listener, with AES-128/256 encryption, through `ristreceiver` (librist link statistics: RTT, loss before and after retransmission, NACK rounds, buffer headroom, link quality), received byte-for-byte, with configurable buffer and automatic reconnection
 - Three alarm priorities, per-PID alarms and alarm history with filters by input, priority group, alarm type and PID
 - Live bitrate graphs for the whole TS and every PID (1 s resolution for the last hour, 1 min averages for 30 days, log scale, per-PID toggles)
 - Stream-wall dashboard with fleet health, aggregate bitrate/PID counts, search, attention/disabled filters, sortable feeds, edit/enable/disable/capture actions and per-input detail view
@@ -63,6 +64,7 @@ Thumbnail generation decodes references before selecting keyframes, rather than 
 - Findings summary flags the ad-insertion issues found in this project (multi-slice pictures, GA94 captions, EOS NALs, non-IDR splice points, splice_immediate)
 - Timing diagnosis: every PCR / PTS / DTS / buffer problem is reported with PID, stream time, packet number and byte offset, the measured value against its limit, and an explanation of cause and effect; each location has an **Inspect** button that opens the frame in the Video Inspector. Checks: PCR interval > 40 ms and > 100 ms, PCR discontinuity, PCR accuracy (per 1 s window, restarted at splices), PTS repetition > 700 ms, DTS jumps, irregular video frame cadence, DTS order, PTS < DTS, buffer underflow (DTS before PCR), low buffer margin, and buffer delay above the ISO/IEC 13818-1 limits (1 s MPEG-2/audio, 10 s AVC/HEVC)
 - Video Inspector: frame-exact decode of any frame of any video PID, A/B comparison, synchronized playback, PSNR/SSIM, selectable deinterlacer (Auto, bwdif, yadif, w3fdif) with field-order override
+- Picture quality: full-reference VMAF (and VMAF NEG), PSNR, SSIM and MS-SSIM of encodes or live captures against their source (MOV/MXF ProRes, DNxHD, v210 and other uncompressed, MP4, TS, …), with automatic deinterlacing, scaling, frame-rate matching and content-based frame alignment that follows dropped or repeated pictures; several outputs of one source are overlaid in one graph
 - SCTE-35 page filters over the whole stored history: time range, source, PID, command, event ID, segmentation type, out-of-network, splice immediate, bad CRC and free-text search, with CSV export
 - Offline analysis and frame decoding run in separate low-priority processes, so they cannot cause packet loss on live inputs
 - FFprobe codec/program/format report when FFprobe is installed
@@ -77,8 +79,10 @@ StreamInsight targets a dedicated Linux server. There is no fixed input count li
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | OS                 | Linux with systemd (tested on RHEL/Rocky/Alma 9 with SELinux enforcing); a container image is also provided                                                                                                                                                                                                                                                     |
 | Python             | 3.11 or newer. RHEL 9 ships 3.9, so install `python3.11` next to it; never replace the system `python3`                                                                                                                                                                                                                                                         |
-| FFmpeg and FFprobe | In `PATH`, built with H.264, HEVC and MPEG-2 decoders (required for SRT inputs, codec reports, the Video Inspector, audio levels and deinterlacing). On RHEL-family systems use a static build or RPM Fusion; the "free" `ffmpeg-free` build has no H.264 decoder                                                                                               |
+| FFmpeg and FFprobe | **9.0.2 or newer** in `PATH` (tested: BtbN static `ffmpeg-n9.0-latest-linux64-gpl-9.0`, FFmpeg 9.0.2). Needs H.264, HEVC, VVC and MPEG-2 decoders (SRT via FFmpeg, codec reports, Video Inspector, thumbnails, audio levels, deinterlacing). FFmpeg 7.0 decodes VVC only in experimental mode and is no longer supported. On RHEL-family systems use the static build below; the "free" `ffmpeg-free` RPM has no H.264 decoder |
 | TSDuck (optional)  | `tstabcomp` enables the decoded PSI/SI XML export                                                                                                                                                                                                                                                                                                               |
+| SRT tools          | `srt-live-transmit` (package `srt`, tested 1.4.4) for SRT link statistics; without it SRT inputs use FFmpeg                                                                                                                                                                                                                                                    |
+| RIST tools         | `ristreceiver` (package `rist-tools` with `librist`, tested 0.2.7 from EPEL 9), required for RIST inputs                                                                                                                                                                                                                                                        |
 | Network            | The selected NIC needs an IPv4 address and multicast routing must reach the host                                                                                                                                                                                                                                                                                |
 | Disk               | Sized for captures and uploads; metrics themselves are small                                                                                                                                                                                                                                                                                                    |
 | Cores and memory   | Each enabled input has its own receiver process; heavy work runs in separate low-priority processes. Capacity depends on aggregate packet rate and parsing cost, not a one-input-per-core limit. Allow headroom for OS/network/analysis and each input's rolling buffer (bitrate × rolling seconds). Watch per-input receive lag and drops while adding inputs. |
@@ -94,15 +98,16 @@ dnf install -y python3.11 tar xz rsync        # use python3.12 if 3.11 is not of
 # Debian/Ubuntu: apt install -y python3 python3-venv rsync
 ```
 
-FFmpeg (static build with all codecs):
+FFmpeg 9.0.2 (static build with VVC, AV1, VMAF, SRT and RIST support):
 
 ```bash
 cd /tmp
-curl -LO https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
-tar xf ffmpeg-release-amd64-static.tar.xz
-install -m 0755 ffmpeg-*-amd64-static/ffmpeg ffmpeg-*-amd64-static/ffprobe /usr/local/bin/
+curl -LO https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz
+mkdir ffmpeg-9.0 && tar -xJf ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz -C ffmpeg-9.0 --strip-components=1
+install -m 0755 ffmpeg-9.0/bin/ffmpeg ffmpeg-9.0/bin/ffprobe /usr/local/bin/
 restorecon -v /usr/local/bin/ffmpeg /usr/local/bin/ffprobe 2>/dev/null   # SELinux label
-sudo -u nobody ffprobe -version | head -1
+sudo -u nobody ffmpeg -hide_banner -version | head -1                     # ffmpeg version n9.0.x
+ffmpeg -hide_banner -decoders | grep -E ' (vvc|hevc|h264) '               # all three must be listed
 ```
 
 SRT link statistics (RTT, loss, retransmissions, unrecovered packets) need `srt-live-transmit` from the `srt` package. Without it, SRT inputs still work through FFmpeg, but the SRT link window cannot show libsrt counters:
@@ -110,6 +115,13 @@ SRT link statistics (RTT, loss, retransmissions, unrecovered packets) need `srt-
 ```bash
 dnf install -y epel-release && dnf install -y srt        # Debian/Ubuntu: apt install -y srt-tools
 srt-live-transmit -version
+```
+
+RIST inputs need `ristreceiver` from `rist-tools` (librist 0.2.7 in EPEL 9):
+
+```bash
+dnf install -y epel-release && dnf install -y rist-tools  # Debian/Ubuntu: apt install -y rist-tools
+ristreceiver --help 2>&1 | grep -m1 version              # ... libRIST library: 0.2.7
 ```
 
 ### 2. Create the service user and directories
@@ -240,6 +252,10 @@ journalctl -u streamscope -n 15 --no-pager
 
 After the upgrade, hard-refresh the browser (Ctrl+Shift+R) so it loads the new web UI. Analyses stored by an older analyzer show a banner; press **Re-analyze** on any report you want to see with the new scan type, graphs and buffer checks.
 
+**Upgrading to 0.12 or later** also requires FFmpeg 9.0.2 or newer (Installation step 1) before the restart. Keep the previous binaries so you can roll back: `cp -a /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg.prev; cp -a /usr/local/bin/ffprobe /usr/local/bin/ffprobe.prev`. Frame indexes, thumbnails and playback proxies are keyed to the decoder build and rebuild automatically on first use; reload open Inspector sources.
+
+**Upgrading to 0.13 or later** adds RIST inputs: install `rist-tools` (Installation step 1) if you will use them. Existing SRT inputs keep working unchanged (caller, no encryption unless the URL already carried a passphrase). After the restart StreamInsight rewrites `/etc/streamscope/config.json` without access for other users on the next settings change; to do it now: `chmod o-rwx /etc/streamscope/config.json`.
+
 **Rolling back**
 
 ```bash
@@ -275,7 +291,10 @@ Input URLs:
 udp://239.10.11.1:50000
 rtp://235.10.11.1:50000
 udp://192.0.2.10:5000
-srt://198.51.100.20:9000?mode=caller&latency=200
+srt://198.51.100.20:9000?latency=200          # SRT caller
+srt://:9000                                   # SRT listener (Connection mode: Listener)
+rist://198.51.100.30:8000                     # RIST caller, main profile
+rist://:8000                                  # RIST listener (Connection mode: Listener)
 ```
 
 For multicast, select the interface by Linux name (`eth0`, `bond0`) or IPv4 address. The service joins the group with that interface address. RTP is detected from the packet header; `rtp://` also documents the expected transport in configuration.
@@ -286,11 +305,11 @@ Each input has an optional expected bitrate (entered in Mb/s) and tolerance. A z
 
 ### Import and export input lists
 
-Use **Overview > Export inputs** to download a real `.xls` or `.xlsx` workbook. The export contains every configured input, including disabled inputs, and every setting. Use it as an editable import template. URLs may contain credentials; keep exported spreadsheets private.
+Use **Overview > Export inputs** to download a real `.xls` or `.xlsx` workbook. The export contains every configured input, including disabled inputs, and every setting except SRT/RIST passphrases, which never leave the server. Use it as an editable import template; imported rows keep each input's saved passphrase. URLs may still contain other credentials (for example an SRT `streamid`); keep exported spreadsheets private.
 
 Use **Import inputs**, select an Excel file, and press **Preview**. Review additions and updates, confirm, then apply. Rows match existing inputs by `id`; inputs not listed are kept. All rows are checked before any changes are saved. Duplicate IDs and invalid settings are rejected. A changed input restarts, while unchanged inputs do not. Stop an input's recording or disarm its trigger before updating it. Stored history and captures are kept. There is no fixed ten-input limit.
 
-The sheet is named `Inputs` (or the first worksheet is used). Required columns are `id`, `name`, `url`; optional columns use the exact names in the export, including `interface`, `enabled`, `expected_bitrate_bps`, `capture_seconds` and `srt_latency_ms`. Bitrate is in **bit/s** and latency in **milliseconds**. Booleans accept TRUE/FALSE, yes/no or 1/0. Missing optional columns preserve existing settings, or use defaults for new inputs; a blank interface cell selects the system default. Files are limited to 2 MiB and 1000 rows per upload, not a total input limit. Formula cells in XLSX are rejected; use literal values.
+The sheet is named `Inputs` (or the first worksheet is used). Required columns are `id`, `name`, `url`; optional columns use the exact names in the export, including `interface`, `enabled`, `expected_bitrate_bps`, `capture_seconds`, `srt_latency_ms`, `link_mode` (`caller`/`listener`), `encryption_bits` (0, 128, 192, 256) and `rist_buffer_ms`. Bitrate is in **bit/s** and latency in **milliseconds**. Booleans accept TRUE/FALSE, yes/no or 1/0. Missing optional columns preserve existing settings, or use defaults for new inputs; a blank interface cell selects the system default. Files are limited to 2 MiB and 1000 rows per upload, not a total input limit. Formula cells in XLSX are rejected; use literal values.
 
 ### Server health
 
@@ -298,19 +317,23 @@ Planned service shutdown marks every receiver as stopping before waiting for thr
 
 Enabled inputs own their sockets, parsing, captures and ring buffers in separate processes. HTTP and SQLite work run in the parent, with bounded asynchronous telemetry; slow database writes cannot block packet reception. Receiver exits are alarmed as `RECEIVER_RESTART` and restarted with backoff. A missing heartbeat for 15 seconds triggers restart; an active bounded control request is allowed to finish first. Automatic recovery restores input configuration, but resets live counters/ring buffers and does not silently rearm triggers or resume interrupted recordings. Restarting cannot recover packets already lost.
 
-Health includes each receiver's PID, CPU, memory, kernel receive lag, sample interval, socket drops, restart count and telemetry status. Kernel receive lag above 500 ms raises `RECEIVER_BACKLOG`; SRT receive lag is unavailable because libsrt re-buffers the stream. Lag, intervals, telemetry-loss counts and UDP-drop counters are persisted with metrics using original sample times. Bounded telemetry overflow is explicitly reported; it is not treated as packet loss. CPU placement is left to the OS rather than pinning one input per core. Host-wide thumbnail decoding concurrency is bounded independently.
+Health includes each receiver's PID, CPU, memory, kernel receive lag, sample interval, socket drops, restart count and telemetry status. Kernel receive lag above 500 ms raises `RECEIVER_BACKLOG`; SRT and RIST receive lag is unavailable because libsrt and librist re-buffer the stream. Lag, intervals, telemetry-loss counts and UDP-drop counters are persisted with metrics using original sample times. Bounded telemetry overflow is explicitly reported; it is not treated as packet loss. CPU placement is left to the OS rather than pinning one input per core. Host-wide thumbnail decoding concurrency is bounded independently.
 
 There is no absolute zero-loss guarantee: network loss, a failed host, exhausted memory, a stalled disk or insufficient aggregate CPU can still cause loss. Add capacity based on measured receive lag and drops, not just total CPU percent. Stop active captures and triggers before deployment.
 
 The **Health** tab samples the host every five seconds on a background thread and shows CPU usage and load averages, available memory, swap, uptime, free/total disk space for capture/upload/database/cache paths, interface link state and cumulative error/drop counters, and StreamInsight process CPU/memory/threads. Samples are stored in the database (same retention as metrics) and drawn as two charts over 15 minutes to 7 days: **CPU** (host average and peak, % of all cores, and StreamInsight = service + receivers + decoders) and **Memory** (host used, StreamInsight resident memory and swap, % of RAM/swap). Each chart has a colour legend (click to hide a series), hover shows time and values, drag zooms and double-click resets.
 
-**Critical events** lists, for the selected range: service starts/stops, unclean exits (`SERVICE_CRASH`: the previous run never logged a clean stop) and host reboots; kernel UDP receive-buffer drops (`/proc/net/snmp` RcvbufErrors, host-wide), network backlog drops (`/proc/net/softnet_stat`), NIC receive drops/errors and link down; out-of-memory kills (`/proc/vmstat`); CPU ≥ 90 % for 15 s, memory ≥ 90 %, swap ≥ 50 % and disk free ≤ 10 % with recovery events; and the receiver alarms `RECEIVER_RESTART`, `RECEIVER_DROPS`, `INPUT_FAILED` (critical) and `RECEIVER_BACKLOG`, `SRT_DROPPED`, `INPUT_RECONNECT` (warning). Counter events are aggregated to at most one per minute.
+**Critical events** lists, for the selected range: service starts/stops, unclean exits (`SERVICE_CRASH`: the previous run never logged a clean stop) and host reboots; kernel UDP receive-buffer drops (`/proc/net/snmp` RcvbufErrors, host-wide), network backlog drops (`/proc/net/softnet_stat`), NIC receive drops/errors and link down; out-of-memory kills (`/proc/vmstat`); CPU ≥ 90 % for 15 s, memory ≥ 90 %, swap ≥ 50 % and disk free ≤ 10 % with recovery events; and the receiver alarms `RECEIVER_RESTART`, `RECEIVER_DROPS`, `INPUT_FAILED` (critical) and `RECEIVER_BACKLOG`, `SRT_DROPPED`, `RIST_LOST`, `INPUT_RECONNECT` (warning). Counter events are aggregated to at most one per minute.
 
 The page also shows live/enabled input counts, aggregate bitrate, UDP socket drops, reconnects, active captures/triggers and running analyses. Resource warnings flag CPU or memory above 90%, storage above 90% used or below 2 GiB free, current socket drops, and enabled inputs with no signal. Storage paths may share a filesystem, so their free-space values must not be summed. Interface counters are since boot; socket counters are since input restart.
 
 ### SRT inputs
 
-StreamInsight connects as an SRT caller (`srt://host:port`, add SRT options such as `?passphrase=...&streamid=...` if the source needs them). When `srt-live-transmit` is installed it receives SRT and reports libsrt statistics; otherwise FFmpeg is used. Either way only the SRT transport is handled: the payload is passed through unchanged, so PIDs, continuity counters, PCR and tables are exactly what the source sends, and results match other analyzers. Many encoders and gateways send **RTP/TS over SRT** (a 12-byte RTP header before every 7 TS packets); StreamInsight detects this framing automatically, strips the RTP headers and uses the RTP sequence numbers for exact loss, reordering and duplicate counts. The card's network table shows which framing was detected. Plain TS over SRT is re-aligned to 188-byte packets; a real loss of sync is counted once per event.
+**Connection mode** (Edit input): **Caller** connects to `srt://host:port` (the source is the listener). **Listener** opens the port on this server and waits for the source to call it: enter `srt://:9000` (all addresses) or `srt://<local IP>:9000`, and open UDP 9000 in the firewall (`firewall-cmd --permanent --add-port=9000/udp && firewall-cmd --reload`). A listener that has no caller yet keeps waiting without reconnect alarms (the card shows `NO_SIGNAL`); after a caller disconnects it is listening again within 1 s. SRT rendezvous mode is not supported. URL options such as `streamid=` are passed through; `mode=`, `passphrase=` and `pbkeylen=` typed in a URL are moved into the input settings when saved.
+
+**Encryption**: choose AES-128, AES-192, AES-256 or "key length set by the sender" and enter the passphrase (10–79 characters, as on the source). StreamInsight passes it to `srt-live-transmit` (`passphrase`/`pbkeylen`) or FFmpeg (`-passphrase`/`-pbkeylen`). A wrong passphrase is reported by the source refusing the connection, shown as the reconnect reason.
+
+When `srt-live-transmit` is installed it receives SRT and reports libsrt statistics; otherwise FFmpeg is used. Either way only the SRT transport is handled: the payload is passed through unchanged, so PIDs, continuity counters, PCR and tables are exactly what the source sends, and results match other analyzers. Many encoders and gateways send **RTP/TS over SRT** (a 12-byte RTP header before every 7 TS packets); StreamInsight detects this framing automatically, strips the RTP headers and uses the RTP sequence numbers for exact loss, reordering and duplicate counts. The card's network table shows which framing was detected. Plain TS over SRT is re-aligned to 188-byte packets; a real loss of sync is counted once per event.
 
 **SRT latency** is set per input in milliseconds (**Edit > SRT latency**; 0 = SRT default 120 ms). StreamInsight writes it in the unit each receiver expects (milliseconds for `srt-live-transmit`, microseconds for FFmpeg), replacing any `latency=` in the URL. Both ends negotiate and use the higher value.
 
@@ -326,6 +349,28 @@ Verdict: **PROBLEM** if disconnected, any unrecovered packet in the last 60 s, o
 If the source stops, the receiver exits, or no data arrives for 10 s, StreamInsight raises `INPUT_RECONNECT` (P1, with the reason) and reconnects after 1, 2, 5, 10 and then every 30 s, indefinitely. The card shows `reconnecting (n)` and the reason. Continuity and PCR tracking restart after a reconnect, so the gap is reported once instead of as a burst of CC/PCR errors.
 
 Many SRT sources accept only one caller. While StreamInsight is connected, a second receiver (for example another analyzer or a test `ffmpeg`) may be refused or receive nothing.
+
+### RIST inputs
+
+RIST is received with `ristreceiver` (librist, **main profile**), which delivers the stream unchanged to a private loopback UDP port inside the input's receiver process; PIDs, continuity counters, PCR and tables are exactly what the source sends. Install `rist-tools` first (Installation step 1).
+
+- **Caller**: `rist://host:port`; the source must be a RIST listener on that port.
+- **Listener**: `rist://:port` (or `rist://<local IP>:port`); the source sends to `rist://<this server>:port`. Main profile uses one UDP port; open it in the firewall. A `rist://@host:port` URL is accepted and saved as listener mode.
+- **Encryption**: AES-128 or AES-256 with a pre-shared passphrase (1–128 characters), passed to `ristreceiver -s/-e`. Both ends must use the same key length and passphrase. If the source encrypts and this input does not, or the passphrase/key length differs, the input shows the reason ("the sender encrypts the stream…" or "cannot decrypt the stream…") instead of just "no data".
+- **RIST buffer** (ms): time allowed for retransmissions; 0 = librist default 1000 ms. Use the same value as the source. Other librist URL options (for example `cname=`, `rtt-min=`, `weight=`) are passed through.
+
+**RIST link statistics** (click the RIST line on the card, or **RIST link statistics** in the input detail) use librist's per-second flow statistics:
+
+- _Delivery_: unrecovered packets (holes released to the output: visible errors), packets that arrived after their output time, and librist link quality (received ÷ (received + missing)).
+- _Network_: loss before retransmission (gaps seen on arrival), recovered share, RTT now and min/avg/max, number of live paths.
+- _Buffer headroom_: configured buffer, average time in buffer, how many recovery rounds fit (buffer ÷ max(peak RTT, librist rtt-min 50 ms)), and how many NACK rounds recoveries actually needed (1, 2, 3, 4, 5+).
+- Charts of RTT/time in buffer and missing/recovered/unrecovered/late packets per second, a counter table (also duplicates, reordered, retransmission requests, buffer-full drops), and StreamInsight's own continuity-counter check.
+
+Verdict: **PROBLEM** if disconnected, any unrecovered packet in the last 60 s, or more than one reconnect in 15 min; **CHECK** for unrecovered packets earlier in the 15 min, network loss above 1 %, late or buffer-full drops, one reconnect, or recoveries that needed nearly all the rounds the buffer allows; otherwise **HEALTHY**. Every second with unrecovered packets raises `RIST_LOST` (P1). Minute summaries are stored with the same retention as SRT history.
+
+Reconnection works as for SRT: a caller that gets no response, a receiver exit, or no data for 10 s raises `INPUT_RECONNECT` with the reason and restarts the receiver (1, 2, 5, 10, then every 30 s); a listener restarts within 1 s and otherwise waits for the source.
+
+**Passphrases** (SRT and RIST) are stored only in `/etc/streamscope/config.json`, which StreamInsight writes without access for other users (mode 0640 or stricter). They are never returned by the API, shown in the UI or exported. `srt-live-transmit` and `ristreceiver` accept them only on the command line, so while an input runs its passphrase is in the receiver's process arguments, readable by any local user (`ps`). Restrict shell access to the server, or mount `/proc` with `hidepid=2` to hide other users' processes.
 
 ### Capturing a live input
 
@@ -446,6 +491,18 @@ The report has sections for Summary (findings + TR 101 290 + table versions), PS
 
 - **Graphs** plots PCR accuracy, PCR interval, and for every video and audio PID the decoder buffer fullness (just before and after each access unit is removed) and the buffer delay. Hover for values, drag to zoom, double-click to reset. Buffer fullness is a byte-accurate model of the elementary stream buffer: bytes received by the PCR time of each decode minus the access units already removed. It does not model the transport and multiplex buffer leak rates. An access unit that is incomplete at its DTS is reported as `EB_UNDERFLOW` under PCR & timing, with its stream time, packet and byte offset. PCR accuracy is only meaningful for constant-bitrate streams with null stuffing; for other streams it is marked n/a.
 - **Video & codecs** starts with a Scan type table (progressive, interlaced or mixed, field order, frame rate and how it was determined).
+- **Codec coverage.** Bitstream structure is parsed without decoding for H.264, HEVC, **VVC (H.266)**, MPEG-2, **AV1**, **JPEG XS**, and audio **AC-3 / E-AC-3**, **AC-4** and **MPEG-H 3D audio**; PMT descriptors are decoded for all of them. Thumbnails, the Video Inspector, playback, HDR and FFprobe reports need an FFmpeg decoder (H.264, HEVC, VVC, MPEG-2).
+
+  | Codec | Signalling recognised | Bitstream analysis | Decoded (thumbnails, Inspector, audio levels) |
+  | --- | --- | --- | --- |
+  | VVC / H.266 | stream type 0x33, VVC video descriptor (0x39: profile, tier, level, temporal layers, HDR/WCG) | access units, IDR/CRA/GDR, intra/inter pictures, non-reference pictures, temporal IDs, IRAP intervals, slices, SPS profile/level/size/bit depth, frame-only constraint | yes (FFmpeg 9.0) |
+  | AV1 | stream type 0x06 + registration `AV01` + AV1 video descriptor (0x80), per AOM "Carriage of AV1 in MPEG-2 TS" | OBUs (start-code or size-field framing), temporal units, KEY/INTER/INTRA_ONLY/SWITCH frames, shown/hidden/show-existing, key-frame intervals, sequence header (profile, level, tier, size, bit depth, colour, PQ/HLG) | no: FFmpeg has no AV1-in-TS demuxer |
+  | JPEG XS | stream type 0x32, JPEG XS video descriptor | access units, frame-size statistics, codestream picture header (profile, level, size, components, bit depth, slice height, decomposition levels, colour transform), `jxes` headers | no decoder in standard FFmpeg builds |
+  | E-AC-3 / AC-3 | ATSC stream types 0x81/0x87 and descriptors 0x81/0xCC; DVB descriptors 0x6A/0x7A | sync frames per independent/dependent substream, channel mode + LFE, sample rate, data rate, blocks per frame; a dependent substream flags 7.1 / extra components | yes |
+  | AC-4 | DVB AC-4 extension descriptor (0x7F/0x15) or registration `AC-4` | sync frames, frame sizes, TOC bitstream version, sample rate, frame rate, I-frames, presentations, sequence-counter gaps | no: there is no open-source AC-4 decoder |
+  | MPEG-H 3D audio | stream type 0x2D/0x2E, MPEG-H 3D audio descriptor (0x3F/0x08) | MHAS packet types, frames, frame sizes, profile/level, sample rate, reference loudspeaker layout (CICP) | no decoder in standard FFmpeg builds |
+
+  Bitstream results appear in **Video & codecs** (video) and at the top of **Audio levels** (audio). Re-analyze captures made before version 0.12 to see them. Live inputs carrying AV1 or JPEG XS show why no thumbnail is available.
 - **HDR & colour** (in Video & codecs) gives one card per video PID with the dynamic-range format — Dolby Vision (profile, level, base-layer compatibility such as 8.1 HDR10 or 8.4 HLG, BL/EL/RPU layers), HDR10+, HDR10, PQ10, HLG, HDR Vivid, SDR wide colour gamut (BT.2020) or SDR BT.709/BT.601 — merged with transfer function, colour primaries, matrix, range, bit depth, chroma sampling and location. It shows mastering display metadata (gamut such as P3-D65/BT.2020, primaries, white point, min/max luminance), MaxCLL/MaxFALL, dynamic metadata presence, ambient viewing environment and frame side data, plus consistency checks (8-bit HDR, HDR transfer with BT.709 primaries or matrix, full range, MaxCLL above mastering peak, MaxFALL above MaxCLL, PQ without static metadata, missing VUI). Stream signalling comes from FFprobe; SEI side data is sampled from decoded key frames in the first 10 s and cached per file. The FFprobe Colour column also shows the detected format.
 - **Audio levels** measures every channel of every audio PID on demand (peak, RMS, true peak, silent time, clipped windows, integrated loudness, loudness range, momentary and short-term loudness) and plots them with the EBU R128 -23 LUFS and ATSC A/85 -24 LUFS reference lines. The result is cached per file. Silence is below -60 dBFS and clipping is at or above -0.1 dBFS in 100 ms windows.
 
@@ -494,6 +551,59 @@ Frame stepping is frame-exact: frames are indexed per PID in presentation order,
 
 **Play** builds a browser MP4 proxy in the background (H.264 progressive sources are stream-copied; others are encoded with libx264 CRF 16) and then plays A and B synchronously with drift correction. Until the proxy is ready, playback steps through decoded frames.
 
+## Picture quality (VMAF, PSNR, SSIM)
+
+The **Picture quality** tab scores encoded outputs, or live captures of an encoder's output, against their source. One reference can be compared with any number of outputs (different resolutions, frame rates, codecs and scan types); each output is a separate comparison and completed ones are overlaid in one graph with a summary table.
+
+### Where to copy files
+
+Copy the files to the server; they are not uploaded through the browser:
+
+| Folder (default)                               | Put here                                                                                                     |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `/tsanalyser/lib/streamscope/pq/references/`  | Sources / mezzanine files (the reference)                                                                    |
+| `/tsanalyser/lib/streamscope/pq/outputs/`     | Encoded outputs                                                                                              |
+| Captures and uploads folders                   | Already listed: a recording of a live input can be used directly as an output                                |
+
+The folders are `pq/references` and `pq/outputs` next to the database (`pq_dir` in the configuration changes the location); the tab shows the exact paths. Sub-folders are allowed. Example from a workstation:
+
+```bash
+scp master.mov root@192.0.2.159:/tsanalyser/lib/streamscope/pq/references/
+scp encode-720p.ts encode-270p.mp4 root@192.0.2.159:/tsanalyser/lib/streamscope/pq/outputs/
+# files must be readable by the service user; copying (not moving) keeps the right SELinux label
+ssh root@192.0.2.159 'chmod a+r /tsanalyser/lib/streamscope/pq/*/*; restorecon -R /tsanalyser/lib/streamscope/pq'
+```
+
+Then press **Refresh file list**. Any video FFmpeg can read is accepted: MOV/MXF (ProRes, DNxHD/HR, v210, v410, r210 and other uncompressed or intra formats), MP4/M4V, MKV, AVI, WebM, MPEG-TS/M2TS, MPEG-PS, Y4M and raw H.264/HEVC/VVC/AV1 elementary streams. Raw `.yuv` without a header is not supported (no picture size); wrap it as Y4M. Up to 60 minutes of each file are used; *Compare at most* limits the output length.
+
+### Running a comparison
+
+Choose the reference file and its video stream, tick one or more outputs (choose the stream for multi-program TS), choose the viewing model and press **Start comparison**. Comparisons run one at a time in a separate low-priority process (CPU nice 15, its FFmpeg decoders and scorer nice 19, lowest best-effort I/O priority) and survive closing the browser. The table shows progress, then mean VMAF, harmonic mean, 5th percentile, minimum, PSNR-Y, SSIM and MS-SSIM. **View** overlays all completed comparisons of the same reference; hover the graph for the per-picture values and the matched output/reference picture numbers. **CSV** downloads the per-picture scores. **×** cancels or deletes.
+
+### Method
+
+The workflow follows Netflix's published VMAF practice and adds what broadcast material needs:
+
+1. **Scan type.** Each side's scan and field order come from the decoded pictures' own flags, cross-checked with FFmpeg's `idet` picture analysis (container field-order tags are often wrong, e.g. in MOV). Intra/uncompressed files flagged progressive but showing combing are treated as interlaced. The **Scan** setting overrides this for either side.
+2. **Deinterlacing.** Interlaced pictures are deinterlaced with `bwdif` at field rate (1080i29.97 becomes 59.94 pictures/s).
+3. **Frame rate.** Scores are computed at the lower picture rate of the two sides; the other must be an integer multiple (1080i29.97 against 720p59.94, 1080p29.97 or 480×270 at 29.97 all work). Which field/picture phase the encoder kept is found from the content. Conversions that are not integer multiples (25 ↔ 29.97, 23.976 ↔ 29.97 telecine) are refused: frame-by-frame metrics are not defined across them.
+4. **Resolution.** Both sides are scaled with bicubic to the display of the viewing model (1920×1080 for HD TV and phone, 3840×2160 for 4K TV), keeping the reference's aspect ratio, in limited range, at 10 bits if either side is above 8 bits. This is how VMAF is defined: it scores the picture on the display, so a 480×270 output is judged as shown full-screen on an HD TV. Outputs with a different display aspect ratio (letterbox, pillarbox, crop) are refused.
+5. **Colour.** If both sides carry different colour matrix tags (BT.601 / BT.709 / BT.2020), the output is converted to the reference's matrix. Untagged files are compared as coded (scalers keep values and drop tags). HDR (PQ/HLG) is compared only with HDR, with a warning that the VMAF models are trained on SDR.
+6. **Alignment.** Small thumbnails of every picture are matched by content: a global search finds the offset of the output in the reference (the output may start anywhere, before or after), then tracking re-checks the offset every 0.5 s on moving content. Pictures missing from the output (packet loss, an encoder or capture outage of any length) or repeated in it are detected and the pairing re-synchronises at the exact picture; each event is listed with its time. Frozen pictures are compared with the advancing reference, so the scores show what a viewer saw. If the match is not reliable (static, black or repetitive content, or a different programme), the comparison stops with the reason; enter the offset manually in that case.
+7. **Scoring.** Each aligned pair goes through libvmaf in one pass: VMAF (`vmaf_v0.6.1`, `vmaf_4k_v0.6.1`, or the phone model), VMAF NEG (no enhancement gain, which discounts sharpening), PSNR Y/Cb/Cr, SSIM and MS-SSIM. Pooled values: mean, harmonic mean (penalises bad stretches), minimum, 1st and 5th percentiles, median and standard deviation.
+
+Each result lists the exact FFmpeg filter chains, the scorer settings, the alignment evidence (match score and separation from the next candidate) and all warnings, so a result can be reproduced with plain FFmpeg.
+
+Viewing model guide: **HD TV** (`vmaf_v0.6.1`) for 1080p TV viewing at three picture heights, the usual broadcast choice; **4K TV** (`vmaf_4k_v0.6.1`) for UHD outputs viewed at 1.5 picture heights; **Phone** for mobile viewing. Typical interpretation for HD TV: 93+ is visually transparent for most viewers, 80–90 good, 70–80 fair, below 60 clearly impaired; always compare outputs with the same model.
+
+Validated on this server with real broadcast content (a 60 s ProRes 422 HQ 1080i29.97 master made from the ION capture), each output found and aligned automatically:
+
+PQ_VALIDATION_TABLE
+
+### Resources
+
+PQ_RESOURCES
+
 ## Configuration
 
 Copy `config.example.json` to `/etc/streamscope/config.json`. Inputs changed in the UI are written back atomically.
@@ -527,6 +637,8 @@ Copy `config.example.json` to `/etc/streamscope/config.json`. Inputs changed in 
 | `max_capture_bytes` | 50 GiB                | A recording stops at this size                                                                             |
 | `rcvbuf_bytes`      | 128 MiB               | UDP receive buffer requested per input; the kernel caps it at `net.core.rmem_max`                          |
 | `srt_receiver`      | `auto`                | `auto` uses `srt-live-transmit` when installed (link statistics), else FFmpeg; `ffmpeg` always uses FFmpeg |
+| `pq_dir`            | next to the database  | Picture-quality folders `references/` and `outputs/` (created at start-up)                                 |
+| `pq_threads`        | cores ÷ 3, 2–8        | libvmaf threads for picture-quality comparisons (decoders use their own few threads)                       |
 | `retention_days`    | 30                    | Metrics, alarms, events and reports older than this are pruned                                             |
 
 This initial version has no built-in user authentication. Deploy it on a protected management network or behind an authenticated reverse proxy. Uploaded captures may be large, so set a reverse-proxy body-size limit and monitor disk usage.

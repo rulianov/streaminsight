@@ -12,6 +12,7 @@ from typing import Any, Callable, Iterable
 
 from .psi import (PTS_MASK, decode_scte35, mpeg_crc32, parse_pat, parse_pmt, parse_sdt, pts_seconds,
                   scte35_summary)
+from .bitstreams import Ac3Scanner, Ac4Scanner, Av1Scanner, JpegXsScanner, MpeghScanner, PesAssembler
 from .netstats import NetworkStats
 from .timing import TimingDiagnostics
 
@@ -1465,6 +1466,183 @@ class HevcScanner:
         }
 
 
+VVC_GCI_FLAG_BITS = 71
+
+
+class VvcScanner:
+    """VVC (H.266) access units, IRAP/GDR pictures, intra/inter pictures, temporal layers and SPS fields."""
+
+    IRAP = {7: "IDR", 8: "IDR", 9: "CRA", 10: "GDR"}
+    PROFILES = {1: "Main 10", 65: "Main 10 Still Picture", 33: "Main 10 4:4:4", 97: "Main 10 4:4:4 Still Picture",
+                17: "Multilayer Main 10", 49: "Multilayer Main 10 4:4:4"}
+
+    def __init__(self) -> None:
+        self.buffer = bytearray()
+        self.sps_info: dict[str, Any] = {}
+        self.counts: Counter[str] = Counter()
+        self.access_units = 0
+        self.current_slices = 0
+        self.current_kind: str | None = None
+        self.current_non_ref = False
+        self.picture_types: Counter[str] = Counter()
+        self.slice_histogram: Counter[int] = Counter()
+        self.gop_histogram: Counter[int] = Counter()
+        self.temporal_ids: Counter[int] = Counter()
+        self.non_reference = 0
+        self.leading_pictures = 0
+        self.last_irap_au: int | None = None
+
+    def feed(self, data: bytes | bytearray) -> None:
+        self.buffer.extend(data)
+        starts = _annexb_starts(self.buffer)
+        if len(starts) < 2:
+            if len(self.buffer) > 2_000_000:
+                del self.buffer[:-4]
+            return
+        for index in range(len(starts) - 1):
+            start, prefix = starts[index]
+            body = start + prefix
+            limit = 256 if len(self.buffer) > body + 1 and (self.buffer[body + 1] >> 3) == 15 else 48
+            self._nal(bytes(self.buffer[body:min(starts[index + 1][0], body + limit)]))
+        del self.buffer[:starts[-1][0]]
+
+    def _nal(self, nal: bytes) -> None:
+        # PES start codes (0x000001E0..) also match; forbidden_zero_bit rejects them.
+        if len(nal) < 3 or nal[0] & 0x80:
+            return
+        kind, temporal_id = nal[1] >> 3, (nal[1] & 7) - 1
+        rbsp = nal[2:].replace(b"\x00\x00\x03", b"\x00\x00")
+        if kind <= 11:
+            self.counts["slice"] += 1
+            try:
+                in_slice = _Bits(rbsp).u(1)
+            except IndexError:
+                in_slice = 0
+            if in_slice:
+                self._finish_access_unit()
+                self._picture_header(rbsp, 1, kind)
+            self._slice(kind, temporal_id)
+        elif kind == 19:
+            self.counts["picture_header"] += 1
+            self._finish_access_unit()
+            self._picture_header(rbsp, 0, None)
+        elif kind == 20:
+            self.counts["aud"] += 1
+            self._finish_access_unit()
+        else:
+            name = {12: "opi", 13: "dci", 14: "vps", 15: "sps", 16: "pps", 17: "aps", 18: "aps", 21: "eos",
+                    22: "eob", 23: "sei", 24: "sei", 25: "filler"}.get(kind)
+            if name:
+                self.counts[name] += 1
+            if kind == 15 and not self.sps_info:
+                self._sps(rbsp)
+
+    def _picture_header(self, rbsp: bytes, offset: int, kind: int | None) -> None:
+        try:
+            bits = _Bits(rbsp)
+            bits.u(offset)
+            irap_or_gdr, non_ref = bits.u(1), bits.u(1)
+            if irap_or_gdr:
+                bits.u(1)
+            inter = bits.u(1)
+            intra = bits.u(1) if inter else 1
+            self.current_kind = "I" if not inter else "P/B" if not intra else "P/B (intra allowed)"
+            self.current_non_ref = bool(non_ref)
+        except IndexError:
+            self.current_kind = "?"
+
+    def _slice(self, kind: int, temporal_id: int) -> None:
+        if not self.current_slices:
+            self.temporal_ids[temporal_id] += 1
+            if kind in self.IRAP:
+                self.current_kind = self.IRAP[kind]
+            elif kind in (2, 3):
+                self.leading_pictures += 1
+        self.current_slices += 1
+
+    def _sps(self, rbsp: bytes) -> None:
+        try:
+            bits = _Bits(rbsp)
+            bits.u(4), bits.u(4)
+            sublayers = bits.u(3)
+            chroma = bits.u(2)
+            bits.u(2)
+            info: dict[str, Any] = {"chroma_format": {0: "4:0:0", 1: "4:2:0", 2: "4:2:2", 3: "4:4:4"}[chroma]}
+            if bits.u(1):  # sps_ptl_dpb_hrd_params_present_flag
+                profile, tier, level = bits.u(7), bits.u(1), bits.u(8)
+                frame_only, _ = bits.u(1), bits.u(1)
+                info.update(profile=self.PROFILES.get(profile, f"profile_idc {profile}"),
+                            tier="High" if tier else "Main", level=f"{level // 16}.{(level % 16) // 3}",
+                            frame_only_constraint=bool(frame_only))
+                if bits.u(1):  # gci_present_flag: constraint flags, then extra bits
+                    bits.u(VVC_GCI_FLAG_BITS)
+                    bits.u(bits.u(8))
+                while bits.pos % 8:
+                    bits.u(1)
+                present = [bits.u(1) for _ in range(sublayers)]
+                while bits.pos % 8:
+                    bits.u(1)
+                bits.u(8 * sum(present))
+                bits.u(32 * bits.u(8))
+            bits.u(1)  # sps_gdr_enabled_flag
+            if bits.u(1):  # sps_ref_pic_resampling_enabled_flag
+                bits.u(1)
+            width, height = bits.ue(), bits.ue()
+            info["resolution"] = f"{width}x{height}"
+            if bits.u(1):
+                sub_w, sub_h = (2, 2) if chroma == 1 else (2, 1) if chroma == 2 else (1, 1)
+                left, right, top, bottom = bits.ue(), bits.ue(), bits.ue(), bits.ue()
+                info["resolution"] = f"{width - sub_w * (left + right)}x{height - sub_h * (top + bottom)}"
+            if not bits.u(1):  # without subpictures the bit depth follows directly
+                info["bit_depth"] = bits.ue() + 8
+            self.sps_info = info
+        except (IndexError, KeyError):
+            pass
+
+    def _finish_access_unit(self) -> None:
+        if not self.current_slices:
+            return
+        self.access_units += 1
+        self.slice_histogram[self.current_slices] += 1
+        kind = self.current_kind or "?"
+        self.picture_types[kind] += 1
+        self.non_reference += self.current_non_ref
+        if kind in ("IDR", "CRA", "GDR"):
+            if self.last_irap_au is not None:
+                self.gop_histogram[self.access_units - self.last_irap_au] += 1
+            self.last_irap_au = self.access_units
+        self.current_slices, self.current_kind, self.current_non_ref = 0, None, False
+
+    def finish(self) -> dict[str, Any]:
+        starts = _annexb_starts(self.buffer)
+        if starts:
+            start, prefix = starts[0]
+            self._nal(bytes(self.buffer[start + prefix:start + prefix + 256]))
+        self._finish_access_unit()
+        scan: dict[str, Any] = {"source": "bitstream", "scan_type": "unknown",
+                                "detail": "No VVC SPS found in the capture."}
+        if self.sps_info.get("frame_only_constraint"):
+            scan.update(scan_type="progressive", detail="SPS ptl_frame_only_constraint_flag=1: every picture is a frame.")
+        elif self.sps_info:
+            scan["detail"] = "SPS allows field coding (ptl_frame_only_constraint_flag=0); see the PMT descriptor and FFprobe."
+        return {
+            "codec": "VVC", "access_units": self.access_units,
+            "vps_nals": self.counts["vps"], "sps_nals": self.counts["sps"], "pps_nals": self.counts["pps"],
+            "aps_nals": self.counts["aps"], "picture_header_nals": self.counts["picture_header"],
+            "sei_nals": self.counts["sei"], "aud_nals": self.counts["aud"], "filler_nals": self.counts["filler"],
+            "eos_nals": self.counts["eos"],
+            "idr_pictures": self.picture_types["IDR"], "cra_pictures": self.picture_types["CRA"],
+            "gdr_pictures": self.picture_types["GDR"], "leading_pictures": self.leading_pictures,
+            "non_reference_pictures": self.non_reference,
+            "picture_types": dict(self.picture_types),
+            "slices_per_picture": dict(sorted(self.slice_histogram.items())),
+            "gop_lengths": dict(sorted(self.gop_histogram.items())),
+            "temporal_ids": dict(sorted(self.temporal_ids.items())),
+            "resolution": self.sps_info.get("resolution"), "sps": [self.sps_info] if self.sps_info else [],
+            "scan": scan,
+        }
+
+
 class Mpeg2Scanner:
     PICTURE_TYPES = {1: "I", 2: "P", 3: "B", 4: "D"}
     STRUCTURES = {1: "top field", 2: "bottom field", 3: "frame"}
@@ -1589,19 +1767,30 @@ def ffprobe_info(path: Path) -> dict[str, Any]:
     return json.loads(process.stdout)
 
 
+PES_SCANNERS = {"av1": Av1Scanner, "jpegxs": JpegXsScanner, "ac4": Ac4Scanner, "mpegh": MpeghScanner,
+                "ac3": Ac3Scanner, "eac3": Ac3Scanner}
+
+
 def analyze_file(path: str | Path, progress: Callable[[float], None] | None = None) -> dict[str, Any]:
     file_path = Path(path).resolve()
     size = file_path.stat().st_size
     analyzer = TsAnalyzer(keep_history=True)
-    scanners: dict[int, H264Scanner | Mpeg2Scanner | HevcScanner] = {}
+    scanners: dict[int, Any] = {}
+    pes_scanners: dict[int, Any] = {}
     pending: dict[int, bytearray] = defaultdict(bytearray)
     for packet in iter_ts_packets(file_path):
         analyzer.feed_packet(packet)
         pid = ((packet[1] & 0x1F) << 8) | packet[2]
         stream = analyzer.streams.get(pid)
-        if stream and stream["stream_type"] in (0x1B, 0x24, 0x02, 0x01) and (packet[3] >> 4) & 1:
+        if not stream or not (packet[3] >> 4) & 1:
+            pass
+        elif stream.get("codec") in PES_SCANNERS:
+            if pid not in pes_scanners:
+                pes_scanners[pid] = PesAssembler(PES_SCANNERS[stream["codec"]]())
+            pes_scanners[pid].packet(packet)
+        elif stream["stream_type"] in (0x1B, 0x24, 0x33, 0x02, 0x01):
             if pid not in scanners:
-                scanners[pid] = {0x1B: H264Scanner, 0x24: HevcScanner}.get(stream["stream_type"], Mpeg2Scanner)()
+                scanners[pid] = {0x1B: H264Scanner, 0x24: HevcScanner, 0x33: VvcScanner}.get(stream["stream_type"], Mpeg2Scanner)()
             offset = 4 + (packet[4] + 1 if (packet[3] >> 4) & 2 else 0)
             if offset < 188:
                 buf = pending[pid]
@@ -1616,6 +1805,13 @@ def analyze_file(path: str | Path, progress: Callable[[float], None] | None = No
             scanners[pid].feed(buf)
     analyzer.finish()
     structure = {pid: scanner.finish() for pid, scanner in scanners.items()}
+    audio_structure = {}
+    for pid, assembler in pes_scanners.items():
+        summary = assembler.finish()
+        if analyzer.streams[pid]["kind"] == "video":
+            structure[pid] = summary
+        else:
+            audio_structure[pid] = summary
     probe = ffprobe_info(file_path)
     graphs = analyzer.graphs(_buffer_hints(analyzer, structure))
     result = analyzer.snapshot()
@@ -1640,10 +1836,11 @@ def analyze_file(path: str | Path, progress: Callable[[float], None] | None = No
         "scte35": analyzer.scte35,
         "alarms": [asdict(alarm) for alarm in analyzer.alarms],
         "video_structure": structure,
+        "audio_structure": audio_structure,
         "video_scan": _video_scan(analyzer, structure, probe),
         "graphs": graphs,
         "ffprobe": probe,
-        "analyzer_version": 4,
+        "analyzer_version": 5,
     })
     if progress:
         progress(1.0)

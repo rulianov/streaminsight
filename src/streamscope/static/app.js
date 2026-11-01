@@ -111,6 +111,7 @@ function show(view) {
   if (view === 'overview') refreshThumbnails();
   if (view === 'health') loadHealth();
   if (view === 'notifications') loadNotifications();
+  if (view === 'quality') loadPq();
 }
 $$('.tab').forEach((b) => (b.onclick = () => show(b.dataset.view)));
 $('#stream-search').oninput = renderStatus;
@@ -200,7 +201,8 @@ function hasSignalLoss(s) {
     (!s.last_packet_at || Date.now() / 1000 - s.last_packet_at > 3)
   );
 }
-const isSrt = (s) => /^srt:\/\//i.test(s?.url || '');
+const isSrt = (s) => /^(srt|rist):\/\//i.test(s?.url || '');
+const linkName = (s) => (/^rist:/i.test(s?.url || '') ? 'RIST' : 'SRT');
 function srtVerdict(srt) {
   if (!srt?.connected) return 'bad';
   return srt.dropped_60s > 0
@@ -211,13 +213,14 @@ function srtVerdict(srt) {
 }
 function srtChip(s) {
   if (!isSrt(s) || s.status === 'disabled') return '';
-  const srt = s.srt;
+  const srt = s.srt,
+    name = linkName(s);
   const text = srt
-    ? `SRT · RTT ${srt.rtt_ms != null ? fmtNum(srt.rtt_ms, 1) + ' ms' : '—'} · loss ${fmtNum(srt.loss_percent_60s, 2)}% · unrecovered ${srt.dropped_60s}/min`
+    ? `${name} · RTT ${srt.rtt_ms != null ? fmtNum(srt.rtt_ms, 1) + ' ms' : '—'} · loss ${fmtNum(srt.loss_percent_60s, 2)}% · unrecovered ${srt.dropped_60s}/min`
     : s.srt_tool === 'FFmpeg'
       ? 'SRT · link statistics unavailable (FFmpeg receiver)'
-      : 'SRT · waiting for link statistics';
-  return `<button class="srt-chip ${srt ? srtVerdict(srt) : 'off'}" data-act="srt" title="Open SRT link statistics"><i></i>${esc(text)}</button>`;
+      : `${name} · ${s.link_mode === 'listener' && s.status === 'connecting' ? 'listening, waiting for the sender' : 'waiting for link statistics'}`;
+  return `<button class="srt-chip ${srt ? srtVerdict(srt) : 'off'}" data-act="srt" title="Open ${name} link statistics"><i></i>${esc(text)}</button>`;
 }
 function streamCard(s) {
   const disabled = s.status === 'disabled';
@@ -503,7 +506,7 @@ ${[...scte]
         .join('') ||
       '<p class="muted-text">No alarms in the last 15 minutes.</p>'
     }</div>
-<div class="detail-actions"><button data-detail-action="graph">Open bitrate graph</button>${isSrt(s) && s.status !== 'disabled' ? '<button data-detail-action="srt">SRT link statistics</button>' : ''}<button data-detail-action="edit">Edit input</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button><button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
+<div class="detail-actions"><button data-detail-action="graph">Open bitrate graph</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit input</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button><button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
   $('#stream-detail').showModal();
   $('#detail-close').onclick = () => $('#stream-detail').close();
   $$('#stream-detail [data-detail-action]').forEach(
@@ -535,7 +538,7 @@ async function openSrtStats(id) {
   SRT.id = id;
   $('#srt-title').innerHTML = '';
   $('#srt-body').innerHTML =
-    '<p class="muted-text">Loading SRT statistics…</p>';
+    '<p class="muted-text">Loading link statistics…</p>';
   if (!$('#srt-dialog').open) $('#srt-dialog').showModal();
   await renderSrt();
   clearInterval(SRT.timer);
@@ -572,8 +575,11 @@ async function renderSrt() {
   if (!$('#srt-dialog').open || SRT.id !== id || request !== SRT.request) return;
   const kpi = (label, value, cls = '', title = '') =>
     `<div class="kpi ${cls}" title="${esc(title)}"><span>${label}</span><strong>${value}</strong></div>`;
-  const own = `<div class="kpis">${kpi('RTP loss after SRT (total)', m.rtp_loss ?? 0, m.rtp_loss ? 'kpi-warn' : '', 'Measured by StreamInsight from RTP sequence numbers inside the SRT payload: what SRT could not recover.')}${kpi('Continuity errors', m.cc_errors ?? 0, m.cc_errors ? 'kpi-warn' : '')}${kpi('Reconnects (total)', s?.reconnects ?? 0)}${kpi('TS bitrate', fmtRate(m.bitrate_bps || 0))}</div>`;
-  const head = `<p class="eyebrow">SRT LINK · ${esc(id)}</p><h2>${esc(s?.name || id)}</h2><p class="url">${esc(s?.url || '')}${s?.srt_latency_ms ? ` · latency ${s.srt_latency_ms} ms configured` : ''}</p>`;
+  const proto = linkName(s);
+  const own = `<div class="kpis">${kpi(`RTP loss after ${proto} (total)`, m.rtp_loss ?? 0, m.rtp_loss ? 'kpi-warn' : '', `Measured by StreamInsight from RTP sequence numbers inside the ${proto} payload: what ${proto} could not recover.`)}${kpi('Continuity errors', m.cc_errors ?? 0, m.cc_errors ? 'kpi-warn' : '')}${kpi('Reconnects (total)', s?.reconnects ?? 0)}${kpi('TS bitrate', fmtRate(m.bitrate_bps || 0))}</div>`;
+  const mode = s?.link_mode === 'listener' ? 'listener' : 'caller';
+  const crypto = s?.passphrase_set ? `AES${s.encryption_bits ? '-' + s.encryption_bits : ' (key length from sender)'}` : 'no encryption';
+  const head = `<p class="eyebrow">${proto} LINK · ${esc(id)}</p><h2>${esc(s?.name || id)}</h2><p class="url">${esc(s?.url || '')} · ${mode} · ${crypto}${s?.srt_latency_ms && proto === 'SRT' ? ` · latency ${s.srt_latency_ms} ms configured` : ''}${proto === 'RIST' ? ` · main profile · buffer ${s?.rist_buffer_ms || 1000} ms${s?.rist_buffer_ms ? '' : ' (default)'}` : ''}</p>`;
   $('#srt-title').innerHTML = head;
   const scroll = $('#srt-dialog').scrollTop;
   if (!r.available) {
@@ -582,6 +588,7 @@ async function renderSrt() {
     $('#srt-dialog').scrollTop = scroll;
     return;
   }
+  if (r.protocol === 'RIST') return renderRist(r, window, kpi, own, scroll);
   const a = r.last_60s,
     b = r.last_15m,
     c = r.connection,
@@ -635,8 +642,26 @@ ${totals.map(([name, key, text]) => `<tr><td><b>${name}</b></td>${[a, b, c, t].m
 <h3>Measured by StreamInsight</h3>${own}
 <p class="muted-text">How to read this: network loss is normal on the internet as long as SRT recovers it. Unrecovered packets mean retransmissions arrive too late: raise the latency towards the recommendation. High loss with no unrecovered packets means the link is degrading but still covered. Rising RTT or a receive buffer far below the latency points to congestion.</p>`;
   $('#srt-dialog').scrollTop = scroll;
+  linkCharts(
+    r,
+    window,
+    [
+      ['rtt_ms', 'RTT', '#285ea8', 2],
+      ['rtt_max_ms', 'RTT peak', '#7b4fb0'],
+      ['buffer_ms', 'Receive buffer', '#167b5b'],
+      ['latency_ms', 'Effective latency', '#c33d32', 1],
+    ],
+    [
+      ['packetsLost', 'Lost (before ARQ)', '#c17a16', 2],
+      ['packetsRetransmitted', 'Retransmitted', '#285ea8'],
+      ['packetsDropped', 'Unrecovered', '#c33d32', 2],
+      ['packetsBelated', 'Belated', '#7b4fb0'],
+    ],
+  );
+}
+function linkCharts(r, window, timing, packets) {
   const rows = r.history.filter((row) => row.connected !== false);
-  const series = (key, name, color, width = 1.5) => ({
+  const series = ([key, name, color, width = 1.5]) => ({
     name,
     color,
     width,
@@ -657,27 +682,64 @@ ${totals.map(([name, key, text]) => `<tr><td><b>${name}</b></td>${[a, b, c, t].m
     };
     render();
   };
-  draw(
-    'srt-rtt-chart',
-    'srt-rtt-legend',
+  draw('srt-rtt-chart', 'srt-rtt-legend', timing.map(series), (v) => fmtNum(v, 1) + ' ms');
+  draw('srt-pkt-chart', 'srt-pkt-legend', packets.map(series), (v) => fmtNum(v, 0));
+}
+function renderRist(r, window, kpi, own, scroll) {
+  const a = r.last_60s,
+    b = r.last_15m,
+    c = r.connection,
+    t = r.since_start,
+    buf = r.buffer,
+    rtt = r.rtt_ms,
+    link = r.link;
+  const label = { good: 'HEALTHY', warn: 'CHECK', bad: 'PROBLEM' }[r.verdict];
+  const totals = [
+    ['Received', 'packetsUnique', 'Data packets received from the sender, including retransmissions.'],
+    ['Missing on arrival', 'packetsLost', 'Gaps detected in the RTP sequence; the receiver asks for them again (NACK).'],
+    ['Recovered by retransmission', 'packetsRetransmitted', 'Gaps filled in time by a retransmission: ARQ working.'],
+    ['Unrecovered (lost)', 'packetsDropped', 'Holes released to the output because the retransmission did not arrive within the buffer: visible errors downstream.'],
+    ['Arrived too late', 'packetsBelated', 'Packets that arrived after their output time and were discarded.'],
+    ['Buffer full', 'packetsFull', 'Packets discarded because the receive buffer was full.'],
+    ['Duplicates', 'duplicates', 'Packets received more than once (normal with retransmissions or duplicate paths).'],
+    ['Reordered', 'reordered', 'Packets that arrived out of order on the network.'],
+    ['Retransmission requests', 'retries', 'NACK requests sent to the sender.'],
+  ];
+  const nacks = ['1', '2', '3', '4', '5+'].map((n, i) => kpi(`Recovered after ${n} NACK${n === '1' ? '' : 's'} \u00b7 15 min`, b[`nack${i + 1}`] ?? 0, i >= 3 && b[`nack${i + 1}`] ? 'kpi-warn' : '')).join('');
+  $('#srt-body').innerHTML =
+    `<p class="history-coverage">${esc(coverageLabel(r.history, window))} \u00b7 ${r.resolution_s} s buckets</p>
+  <h3>Selected window</h3><div class="kpis">${kpi('Network loss', r.history.length ? fmtNum(r.window?.loss_percent ?? 0, 2) + ' %' : '\u2014')}${kpi('Missing on arrival', r.history.length ? r.window?.packetsLost ?? 0 : '\u2014')}${kpi('Recovered', r.history.length ? r.window?.packetsRetransmitted ?? 0 : '\u2014')}${kpi('Unrecovered', r.history.length ? r.window?.packetsDropped ?? 0 : '\u2014')}${kpi('Too late', r.history.length ? r.window?.packetsBelated ?? 0 : '\u2014')}${kpi('RTT min / avg / max', `${fmtMs(r.window?.rtt_ms?.min)} / ${fmtMs(r.window?.rtt_ms?.avg)} / ${fmtMs(r.window?.rtt_ms?.max)}`)}</div>
+  <h3>Live link health \u00b7 last 60 s / 15 min</h3><div class="srt-verdict ${r.verdict}"><b>${label}</b><span>${r.connected ? `Connected for ${fmtDuration(r.connected_s)}` : 'Not connected'} \u00b7 receiver ${esc(r.tool)} (main profile) \u00b7 reconnects in 15 min: ${r.reconnects_15m}</span></div>
+<ul class="srt-reasons">${r.reasons.map((x) => `<li class="${x.level}">${esc(x.text)}</li>`).join('') || '<li class="good">No unrecovered packets, network loss below 1% and enough buffer for the observed recovery rounds.</li>'}</ul>
+<h3>Delivery \u00b7 what reaches the decoder</h3><div class="kpis">
+${kpi('Unrecovered \u00b7 60 s', a.packetsDropped, a.packetsDropped ? 'kpi-bad' : '', 'Packets RIST could not recover in time.')}${kpi('Unrecovered \u00b7 15 min', b.packetsDropped, b.packetsDropped ? 'kpi-warn' : '')}${kpi('Unrecovered \u00b7 connection', c.packetsDropped, c.packetsDropped ? 'kpi-warn' : '')}${kpi('Too late \u00b7 15 min', b.packetsBelated, b.packetsBelated ? 'kpi-warn' : '')}${kpi('Link quality now', link.quality != null ? `${fmtNum(link.quality, 2)} %` : '\u2014', link.quality != null && link.quality < 100 ? 'kpi-warn' : '', 'librist quality: received \u00f7 (received + missing) in the last interval.')}</div>
+<h3>Network \u00b7 before retransmission</h3><div class="kpis">
+${kpi('Loss \u00b7 60 s', `${fmtNum(a.loss_percent, 2)} %`, a.loss_percent > 1 ? 'kpi-warn' : '', 'Share of packets missing on arrival. RIST recovers them if the buffer allows.')}${kpi('Loss \u00b7 15 min', `${fmtNum(b.loss_percent, 2)} %`, b.loss_percent > 1 ? 'kpi-warn' : '')}${kpi('Recovered \u00b7 60 s', `${fmtNum(a.retransmit_percent, 2)} %`)}${kpi('RTT now', fmtMs(rtt.now))}${kpi('RTT min / avg / max \u00b7 15 min', `${fmtMs(rtt.min)} / ${fmtMs(rtt.avg)} / ${fmtMs(rtt.max)}`)}${kpi('Active paths', link.peers ?? '\u2014', '', 'Live RIST peers for this flow (more than one with bonding or redundant paths).')}</div>
+<h3>Buffer \u00b7 recovery headroom</h3><div class="kpis">
+${kpi('Buffer', `${buf.effective_ms} ms${buf.configured_ms ? '' : ' (default)'}`)}${kpi('Time in buffer (avg)', fmtMs(link.buffer_ms), '', 'Average time packets spent in the receive buffer during the last interval.')}${kpi('Recovery rounds that fit', buf.recovery_rounds, buf.deepest_nacks_15m && buf.deepest_nacks_15m >= buf.recovery_rounds - 1 ? 'kpi-warn' : '', `Buffer \u00f7 max(peak RTT, librist rtt-min 50 ms) = ${buf.effective_ms} \u00f7 ${fmtNum(buf.round_ms, 0)} ms.`)}${kpi('Deepest recovery \u00b7 15 min', buf.deepest_nacks_15m ? `${buf.deepest_nacks_15m}${buf.deepest_nacks_15m === 5 ? '+' : ''} NACK round(s)` : 'none needed')}${kpi('Received rate', link.rate_mbps != null ? `${fmtNum(link.rate_mbps, 2)} Mb/s` : '\u2014')}</div>
+<div class="kpis">${nacks}</div>
+<div class="graph-head"><h3>RTT and time in buffer \u00b7 selected window</h3></div><canvas id="srt-rtt-chart" height="170"></canvas><div class="legend" id="srt-rtt-legend"></div>
+<div class="graph-head"><h3>Average packets per second \u00b7 selected window</h3></div><canvas id="srt-pkt-chart" height="170"></canvas><div class="legend" id="srt-pkt-legend"></div>
+<h3>Counters</h3><div class="table-wrap"><table><thead><tr><th>Packets</th><th class="num">Last 60 s</th><th class="num">Last 15 min</th><th class="num">This connection</th><th class="num">Since service start</th><th>Meaning</th></tr></thead><tbody>
+${totals.map(([name, key, text]) => `<tr><td><b>${name}</b></td>${[a, b, c, t].map((w) => `<td class="num">${Number(w[key] || 0).toLocaleString()}</td>`).join('')}<td class="wrap">${text}</td></tr>`).join('')}</tbody></table></div>
+<h3>Measured by StreamInsight</h3>${own}
+<p class="muted-text">How to read this: network loss is normal as long as RIST recovers it. Unrecovered packets mean retransmissions did not arrive within the buffer: increase the RIST buffer (both ends) or fix the path. Recoveries needing many NACK rounds, or rising RTT, mean the headroom is shrinking before errors become visible.</p>`;
+  $('#srt-dialog').scrollTop = scroll;
+  linkCharts(
+    r,
+    window,
     [
-      series('rtt_ms', 'RTT', '#285ea8', 2),
-      series('rtt_max_ms', 'RTT peak', '#7b4fb0'),
-      series('buffer_ms', 'Receive buffer', '#167b5b'),
-      series('latency_ms', 'Effective latency', '#c33d32', 1),
+      ['rtt_ms', 'RTT', '#285ea8', 2],
+      ['rtt_max_ms', 'RTT peak', '#7b4fb0'],
+      ['buffer_ms', 'Time in buffer', '#167b5b'],
+      ['latency_ms', 'Buffer setting', '#c33d32', 1],
     ],
-    (v) => fmtNum(v, 1) + ' ms',
-  );
-  draw(
-    'srt-pkt-chart',
-    'srt-pkt-legend',
     [
-      series('packetsLost', 'Lost (before ARQ)', '#c17a16', 2),
-      series('packetsRetransmitted', 'Retransmitted', '#285ea8'),
-      series('packetsDropped', 'Unrecovered', '#c33d32', 2),
-      series('packetsBelated', 'Belated', '#7b4fb0'),
+      ['packetsLost', 'Missing (before ARQ)', '#c17a16', 2],
+      ['packetsRetransmitted', 'Recovered', '#285ea8'],
+      ['packetsDropped', 'Unrecovered', '#c33d32', 2],
+      ['packetsBelated', 'Too late', '#7b4fb0'],
     ],
-    (v) => fmtNum(v, 0),
   );
 }
 function renderNetTable() {
@@ -3193,6 +3255,16 @@ ${[
   ],
   ['End-of-sequence NALs', v.eos_nals],
   ['A/53 GA94 caption markers', v.ga94_caption_markers],
+  ['GDR pictures', v.gdr_pictures],
+  ['Non-reference pictures', v.non_reference_pictures],
+  ['APS / picture header NALs', v.aps_nals != null ? `${v.aps_nals} / ${v.picture_header_nals}` : null],
+  ['Displayed frames (shown / hidden / show-existing)', v.shown_frames != null ? `${v.displayed_frames} (${v.shown_frames} / ${v.hidden_frames} / ${v.show_existing_frames})` : null],
+  ['OBUs', v.obus ? hist(v.obus) : null],
+  ['OBU framing', v.framing],
+  ['Frame size (bytes)', v.frame_bytes ? `${v.frame_bytes.min} / ${v.frame_bytes.avg} / ${v.frame_bytes.max} (min / avg / max)` : null],
+  ['jxes headers', v.jxes_headers],
+  ['Bitstream parameters', kvText(v.sps?.[0] || v.sequence_header || v.codestream)],
+  ['Parse errors', v.parse_errors || null],
 ]
   .filter(([, x]) => x != null)
   .map(([k, x]) => `<dt>${k}</dt><dd>${esc(x)}</dd>`)
@@ -3294,12 +3366,38 @@ ${events.map((e, i) => scteRow(e, { name: 'file' }, i, ` <button data-sframe="${
     return html;
   },
   audio(r) {
-    return `<div id="audio-panel" class="audio-panel"><p style="margin-top:12px">Loading…</p></div>`;
+    return `${audioBitstream(r)}<div id="audio-panel" class="audio-panel"><p style="margin-top:12px">Loading…</p></div>`;
   },
   raw(r) {
     return `<pre>${esc(JSON.stringify(r, null, 2))}</pre>`;
   },
 };
+const kvText = (o) =>
+  o && Object.keys(o).length
+    ? Object.entries(o)
+        .filter(([, x]) => x != null && typeof x !== 'object')
+        .map(([k, x]) => `${k.replace(/_/g, ' ')}: ${x}`)
+        .join(' · ')
+    : null;
+function audioBitstream(r) {
+  const items = Object.entries(r.audio_structure || {});
+  if (!items.length) return '';
+  const fmt = (x) => (x && typeof x === 'object' ? (Array.isArray(x) ? x.join(', ') : kvText(x) || Object.entries(x).map(([k, v]) => `${k}×${v}`).join(' · ')) : x);
+  return `<h3>Audio bitstream</h3>${items
+    .map(([pid, a]) => {
+      const rows = Object.entries(a)
+        .filter(([k, x]) => k !== 'codec' && x != null && x !== '' && !(typeof x === 'object' && !Object.keys(x).length))
+        .flatMap(([k, x]) =>
+          k === 'substreams'
+            ? Object.entries(x).map(([name, s]) => [name.replace(/_/g, ' '), kvText(s)])
+            : [[k.replace(/_/g, ' '), fmt(x)]],
+        );
+      return `<div class="psi-card"><header><strong>PID ${esc(pid)} · ${esc(a.codec)}</strong></header><dl class="kv">${rows
+        .map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`)
+        .join('')}</dl></div>`;
+    })
+    .join('')}<p class="muted-text">Parsed from the bitstream headers without decoding.</p>`;
+}
 const scanLabel = (r) =>
   Object.values(r.video_scan || {})
     .map(
@@ -4930,6 +5028,8 @@ async function openStreamDialog(s) {
       'df_limit_ms',
       'pcr_jitter_limit_ms',
       'srt_latency_ms',
+      'link_mode',
+      'rist_buffer_ms',
     ])
       if (s[key] != null) form.elements[key].value = s[key];
     form.elements.expected_mbps.value = s.expected_bitrate_bps
@@ -4939,15 +5039,44 @@ async function openStreamDialog(s) {
       s.enabled !== false && s.status !== 'disabled';
     form.elements.pcr_accuracy_alarm.checked = s.pcr_accuracy_alarm !== false;
   }
+  form.dataset.passphraseSet = s?.passphrase_set ? '1' : '';
+  form.dataset.encryption = s?.passphrase_set ? String(s.encryption_bits || 0) : 'off';
+  $('#encryption-select').innerHTML = '';
   updateSrtFields();
   $('#stream-dialog').showModal();
 }
 function updateSrtFields() {
-  $('#srt-latency-field').classList.toggle(
-    'hidden',
-    !/^srt:\/\//i.test($('#stream-form').elements.url.value.trim()),
-  );
+  const form = $('#stream-form'),
+    url = form.elements.url.value.trim(),
+    proto = /^rist:/i.test(url) ? 'rist' : /^srt:/i.test(url) ? 'srt' : '';
+  $('#link-fields').classList.toggle('hidden', !proto);
+  if (!proto) return;
+  $('#srt-latency-field').classList.toggle('hidden', proto !== 'srt');
+  $('#rist-buffer-field').classList.toggle('hidden', proto !== 'rist');
+  const select = $('#encryption-select'),
+    current = select.value || form.dataset.encryption || 'off',
+    options = [
+      ['off', 'None'],
+      ...(proto === 'srt' ? [['0', 'AES · key length set by the sender']] : []),
+      ['128', 'AES-128'],
+      ...(proto === 'srt' ? [['192', 'AES-192']] : []),
+      ['256', 'AES-256'],
+    ];
+  select.innerHTML = options.map(([value, text]) => `<option value="${value}">${text}</option>`).join('');
+  select.value = options.some(([value]) => value === current) ? current : current === 'off' ? 'off' : '128';
+  const saved = form.dataset.passphraseSet === '1';
+  $('#passphrase-field').classList.toggle('hidden', select.value === 'off');
+  form.elements.passphrase.placeholder = saved ? 'saved — leave blank to keep it' : '';
+  $('#passphrase-hint').textContent =
+    (proto === 'srt' ? '10–79 characters' : '1–128 characters') +
+    ', exactly as on the sender. Stored on the server only; never shown again or exported. Allowed: letters, digits and !$()*+,-./:;<>@[]^_{|}~';
+  const listener = form.elements.link_mode.value === 'listener';
+  $('#link-mode-hint').textContent = listener
+    ? `This server opens the UDP port in the URL and the sender connects to it (${proto}://<this server>:port). Leave the host empty (${proto}://:9000) or enter a local IP to bind; open the port in the firewall.`
+    : 'StreamInsight connects to the host and port in the URL; the sender must be in listener mode.';
 }
+$('#encryption-select').addEventListener('change', updateSrtFields);
+$('#stream-form').elements.link_mode.addEventListener('change', updateSrtFields);
 $('#stream-form').elements.url.addEventListener('input', updateSrtFields);
 $('#close-dialog').onclick = $('#cancel-dialog').onclick = () =>
   $('#stream-dialog').close();
@@ -5063,6 +5192,19 @@ $('#stream-form').onsubmit = async (e) => {
     pcr_accuracy_alarm: f.has('pcr_accuracy_alarm'),
     srt_latency_ms: Math.round(+d.srt_latency_ms || 0),
   };
+  const proto = /^rist:/i.test(body.url) ? 'rist' : /^srt:/i.test(body.url) ? 'srt' : '';
+  Object.assign(body, { link_mode: 'caller', rist_buffer_ms: 0, encryption_bits: 0 });
+  if (!proto || d.encryption_bits === 'off') body.passphrase = '';
+  if (proto) {
+    body.link_mode = d.link_mode;
+    if (proto === 'rist') body.rist_buffer_ms = Math.round(+d.rist_buffer_ms || 0);
+    if (d.encryption_bits !== 'off') {
+      body.encryption_bits = +d.encryption_bits;
+      if (d.passphrase) body.passphrase = d.passphrase;
+      else if (e.target.dataset.passphraseSet !== '1')
+        return toast('Enter the passphrase, or choose Encryption: None');
+    }
+  }
   if (!editing && state.streams.some((s) => s.id === body.id))
     return toast(
       `An input with ID "${body.id}" already exists; use Edit on its card`,
@@ -5847,10 +5989,343 @@ $('#nt-rule-form').onsubmit = async (ev) => {
 };
 loadNotifications();
 
+/* ------------------------------------------------------------ picture quality */
+const PQ = {files: [], probes: new Map(), selected: new Map(), jobs: [], overlay: new Set(), results: new Map(),
+  metric: 'vmaf', timer: null, models: {}, rows: [], loaded: false};
+const PQ_METRICS = {vmaf: ['VMAF', 2], vmaf_neg: ['VMAF NEG', 2], psnr_y: ['PSNR-Y (dB)', 2], ssim: ['SSIM', 4], ms_ssim: ['MS-SSIM', 4]};
+const pqScan = (order) => (order === 'progressive' ? 'progressive' : ['tt', 'bb', 'tb', 'bt'].includes(order) ? `interlaced (container tag ${order}; checked from the pictures when compared)` : 'scan checked from the pictures when compared');
+const pqStream = (s) => `#${s.index} ${s.codec || '?'} ${s.width}×${s.height} ${s.fps ? fmtNum(s.fps, 3) + ' fps' : ''} ${s.bit_depth}-bit ${s.pix_fmt || ''} · ${pqScan(s.field_order)}`;
+const pqLabel = (f) => `${f.root} · ${f.relative} (${fmtBytes(f.size)})`;
+async function loadPq() {
+  try {
+    const f = await api('/api/pq/files');
+    PQ.files = f.files;
+    PQ.models = f.models;
+    const root = (label) => f.roots.find((r) => r.label === label)?.path || '';
+    $('#pq-roots').innerHTML = `Copy sources to <code>${esc(root('PQ references'))}</code> and encoded outputs to <code>${esc(root('PQ outputs'))}</code> on this server (for example <code>scp master.mov root@server:${esc(root('PQ references'))}/</code>), then press Refresh. Live captures and uploaded files are listed too. Any video FFmpeg reads: MOV/MXF (ProRes, DNxHD, v210 and other uncompressed), MP4, MKV, MPEG-TS, Y4M, raw H.264/HEVC/VVC. Files must be readable by the service user; up to ${f.max_seconds / 60} minutes are compared per file.`;
+    if (!$('#pq-model').options.length)
+      $('#pq-model').innerHTML = Object.entries(f.models).map(([key, label]) => `<option value="${key}">${esc(label)}</option>`).join('');
+    renderPqFiles();
+  } catch (e) {
+    $('#pq-roots').textContent = e.message;
+  }
+  await loadPqJobs();
+}
+function renderPqFiles() {
+  const reference = $('#pq-reference'),
+    current = reference.value,
+    filter = $('#pq-output-filter').value.toLowerCase();
+  reference.innerHTML = '<option value="">Choose the source…</option>' + PQ.files.map((f) => `<option value="${esc(f.path)}">${esc(pqLabel(f))}</option>`).join('');
+  if (PQ.files.some((f) => f.path === current)) reference.value = current;
+  $('#pq-outputs').innerHTML =
+    PQ.files
+      .filter((f) => f.path !== reference.value && pqLabel(f).toLowerCase().includes(filter))
+      .map((f) => `<label class="check"><input type="checkbox" value="${esc(f.path)}" ${PQ.selected.has(f.path) ? 'checked' : ''}/> ${esc(f.relative)} <small>${esc(f.root)} · ${fmtBytes(f.size)} · ${fmtTime(f.mtime)}</small></label>`)
+      .join('') || '<p class="muted-text">No other video files found.</p>';
+  $$('#pq-outputs input').forEach((box) => (box.onchange = () => togglePqOutput(box.value, box.checked)));
+  renderPqSelected();
+}
+function pqProbe(path) {
+  if (!PQ.probes.has(path))
+    PQ.probes.set(path, api('/api/pq/probe?path=' + encodeURIComponent(path)).catch((e) => {
+      PQ.probes.delete(path);
+      throw e;
+    }));
+  return PQ.probes.get(path);
+}
+async function togglePqOutput(path, on) {
+  if (!on) {
+    PQ.selected.delete(path);
+    return renderPqSelected();
+  }
+  PQ.selected.set(path, {stream: null, scan: 'auto', info: null});
+  renderPqSelected();
+  try {
+    const info = await pqProbe(path),
+      item = PQ.selected.get(path);
+    if (!info.streams.length) throw new Error(`${path.split('/').pop()} has no video stream`);
+    if (item) Object.assign(item, {info, stream: info.streams[0].index});
+  } catch (e) {
+    toast(e.message);
+    PQ.selected.delete(path);
+    renderPqFiles();
+  }
+  renderPqSelected();
+}
+function renderPqSelected() {
+  const scans = {auto: 'Scan: auto', progressive: 'Progressive', tff: 'Interlaced TFF', bff: 'Interlaced BFF'};
+  $('#pq-selected').innerHTML = [...PQ.selected]
+    .map(([path, item]) => `<div data-path="${esc(path)}"><span title="${esc(path)}">${esc(path.split('/').pop())}${item.info ? '' : ' · reading…'}</span><select data-k="stream" aria-label="Video stream">${(item.info?.streams || []).map((s) => `<option value="${s.index}" ${s.index === item.stream ? 'selected' : ''}>${esc(pqStream(s))}</option>`).join('')}</select><select data-k="scan" aria-label="Scan">${Object.entries(scans).map(([value, text]) => `<option value="${value}" ${value === item.scan ? 'selected' : ''}>${text}</option>`).join('')}</select></div>`)
+    .join('');
+  $$('#pq-selected select').forEach(
+    (select) =>
+      (select.onchange = () => {
+        const item = PQ.selected.get(select.closest('[data-path]').dataset.path);
+        item[select.dataset.k] = select.dataset.k === 'stream' ? +select.value : select.value;
+      }),
+  );
+}
+$('#pq-reference').onchange = async () => {
+  const path = $('#pq-reference').value;
+  PQ.selected.delete(path);
+  renderPqFiles();
+  $('#pq-ref-stream').innerHTML = '';
+  $('#pq-ref-info').textContent = path ? 'Reading…' : '';
+  if (!path) return;
+  try {
+    const info = await pqProbe(path);
+    $('#pq-ref-stream').innerHTML = info.streams.map((s) => `<option value="${s.index}">${esc(pqStream(s))}</option>`).join('');
+    $('#pq-ref-info').textContent = `${info.format} · ${info.duration ? fmtSec(info.duration) : 'unknown duration'}${info.streams.length ? '' : ' · no video stream'}`;
+  } catch (e) {
+    $('#pq-ref-info').textContent = e.message;
+  }
+};
+$('#pq-output-filter').oninput = renderPqFiles;
+$('#pq-refresh').onclick = loadPq;
+$('#pq-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target.elements,
+    outputs = [...PQ.selected].map(([path, item]) => ({path, stream: item.stream, scan: item.scan}));
+  if (!f.reference.value || f.ref_stream.value === '') return toast('Choose the reference and its video stream');
+  if (!outputs.length) return toast('Tick at least one output');
+  if (outputs.some((o) => o.stream == null)) return toast('Wait until every output has been read');
+  const body = {reference: {path: f.reference.value, stream: +f.ref_stream.value, scan: f.ref_scan.value},
+    outputs, model: f.model.value, max_duration_s: +f.max_duration_s.value};
+  if (f.manual_offset_s.value.trim() !== '') body.manual_offset_s = +f.manual_offset_s.value;
+  try {
+    const created = await api('/api/pq/jobs', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    toast(`${created.length} comparison(s) queued`);
+    PQ.selected.clear();
+    renderPqFiles();
+    await loadPqJobs();
+  } catch (x) {
+    toast(x.message);
+  }
+};
+async function loadPqJobs() {
+  clearTimeout(PQ.timer);
+  try {
+    PQ.jobs = await api('/api/pq/jobs');
+  } catch {
+    return;
+  }
+  renderPqJobs();
+  if (PQ.jobs.some((j) => j.status === 'queued' || j.status === 'running') && $('#quality').classList.contains('active'))
+    PQ.timer = setTimeout(loadPqJobs, 2000);
+}
+function renderPqJobs() {
+  const n = (v, d) => (v == null ? '—' : fmtNum(v, d));
+  $('#pq-jobs').innerHTML =
+    PQ.jobs
+      .map((j) => {
+        const s = j.summary || {},
+          done = j.status === 'complete',
+          status =
+            j.status === 'running'
+              ? `<span class="pq-bar"><i style="width:${Math.round(j.progress * 100)}%"></i></span>${Math.round(j.progress * 100)}%`
+              : j.status === 'failed'
+                ? `<span class="pq-warn">failed: ${esc(j.error || '')}</span>`
+                : esc(j.status);
+        return `<tr data-id="${esc(j.id)}"><td>${done ? `<input type="checkbox" data-overlay aria-label="Show in graph" ${PQ.overlay.has(j.id) ? 'checked' : ''}/>` : ''}</td><td class="mono">${fmtTime(j.created)}</td><td class="wrap">${esc(j.reference.name)}</td><td class="wrap">${esc(j.output.name)}${s.output_format ? `<br><small>${esc(s.output_format)}</small>` : ''}</td><td class="wrap">${status}${s.events ? ` · <span class="pq-warn">${s.events} sync event(s)</span>` : ''}</td><td class="num"><b>${n(s.vmaf, 2)}</b></td><td class="num">${n(s.vmaf_harmonic, 2)}</td><td class="num">${n(s.vmaf_p5, 2)}</td><td class="num">${n(s.vmaf_min, 2)}</td><td class="num">${n(s.psnr_y, 2)}</td><td class="num">${n(s.ssim, 4)}</td><td class="num">${n(s.ms_ssim, 4)}</td><td class="nowrap">${done ? '<button data-act="view">View</button> <button data-act="csv">CSV</button> ' : ''}<button data-act="delete" class="danger-text" title="${j.status === 'running' ? 'Cancel and delete' : 'Delete'}">×</button></td></tr>`;
+      })
+      .join('') || '<tr><td colspan="13" class="muted-text">No comparisons yet.</td></tr>';
+  $$('#pq-jobs tr[data-id]').forEach((row) => {
+    const id = row.dataset.id,
+      job = PQ.jobs.find((j) => j.id === id);
+    const box = row.querySelector('[data-overlay]');
+    if (box)
+      box.onchange = () => {
+        const first = PQ.jobs.find((j) => PQ.overlay.has(j.id));
+        if (box.checked && first && (first.reference.path !== job.reference.path || first.model !== job.model)) {
+          box.checked = false;
+          return toast('Only comparisons of the same reference and viewing model can be overlaid');
+        }
+        box.checked ? PQ.overlay.add(id) : PQ.overlay.delete(id);
+        showPqResults();
+      };
+    row.querySelectorAll('[data-act]').forEach(
+      (button) =>
+        (button.onclick = async () => {
+          if (button.dataset.act === 'csv') location.href = `/api/pq/jobs/${encodeURIComponent(id)}/csv`;
+          if (button.dataset.act === 'view') {
+            PQ.overlay = new Set(PQ.jobs.filter((j) => j.status === 'complete' && j.reference.path === job.reference.path && j.model === job.model).map((j) => j.id));
+            renderPqJobs();
+            await showPqResults();
+            $('#pq-result').scrollIntoView({behavior: 'smooth'});
+          }
+          if (button.dataset.act === 'delete') {
+            if (!confirm(job.status === 'running' ? 'Cancel this comparison and delete it?' : 'Delete this comparison?')) return;
+            try {
+              await api(`/api/pq/jobs/${encodeURIComponent(id)}`, {method: 'DELETE'});
+              PQ.overlay.delete(id);
+              PQ.results.delete(id);
+              await loadPqJobs();
+              showPqResults();
+            } catch (e) {
+              toast(e.message);
+            }
+          }
+        }),
+    );
+  });
+}
+async function showPqResults() {
+  const ids = PQ.jobs.filter((j) => PQ.overlay.has(j.id) && j.status === 'complete').map((j) => j.id);
+  $('#pq-result').classList.toggle('hidden', !ids.length);
+  if (!ids.length) return;
+  try {
+    for (const id of ids) if (!PQ.results.has(id)) PQ.results.set(id, (await api(`/api/pq/jobs/${encodeURIComponent(id)}`)).result);
+  } catch (e) {
+    return toast(e.message);
+  }
+  PQ.rows = ids.map((id, i) => ({id, job: PQ.jobs.find((j) => j.id === id), r: PQ.results.get(id), color: COLORS[i % COLORS.length]}));
+  renderPqResults();
+}
+function renderPqResults() {
+  const rows = PQ.rows,
+    first = rows[0].r,
+    n = (v, d = 2) => (v == null ? '—' : fmtNum(v, d));
+  $('#pq-result-title').textContent = `Reference: ${first.reference.name}`;
+  $('#pq-result-note').textContent = `${first.model_label} · compared at ${first.compare.width}×${first.compare.height} ${first.compare.bit_depth}-bit · x axis: output time · hover for per-picture values`;
+  $('#pq-legend').innerHTML = rows.map((row) => `<label><i style="background:${row.color}"></i>${esc(row.r.output.name)}</label>`).join('');
+  const align = (r) => r.alignment;
+  $('#pq-details').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Output</th><th>Format</th><th class="num">Pictures</th><th class="num">VMAF mean</th><th class="num">Harmonic</th><th class="num">1%</th><th class="num">5%</th><th class="num">Min</th><th class="num">VMAF NEG</th><th class="num">PSNR Y / Cb / Cr</th><th class="num">SSIM</th><th class="num">MS-SSIM</th><th class="num">Offset</th></tr></thead><tbody>${rows
+    .map(({r, color}) => {
+      const s = r.summary;
+      return `<tr><td><i class="pq-dot" style="background:${color}"></i> ${esc(r.output.name)}</td><td>${r.output.width}×${r.output.height}${r.output.interlaced ? 'i' : 'p'} ${fmtNum(r.output.rate / (r.output.interlaced ? 2 : 1), 3)} ${esc(r.output.codec || '')}</td><td class="num">${r.compare.frames}</td><td class="num"><b>${n(s.vmaf.mean)}</b></td><td class="num">${n(s.vmaf.harmonic_mean)}</td><td class="num">${n(s.vmaf.p1)}</td><td class="num">${n(s.vmaf.p5)}</td><td class="num">${n(s.vmaf.min)}</td><td class="num">${n(s.vmaf_neg.mean)}</td><td class="num">${n(s.psnr_y.mean)} / ${n(s.psnr_cb.mean)} / ${n(s.psnr_cr.mean)}</td><td class="num">${n(s.ssim.mean, 4)}</td><td class="num">${n(s.ms_ssim.mean, 4)}</td><td class="num">${align(r).offset_s != null ? fmtNum(align(r).offset_s, 3) + ' s' : '—'}</td></tr>`;
+    })
+    .join('')}</tbody></table></div>${rows
+    .map(({r, color}) => {
+      const a = align(r);
+      return `<details class="pq-detail"><summary><i class="pq-dot" style="background:${color}"></i> ${esc(r.output.name)}: alignment, processing and warnings${r.warnings.length || a.events.length ? ` <span class="pq-warn">(${r.warnings.length + a.events.length})</span>` : ''}</summary>
+<p><b>Alignment:</b> ${a.manual ? 'manual offset, refined' : 'automatic'}, content match ${fmtNum(a.similarity, 4)} (next candidate ${fmtNum(a.separation, 4)} lower); reference starts ${fmtNum(a.offset_s, 3)} s ahead of the output; compared at ${fmtNum(a.rate, 3)} pictures/s${a.ref_step > 1 ? `, every ${a.ref_step}${a.ref_step === 2 ? 'nd' : 'th'} reference picture (phase ${a.phase})` : ''}${a.dis_step > 1 ? `, every ${a.dis_step}${a.dis_step === 2 ? 'nd' : 'th'} output picture (phase ${a.phase})` : ''}.</p>
+${a.events.length ? `<p class="pq-warn"><b>Sync events:</b> ${a.events.map((e) => `${esc(e.text)} at ${fmtSec(e.time)}`).join('; ')}. Pictures are re-paired after each event; the scores show what a viewer saw.</p>` : '<p>No pictures missing or repeated in the output.</p>'}
+${r.warnings.map((w) => `<p class="pq-warn">⚠ ${esc(w)}</p>`).join('')}
+<p><b>Reference:</b> ${esc(r.reference.name)} · ${r.reference.width}×${r.reference.height} ${esc(r.reference.codec || '')} ${r.reference.bit_depth}-bit · ${r.reference.interlaced ? `interlaced ${r.reference.parity.toUpperCase()}` : 'progressive'} (${esc(r.reference.source)})<br><code>${esc(r.reference.filters)}</code></p>
+<p><b>Output:</b> ${esc(r.output.name)} · ${r.output.width}×${r.output.height} ${esc(r.output.codec || '')} ${r.output.bit_depth}-bit · ${r.output.interlaced ? `interlaced ${r.output.parity.toUpperCase()}` : 'progressive'} (${esc(r.output.source)})<br><code>${esc(r.output.filters)}</code></p>
+<p><b>Scorer:</b> <code>${esc(r.compare.vmaf_filter)}</code> · ${r.compare.threads} threads</p></details>`;
+    })
+    .join('')}`;
+  drawPqChart();
+}
+function drawPqChart() {
+  const c = $('#pq-chart');
+  if (!PQ.rows.length || $('#pq-result').classList.contains('hidden')) return;
+  const {w, h, dpr} = sizeCanvas(c);
+  if (!w) return;
+  const x = c.getContext('2d');
+  x.scale(dpr, dpr);
+  x.clearRect(0, 0, w, h);
+  x.font = '11px monospace';
+  const metric = PQ.metric;
+  let t1 = 1,
+    lo = Infinity,
+    hi = -Infinity;
+  for (const {r} of PQ.rows) {
+    t1 = Math.max(t1, r.frames.t[r.frames.t.length - 1] || 0);
+    for (const v of r.frames[metric]) {
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+  }
+  if (metric.startsWith('vmaf')) [lo, hi] = [0, 100];
+  else {
+    const pad = Math.max((hi - lo) * 0.08, metric === 'psnr_y' ? 0.5 : 0.001);
+    lo -= pad;
+    hi = metric === 'psnr_y' ? hi + pad : Math.min(1, hi + pad);
+  }
+  const L = 60,
+    B = 22,
+    px = (t) => L + ((w - L - 8) * t) / t1,
+    py = (v) => 10 + (h - 10 - B) * (1 - (v - lo) / (hi - lo || 1));
+  x.strokeStyle = '#e1e6e9';
+  x.fillStyle = '#66717d';
+  for (let i = 0; i <= 4; i++) {
+    const v = lo + ((hi - lo) * i) / 4;
+    x.beginPath();
+    x.moveTo(L, py(v));
+    x.lineTo(w, py(v));
+    x.stroke();
+    x.fillText(fmtNum(v, metric.startsWith('vmaf') || metric === 'psnr_y' ? 1 : 3), 4, py(v) + 4);
+    const t = (t1 * i) / 4;
+    x.fillText(fmtSec(t).slice(0, 8), Math.min(px(t) - 25, w - 60), h - 5);
+  }
+  for (const {r, color} of PQ.rows) {
+    const t = r.frames.t,
+      v = r.frames[metric];
+    x.strokeStyle = color;
+    x.lineWidth = 1.3;
+    x.beginPath();
+    // One vertical min-max stroke per pixel column keeps long files fast without hiding dips.
+    let column = -1, cmin = 0, cmax = 0;
+    const flush = () => {
+      if (column < 0) return;
+      x.lineTo(column, py(cmin));
+      x.lineTo(column, py(cmax));
+    };
+    for (let i = 0; i < t.length; i++) {
+      const cx = Math.round(px(t[i]));
+      if (cx !== column) {
+        flush();
+        if (column < 0) x.moveTo(cx, py(v[i]));
+        column = cx;
+        cmin = cmax = v[i];
+      } else {
+        cmin = Math.min(cmin, v[i]);
+        cmax = Math.max(cmax, v[i]);
+      }
+    }
+    flush();
+    x.stroke();
+    x.fillStyle = color;
+    for (const event of r.alignment.events) x.fillRect(px(event.time) - 1, 2, 3, 8);
+  }
+  c._pq = {L, t1, px, w};
+}
+$$('#pq-metric button').forEach(
+  (button) =>
+    (button.onclick = () => {
+      PQ.metric = button.dataset.metric;
+      $$('#pq-metric button').forEach((b) => b.classList.toggle('active', b === button));
+      drawPqChart();
+    }),
+);
+$('#pq-chart').addEventListener('mousemove', (event) => {
+  const c = $('#pq-chart'),
+    plot = c._pq;
+  let tip = $('#pq-tip');
+  if (!plot) return;
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.id = 'pq-tip';
+    tip.className = 'pq-tip';
+    document.body.append(tip);
+  }
+  const rect = c.getBoundingClientRect(),
+    t = ((event.clientX - rect.left - plot.L) / (plot.w - plot.L - 8)) * plot.t1;
+  if (t < 0 || t > plot.t1) return (tip.style.display = 'none');
+  const [label, decimals] = PQ_METRICS[PQ.metric];
+  const lines = PQ.rows.map(({r}) => {
+    const times = r.frames.t;
+    let low = 0, high = times.length - 1;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      times[mid] < t ? (low = mid + 1) : (high = mid);
+    }
+    return `${r.output.name.slice(0, 32).padEnd(32)} ${label} ${fmtNum(r.frames[PQ.metric][low], decimals)}  out #${r.frames.output_frame[low]} ↔ ref #${r.frames.reference_frame[low]} (${fmtSec(r.frames.ref_t[low])})`;
+  });
+  tip.textContent = `output time ${fmtSec(t)}\n` + lines.join('\n');
+  tip.style.display = 'block';
+  tip.style.left = Math.min(event.clientX + 14, innerWidth - tip.offsetWidth - 8) + 'px';
+  tip.style.top = event.clientY + 14 + 'px';
+});
+$('#pq-chart').addEventListener('mouseleave', () => $('#pq-tip') && ($('#pq-tip').style.display = 'none'));
+window.addEventListener('resize', drawPqChart);
+
 /* deep links from notifications: #alarms/<input>, #health, #notifications */
 function openFromHash() {
   const [view, arg] = decodeURIComponent(location.hash.slice(1)).split('/');
-  if (!['overview', 'alarms', 'scte35', 'analysis', 'inspector', 'health', 'notifications'].includes(view)) return;
+  if (!['overview', 'alarms', 'scte35', 'analysis', 'inspector', 'quality', 'health', 'notifications'].includes(view)) return;
   if (view === 'alarms' && arg) {
     AF.inputs = new Set([arg]);
     AF.hiddenLanes.clear();

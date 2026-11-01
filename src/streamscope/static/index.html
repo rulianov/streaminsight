@@ -22,6 +22,7 @@
       <button class="tab" data-view="scte35">SCTE-35</button>
       <button class="tab" data-view="analysis">TS Analyzer</button>
       <button class="tab" data-view="inspector">Video Inspector</button>
+      <button class="tab" data-view="quality">Picture quality</button>
       <button class="tab" data-view="health">Health</button>
       <button class="tab" data-view="notifications">
         Notifications <span id="nt-badge" class="badge hidden">off</span>
@@ -903,6 +904,152 @@
         </div>
       </section>
 
+      <section id="quality" class="view">
+        <div class="fleet-head">
+          <div>
+            <p class="eyebrow">FULL-REFERENCE QUALITY</p>
+            <h1>Picture quality</h1>
+            <p>
+              VMAF, PSNR, SSIM and MS-SSIM of encoded outputs or captures
+              against their source, with automatic deinterlacing, scaling and
+              frame alignment. Runs one comparison at a time at low priority;
+              live inputs are not affected.
+            </p>
+          </div>
+        </div>
+        <section class="health-band">
+          <div class="graph-head">
+            <div>
+              <h2>Where to put files</h2>
+              <span class="muted-text" id="pq-roots">Loading…</span>
+            </div>
+            <button type="button" id="pq-refresh">↻ Refresh file list</button>
+          </div>
+        </section>
+        <section class="health-band">
+          <div class="graph-head">
+            <div>
+              <h2>New comparison</h2>
+              <span class="muted-text"
+                >One source, one or more outputs. Each output is compared
+                separately and they are shown side by side.</span
+              >
+            </div>
+          </div>
+          <form id="pq-form" class="pq-form">
+            <div class="pq-side">
+              <h3>Reference (source)</h3>
+              <label
+                >File<select name="reference" id="pq-reference" required></select
+              ></label>
+              <div class="field-row">
+                <label
+                  >Video stream<select name="ref_stream" id="pq-ref-stream"></select
+                ></label>
+                <label
+                  >Scan<select name="ref_scan">
+                    <option value="auto">Auto (from stream / detection)</option>
+                    <option value="progressive">Progressive</option>
+                    <option value="tff">Interlaced, top field first</option>
+                    <option value="bff">Interlaced, bottom field first</option>
+                  </select></label
+                >
+              </div>
+              <p class="muted-text" id="pq-ref-info"></p>
+            </div>
+            <div class="pq-side">
+              <h3>Outputs (encodes or captures)</h3>
+              <input id="pq-output-filter" type="search" placeholder="Filter files…" />
+              <div id="pq-outputs" class="pq-outputs"></div>
+              <div id="pq-selected" class="pq-selected"></div>
+            </div>
+            <div class="pq-side">
+              <h3>Settings</h3>
+              <label
+                >Viewing model<select name="model" id="pq-model"></select
+                ><span class="muted-text"
+                  >Scores are computed at this display's resolution (both
+                  sides scaled with bicubic), as VMAF is defined.</span
+                ></label
+              >
+              <label
+                >Compare at most (seconds of output)<input
+                  name="max_duration_s"
+                  type="number"
+                  min="5"
+                  max="3600"
+                  value="600"
+              /></label>
+              <label
+                >Manual offset (optional, seconds)<input
+                  name="manual_offset_s"
+                  type="number"
+                  step="any"
+                  placeholder="automatic"
+                /><span class="muted-text"
+                  >Reference time minus output time. Only if automatic
+                  alignment reports static or repetitive content.</span
+                ></label
+              >
+              <button class="primary" id="pq-submit" type="submit">
+                Start comparison
+              </button>
+            </div>
+          </form>
+        </section>
+        <section class="health-band">
+          <div class="graph-head">
+            <div>
+              <h2>Comparisons</h2>
+              <span class="muted-text"
+                >Tick completed comparisons of the same reference to overlay
+                them.</span
+              >
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="pq-jobs">
+              <thead>
+                <tr>
+                  <th></th>
+                  <th>Created</th>
+                  <th>Reference</th>
+                  <th>Output</th>
+                  <th>Status</th>
+                  <th class="num" title="Mean VMAF">VMAF</th>
+                  <th class="num" title="Harmonic mean: weights bad pictures more">Harm.</th>
+                  <th class="num" title="5th percentile: the worst 5% of pictures are at or below">5%</th>
+                  <th class="num">Min</th>
+                  <th class="num">PSNR-Y</th>
+                  <th class="num">SSIM</th>
+                  <th class="num">MS-SSIM</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="pq-jobs"></tbody>
+            </table>
+          </div>
+        </section>
+        <section class="health-band hidden" id="pq-result">
+          <div class="graph-head">
+            <div>
+              <h2 id="pq-result-title">Results</h2>
+              <span class="muted-text" id="pq-result-note"></span>
+            </div>
+            <div class="segmented" id="pq-metric">
+              <button type="button" data-metric="vmaf" class="active">VMAF</button
+              ><button type="button" data-metric="vmaf_neg">VMAF NEG</button
+              ><button type="button" data-metric="psnr_y">PSNR-Y</button
+              ><button type="button" data-metric="ssim">SSIM</button
+              ><button type="button" data-metric="ms_ssim">MS-SSIM</button>
+            </div>
+          </div>
+          <canvas id="pq-chart" height="300"></canvas>
+          <div class="legend" id="pq-legend"></div>
+          <div id="pq-details"></div>
+        </section>
+      </section>
+
       <section id="inspector" class="view">
         <div class="insp-sources">
           <div class="source" data-side="a">
@@ -1159,7 +1306,7 @@
         <div class="dialog-head">
           <div>
             <h2 id="stream-title">Add input</h2>
-            <p>UDP, RTP or SRT MPEG transport stream</p>
+            <p>UDP, RTP, SRT or RIST MPEG transport stream</p>
           </div>
           <button type="button" id="close-dialog" class="icon">×</button>
         </div>
@@ -1178,28 +1325,64 @@
           >Input URL<input
             name="url"
             required
-            pattern="(udp|rtp|srt)://.+"
-            placeholder="udp://239.10.11.1:50000 or srt://10.0.0.5:9000"
+            pattern="(udp|rtp|srt|rist)://.+"
+            placeholder="udp://239.10.11.1:50000, srt://10.0.0.5:9000 or rist://10.0.0.5:8000"
         /></label>
         <label
           >Network interface<select name="interface" id="interface-select">
             <option value="">System default</option>
           </select></label
         >
-        <label id="srt-latency-field" class="hidden"
-          >SRT latency (ms)<input
-            name="srt_latency_ms"
-            type="number"
-            min="0"
-            max="60000"
-            step="1"
-            value="0"
-          /><span class="muted-text"
-            >0 = SRT default (120 ms). Both ends negotiate and use the higher
-            value; the SRT link window shows the effective latency and a
-            recommendation from measured RTT and loss.</span
-          ></label
-        >
+        <div id="link-fields" class="hidden">
+          <div class="field-row">
+            <label
+              >Connection mode<select name="link_mode">
+                <option value="caller">Caller — connect to the sender</option>
+                <option value="listener">Listener — wait for the sender</option>
+              </select><span class="muted-text" id="link-mode-hint"></span></label
+            ><label id="srt-latency-field"
+              >SRT latency (ms)<input
+                name="srt_latency_ms"
+                type="number"
+                min="0"
+                max="60000"
+                step="1"
+                value="0"
+              /><span class="muted-text"
+                >0 = SRT default (120 ms). Both ends negotiate and use the
+                higher value; the link window shows the effective latency and a
+                recommendation from measured RTT and loss.</span
+              ></label
+            ><label id="rist-buffer-field"
+              >RIST buffer (ms)<input
+                name="rist_buffer_ms"
+                type="number"
+                min="0"
+                max="30000"
+                step="1"
+                value="0"
+              /><span class="muted-text"
+                >0 = librist default (1000 ms). Time allowed for
+                retransmissions; set it the same as the sender. Main profile is
+                used.</span
+              ></label
+            >
+          </div>
+          <div class="field-row">
+            <label
+              >Encryption<select name="encryption_bits" id="encryption-select"></select
+            ></label
+            ><label id="passphrase-field"
+              >Passphrase<input
+                name="passphrase"
+                type="password"
+                autocomplete="new-password"
+                maxlength="128"
+                spellcheck="false"
+              /><span class="muted-text" id="passphrase-hint"></span></label
+            >
+          </div>
+        </div>
         <div class="field-row">
           <label
             >Expected bitrate (optional, Mb/s)<input
