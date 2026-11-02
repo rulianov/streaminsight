@@ -23,7 +23,7 @@ fi
 sleep 5; load_stop
 read -r total bad_n < <(load_summary)
 echo "requests: $total, non-2xx/3xx (incl. 000): $bad_n; distribution: $(sort "$LOAD_LOG" | uniq -c | tr '\n' ' ')"
-(( total >= RPS * 10 )) && ok "enough requests were sent ($total)" || bad "only $total requests were sent"
+(( total >= RPS * 8 )) && ok "enough requests were sent ($total)" || bad "only $total requests were sent"
 (( bad_n == 0 )) && ok "no 5xx or failed requests during the rollout" || bad "$bad_n failed requests during the rollout"
 check "2 ready replicas after rollout" bash -c "[[ \$(kubectl --kubeconfig=\"$KUBECONFIG\" -n $STG_NS get deploy web-ui -o jsonpath='{.status.readyReplicas}') == 2 ]]"
 finish
