@@ -1,0 +1,218 @@
+# StreamInsight: deployment guide
+
+How to prepare the k3s cluster and deploy the StreamInsight services (the microservice
+migration of the `streamscope` monolith). The architecture, service list and extraction order are
+in [`docs/migration-plan.md`](../docs/migration-plan.md); this file covers prerequisites and the
+deploy procedure only.
+
+> **Status.** Cycle 0 files are written (not yet applied to the cluster; see "Cycle 0 runbook" at the end). The `deploy/<name>/` charts and
+> `deploy/platform/` manifests described below are created cycle by cycle, so only this file exists
+> today. Sections marked *(planned)* describe the intended layout from the plan.
+
+## 1. Environments
+
+| Item | Value |
+|---|---|
+| Monolith (production, **read-only**) | `http://192.0.2.159/`, `ssh root@192.0.2.159`. Inspect only; never change anything. |
+| Kubernetes | k3s, single node `tsanalyzer` (`192.0.2.105`), Kubernetes v1.36.5+k3s1 |
+| Node SSH | `ssh rulianov@192.0.2.105` |
+| Registry | AWS ECR private, `us-east-1` |
+| Image build | Kaniko jobs inside the cluster (not local `docker build`) |
+| Namespaces | `streaminsight-staging` (PSA baseline), `streaminsight-ingest` (PSA privileged, hostNetwork probes), `streaminsight-build` (PSA privileged, Kaniko builds), `streaminsight-data` (PSA privileged: PostgreSQL and NATS, which need `appArmorProfile: Unconfined` on k3s/Ubuntu 26.04) |
+| Platform addresses | PostgreSQL `si-pg-rw.streaminsight-data.svc:5432`, NATS `nats.streaminsight-data.svc:4222` (monitor 8222) |
+
+## 2. Prerequisites
+
+### 2.1 Workstation
+
+- `kubectl` (v1.36 client), `helm` 3, `aws` CLI v2 with an existing profile that can push to ECR
+  in `us-east-1`. Do not put credentials in the repository.
+- Kubeconfig for k3s. Always pass it explicitly and never print it:
+  ```bash
+  export KUBECONFIG=$HOME/.kube/k3s.yaml
+  kubectl get nodes
+  ```
+- SSH access to `rulianov@192.0.2.105` with sudo rights (needed for the node settings below).
+
+### 2.2 Cluster node settings
+
+Status as of 2026-11-01. Re-check these before every cycle.
+
+| # | Requirement | Status | Check |
+|---|---|---|---|
+| 1 | `nfs` is the only default StorageClass (`local-path` default annotation removed) | done | `kubectl get sc` |
+| 2 | Kubelet `max-pods=250` (`kubelet-arg` in `/etc/rancher/k3s/config.yaml`, then restart k3s) | done | `kubectl get node -o jsonpath='{.items[0].status.allocatable.pods}'` returns `250` |
+| 3 | `net.core.rmem_max=134217728` persisted in `/etc/sysctl.d/` (probes ask for 128 MiB receive buffers) | done | `ssh rulianov@192.0.2.105 sysctl net.core.rmem_max` |
+| 4 | Node labels `streaminsight.io/multicast=true` and `streaminsight.io/if-media=bond0` | done | `kubectl get node --show-labels` |
+| 5 | Label `streaminsight.io/listener=true` | not needed yet; apply when the first SRT/RIST listener input is added | |
+| 6 | `nfs` StorageClass has `parameters.mountPermissions: "0777"` and CSIDriver `nfs.csi.k8s.io` has `fsGroupPolicy: None` (immutable: delete and recreate the CSIDriver keeping its Helm annotations/labels; see `deploy/platform/README-storage.md`) | done | `kubectl get csidriver nfs.csi.k8s.io -o jsonpath='{.spec.fsGroupPolicy}'` returns `None` |
+
+Commands for the items that need sudo on the node:
+
+```bash
+# kubelet pod limit (add under the existing kubelet-arg list), then restart
+sudo sed -i '/^kubelet-arg:/a\  - "max-pods=250"' /etc/rancher/k3s/config.yaml
+sudo systemctl restart k3s
+
+# UDP receive buffer ceiling
+echo 'net.core.rmem_max=134217728' | sudo tee /etc/sysctl.d/90-streaminsight.conf
+sudo sysctl --system
+```
+
+```bash
+# labels
+kubectl label node tsanalyzer streaminsight.io/multicast=true streaminsight.io/if-media=bond0 --overwrite
+kubectl patch sc local-path -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
+```
+
+### 2.3 Network and storage
+
+- **Multicast:** the node must receive the production multicast groups on `bond0`
+  (`203.0.113.28/29`). Cycle 0 verifies IGMP joins, per-group reception and the link speed.
+  Plan for a 10 GbE media link at full density (235 inputs at 20 Mb/s is about 4.7 Gb/s).
+- **SRT sources:** staging uses the same SRT sources as production (they accept multiple
+  connections), so no separate feeds are needed.
+- **NFS:** the `nfs` StorageClass (provisioner `nfs.csi.k8s.io`) backs all shared data (media,
+  captures, PQ files) as RWX volumes. The node root disk is 54 GB with about 37 GB free, so do not
+  put media on it.
+- **Local-disk fallback:** PostgreSQL and NATS may use a local StorageClass only if NFS commit
+  latency is above 20 ms p99 (measured in cycle 0). About 22 GB is usable, which is enough for the
+  migration and up to about 100 sources (plan section 6.4).
+- **No authentication:** the services have none, so expose the gateway only on the management
+  network. NetworkPolicies restrict traffic inside the cluster.
+
+### 2.4 Platform components *(planned, installed in cycle 0 from `deploy/platform/`)*
+
+| Component | Notes |
+|---|---|
+| CloudNativePG | One PostgreSQL cluster, one database per service |
+| NATS JetStream | Helm chart, 1 replica on a single node; telemetry retention 2 h, capped at 2 GiB (4 Gi volume) |
+| KEDA | Scales batch job workers and the metrics writer (not probes) |
+| Gateway API + Traefik | Traefik ships with k3s; each cycle moves `HTTPRoute` paths from the monolith to the new service. The 50 GiB upload body limit is set in Traefik config |
+| Kaniko (community fork) | `osscontainertools/kaniko`, pinned by digest and mirrored into ECR |
+
+### 2.5 Registry access
+
+- Images are tagged `<account-id>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/<service>:<semver>-<sha7>`.
+  One ECR repository per service, immutable tags.
+- Use the existing aws CLI profile. ECR login tokens are short-lived, so the cluster refreshes its
+  pull credential with a CronJob or the k3s credential provider (already configured through
+  `image-credential-provider-*` in `/etc/rancher/k3s/config.yaml`).
+
+## 3. Repository layout *(planned)*
+
+```
+services/<name>/        VERSION, Dockerfile, pyproject.toml, src/, tests/, api/, CHANGELOG.md
+libs/si-analysis/ libs/si-storage/ libs/si-common/
+deploy/platform/        cnpg, nats, keda, gateway, storage notes
+deploy/<name>/          Helm chart per service (source-controller includes crds/)
+```
+
+## 4. Deploying a service
+
+Each service goes through the same cycle: architect, coder, tester (code), deployer, tester
+(cluster). Start the next service only after the cluster tester reports a pass.
+
+### 4.1 Build and push the image (Kaniko, in the cluster)
+
+1. Make sure the ECR repository exists (once per service):
+   ```bash
+   aws ecr create-repository --repository-name streaminsight/<service> \
+     --image-tag-mutability IMMUTABLE --region us-east-1
+   ```
+2. Run the Kaniko build as a Kubernetes Job in `streaminsight-build`, with the service directory
+   as the build context and the tag from section 2.5 as the destination. The deployer agent keeps
+   the Job manifest; do not build with local `docker build`.
+3. Check the pushed tag:
+   ```bash
+   aws ecr describe-images --repository-name streaminsight/<service> --region us-east-1
+   ```
+
+### 4.2 Deploy with Helm
+
+```bash
+helm upgrade --install <service> deploy/<service> \
+  --namespace streaminsight-staging \
+  --set image.tag=<semver>-<sha7>
+kubectl -n streaminsight-staging rollout status deploy/<service>
+```
+
+Conventions:
+
+- Stateless services use `RollingUpdate` with `maxUnavailable: 0`, `maxSurge: 1`.
+- Readiness checks database and NATS connectivity; liveness uses `/healthz`.
+- Secrets (database and NATS credentials, passphrases, webhook URLs) live in Kubernetes Secrets,
+  never in values files.
+- Live-source probe pods are created only by the source-controller operator from `LiveSource`
+  resources (one pod per input). Never `kubectl apply` a probe pod by hand.
+
+### 4.3 Switch traffic (strangler)
+
+Move the service's paths from the legacy monolith copy (`legacy-core`) to the new service by
+editing its `HTTPRoute`. The monolith stays in place until the final cutover cycle.
+
+### 4.4 Verify and roll back
+
+- Verify: the tester runs the parity harness (replays legacy requests against both and diffs the
+  JSON) and the cycle's acceptance criteria in `docs/migration-plan.md`.
+- Roll back a service: `helm rollback <service>` or `kubectl rollout undo`.
+- Roll back a traffic switch: point the `HTTPRoute` back at `legacy-core`.
+- Roll back probes: revert `ProbeRollout.image`.
+
+## 5. Deployment order
+
+Follow the cycles in `docs/migration-plan.md` section 9:
+
+0. Platform foundation and `legacy-core` (the unmodified monolith in staging)
+1. web-ui
+2. pq-service
+3. media-batch
+4. media-inspector
+5. media-catalog
+6. ts-analysis
+7. legacy-bridge and alarm-service
+8. scte35-service
+9. metrics-service
+10. notification-service
+11. source-registry and the `LiveSource` CRD
+12. probe-worker (one source per pod)
+13. source-controller
+14. scale benchmark
+15. health-service and node-agent
+16. legacy retirement and production cutover (copies configuration only)
+
+## 6. Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Pod stuck `Pending` for a multicast input | The node must carry `streaminsight.io/multicast=true`. |
+| PVC stays `Pending` | `kubectl get sc` must show exactly one default (`nfs`); check the NFS CSI driver pods in `kube-system`. |
+| Packet drops on a probe | `sysctl net.core.rmem_max` on the node must read `134217728`. |
+| `ImagePullBackOff` from ECR | The ECR credential expired or the credential provider is misconfigured; check the refresh CronJob. |
+| Pods refused at about 110 per node | `max-pods=250` is missing from the kubelet args; restart k3s after editing the config. |
+
+## 7. Cycle 0 runbook
+
+```bash
+export KUBECONFIG=<path>                       # never print it
+deploy/platform/install.sh                     # namespaces, Gateway API CRDs, Traefik cfg, CNPG+cluster, NATS+stream, KEDA
+deploy/kaniko/create-aws-secret.sh             # Secret kaniko-aws from the local aws profile
+deploy/kaniko/build.sh si-media-base services/si-media-base 1.0.0
+services/legacy-core/prepare-context.sh        # context from git baseline 1eab3b9
+deploy/kaniko/build.sh legacy-core build-context/legacy-core 0.14.0-1eab3b9 \
+  --build-arg BASE_IMAGE=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base:1.0.0
+kubectl -n streaminsight-ingest create secret generic legacy-core-config --from-file=config.json=<copy of production config>
+helm upgrade --install legacy-core deploy/legacy-core -n streaminsight-ingest \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-core --set image.tag=0.14.0-1eab3b9 \
+  --set config.existingSecret=legacy-core-config
+LEGACY_IMAGE=<legacy-core ref> tests/cycle0/run-all.sh
+```
+
+### Kaniko on k3s / Ubuntu 26.04 (AppArmor)
+
+containerd's default AppArmor profile denies the Kaniko executor signalling its RUN children (build fails with
+`error building stage: failed to execute command: permission denied`; kernel log: `apparmor="DENIED" operation="signal"
+profile="cri-containerd.apparmor.d" comm="executor"`). `deploy/kaniko/build.sh` therefore renders the Job with
+`appArmorProfile: Unconfined` (env `APPARMOR_UNCONFINED`, default `true`; unset on EKS) and runs in the privileged
+dedicated privileged namespace `streaminsight-build` (`NAMESPACE`, default there). Create the push secret there:
+`deploy/kaniko/create-aws-secret.sh` (defaults to `streaminsight-build`).

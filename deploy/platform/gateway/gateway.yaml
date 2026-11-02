@@ -1,0 +1,20 @@
+# Gateway on Traefik's "web" entrypoint (container port 8000, exposed as service port 80).
+# HTTPRoutes live in the namespace of their backend and attach here.
+# Management network only: there is no authentication (plan 9.0).
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: streaminsight
+  namespace: streaminsight-staging
+spec:
+  gatewayClassName: traefik
+  listeners:
+    - name: http
+      port: 8000
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              app.kubernetes.io/part-of: streaminsight

@@ -1,0 +1,20 @@
+{{- if .Values.route.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "legacy-core.name" . }}
+  labels: {{- include "legacy-core.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: {{ .Values.route.prefix | quote }} }
+      backendRefs:
+        - name: {{ include "legacy-core.name" . }}
+          port: {{ .Values.service.port }}
+{{- end }}

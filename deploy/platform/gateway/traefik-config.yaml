@@ -1,0 +1,32 @@
+# k3s bundled Traefik: enable the Gateway API provider and lift timeouts for 50 GiB uploads.
+# HelmChartConfig in kube-system is picked up by the k3s helm controller (this is a k3s-managed
+# object, applied by install.sh; k3s then redeploys Traefik).
+# Upload body limit: Traefik enforces NO request-body cap unless a Buffering middleware is used
+# (we do not use one: it would buffer 50 GiB). The cap is enforced by the app (max_upload_bytes =
+# 53687091200). What matters here is that read/write timeouts are disabled (default 60 s kills
+# long uploads) and that no body limit middleware is attached.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    providers:
+      kubernetesGateway:
+        enabled: true
+    gateway:
+      enabled: false          # we create our own Gateway (gateway.yaml)
+    ports:
+      web:
+        transport:
+          respondingTimeouts:
+            readTimeout: 0s
+            writeTimeout: 0s
+            idleTimeout: 300s
+      websecure:
+        transport:
+          respondingTimeouts:
+            readTimeout: 0s
+            writeTimeout: 0s
+            idleTimeout: 300s

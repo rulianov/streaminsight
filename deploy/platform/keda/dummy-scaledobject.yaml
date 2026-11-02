@@ -1,0 +1,40 @@
+# Cycle 0 acceptance: dummy ScaledObject scaled 0 -> 1 -> 0 (see tests/cycle0/07-keda.sh).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keda-dummy
+  namespace: streaminsight-staging
+spec:
+  replicas: 0
+  selector: { matchLabels: { app: keda-dummy } }
+  template:
+    metadata: { labels: { app: keda-dummy } }
+    spec:
+      containers:
+        - name: pause
+          image: registry.k8s.io/pause:3.10
+          resources: { requests: { cpu: 10m, memory: 8Mi } }
+          securityContext: { allowPrivilegeEscalation: false, runAsNonRoot: true, runAsUser: 65532, capabilities: { drop: [ALL] }, seccompProfile: { type: RuntimeDefault } }
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: keda-dummy
+  namespace: streaminsight-staging
+spec:
+  scaleTargetRef:
+    name: keda-dummy
+  minReplicaCount: 0
+  maxReplicaCount: 1
+  pollingInterval: 5
+  cooldownPeriod: 15
+  triggers:
+    # Window is one minute per year (Dec 31 23:59 UTC) so it is idle during the test. The test forces
+    # the 0 -> 1 -> 0 transition with the autoscaling.keda.sh/paused-replicas annotation, which
+    # exercises the KEDA operator and the HPA it manages.
+    - type: cron
+      metadata:
+        timezone: UTC
+        start: "59 23 31 12 *"
+        end: "0 0 1 1 *"
+        desiredReplicas: "1"

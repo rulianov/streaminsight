@@ -1,0 +1,1028 @@
+# StreamInsight: Microservices Migration Plan
+
+| | |
+|---|---|
+| Status | Draft 4: cycle 0 done (2026-11-02); decisions and cluster state in section 12 |
+| Date | 2026-11-01 |
+| Source analysed | `./src/streamscope` working tree (version 0.14.0, including uncommitted PQ changes), `tests/`, `README.md`, `pyproject.toml`, `Dockerfile`, `streamscope.service`, `config.example.json` |
+| Running monolith inspected | Production host, read-only (files, `systemctl status`, `ps/top`, read-only SQLite open, `GET /api/health`, `GET /api/status`) |
+| Target cluster inspected | k3s v1.36.5, single node (88 CPU, 64 GB, `pods: 110`), read-only (`get nodes/ns/sc/crd/pods`) |
+| Workflow | architect -> coder -> tester (code) -> deployer -> tester (cluster), one service per cycle |
+
+Citation convention: each decision that rests on external facts carries its source URL. **[single source]** marks a decision backed by only one source. **[unverified]** marks a statement from prior knowledge or inference that the tester must confirm, usually in the scale benchmark (cycle 14).
+
+**Changes in draft 2:**
+- Live inputs now run **one input per pod**, created by a `source-controller` operator from a `LiveSource` custom resource. This replaces the pooled workers and bin-packing of draft 1.
+- New cycle 14: scale benchmark.
+- No authentication.
+- NFS is the only default StorageClass.
+- Only configuration is migrated at cutover: no history and no media files.
+- The staging environment uses the same SRT sources as production.
+- The design scales horizontally by adding nodes.
+- The image builder is the Kaniko community fork.
+
+---
+
+## 1. Executive summary
+
+StreamInsight is a single Python process (`streamscope.app:main`) with a stdlib `ThreadingHTTPServer`. It supervises one child process per live input, writes everything to one SQLite file, and runs heavy media work in subprocesses on the same host. Today it runs 13 inputs at about 242 Mb/s in total on a 20-core server.
+
+The target splits it into **14 independently deployable services** plus shared platform components: PostgreSQL via CloudNativePG, NATS JetStream, KEDA, Gateway API on Traefik, and NFS-backed PVCs.
+
+Key decisions:
+
+1. **One live input = one pod.**
+   - Each input is a `LiveSource` custom resource, and the `source-controller` operator turns each one into exactly one bare Pod (owner-referenced). The operator also does placement, port allocation for listener sources, paced rollouts and rollback.
+   - Thousands of inputs are reached by **adding nodes**. Per-node density is bounded by memory first (the ring buffer), then by `max-pods`. `max-pods` is now 250 (done; the node reports 250 allocatable pods), which fits the default /24 pod CIDR per node.
+   - The cost of one pod per source compared with pooling is small, because the monolith already runs one OS process per input. The added per-pod overhead (pause container, containerd shim, kubelet bookkeeping) is estimated at 10-20 MB per pod [unverified; measured in cycle 14].
+   - A *shared-pod* fallback for very low-bitrate sources is specified but **off by default**. It is enabled only if the benchmark shows nodes are pod-bound at low utilisation (section 5.7).
+2. **Multicast uses hostNetwork pods on labelled nodes.** This keeps kernel timestamps and does not reduce scalability: hostNetwork pods use no pod IPs. Per-node limits are NIC bandwidth, softirq CPU and `max-pods` (section 8). The adapter stays optional. Multus and a unicast relay remain documented alternatives.
+3. **Pluggable storage.** A `si-storage` library has an `fs` backend (the user's choice: NFS PVCs through the default StorageClass) and an `s3` backend for later. The API stops exposing absolute filesystem paths.
+4. **PostgreSQL (one database per service) replaces SQLite.** Time series keep 1 s raw data for a short window and 1-minute rollups for retention.
+5. **NATS JetStream** carries telemetry, events, job queues and per-source command routing (request-reply on `si.v1.probe.cmd.<source_id>.*`). **KEDA** scales the batch job workers from zero. Probe pods are not autoscaled: their count is the number of enabled sources, which is configuration.
+6. **Strangler-fig migration.** An unmodified copy of the monolith (`legacy-core`) runs in k3s staging behind Traefik/Gateway API routes, and routes move to new services one cycle at a time. The production host is never modified.
+
+Extraction order (section 9):
+0. Platform + legacy-core facade
+1. web-ui
+2. pq-service
+3. media-batch
+4. media-inspector
+5. media-catalog
+6. ts-analysis
+7. legacy-bridge + alarm-service
+8. scte35-service
+9. metrics-service
+10. notification-service
+11. source-registry (+ `LiveSource` CRD)
+12. probe-worker
+13. source-controller (operator)
+14. **scale benchmark**
+15. health-service + node-agent
+16. legacy retirement and cutover
+
+---
+
+## 2. Current architecture (as-is)
+
+### 2.1 Process model
+
+```
+systemd: streamscope.service  (User=streamscope, CAP_NET_RAW, CAP_NET_BIND_SERVICE, port 80)
+└── python streamscope.app:main                         app.py:751
+    ├── ThreadingHTTPServer + ApiHandler (all REST + static files)    app.py:56
+    ├── MonitorManager                                   monitor.py:1688
+    │   ├── Store (SQLite, WAL, one global lock)         store.py:12
+    │   ├── HealthSampler thread (host CPU/mem/disk/NIC/kernel UDP counters) health.py:55
+    │   ├── Notifier thread (Teams/Slack/Telegram webhooks, digests) notify.py:421
+    │   ├── ProcessWorker thread per enabled input       receiver.py:187
+    │   │   └── multiprocessing child "_receiver_main"   receiver.py:79
+    │   │       ├── StreamWorker (socket or srt-live-transmit/ffmpeg/ristreceiver subprocess) monitor.py:389
+    │   │       ├── TsAnalyzer (per-packet TS/PCR/PSI/SCTE-35/codec analysis) analyzer.py:241
+    │   │       ├── ring buffer (capture_seconds), recorder, stop-trigger, thumbnails (ffmpeg)
+    │   │       └── Pipe IPC: control (RPC) + telemetry (metric/alarm/scte35/pid_metrics/state)
+    │   └── analyze_async -> thread -> run_job("analyze") subprocess  monitor.py:2347, worker.py:23
+    ├── MediaJobs (align, captions; 1 slot, queue 4, 30 min timeout)  media_jobs.py:15
+    ├── ProxyManager (MP4 playback proxies)               media.py:1363
+    └── PqJobs (VMAF queue; 1 running, 40 queued, 12 h timeout; resumable meta files) pq_jobs.py:104
+```
+
+Receiver supervision (`receiver.py:285-375`):
+- 15 s heartbeat timeout.
+- Exponential restart back-off capped at 30 s.
+- A `RECEIVER_RESTART` alarm on each restart.
+- A restart resets live counters and buffers.
+
+That is exactly the semantics of a pod restart, which makes one pod per input a natural fit.
+
+Heavy work runs in `python -m streamscope.worker <task>` subprocesses (`worker.py:99`). They report progress on stderr and return a JSON result file. This is a clean job contract that can be reused as-is.
+
+### 2.2 Modules
+
+| Module (lines) | Role | Target owner |
+|---|---|---|
+| `app.py` (800) | HTTP routing for ~70 endpoints, upload, file serving, static | split across all services; routing goes to the gateway |
+| `monitor.py` (2382) | `StreamConfig`, `StreamWorker` (UDP/RTP/SRT/RIST receive, ring buffer, recording, trigger, thumbnails, alarms), `MonitorManager` (config CRUD, import, health aggregate, media listing, capture delete, audio levels, analyses) | probe-worker, source-registry, media-catalog, ts-analysis, health-service |
+| `receiver.py` (472) | per-input process supervision + IPC | probe-worker (in-pod supervisor) + kubelet restart policy |
+| `analyzer.py` (1902), `psi.py` (621), `bitstreams.py` (517), `timing.py` (92), `netstats.py` (119), `srtstats.py` (163), `riststats.py` (195) | TS analysis engine (live and file) | shared library `si-analysis` |
+| `store.py` (721) | SQLite schema + all queries | split per service (section 6) |
+| `notify.py` (876) | notification rules, rendering, delivery, input-down watch | notification-service |
+| `health.py` (409) | host sampling + health events | health-service + node-agent |
+| `media.py` (1532) | probe, HDR, frame index, frame extraction/cache, per-frame metrics, proxies | media-inspector |
+| `media_jobs.py` (78), `alignment.py` (105), `captions.py` (314), `audio.py` (152) | async media tasks | media-batch |
+| `pq.py` (592), `pq_jobs.py` (345) | VMAF/PSNR/SSIM comparison and queue | pq-service |
+| `psi_export.py` (110), `spreadsheets.py` (161) | PSI export; xls/xlsx import/export | ts-analysis; `si-common` |
+| `worker.py` (118) | subprocess job entry point | pattern reused by every job worker |
+| `static/` (`index.html` 1909, `app.js` 6347, `styles.css` 2637, `notifications-guide.html`) | dependency-free SPA; polls with `setInterval` (`app.js:5253-5260`, thumbnails every 1 s) | web-ui |
+
+### 2.3 Entry points and external interface
+
+- CLI: `streamscope` / `streaminsight` -> `streamscope.app:main` (`pyproject.toml`), with a single `--config` flag.
+- HTTP: one port (deployed: 80), **no authentication** (the user has decided to keep it that way; section 12). JSON API under `/api/*`, proxies under `/media/proxy/*.mp4`, static files otherwise (`app.py:120-500`).
+- API path parameters carry **absolute server filesystem paths** (for example `/api/media/frame?path=/tsanalyser/...`, `DELETE /api/capture {"path": ...}`). `resolve_media` restricts them to `media_roots` (`monitor.py:2215`). Section 7.3 defines the replacement.
+- Ingest:
+  - UDP/RTP unicast and multicast via raw sockets. The receiver uses `SO_TIMESTAMPNS` kernel arrival timestamps, `SO_RXQ_OVFL` drop counters, `IP_MULTICAST_ALL=0`, `SO_REUSEADDR`, binding to `("", port)`, and a 128 MiB `SO_RCVBUF` (`monitor.py:454-508`).
+  - SRT through `srt-live-transmit` (with libsrt stats) or `ffmpeg` (`monitor.py:559`).
+  - RIST through `ristreceiver`, which forwards to a localhost UDP socket (`monitor.py:712-728`).
+  - SRT/RIST support caller and listener mode. **All 13 production inputs are callers or multicast; there are no listeners.**
+
+### 2.4 Data stores
+
+SQLite file (deployed: 2.6 GB, WAL). Schema in `store.py:30-90`. Row counts were read from production read-only on 2026-11-01:
+
+| Table | Rows | Write pattern | Target owner |
+|---|---|---|---|
+| `metrics` | 14,576,551 | 1 row/s/input (`monitor.py:557,970`), 25 columns | metrics-service |
+| `pid_metrics` | 5,842,250 | 1-minute averages per PID (`monitor.py:985-1005`) | metrics-service |
+| `srt_metrics` | 41,388 | minute summaries (`store.py:152`) | metrics-service |
+| `alarms` | 289,603 | event-driven; `acknowledged` flag | alarm-service |
+| `scte35` | 7,086 | event-driven, live and `file:<name>` | scte35-service |
+| `host_metrics` | 180,433 | host sampler | health-service |
+| `events` | 41 | health events | health-service |
+| `analyses` | 29 | offline analysis reports (JSON blob) | ts-analysis |
+| `capture_meta` | 9 | title/reference/description per file path | media-catalog |
+
+Other state:
+
+| State | Location (deployed) | Size | Target owner |
+|---|---|---|---|
+| Input configuration incl. SRT/RIST passphrases | `/etc/streamscope/config.json` (written atomically, mode 0600, `monitor.py:2371`) | 13 inputs | `LiveSource` CRs (via source-registry) + Secrets |
+| Notification settings incl. webhook URLs | `<db dir>/notifications.json` | 1 KB | notification-service + Secret |
+| Captures | `captures/` | 644 MB | media-catalog |
+| Uploads (up to 50 GiB each) | `uploads/` | 7.4 GB | media-catalog |
+| PQ references/outputs | `pq/` | 1.6 GB | media-catalog roots; read by pq-service |
+| Caches (`proxy` 9.3 GB, `frames` 1.8 GB, others < 100 MB) | `cache/` | 12 GB | media-inspector / media-batch / pq-service (rebuildable; not migrated) |
+| Live in-memory state (1 h of 1 s history, ring buffer, analyzer counters, recording/trigger state, thumbnails) | receiver memory | 110-480 MB RSS per input | probe pod (ephemeral by design) |
+
+### 2.5 External runtime dependencies
+
+- `ffmpeg`/`ffprobe` 9.0.2 or newer with libvmaf/VVC/SRT/RIST. The deployed binary is the static build `n9.0.2` in `/usr/local/bin`.
+- `srt-live-transmit`, `ristreceiver`, `ccextractor`, and optionally `tesseract`.
+- Python 3.11 or newer with numpy, psutil, openpyxl, xlrd, xlwt, defusedxml, srt.
+- Outbound HTTPS to Teams, Slack and Telegram webhooks.
+
+### 2.6 Observed runtime profile (production, 2026-11-01)
+
+| Measure | Value | Planning consequence |
+|---|---|---|
+| Inputs | 13 enabled (7 SRT caller, 6 UDP multicast, 1 RIST caller); 11 live, 2 reconnecting; 933 reconnects since restart | reconnects happen inside the pod; pod readiness must **not** follow stream liveness (section 5.6) |
+| Aggregate bitrate | 242 Mb/s (10-50 Mb/s per input) | |
+| Receiver CPU | 0-24% of a core per input; `srt-live-transmit` 6-12% each | cost model: **CPU = 30 m + 7 m per Mb/s** (about 170 m at 20 Mb/s) |
+| Receiver RSS | 10 Mb/s inputs about 142 MB, 20 Mb/s about 230 MB, 50 Mb/s 482 MB (60 s ring buffer) | cost model: **memory = about 100 MB base + capture_seconds x bitrate / 8** |
+| PQ comparison | about 6.5 cores, 1.4-2.2 GB, 3-12 min per minute of 1080p59.94 (README "Resources") | pq-worker requests 6 CPU / 3 Gi, scale from zero |
+| Metric rows | 1 row/s/input | 1,000 inputs give 86 M rows/day at 1 s; raw kept short (section 6.3) |
+
+---
+
+## 3. Differences between `./src` and the deployed server
+
+The comparison used SHA-256 of every file in `/opt/streamscope/source` and in the installed package (`venv/lib64/python3.11/site-packages/streamscope`) against the local working tree.
+
+| # | Finding | Impact |
+|---|---|---|
+| D1 | **Deployed code is byte-identical to the local working tree, including the uncommitted changes** to `pq.py`, `pq_jobs.py`, `static/app.js`, `static/index.html`, `tests/test_pq.py`, `README.md`, `pyproject.toml`. Git `HEAD` (`f6de6b2`) is **not** what runs. | Done: baseline commit `1eab3b9`. |
+| D2 | Commit `f6de6b2` is titled "version 0.14.0", but its `pyproject.toml` says `0.13.0`. | Fixed by committing D1. |
+| D3 | `/opt/streamscope/` top level holds stale Sep-30 copies (`README.md`, `pyproject.toml`, `src/`, `.venv`) next to the real `source/` tree and about 25 `source.pre-*` backups. | None at runtime; misleading for readers. |
+| D4 | `KillMode=mixed` / `TimeoutStopSec=90` come from the drop-in `streamscope.service.d/50-graceful-stop.conf`, not the main unit file. | Effective behaviour is the same. Maps to `terminationGracePeriodSeconds: 90`. |
+| D5 | Deployed `http_port` 80 (README/Dockerfile: 8098), data under `/tsanalyser/lib/streamscope` (README/Dockerfile: `/var/lib/streamscope`), no `max_capture_bytes`. `config.example.json` matches the deployment. | Containers listen on 8080; the gateway maps port 80. |
+| D6 | Deployed Python 3.11; `Dockerfile` uses `python:3.12-slim`. | Pin 3.12 and run the test suite on it in cycle 0. |
+| D7 | The `Dockerfile` installs only Debian `ffmpeg`, with no FFmpeg 9.0.2/libvmaf, `srt-live-transmit`, `ristreceiver`, `ccextractor` or `tesseract`. **It cannot reproduce the deployed runtime.** | Cycle 0 builds a pinned `si-media-base` image. |
+| D8 | About 4.4 GB of non-application data (`deployment-backup-*`, `*-stress-*`) on the production data disk. | Excluded from migration. Not touched. |
+| D9 | README says "up to 10 inputs"; production runs 13. | Documentation only. |
+
+No behavioural differences were found between source and deployment.
+
+---
+
+## 4. Target architecture
+
+### 4.1 Principles
+
+1. **One service, one owner of its data.** Cross-service data flows only through APIs or events.
+2. **Stateless compute, stateful platform.** Durable state lives only in PostgreSQL, NATS, the Kubernetes API (`LiveSource` CRs) and NFS volumes. Probe pods hold only rebuildable live state.
+3. **Synchronous calls for queries and commands that need an answer; asynchronous messaging for everything that flows.**
+4. **Portable by default.** The core uses only Deployments, StatefulSets, Pods, Jobs, Services, PVCs, HPA, CRDs, Leases and Gateway API, plus NATS and KEDA (both widely used CNCF projects). hostNetwork is used only by the opt-in multicast/listener probe classes.
+5. **Horizontal scaling by adding nodes.** No component assumes a single node: storage is RWX NFS, and every platform component has a 3-replica mode.
+6. **The existing UI keeps working unchanged** during the migration. The gateway keeps every `/api/*` URL.
+
+### 4.2 Service catalogue
+
+| # | Service | Responsibility | Owns (data) | Sync API | Publishes | Consumes | Scaling signal | Kind |
+|---|---|---|---|---|---|---|---|---|
+| 1 | **web-ui** | Serve the SPA | none | `GET /`, static | – | – | HPA CPU (2-4) | stateless |
+| 2 | **source-registry** | Input CRUD API: validation (`validate_stream`), enable/disable, xls/xlsx import/export, revisioned apply, probe command gateway | **`LiveSource` CRs** (it is the only writer) + Secrets `si-source-<id>` for passphrases; reads go through an informer cache | `/v1/sources*`; legacy `/api/streams*`, `/api/inputs/*`; probe-gateway for `/api/capture*`, thumbnails, live stats | `si.v1.source.changed` | – | HPA CPU (2 min) | stateless |
+| 3 | **source-controller** (operator) | Reconcile each `LiveSource` into exactly one probe Pod; choose the probe class; allocate listener ports; pace creation and rollouts; write status | `LiveSource.status`, `ProbeRollout` CR, Lease | Kubernetes API only; `/metrics` | `si.v1.source.placement` | watches `LiveSource`, Pods, Nodes | fixed 2 replicas (1 leader) | leader-elected operator |
+| 4 | **probe-worker** | **One live source per pod**: receive, analyse, ring buffer, recordings, stop-triggers, thumbnails, 1 h live history | none durable (captures go to the blob store) | NATS request-reply `si.v1.probe.cmd.<source_id>.<verb>` | `si.v1.telemetry.*`, `si.v1.alarm.raised`, `si.v1.scte35.event`, KV `SOURCE_STATE`, `si.v1.capture.created` | – | **count = enabled sources** (configuration). Nodes scale out on Pending pods | one Pod per source; classes `cni`, `multicast-host`, `listener-host` |
+| 5 | **metrics-service** | Persist telemetry; 1 s raw + 1 min rollups; series queries; retention | `metrics.*` | `/v1/sources/{id}/series`, history part of `/bitrates`, `/srt`, `/metrics` | – | `telemetry.*` | writer: KEDA JetStream lag; query: HPA CPU | 2 deployments, 1 image |
+| 6 | **alarm-service** | Store and ack alarms; list/summary/timeline/facets; xls reports | `alarms.alarms` | `/v1/alarms*`; legacy `/api/alarms*` | `si.v1.alarm.recorded` | `alarm.raised` | HPA CPU | stateless + DB |
+| 7 | **scte35-service** | Store and query SCTE-35 events (live and file) | `scte35.events` | `/v1/scte35*`; legacy `/api/scte35*` | – | `scte35.event` | HPA CPU | stateless + DB |
+| 8 | **notification-service** | Rules, channels, digests, input-down watch, test send | `notify.*` + Secret `si-notify-webhooks` | `/v1/notifications*`; legacy `/api/notifications*` | – | `alarm.recorded`, `health.event`, KV `SOURCE_STATE` | 1 active (Lease) + 1 standby | leader-elected |
+| 9 | **media-catalog** | Logical file catalogue, upload (chunked), download/convert, metadata, delete (asks the owning probe whether the file is in use) | `catalog.*`; blob store | `/v1/files*`, `/v1/uploads`; legacy `/api/files`, `/api/upload`, `/api/capture/download`, `/api/capture/meta`, `DELETE /api/capture` | `si.v1.file.*` | `capture.created` | HPA CPU | stateless + DB + blob |
+| 10 | **ts-analysis** | Offline TS analysis jobs, reports, PSI export | `analysis.analyses` | `/v1/analyses*`; legacy `/api/analyze`, `/api/analyses`, `/api/analysis/*` | `scte35.event`, `si.v1.analysis.done` | `si.v1.jobs.analysis`, `capture.created` | API HPA; worker **KEDA lag 0..N** | API + job worker |
+| 11 | **media-inspector** | Video Inspector: info, HDR, frame index, frames, per-frame metrics, MP4 proxies | its cache PVCs | `/v1/media/*`; legacy `/api/media/{info,index,frame,metrics,proxy}`, `/media/proxy/*.mp4` | – | – | HPA CPU; sticky by file | StatefulSet with cache |
+| 12 | **media-batch** | Alignment, captions, audio levels | job results/artifacts | `/v1/jobs`; legacy `/api/media/align`, `/api/media/captions*`, `/api/media/jobs/*`, `/api/audio` | `si.v1.job.done` | `si.v1.jobs.media` | **KEDA lag 0..N** | API + job worker |
+| 13 | **pq-service** | VMAF/PSNR/SSIM comparisons, CSV | `pq.jobs` | `/v1/pq/*`; legacy `/api/pq/*` | `si.v1.job.done` | `si.v1.jobs.pq` | **KEDA lag 0..N** (6 CPU each) | API + job worker |
+| 14 | **health-service** + **node-agent** (DaemonSet) | `/api/health`, events, host history, interfaces, `/api/status` composition, clean-database fan-out | `health.*` | `/v1/health`, `/v1/interfaces`, `/v1/maintenance/clean`; legacy `/api/health`, `/api/interfaces`, `/api/status`, `DELETE /api/database` | `si.v1.health.event` | node-agent samples, Pod status, KV `SOURCE_STATE` | HPA CPU; agent 1 per node | stateless + DB |
+
+Shared libraries (versioned packages pinned per service): `si-analysis`, `si-storage` (section 7), `si-common` (event envelope, NATS helpers, spreadsheets, settings).
+
+Granularity rationale: each row has a distinct resource profile (latency-sensitive packet receive, bursty 6-core jobs, light CRUD), failure domain, or data owner. Alarms and SCTE-35 could be merged at low cost if the team wants fewer deployables.
+
+### 4.3 Communication map
+
+```
+                     Browser (unchanged app.js)
+                               |
+               Traefik (k3s bundled) - Gateway API HTTPRoutes
+   /  -> web-ui    /api/... -> per path: new service OR legacy-core (strangler)
+                               |
+ +-------------+-------------+-----------+------------+--------------+------------+
+ | source-     | metrics-svc | alarm-svc | scte35-svc | media-catalog| health-svc |
+ | registry    | (query)     |           |            |              |            |
+ +---+-----+---+------^------+-----^-----+-----^------+------+-------+-----^------+
+     |     | writes LiveSource CRs      |            |             |             |
+     |     v                            |            |             |             |
+     |  Kubernetes API  <--watch-- source-controller (operator, Lease)           |
+     |     |   creates/deletes one Pod per LiveSource, allocates listener ports |
+     |     v                                                                     |
+     |  +--------------------------------------------------------------------+   |
+     |  | probe pods (1 per source)                                          |   |
+     |  |  class cni (SRT/RIST caller) | multicast-host | listener-host      |   |
+     |  +----------------------------+---------------------------------------+   |
+     |      NATS request-reply       | telemetry, alarm.raised, scte35.event,    |
+     +--- si.v1.probe.cmd.<id>.* --->| KV SOURCE_STATE, capture.created -------->+
+                                     v
+                    NATS JetStream (TELEMETRY, EVENTS, JOBS streams; KV)
+   metrics-svc(writer)   alarm-svc -> alarm.recorded -> notification-svc -> webhooks
+   ts-analysis <- jobs.analysis   media-batch <- jobs.media   pq-service <- jobs.pq
+                \______________ blob store: fs backend on NFS PVCs ______________/
+```
+
+| From -> To | Style | Transport | Why |
+|---|---|---|---|
+| UI -> any service | sync | HTTP via gateway | existing UI contract |
+| UI command -> the probe of one source | sync | HTTP to source-registry probe-gateway, then **NATS request-reply** `si.v1.probe.cmd.<source_id>.<verb>` (timeout 5-70 s, mirroring `ProcessWorker._call` `_timeout=70`) | location-transparent: the caller never needs the pod IP; during make-before-break rollouts only the pod holding the `active` flag answers (section 5.5) |
+| registry -> controller | declarative | `LiveSource` CR spec | Kubernetes-native reconcile; no custom assignment protocol |
+| probe -> metrics/alarms/scte35 | async | JetStream, at-least-once, idempotent consumers (key `source_id+ts+code`) | absorbs DB outages (today a slow SQLite commit backs up the telemetry pipe, `receiver.py:99`) |
+| probe -> live state | async | JetStream KV `SOURCE_STATE` (TTL 10 s) | `/api/status` and the input-down watch read state without fanning out to thousands of pods; **not** written to the API server |
+| alarm -> notification | async | durable consumer on `alarm.recorded` | replaces in-process `Store.listeners` (`store.py:236`) |
+| API -> job workers | async | JetStream work queues `JOBS_PQ`, `JOBS_MEDIA`, `JOBS_ANALYSIS` | KEDA scales on lag; jobs survive pod loss |
+| maintenance clean | sync fan-out | health-service -> each owner's `/v1/admin/purge` | owners delete their own data |
+
+**Why NATS JetStream**:
+- One small StatefulSet provides streams, work-queue retention, KV and request-reply. Work-queue retention removes a message once it is acked ([NATS retention](https://docs.nats.io/learn/jetstream/retention-policies)).
+- It deploys with the official Helm chart ([NATS on Kubernetes](https://docs.nats.io/learn/deployment/kubernetes)).
+- KEDA has a native JetStream lag scaler ([KEDA NATS JetStream scaler](https://keda.sh/docs/2.18/scalers/nats-jetstream/); KEDA 2.21 is current per that page).
+- Kafka was rejected as too heavy for this footprint. RabbitMQ or Redis would each need a second system for KV or request-reply.
+- Trade-off: one more stateful component to back up and upgrade.
+
+### 4.4 API contracts and backward-compatibility rules
+
+1. Contracts live in the repo: `services/<name>/api/openapi.yaml`, `api/events/*.schema.json`, and for the operator `deploy/source-controller/crds/*.yaml` with an OpenAPI v3 schema. The tester validates against them in CI.
+2. Event envelope: `{"schema": "si.alarm.raised", "v": 1, "id": "<uuid>", "ts": <unix>, "source_id": "...", "producer": "probe-worker@1.4.2", "data": {...}}`. The subject carries the major version (`si.v1.*`).
+3. Within a major version, only additive changes: new optional fields, tolerated enum values, new endpoints. No renames, type changes, removals, or new required request fields.
+4. Tolerant reader: ignore unknown fields; missing optional fields mean defaults. Required for rolling updates where versions coexist.
+5. A breaking change means a new major (`/v2`, `si.v2.*`, CRD `v1beta1` -> `v1`). Both versions are served for at least one release. CRD versions use storage-version migration plus a conversion webhook only if the schema actually diverges.
+6. **N-1 compatibility**: every release must work with the previous and current release of every peer, so a single-service rollback never forces another rollback. probe-worker image N-1 must accept `LiveSource` specs written by registry N.
+7. DB migrations follow expand/contract over three releases, run as a Helm pre-upgrade Job.
+8. Versioning: `services/<name>/VERSION` (SemVer); image tag `<semver>-<gitsha7>`, never `latest`; one Helm chart per service (`version` = chart, `appVersion` = image tag).
+9. Legacy facade: every `/api/*` path and JSON shape stays bit-compatible until web-ui moves to `/v1`. Adapters live in the owning service and are tested against recorded legacy responses.
+
+---
+
+## 5. Live sources: one input per pod
+
+### 5.1 Requirements from the code and the user
+
+- A source is long-lived and stateful: socket or subprocess, 1 h history, ring buffer, analyzer continuity. A restart resets these, which the code already accepts (`receiver.py:357-360`).
+- **User preference: one input per pod**, scaling by adding nodes, provided this does not hurt scalability or resource utilisation. The sections below check that and state where it would stop holding.
+- Some sources are network-pinned: multicast needs the media VLAN, and listener mode needs a stable address:port.
+- Commands target one source.
+
+### 5.2 Who creates the per-source pods
+
+| Option | Objects per source | Rollout control | Port allocation / pinning | Verdict |
+|---|---|---|---|---|
+| Deployment per source | Deployment + ReplicaSet (+ history ReplicaSets) + Pod: 3-12 | per object; a chart upgrade restarts thousands at once | not built in; surge collides on listener ports | rejected |
+| StatefulSet per source | StatefulSet + ControllerRevision(s) + Pod: 3+ | per object; no surge | not built in | rejected |
+| One StatefulSet, ordinal = source | 1 + N pods | ordered, all-or-nothing | removing source #17 of 1,000 is impossible without renumbering | rejected |
+| **Operator + `LiveSource` CRD -> bare Pod (owner reference)** | **CR + Pod = 2** (+ Secret if a passphrase is set) | **paced, cluster-wide**: batch size, make-before-break, canary by label, rollback by image | operator allocates ports and nodes and writes them to status | **recommended** |
+
+`LiveSource` (group `streaminsight.io`, version `v1alpha1`):
+
+```yaml
+apiVersion: streaminsight.io/v1alpha1
+kind: LiveSource
+metadata: {name: <source id>, namespace: streaminsight}
+spec:
+  displayName: ...
+  url: srt://host:port?latency=200        # same fields as StreamConfig (monitor.py:37-53)
+  enabled: true
+  interfaceRole: media                    # replaces a node-specific NIC name for multicast
+  expectedBitrateBps: 20000000
+  captureSeconds: 60
+  ringBuffer: memory | disk
+  limits: {dfMs: 50, pcrJitterMs: 25, pcrAccuracyAlarm: true, bitrateTolerancePercent: 15}
+  link: {mode: caller|listener, latencyMs: 0, encryptionBits: 0, ristBufferMs: 0,
+         passphraseSecretRef: si-source-<id>}
+status:
+  phase: Pending|Running|Restarting|Unschedulable|Disabled
+  reason: "..."                            # e.g. "no node labelled streaminsight.io/multicast"
+  podName: ...; nodeName: ...; probeClass: cni|multicast-host|listener-host
+  listenAddress: "<node-ip>:<port>"        # listener-host only
+  observedGeneration: 7; image: probe-worker:1.4.2-abc1234
+```
+
+Status is written **only on phase changes**, never with live telemetry (that goes to NATS KV). This keeps API server write load proportional to churn, not to traffic.
+
+**The CR is the single source of truth for input configuration.** source-registry is a stateless validation and import/export façade that writes CRs. That removes the database-to-CR sync that a separate registry database would need. etcd/kine handles about 5,000 small objects without issue (section 5.8).
+
+Implementation: Python with **kopf**, so the team stays in one language. Scaling to thousands of CRs with kopf is **[unverified]**. Cycle 14 must show reconcile latency under 5 s at 2,000+ CRs. If it does not, the fallback is Go controller-runtime, with the same CRD and contract, so no other service changes.
+
+### 5.3 Probe classes (chosen by the operator from the URL and mode)
+
+| Class | Used for | Networking | Ports | Nodes |
+|---|---|---|---|---|
+| `cni` | SRT/RIST **caller** (all 8 non-multicast production inputs) | normal pod network, egress only | none inbound | any node |
+| `multicast-host` | UDP/RTP multicast | `hostNetwork: true`, `dnsPolicy: ClusterFirstWithHostNet`, `NET_RAW` | none declared (group:port shared, section 8.3) | labelled `streaminsight.io/multicast=true` and `streaminsight.io/if-media=<nic>` |
+| `listener-host` | SRT/RIST **listener**, unicast UDP push | `hostNetwork: true` | operator-allocated from a per-node range (default 20000-29999), declared as `containerPort` so the scheduler rejects collisions | labelled `streaminsight.io/listener=true` |
+
+### 5.4 Per-pod resources
+
+Container layout: a single container running the existing receiver main loop, with `srt-live-transmit`, `ristreceiver` and `ffmpeg` as child processes as today. No sidecars (each sidecar costs memory times thousands of pods).
+
+| Item | Request | Limit | Basis |
+|---|---|---|---|
+| CPU | `30m + 7m x Mb/s` (20 Mb/s: 170 m; 50 Mb/s: 380 m) | **none** by default (or 4x request) | CFS throttling during bursts causes socket drops; requests alone give fair share and correct packing |
+| Memory, base | 100 MiB | | Python + analyzer + 1 h history (section 2.6) |
+| Memory, ring buffer | `captureSeconds x bitrate / 8` (20 Mb/s x 60 s: 150 MiB) | | ring is in-process; `ringBuffer: disk` moves it to an `emptyDir` |
+| Memory, SRT/RIST tool | 15 MiB | | observed `srt-live-transmit` RSS 12-15 MB |
+| Memory, kernel receive buffer | 0 (normally empty) | **+256 MiB** | `SO_RCVBUF` 128 MiB is **doubled by the kernel** ([socket(7)](https://man7.org/linux/man-pages/man7/socket.7.html)); cgroup v2 charges network buffer memory to the cgroup (`memory.stat` `sock`, [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)) [unverified that UDP receive queues are charged on this kernel; the cycle 14 benchmark reads `memory.stat`] |
+| Memory, thumbnail FFmpeg | 0 | **+256 MiB** | transient 5 s decode (`THUMBNAIL_SECONDS`) only while someone watches; HD/UHD decode headroom [unverified, measure] |
+| **Total (20 Mb/s, 60 s)** | **about 265 MiB** | **about 780 MiB** | Burstable QoS; packing uses requests |
+
+The limit is not the request because a full receive queue and a thumbnail decode are rare and short. Reserving them in the request would roughly triple the per-node memory needed. The risk is node memory pressure if many sources burst at once. Mitigations: a per-node thumbnail concurrency cap (node-local lock directory replacing `ThumbnailSlots`, `receiver.py:15`), `ringBuffer: disk` for high-bitrate inputs, and evictions ordered by PriorityClass (probes high, batch jobs low).
+
+### 5.5 Rollout, rollback and versioning of probe pods
+
+- A cluster-wide `ProbeRollout` CR holds `image`, `maxUnavailable` (default 5% of sources), `strategy` and an optional canary selector.
+- **Make-before-break** for `cni` callers (the user confirmed SRT sources accept multiple connections) and for `multicast-host` (several sockets can join one group). The operator starts the new pod, waits until it reports `receiving` in KV, moves the `active` flag (only the active pod answers commands and publishes alarms; both publish telemetry, which consumers dedupe by `active`), then deletes the old pod. This gives near-zero gap.
+- **Break-before-make** for `listener-host`, because the port is exclusive. The gap is a restart of a few seconds.
+- Rollback: set the previous image in `ProbeRollout`. It uses the same pacing.
+- Pod creation is rate-limited (default 10 pods/s) so a cluster restart with thousands of sources does not stampede the API server or image pulls. Images are pre-pulled by a DaemonSet.
+
+### 5.6 Health, restart and failover
+
+- `restartPolicy: Always`; kubelet back-off replaces `receiver.py`'s back-off. The in-pod supervisor still raises `RECEIVER_RESTART` and preserves today's alarm semantics.
+- Liveness fails when the receive loop makes no progress for 15 s (today's rule, `receiver.py:325`).
+- Readiness reports *process healthy*, **not** *stream live*. SRT reconnects (933 per day across 13 inputs in production) must not flip pod conditions, which would cause API writes at scale. Stream liveness goes to KV.
+- On node loss, the operator recreates the pod elsewhere after `node.kubernetes.io/unreachable` (default 300 s toleration, reduced to 30 s for probe pods via `tolerationSeconds`). Listener sources move to another listener node and get a new `listenAddress` (the sender must follow; accepted by the user, no pinning).
+
+### 5.7 Pod density, thresholds and fallback
+
+Node: the current k3s node, 88 CPU and 64 GB. Assume about 86 CPU / 60 GiB allocatable, about 15 system pods, `max-pods` raised to 250, so about 235 probe pods.
+
+| Source profile (60 s ring) | CPU req | Mem req | Bound by CPU | Bound by memory | Bound by pods | **Probes per node** | Node CPU used |
+|---|---|---|---|---|---|---|---|
+| 5 Mb/s | 65 m | 155 MiB | 1,320 | 395 | 235 | **235 (pod-bound)** | 18% |
+| 20 Mb/s | 170 m | 265 MiB | 505 | 230 | 235 | **about 230 (balanced)** | 45% |
+| 50 Mb/s | 380 m | 490 MiB | 225 | 125 | 235 | **125 (memory-bound)** | 55% |
+| 20 Mb/s, `ringBuffer: disk` | 170 m | 115 MiB | 505 | 530 | 235 | **235 (pod-bound)** | 45% |
+
+Conclusions:
+- At typical broadcast bitrates (10-50 Mb/s), **memory from the ring buffer is the binding constraint, not the pod count**. One pod per source costs only the per-pod overhead (shim + pause + kubelet, 10-20 MB [unverified]), about 5-8% of node memory at 235 pods. Pooling would not change the binding constraint, because the monolith already uses one process per input.
+- With the k3s default of 110, this node would be capped at about 95 probes, leaving roughly 50-75% of it idle. **`max-pods` was therefore raised to 250. This is done: the node reports 250 allocatable pods.**
+- **Threshold where one pod per source starts to hurt**: a node is pod-bound with low utilisation when the per-source request is below `allocatable / max-pods` on both CPU (about 0.35 core) and memory (about 245 MiB). Typically that means sources below about 10 Mb/s with short rings. In that range, one pod per source wastes node capacity, roughly proportional to `1 - (sources_per_node x request / allocatable)`.
+- **Fallback (off by default, preserving the user's preference)**: `spec.packing: shared` on low-bitrate `LiveSource`s lets the operator place up to *K* (default 8) such sources in one `probe-shared` pod. Each source is still its own OS process, exactly as `ProcessWorker` does today. Enable it only when the cycle 14 benchmark shows nodes pod-bound below 60% CPU and 60% memory.
+
+**Upstream envelope.** Kubernetes' tested envelope is 110 pods per node, 5,000 nodes and 150,000 pods per cluster ([large clusters](https://kubernetes.io/docs/setup/best-practices/cluster-large/)). 250 pods per node is above that envelope, but it is the standard ceiling on managed clouds:
+- EKS: 110 below 30 vCPU, 250 above ([EKS instance types](https://docs.aws.amazon.com/eks/latest/userguide/choosing-instance-type.html)).
+- AKS: up to 250 ([AKS IP planning](https://learn.microsoft.com/en-us/azure/aks/concepts-network-ip-address-planning)).
+- GKE Standard: up to 512, default 110 ([GKE max pods](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/flexible-pod-cidr)).
+- OKE: up to 110 with flannel, or up to 256 with VCN-native networking depending on VNICs ([OKE flannel](https://docs.oracle.com/en-us/iaas/Content/ContEng/Concepts/contengpodnetworking_topic-flannel_CNI_plugin.htm), [OKE VCN-native](https://docs.oracle.com/en-us/iaas/Content/ContEng/Concepts/contengpodnetworking_topic-OCI_CNI_plugin.htm)).
+
+The chart therefore makes the probes-per-node budget a value, and the operator reads `node.status.allocatable.pods`.
+
+**Pod CIDR.** k3s defaults to cluster CIDR `10.42.0.0/16` ([k3s server flags](https://docs.k3s.io/cli/server)). The kube-controller-manager default node mask of /24 gives 254 pod IPs per node and up to 256 nodes [unverified that k3s keeps /24; check `node.spec.podCIDR`].
+- 250 pods per node fits inside /24.
+- **hostNetwork probes use no pod IPs**, so multicast and listener probes never hit this limit.
+- Going above about 250 CNI pods per node requires `--cluster-cidr` and `node-cidr-mask-size-ipv4` to be planned at cluster creation (k3s docs advise changing them together, ref. above). This is not needed for the target density.
+
+### 5.8 Control-plane load at thousands of pods
+
+| Load | Per source | 5,000 sources | Mitigation |
+|---|---|---|---|
+| Stored objects | CR + Pod (+ Secret) | 10-15k objects | small; well within limits |
+| Writes | create/delete; status on phase change; kubelet pod status on container state changes | about 1-5 writes/s steady (restarts, rollouts) | readiness not tied to stream liveness; no telemetry in status |
+| Watches | operator, registry, health-service informers | 3 informers | informer caches; the UI never lists pods directly |
+| Pod creation bursts | | 5,000 pods at 10/s takes about 8 min | rate limit + pre-pulled images |
+| kube-proxy | none for `cni`/host probes (no Services per source) | 0 | **per-source Services are avoided**; kube-proxy iptables slows with tens of thousands of Services and Pods (large-clusters doc above) |
+
+**Datastore.**
+- k3s embedded SQLite is single-server only and intended for simple clusters.
+- Embedded etcd is the built-in HA option.
+- For "production and large clusters" k3s recommends an HA setup with an external database or etcd ([k3s datastore](https://docs.k3s.io/datastore), [k3s requirements](https://docs.k3s.io/installation/requirements)).
+- k3s profiling found server CPU to be the limit, and a 3-server HA setup cut CPU by about 30-50% ([k3s resource profiling](https://docs.k3s.io/reference/resource-profiling)).
+
+Plan:
+- Single node (up to about 235 probes): SQLite is acceptable.
+- **When the second node is added: convert to 3 servers with embedded etcd** on SSD. The user has deferred the second node until the migration is done, so the whole migration and the cycle 14 benchmark run on the single SQLite-backed server. The benchmark's control-plane test (2,000 CRs) is therefore also the test of SQLite headroom.
+- Above about 5,000 sources or 20+ nodes: consider an external datastore.
+
+The exact thresholds come from the cycle 14 benchmark. The k3s docs give no pod-count threshold.
+
+### 5.9 Scaling out
+
+- **Adding capacity means adding nodes.** On-prem/k3s: join a k3s agent and label it (`multicast`, `listener`, `if-media`). On clouds: Cluster Autoscaler or Karpenter react to Pending probe pods.
+- The operator exports `si_sources_pending{class}` and `si_sources_unschedulable{reason}`, and alerts on them.
+- No HPA or KEDA is used for probes, because their count is configuration. KEDA remains for the job workers (pq, media-batch, ts-analysis, metrics writer).
+- Sizing rule: `nodes = ceil(sum(source requests) / (node allocatable x 0.85))` per probe class. Multicast nodes are also limited by media NIC bandwidth (section 8.3).
+
+---
+
+## 6. Data ownership and split
+
+### 6.1 Database platform
+
+**PostgreSQL** with one logical database per service (`metrics`, `alarms`, `scte35`, `notify`, `catalog`, `analysis`, `pq`, `health`) and separate credentials. Input configuration lives in `LiveSource` CRs, not in PostgreSQL.
+- On k3s: **CloudNativePG** ([CNPG docs](https://cloudnative-pg.io/docs/1.28/)), 1 instance on a single node, 3 instances when multi-node.
+- On clouds: managed PostgreSQL by changing Secrets only.
+- Storage: the rule was NFS by default unless p99 commit latency exceeds 20 ms (CNPG cautions about network storage latency, [CNPG storage](https://cloudnative-pg.io/docs/1.28/storage/) [single source]). **Cycle 0 measured NFS fsync p99 at 67-75 ms, so PostgreSQL (8Gi + 2Gi WAL) and NATS (4Gi) run on `local-path`** in `streaminsight-data` (user-approved exception). pgbench commit latency there is p50 0.576 ms, p99 1.30 ms. The root disk limits local storage; section 6.4 has the sizing.
+- **General rule: SQLite or fsync-heavy workloads never use NFS.** Use NFS only for RWX media and captures.
+
+### 6.2 Table split and what is migrated
+
+Per the user's decision, **only configuration is migrated at cutover. No history and no media files.**
+
+| Monolith data | New owner | Migrated at cutover? |
+|---|---|---|
+| `config.json` streams | `LiveSource` CRs + passphrase Secrets | **yes**, via `/v1/sources:import` (same validator) |
+| `notifications.json` | `notify.settings` + webhook Secret | **yes** |
+| `capture_meta` | `catalog.capture_meta` | no (describes files that are not copied) |
+| Media files: `captures/`, `uploads/`, `pq/references`, `pq/outputs` | media-catalog roots on NFS | **no** (user decision; they stay on the production host) |
+| `pq-jobs/*.meta.json` (queued/finished jobs) | `pq.jobs` | no (history) |
+| `analyses` | `analysis.analyses` | no (history; re-run if needed) |
+| `metrics`, `pid_metrics`, `srt_metrics` | `metrics.*` | **no**, start fresh |
+| `alarms`, `scte35`, `host_metrics`, `events` | respective owners | **no**, start fresh |
+| caches | inspector/batch/pq | no (rebuildable) |
+
+### 6.3 Time-series sizing
+
+At 1,000 sources:
+- 1 s raw: 86 M rows/day. Kept 6 h (about 22 M rows live, about 5 GB), partitioned hourly.
+- 1-minute rollups: 1.44 M rows/day, about 43 M over 30 days (about 10 GB), partitioned daily. PID rollups are about 10x that.
+
+Batched `COPY` and partition drops keep this within one PostgreSQL instance. This matches the UI: windows within the last hour come from live 1 s history, and longer windows use 1-minute buckets with a min/max band (README, bitrate graph). Behind a `MetricsStore` interface, TimescaleDB or ClickHouse can replace it above about 5,000 sources without other services changing.
+
+### 6.4 Local-disk sizing (in effect since cycle 0)
+
+`local-path` is now used by PostgreSQL (10Gi), NATS (4Gi) and legacy-core (20Gi, released at cycle 16). The 34Gi of claims are not filled yet, so the tester should watch actual root-disk use.
+
+`local-path` which lives on the node's root disk: 54 GB, 37 GB free. The root disk also holds container images and every `emptyDir`, and kubelet starts evicting pods when it fills [hard eviction default `nodefs.available<10%`, unverified for k3s].
+
+**Usable budget for PostgreSQL + NATS PVCs: about 22 GB.**
+
+| Item | Size |
+|---|---|
+| Free now | 37 GB |
+| Eviction margin (10% of 54 GB) | -5.4 GB |
+| Image growth (`si-media-base`, about 15 service images, one previous version of each kept for rollback) | -6 GB |
+| `emptyDir` scratch (PQ work dir, upload staging, logs) | -3 GB |
+| **Remaining for PVCs** | **about 22 GB** |
+
+Per-source PostgreSQL footprint, with 30-day retention. Row counts come from production; row sizes are estimates [unverified; the cycle 9 tester measures them].
+
+| Table | Rows per source | Bytes per row (incl. index) | Size per source |
+|---|---|---|---|
+| `metrics.samples_1s` (6 h) | 21,600 | about 300 | 6.5 MB |
+| `metrics.samples_1m` (30 d) | 43,200 | about 300 | 13 MB |
+| `metrics.pid_1m` (30 d, about 10 PIDs; production has 449k rows per input) | 432,000 | about 70 | 30 MB |
+| `metrics.srt_1m` (30 d, SRT inputs only) | 43,200 | about 150 | 6.5 MB |
+| `alarms` (30 d; production averages 22k per input) | 22,000 | about 200 | 4.5 MB |
+| `scte35`, others | small | | < 1 MB |
+| **Subtotal** | | | **about 60 MB** |
+| **With bloat and free space (x1.5)** | | | **about 90 MB per source** |
+
+Fixed costs: WAL about 2 GB (CNPG `max_wal_size` plus headroom); analysis/pq/catalog/notify/health databases under 1 GB. Backups go to NFS, never local disk.
+
+NATS JetStream retention:
+
+| Stream | Retention | Size |
+|---|---|---|
+| `TELEMETRY` | `max_age` 2 h, `max_bytes` 2 GiB | about 1 KB/s per source, so 7 MB per source at 2 h; 1.6 GB at 235 sources. 24 h retention would need about 21 GB at 235 sources and is **not** used |
+| `EVENTS` | 7 days | under 200 MB |
+| `JOBS_*` | until acked | under 50 MB |
+| KV `SOURCE_STATE` | latest value only | under 50 MB |
+| **NATS PVC** | | **4 Gi** |
+
+Total local footprint by number of sources:
+
+| Sources | PostgreSQL | NATS | **Total** | Fits in 22 GB? |
+|---|---|---|---|---|
+| 13 (today) | 1.2 + 3 = about 4 GB | about 1 GB | **about 5 GB** | yes, large margin |
+| 50 | 4.5 + 3 = about 7.5 GB | about 1.5 GB | **about 9 GB** | yes |
+| 100 | 9 + 3 = about 12 GB | about 2 GB | **about 14 GB** | yes |
+| 150 | 13.5 + 3 = about 16.5 GB | about 2.5 GB | **about 19 GB** | just; no room for growth |
+| 235 (single-node probe maximum at 20 Mb/s) | 21 + 3 = about 24 GB | about 3.5 GB | **about 28 GB** | **no** |
+
+**Verdict:** the 37 GB root disk is **enough for the migration and up to about 100-120 sources** on local storage. Beyond that, local storage needs one of these, in order of preference:
+1. Shorten PID rollup retention to 7 days. PID rollups are half the volume, and this saves about 22 MB per source, which is enough for about 200 sources.
+2. A dedicated local data disk for `local-path`.
+3. Moving the metrics database back to NFS while keeping the small databases and NATS local.
+
+The probe `ringBuffer: disk` option (section 5.4) also uses `emptyDir` on the root disk: 150 MB per 20 Mb/s source with a 60 s buffer, which comes to tens of GB at full density. **It must not be enabled on this node** unless a data disk is added.
+
+PVC sizes for the Helm values: `cnpg.storage.size: 15Gi`, `cnpg.walStorage.size: 3Gi`, `nats.jetstream.fileStore.pvc.size: 4Gi`, with alerts at 80% used.
+
+---
+
+## 7. Pluggable storage
+
+### 7.1 Decision
+
+Per the user's decision, **NFS is the cluster default StorageClass** and all media uses the **`fs` backend over NFS PVCs**. **Done:** `local-path` no longer carries the default-class annotation, so `nfs` is the only default. Charts still expose `persistence.storageClassName`, so other clusters can choose differently.
+
+| Kind | Used for | Mechanism |
+|---|---|---|
+| Volumes | PostgreSQL, NATS file store, per-replica inspector cache | PVCs on the default StorageClass (NFS); RWO per replica |
+| Media blobs | captures, uploads, PQ files, caption artifacts, proxies | `si-storage` `fs` backend on one **RWX** NFS PVC `si-media`, mounted by media-catalog, probes (captures prefix only), ts-analysis, media-batch, pq-service and media-inspector |
+| Scratch | PQ FIFOs, staging, `ringBuffer: disk` | node-local `emptyDir` with `sizeLimit` (never NFS; FIFOs and high-rate writes) |
+
+### 7.2 `si-storage` interface
+
+```
+put(key, stream, size?, content_type) -> ObjectInfo      # chunked/resumable for large uploads
+open(key, range=None) -> stream                          # range reads
+local_path(key) -> context manager yielding a POSIX path # fs: real path on the NFS mount; s3: staged to scratch
+presign_get/presign_put(key, ttl)                        # s3 only; fs returns a service-proxied URL
+list(prefix) / stat(key) / delete(key)
+```
+
+- `fs` (selected): root = the mounted RWX PVC. ffmpeg, ccextractor and libvmaf read files in place.
+- `s3` (implemented later, same contract): any S3-compatible endpoint.
+  - GCS via its XML API with HMAC keys ([GCS interoperability](https://docs.cloud.google.com/storage/docs/interoperability)).
+  - OCI via the S3 Compatibility API, SigV4 only ([OCI S3 compatibility](https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/s3compatibleapi_topic-Amazon_S3_Compatibility_API_Support.htm)).
+  - Azure Blob is not S3-compatible [unverified]; use `fs` on Azure Files there.
+  - For on-prem S3, avoid MinIO community edition, which entered maintenance mode in December 2025 ([InfoQ](https://infoq.com/news/2025/12/minio-s3-api-alternatives/)). Garage ([Garage](https://garagehq.deuxfleurs.fr/)), SeaweedFS or Ceph RGW are options.
+- Keys are logical: `<root>/<relative path>`, with roots `captures`, `uploads`, `pq/references`, `pq/outputs`, `media/<name>`.
+
+### 7.3 Removing absolute paths from the API
+
+New APIs take `file_id` or `key`. Legacy adapters accept the old absolute path, map it by longest-prefix match against the configured legacy roots (`/tsanalyser/lib/streamscope/captures` -> `captures/`, and so on), and reject anything else. This keeps the `resolve_media` safety rule.
+
+### 7.4 Cache placement
+
+Inspector caches (frames 1.8 GB, proxies 9.3 GB in production) stay per replica (StatefulSet, PVC per replica). The gateway uses sticky routing by file. Cache keys already include decoder and file revision (`media.py:_file_key`, `_decoder_revision`), so a miss is never stale.
+
+### 7.5 Probes and the NFS mount
+
+Probe pods mount `si-media` with `subPath: captures`, so 5,000 probes create 5,000 NFS client mounts. The NFS client shares one TCP connection per server per node [unverified], so the server-side load is per node, not per pod.
+
+Captures are written only on demand (capture, record), but a burst of simultaneous recordings could saturate NFS. Recordings are already bounded by `max_capture_bytes`, and media-catalog enforces a cluster-wide concurrent-recording quota (configurable).
+
+---
+
+## 8. Multicast ingest adapter
+
+### 8.1 Constraints
+
+- Standard CNIs (flannel in k3s) do not carry multicast into pod network namespaces.
+- Public clouds:
+  - GCP VPCs do not support multicast, except restricted Cloud Multicast ([GCP VPC](https://cloud.google.com/vpc/docs/vpc), [Cloud Multicast](https://docs.cloud.google.com/vpc/docs/multicast/overview)).
+  - Azure VNets do not support multicast ([Azure VNet FAQ](https://learn.microsoft.com/en-us/azure/virtual-network/virtual-networks-faq)).
+  - AWS supports multicast only through a multicast-enabled Transit Gateway, not over VPN/Direct Connect/peering ([AWS TGW multicast](https://docs.aws.amazon.com/vpc/latest/tgw/how-multicast-works.html)).
+  - OCI reserves Class D in VCNs [single source, indirect] ([OCI VCN FAQ](https://www.oracle.com/uk/cloud/networking/virtual-cloud-network/faq/)).
+- Timing fidelity: IAT/MDI-DF/PCR jitter rely on kernel arrival timestamps and kernel drop counters on the receiving socket (`monitor.py:471-506`). A relay hop changes what is measured.
+- Receive buffers: `net.core.*` sysctls are not in Kubernetes' safe set ([K8s sysctls](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/)). The node has `rmem_max` = 4 MiB, against 128 MiB in production. **Approved node prep: raise it to 134217728.** Status: **pending, needs sudo from the user**; still 4 MiB on 2026-11-01 (cycle 0 prerequisite 2). `SO_RCVBUFFORCE` with `CAP_NET_ADMIN` would bypass the cap ([socket(7)](https://man7.org/linux/man-pages/man7/socket.7.html)), but node prep is preferred: no extra capability, and no code change.
+
+### 8.2 Options
+
+| Option | Timing fidelity | Ops complexity | Portability | Verdict |
+|---|---|---|---|---|
+| **A. hostNetwork pods on labelled nodes** | identical to today | none beyond node labels + sysctl | on-prem (clouds lack multicast anyway) | **selected** (user approved) |
+| B. Multus + macvlan/ipvlan | near-identical | Multus DaemonSet, IPAM (Whereabouts multi-node), version-specific k3s paths ([k3s Multus](https://docs.k3s.io/networking/multus-ipams)); consumes pod IPs from the secondary range | on-prem | documented alternative where hostNetwork is forbidden |
+| C. Multicast-to-unicast relay | degraded (probe measures the relay) | extra component | everywhere | cloud-only alternative; UI labels timing as "relayed" |
+
+### 8.3 Scalability of hostNetwork, one pod per source (verified against the code; details marked for benchmark)
+
+| Concern | Effect | Verdict / mitigation |
+|---|---|---|
+| Pod IPs / pod CIDR | hostNetwork pods use the node IP, **no pod IP** | removes the /24 limit for multicast probes |
+| `max-pods` | still counted | 250 per node (section 5.7) |
+| Same group:port in many pods | Linux allows multiple UDP sockets on the same port when all set `SO_REUSEADDR`, which the code does (`monitor.py:460`). `IP_MULTICAST_ALL=0` (`monitor.py:465`) ensures each socket receives only the groups it joined. Two pods for the same group both get copies, as two processes do today. | works; **do not declare `containerPort` on multicast pods**: for hostNetwork pods the hostPort defaults to the containerPort, and the scheduler's NodePorts filter would then refuse a second pod on the same port ([scheduler plugins](https://kubernetes.io/docs/reference/scheduling/config/)) [defaulting behaviour unverified; tester confirms with a server-side dry run] |
+| Per-packet socket lookup | the kernel delivers each multicast datagram by scanning sockets bound to that destination port. With INADDR_ANY binds (`sock.bind(("", port))`, `monitor.py:482`), 200+ sockets on one common port (for example 5000) make every packet scan all of them [unverified; kernel behaviour]. This is the same as the monolith on one host, but density makes it visible. | benchmark (cycle 14) measures softirq CPU at 50/100/235 sockets on one port. If it is significant, probe-worker binds to the **group address** instead of INADDR_ANY (a small code change in cycle 12, behind a flag), which narrows lookup to (group, port) |
+| NIC bandwidth / packet rate | 235 x 20 Mb/s = 4.7 Gb/s and about 450 kpps on one node | media NIC must be 10 GbE or faster with RSS queues; sources per multicast node = `min(max-pods, 0.7 x NIC bps / bitrate)`. The k3s node's media link is `bond0` (speed not yet checked; cycle 0) |
+| IGMP | one membership per socket (Linux `igmp_max_memberships`, default 20 per socket, is not reached); the node joins up to about 235 groups | reachability confirmed by the user; cycle 0 verifies IGMP joins and switch snooping capacity per port |
+| Kernel receive memory | each socket can queue up to 256 MiB (doubled `SO_RCVBUF`); it fills only when a receiver stalls | covered by the per-pod memory limit (section 5.4) |
+| Security | host network namespace | separate namespace `streaminsight-ingest` with PSA `privileged` (also required for AppArmor Unconfined, section 10.5); probe pods drop all capabilities except `NET_RAW`, run as non-root, read-only rootfs |
+| Scheduling | only labelled nodes | multicast capacity grows by labelling more nodes on the media VLAN |
+
+**Conclusion:** hostNetwork does not reduce scalability compared with CNI pods. It removes the pod-IP constraint. The per-node limits are `max-pods`, memory, media-NIC bandwidth and possibly per-port socket lookup cost. The benchmark verifies the last.
+
+### 8.4 SRT/RIST listener and unicast push: port allocation per pod
+
+| Option | Limit | Verdict |
+|---|---|---|
+| Per-source `Service` NodePort | cluster-wide NodePort range 30000-32767 = **2,768 ports total**; a Service and EndpointSlice per source; kube-proxy rules on every node | rejected beyond a few sources |
+| Per-source `Service` LoadBalancer | cloud cost and quota per LB | cloud only, a few sources |
+| hostPort on a CNI pod (portmap) | same scheduling constraint as hostNetwork, plus DNAT and a pod IP | not needed |
+| **`listener-host` class: hostNetwork + operator-allocated port** | about 10,000 ports per node (range configurable) x listener nodes; address = node IP | **selected**. The operator picks a node and the lowest free port, declares it as `containerPort` (UDP) so the scheduler enforces uniqueness, and writes `status.listenAddress` for the UI |
+
+Production has **no listener inputs today**, so this class is built in cycle 13 but is not on the critical path. Address stability is the trade-off: if a listener node dies, the source moves and its address changes. **The user accepts this**, so there is no node pinning. The operator always re-places, and the UI shows the new `status.listenAddress`.
+
+RIST caller (`ristreceiver` forwarding to `127.0.0.1:<ephemeral>`, `monitor.py:728`) is safe in shared host or pod namespaces because it binds port 0.
+
+---
+
+## 9. Migration plan (strangler fig)
+
+### 9.0 Strangler mechanics
+
+- **`legacy-core`**: the unmodified monolith image (baseline commit `1eab3b9`) with the D7 tools, in namespace **`streaminsight-ingest`** (PSA privileged). It runs as a single replica with `hostNetwork: true` on the multicast-labelled node, AppArmor `Unconfined` (section 10.5), and a 20Gi `local-path` RWO data PVC (so it is pinned to that node). **Production is not modified.**
+- **Namespaces (as deployed in cycle 0)**:
+
+| Namespace | PSA | Contents |
+|---|---|---|
+| `streaminsight-staging` | baseline | app services that never signal their own child processes |
+| `streaminsight-ingest` | privileged | legacy-core; later all probe pods (one per source) and every service whose pods signal their own children (section 10.5) |
+| `streaminsight-data` | privileged | CloudNativePG PostgreSQL + NATS JetStream (local-path) |
+| `streaminsight-build` | privileged | Kaniko build Jobs |
+- **Staging receives the same SRT sources as production** (the user confirmed the sources accept multiple connections). Multicast groups are joined in parallel on `bond0` (203.0.113.28/29). **Verified in cycle 0: all 6 groups joined.** The staging Secret `legacy-core-config` is a copy of the production config (the production file was only read), with interface `ens224` mapped to `bond0` for the 6 UDP inputs.
+- **Gateway**: Traefik with Gateway API `HTTPRoute`s; each cycle moves path matches from legacy-core to the new service, and reverting a route is the rollback. ingress-nginx was retired on 2026-03-24 ([K8s blog](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/), [v1.36 sneak peek](https://kubernetes.io/blog/2026/03/30/kubernetes-v1-36-sneak-peek/)). The 50 GiB upload body limit has no Gateway API field ([Ingress2Gateway 1.0](https://kubernetes.io/blog/2026/03/20/ingress2gateway-1-0-release/)), so it is set in Traefik config.
+- **No authentication** (user decision). Mitigations are network-level: NetworkPolicies (only the gateway reaches HTTP services), the gateway exposed only on the management network, and passphrases and webhook URLs only in Secrets.
+- **`legacy-bridge`** (cycle 7 to cycle 16): tails legacy-core's SQLite read-only (rowid/ts) and publishes `si.v1.*` events, so consumers can be extracted before the producer. There is **no historical backfill** (user decision). Parity is measured over the staging run window only.
+- **Parity harness** (tester): replays recorded legacy requests against legacy-core and the new route and diffs the JSON, ignoring volatile fields.
+
+### Cycle 0: Platform foundation and legacy facade: DONE (2026-11-02)
+
+**Prerequisites: all done.**
+
+| # | Prerequisite | Status |
+|---|---|---|
+| 1 | `local-path` no longer default; `nfs` is the only default | done |
+| 2 | `net.core.rmem_max=134217728` persisted | done |
+| 3 | Labels `streaminsight.io/multicast=true`, `streaminsight.io/if-media=bond0` | done |
+| 3a | Label `streaminsight.io/listener=true` | not needed until the first listener input |
+| 4 | Kubelet `max-pods=250` | done |
+| 5 | Baseline commit | done: `1eab3b9` |
+
+**Scope delivered**: four namespaces (section 9.0); CloudNativePG (1 instance) and NATS JetStream (1 replica) on `local-path`; KEDA; Traefik routes; `si-media-base` 1.0.0; legacy-core.
+
+**Acceptance: 11 of 11 passed**
+
+| Check | Result |
+|---|---|
+| Default StorageClass | `nfs` is the only one |
+| Node | `pods: 250`; multicast and if-media labels present |
+| Receive buffer | `rmem_max` 134217728; probe socket `SO_RCVBUF` 268435456 |
+| Media NIC | `bond0` 10 Gb/s, active-backup (one 10G link carries traffic) |
+| Image | `si-media-base` 1.0.0 (`sha256:653a128d...`): libvmaf and all D7 tools present |
+| Legacy unit tests | 167 OK (with AppArmor Unconfined; 12 fail without it, section 10.5) |
+| UI | served through Traefik (LoadBalancer 192.0.2.105, ports 80/443); byte-identical to production |
+| Inputs | 13/13 running for 30+ min, 0 socket drops, 254 Mb/s total (same as production) |
+| Multicast | all 6 groups joined on `bond0` |
+| Storage latency | measured; see the table below |
+| KEDA | 0 -> 1 -> 0 passed |
+
+**Storage latency (4 KiB write + fsync)**
+
+| Storage | p50 | p99 |
+|---|---|---|
+| NFS | 42-50 ms | 67-75 ms |
+| `local-path` | 0.25 ms | 0.4 ms |
+| PostgreSQL on `local-path` (pgbench commit) | 0.576 ms | 1.30 ms |
+
+NFS is above the 20 ms p99 rule (section 6.1), so the approved exception applies: PostgreSQL (8Gi + 2Gi WAL) and NATS (4Gi) run on `local-path`.
+
+**Deviations and findings**
+- **AppArmor** blocked processes from signalling their own children. Fixed with `Unconfined` in the privileged namespaces; section 10.5 has the details.
+- **legacy-core storage**: SQLite WAL on NFS made `/api/health` take about 5 s, which hit the 5 s probe timeout. Its 20Gi data PVC is therefore `local-path` RWO, which pins it to the node.
+- **NFS fixes**:
+  - The StorageClass share is `/tsanalyzer`, because the server's NFSv4 root is `/export`.
+  - `mountPermissions` is `0777`.
+  - The CSIDriver has `fsGroupPolicy: None`. The NFS server's `no_root_squash` was tried and disabled again.
+  - **Rule from now on: SQLite or fsync-heavy workloads must not use NFS.** Only RWX media and capture volumes stay on NFS.
+- **Production vs. staging**:
+  - SRT 1.5.4 in staging vs. 1.4.4 in production.
+  - Reconnects since start: 0 in staging vs. 1,031 in production.
+  - Alarm history not backfilled (by decision).
+  - Python version and core count differ.
+  - Staging receiver CPU was about 2x production at the first sample. Re-sample in cycle 14.
+- **Kaniko**: fork digest `sha256:0c0b6c02...` worked. The first `si-media-base` build took 4 min 35 s, and needed no Dockerfile fixes beyond the tester's.
+
+**Open minor items** (none blocking)
+1. ptrace-read AppArmor denials from streamscope. Cosmetic, and gone with `Unconfined`.
+2. `csi-nfs-controller` had 3 sidecar restarts before the session. Not investigated.
+3. Test 09 covers only `udp://` inputs. Extend it to SRT and RIST.
+4. IGMP snooping capacity for 235 groups is unverified.
+5. `bond0` is active-backup. Consider LACP before the cycle 14 benchmark.
+
+### Cycle 1: web-ui
+
+- **Scope**: `static/*` on an unprivileged static server (port 8080), with no change to `app.js`. `Cache-Control: no-cache` on `index.html`.
+- **Acceptance**: files byte-identical to `src/streamscope/static`; all tabs load without console errors; rolling update with 2 replicas gives no 5xx at 10 rps; `helm rollback` takes under 60 s.
+
+### Cycle 2: pq-service
+
+- **Scope**: `pq.py`, `pq_jobs.py` (including the uncommitted `extended` option), `worker._pq`. `pq-api` (HPA) and `pq-worker` (KEDA on `JOBS_PQ`, 0..N; 6 CPU / 3 Gi request, 8 CPU / 4 Gi limit). Job state moves to `pq.jobs`. Cancel via `si.v1.pq.cancel.<id>`, killing the process group as `pq_jobs._kill` does. FIFOs on `emptyDir`.
+- **Placement**: `pq-worker` runs in `streaminsight-ingest` with AppArmor Unconfined, because cancel signals its own process group (section 10.5); `pq-api` runs in staging. Job scratch uses `emptyDir`; PQ media is read from NFS; no SQLite or fsync-heavy files on NFS.
+- **API**: `/api/pq/files`, `/api/pq/probe`, `GET|POST /api/pq/jobs`, `GET|DELETE /api/pq/jobs/{id}`, `/api/pq/jobs/{id}/csv`, plus `/v1/pq/*`.
+- **Risks**: the 12 h timeout vs. eviction (PDB, `activeDeadlineSeconds`, re-queue on interrupt as today); NFS read throughput for ProRes references.
+- **Acceptance**:
+  - On the README validation outputs, VMAF/PSNR/SSIM means match the monolith's to 0.01, with equal alignment offsets.
+  - `extended=true` adds `vmaf_neg`/`ms_ssim`; CSV headers equal `CSV_COLUMNS`.
+  - Workers scale 0 -> N -> 0.
+  - Cancel frees CPU within 10 s.
+  - A worker killed mid-job re-queues and the job completes.
+
+### Cycle 3: media-batch (align, captions, audio levels)
+
+- **Scope**: `media_jobs.py`, `alignment.py`, `captions.py`, `audio.py`, `MonitorManager.audio_levels`. Image adds ccextractor/tesseract. The job-key identity is unchanged except for a version bump (tool paths and mtimes differ per image, `media_jobs.py:30-33`).
+- **API**: `POST /api/media/align`, `POST /api/media/captions`, `GET /api/media/jobs/{key}`, `GET /api/media/captions/{key}/{file}`, `GET|POST /api/audio`.
+- **Placement**: the worker runs in `streaminsight-ingest` with Unconfined (it kills subprocesses on timeout, section 10.5); the API runs in staging.
+- **Acceptance**: caption artifacts identical to the monolith's for the same file; equal alignment offset; queue-full message unchanged; scales 0 -> 1 -> 0.
+
+### Cycle 4: media-inspector
+
+- **Scope**: `media.py`, `IndexCache` (`app.py:36`). StatefulSet with a cache PVC per replica, sticky routing. The cache is NFS (20Gi default) or `emptyDir`; it is never `local-path`, given the root-disk budget (section 6.4).
+- **Placement**: `streaminsight-ingest` with Unconfined (it manages ffmpeg child processes, section 10.5).
+- **API**: `/api/media/info|index|frame|metrics`, `POST /api/media/proxy`, `/api/media/proxy/{key}`, `/media/proxy/{key}.mp4` (Range).
+- **Risks**: frame-stepping latency with cache on NFS. If p95 regresses by more than 1.5x, request an `emptyDir` hot cache in front of the PVC.
+- **Acceptance**: frame N PNG pixel-identical; index JSON equal; proxies play with matched A/B frames; warm-cache p95 `/api/media/frame` within 1.5x of the monolith's; above 90% cache hit with 2 replicas.
+
+### Cycle 5: media-catalog
+
+- **Scope**: `list_media`, `resolve_media`, `capture_download`, `delete_capture`, `set_capture_meta`, `_upload` (`app.py:648`); `capture_meta`; `si-storage` `fs` becomes authoritative on the `si-media` RWX PVC. Chunked, resumable upload API; the legacy single-PUT path is kept.
+- **Dependency**: "in use by a recording" checks go to legacy-core until cycle 12, then to `si.v1.probe.cmd.<source>.in_use`.
+- **Acceptance**: file list equals the monolith's for the same roots; a 10 GiB upload resumes after a pod kill; delete refuses files being recorded; traversal is rejected.
+
+### Cycle 6: ts-analysis
+
+- **Scope**: `analyze_async` (`monitor.py:2347`), `worker._analyze`, `psi_export.py`, `analyses`. KEDA worker on `JOBS_ANALYSIS`. File SCTE-35 events are published as `scte35.event` (`source_id = file:<name>`). Nothing consumes them until cycle 8. This is an accepted gap.
+- **Dependency**: auto-analysis after a recording (`receiver.py:118`) stays in legacy-core until cycle 12.
+- **Acceptance**: report JSON for three reference TS files equals the monolith's; progress is reported; no job stays "running" after a pod kill (`store.py:94` rule).
+
+### Cycle 7: legacy-bridge + alarm-service
+
+- **Scope**: bridge (section 9.0). alarm-service: list, summary, timeline, facets, xls/xlsx report (`app.py:501`, `store.alarm_*`, `spreadsheets.py`), ack. **No backfill.**
+- **Acceptance**: over a 24 h staging window, counts per (stream, code, priority) equal legacy-core's SQLite for the same window; live alarms appear within 3 s; facets and timeline JSON identical for that window; bridge restarts cause no duplicates (idempotent upsert).
+
+### Cycle 8: scte35-service
+
+- **Scope**: `scte35` table, list, facets, labels (`store.py:512`). Consumes live (bridge, later probes) and file (ts-analysis) events, which closes the cycle-6 gap.
+- **Acceptance**: 20 recorded filter queries over the staging window return identical results.
+
+### Cycle 9: metrics-service
+
+- **Scope**: `metrics`, `pid_metrics`, `srt_metrics`, series queries, `prune`. Writer and query deployments; rollup and partition CronJobs. The live last-hour slice of `/bitrates` and `/srt` is fetched from legacy-core (later from probes) and merged as `MonitorManager.bitrate_history` does (`monitor.py:2123`).
+- **Acceptance**: series for 15 min, 6 h and 24 h windows inside the staging window match legacy-core's within rounding, including windows spanning a receiver restart; writer lag under 5 s at 13 sources and under 5 s with a synthetic 2,000 sources x 1 Hz; expired partitions are dropped.
+
+### Cycle 10: notification-service
+
+- **Scope**: `notify.py`; input-down watch on KV `SOURCE_STATE` (fed by the bridge from legacy `/api/status` until cycle 12); webhooks in a Secret; Lease leader; digests persisted.
+- **Acceptance**: mock-webhook payloads equal `render` output; ported `tests/test_notifications.py` passes; leader kill gives 0 duplicates and 0 losses across 50 alarms.
+
+### Cycle 11: source-registry and the `LiveSource` CRD
+
+- **Scope**: the CRD (section 5.2); `validate_stream`, `save_stream`, `import_streams`, `set_enabled`, `delete_stream`, export (`app.py:135`), `public_config` (passphrases never returned), history-delete fan-out; Secrets for passphrases; informer cache for reads; the probe-gateway (HTTP -> NATS request-reply) for capture, record, trigger, thumbnail, bitrates, pidstats and srt.
+- **Transition**: until cycle 13 no operator acts on the CRs. The registry also pushes each change to legacy-core through `/api/streams` and `/api/inputs/apply` so legacy keeps running the inputs. The probe-gateway proxies to legacy-core for sources not yet migrated.
+- **Acceptance**: validation messages equal the monolith's (ported `tests/test_inputs.py`, `tests/test_links.py`); an import/export round trip of the production input list is lossless; passphrases never appear in responses, logs, events or CR specs; the UI shows the same `/api/status` config.
+
+### Cycle 12: probe-worker (one source per pod)
+
+- **Scope**: `monitor.StreamWorker`, the in-pod supervisor from `receiver.py`, ring buffer (memory and the new `disk` option), recorder, triggers, thumbnails, `si-analysis`. The telemetry sink becomes the NATS publisher; the control pipe becomes the NATS request-reply handler. The pod reads its configuration from a projected `LiveSource` spec (env/volume) and its passphrase from the Secret. Optional `bindGroupAddress` flag (section 8.3).
+- **In this cycle the pods are created by a test fixture** (one plain Pod manifest per source) to isolate probe correctness from the operator.
+- **Placement**: all probe pods run in `streaminsight-ingest` (PSA privileged) with AppArmor Unconfined (section 10.5).
+- **Test coverage**: extend test 09 beyond `udp://` to SRT and RIST inputs. Re-sample receiver CPU against production; it was about 2x at the first cycle 0 sample.
+- **Shadow mode**: because SRT sources accept multiple connections and multicast allows several receivers, **every** production input can run in parallel with legacy-core. Probe pods publish with `shadow=true`, and consumers ignore shadow data except for parity reports.
+- **Acceptance**:
+  - In a 24 h shadow run on all 13 inputs: bitrate means differ by under 0.1%; CC/TEI/sync error counts and alarm codes are equal; 0 socket drops; SRT stats (RTT, loss, retransmits) agree within 5%.
+  - Capture, record and trigger work through the gateway.
+  - A pod kill restarts the source within 20 s with a `RECEIVER_RESTART` alarm.
+  - Measured per-pod CPU and RSS fit the section 5.4 model within 20% (the model is updated if not).
+
+### Cycle 13: source-controller (operator)
+
+- **Placement**: the operator runs in `streaminsight-staging`. It creates every probe Pod (all classes, including `cni`) in `streaminsight-ingest`, with AppArmor Unconfined when `APPARMOR_UNCONFINED` is set (section 10.5).
+- **Scope**: reconcile `LiveSource` -> Pod (one per source; classes `cni`, `multicast-host`, `listener-host`), placement via scheduler (nodeSelectors, requests) plus listener port allocation, `ProbeRollout` (paced make-before-break / break-before-make, canary, rollback), creation rate limit, status phases and reasons, Lease leadership, metrics `si_sources_pending/unschedulable`. Optional `packing: shared` (off by default). Cutover from legacy-core source by source: disable the input in legacy, enable the `LiveSource`.
+- **Acceptance**:
+  - Every enabled CR has exactly one active pod; disabled CRs have none.
+  - An edit applies within 5 s; delete removes the pod.
+  - Operator leader failover causes 0 pod restarts.
+  - A rollout of all sources with 5% `maxUnavailable` completes with no source gap above 5 s for callers and multicast.
+  - Rollback restores the previous image.
+  - A multicast source with no labelled node shows `Unschedulable` with a reason.
+  - Two listener sources never get the same node:port.
+
+### Cycle 14: scale benchmark (new)
+
+Goal: measure how one pod per source scales, validate or correct sections 5.4-5.8 and 8.3, and set the thresholds for the shared-packing fallback and for moving to an HA datastore.
+
+- **Load generator `si-loadgen`** (test-only, in `services/si-loadgen/`):
+  - (a) multicast senders (`ffmpeg -re -stream_loop -1 ... udp://239.x.y.z:5000`) on a separate host or node, with many groups on one common port and on distinct ports;
+  - (b) SRT listener senders (`srt-live-transmit`) for caller probes;
+  - (c) a probe-worker test input `file://<key>?realtime=1` that isolates analysis CPU from the network.
+- **Load steps per node**: 10, 50, 100, 150, 200, 235 probes, at 5, 20 and 50 Mb/s profiles; each step held 30 min, the top step 2 h.
+- **Measurements**:
+  - per pod: CPU, RSS, `memory.stat` `sock`, receive-loop lag;
+  - per node: softirq CPU, NIC pps, kubelet + containerd CPU and memory, per-pod shim memory;
+  - control plane: k3s server CPU and memory, API p99 latency, pod create-to-running time;
+  - telemetry path: NATS rates and metrics-writer lag.
+- **Multi-node**: **deferred** (the user is adding the second node after the migration). Run it as a follow-up benchmark when the node is added: repeat the 20 Mb/s profile on 2 nodes (3-server embedded etcd) and check linear scaling. It does not block cycle 15.
+- **Local disk**: if PostgreSQL/NATS moved to `local-path` in cycle 0, also record root-disk usage growth per source against section 6.4.
+- **Control-plane test**: 2,000 synthetic `LiveSource` CRs using the `file://` input at low bitrate (or a dry `noop` probe image) to load the operator and API without needing 2,000 real streams.
+- **Acceptance (scaling criteria)**:
+  1. At the per-node density predicted in section 5.7 (±10%): 0 socket drops, 0 CC errors not present in the generator, receive-loop lag p99 under 50 ms, for 2 h.
+  2. Per-pod overhead (shim + pause + kubelet share) is measured and is at most 25 MB per pod and at most 5% node CPU at 235 pods. If it is above, the report states the measured cost of one pod per source compared with the shared fallback.
+  3. Multicast: softirq CPU with 235 sockets on one port, INADDR_ANY vs. group bind, is reported. If INADDR_ANY costs more than 10% of a core per 50 sources, `bindGroupAddress` becomes the default.
+  4. Control plane: 2,000 CRs reconciled to Running within 5 min at 10 pods/s. API p99 mutating latency under 1 s. k3s server CPU under 50% of its allocation. Operator reconcile p99 under 5 s (otherwise trigger the Go fallback, section 5.2).
+  5. Rollout of 1,000 pods at 5% `maxUnavailable` completes within 30 min with no source gap above 5 s (callers and multicast).
+  6. Telemetry: NATS + metrics writer sustain the 2,000-source rate with lag under 5 s.
+  7. (Deferred follow-up, after the second node is added) Two nodes give at least 90% of 2x one node's capacity.
+  8. Deliverable: a capacity table (sources per node by bitrate profile and node shape), the measured shared-packing threshold, and the source count at which to move from SQLite to embedded etcd or an external datastore. All three are recorded in this plan.
+
+### Cycle 15: health-service + node-agent
+
+- **Scope**: `health.py` split. node-agent DaemonSet (read-only hostPath for `/proc/net/snmp`, `/sys/class/net`) publishes kernel UDP counters, NIC rates and `rmem_max` per node. health-service aggregates nodes, probe pod status, KV state and events; owns `/api/interfaces` (per multicast node), `/api/status` composition and the `DELETE /api/database` fan-out. Receiver rows come from Pods (`receiver_pid` becomes pod name and node).
+- **Acceptance**: `/api/health` JSON has the monolith's keys; `RcvbufErrors` increments become events; clean-database purges every owner.
+
+### Cycle 16: legacy retirement and production cutover
+
+- Remove legacy-bridge and legacy-core routes.
+- Migrate **configuration only** (section 6.2):
+  1. Export inputs via the production UI's own export, plus passphrases read from the production config (read-only).
+  2. Read the notification settings file (read-only).
+  3. Import into `LiveSource`/Secrets and notification-service.
+
+  No captures, uploads, PQ files, capture metadata or history are copied.
+- Every step that reads production needs the user's go-ahead at that time.
+- Then switch the operator URL or DNS from the production host to the cluster gateway (user action). The production host stays untouched as a rollback path until the user retires it.
+
+---
+
+## 10. Deployment notes (k3s, Kaniko, ECR)
+
+### 10.1 Repository layout
+
+```
+services/<name>/            VERSION, Dockerfile, pyproject.toml, src/, tests/, api/, CHANGELOG.md
+services/si-loadgen/        benchmark generators (test-only)
+libs/si-analysis/ libs/si-storage/ libs/si-common/
+deploy/platform/            cnpg, nats, keda, gateway, storage notes
+deploy/<name>/              Helm chart per service (source-controller includes crds/)
+```
+
+### 10.2 Images and build tool
+
+- `si-python-base` (python:3.12-slim) and `si-media-base` (pinned FFmpeg 9.0.2+ with libvmaf/SRT/RIST, srt-tools, rist-tools, ccextractor 0.94, tesseract + eng). Only media services and probes use `si-media-base`. The probe image is pre-pulled on every probe node by a DaemonSet.
+- **Build tool decision: Kaniko, community fork `osscontainertools/kaniko`, pinned by digest and mirrored into ECR.**
+  - Why: CLAUDE.md and the deployer agent are built around Kaniko jobs in the cluster, so staying on Kaniko changes nothing in the workflow.
+  - The fork presents itself as the replacement for the archived upstream (archived June 2025), is actively developed, and publishes images on `ghcr.io/osscontainertools/kaniko` ([osscontainertools/kaniko](https://github.com/osscontainertools/kaniko)) [single source]. Chainguard's fork does not publish public images.
+  - Rootless BuildKit was rejected for now. It needs unprivileged user namespaces and relaxed seccomp/AppArmor for the builder pod. Ubuntu restricts unprivileged user namespaces through AppArmor by default on recent releases [unverified for Ubuntu 26.04], which means node changes. It would also change the documented workflow.
+  - Revisit if the fork stops releasing for 6 months or a CVE stays unpatched.
+  - Mirroring the builder image into ECR protects builds from upstream registry changes.
+- Tags: `<account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/<service>:<semver>-<sha7>`; one ECR repository per service; immutable tags.
+- Pulls from ECR need a refreshed registry credential (ECR tokens are short-lived [unverified: 12 h]). The deployer manages this with a CronJob or a k3s `registries.yaml` credential provider. No credentials go in the repo.
+
+### 10.3 Manifest conventions (deployer)
+
+- Stateless services: `RollingUpdate` `maxUnavailable: 0`, `maxSurge: 1`.
+- Probe pods: managed by the operator only (never `kubectl apply`'d individually); PriorityClass `si-probe` (high); `terminationGracePeriodSeconds: 90` (D4).
+- Readiness checks DB/NATS connectivity; liveness is `/healthz`. Probe liveness is receive-loop progress; probe readiness is process healthy.
+- Resources: APIs 100m/256Mi; metrics writer 500m/512Mi; probes per section 5.4; pq-worker 6 CPU/3 Gi; media-batch 2 CPU/2 Gi; inspector 2 CPU/4 Gi.
+- PDBs for registry, controller, notification, metrics writer, CNPG, NATS.
+- NetworkPolicies: gateway -> HTTP services; services -> PostgreSQL/NATS; notification egress to the internet; probes -> NATS + NFS + source egress.
+- Secrets: DB credentials (CNPG), NATS credentials, passphrases, webhooks. Never in values files.
+- **Single node -> multi-node** (deferred by the user until after the migration; all cycles run single-node): Helm values switch NATS to 3 replicas, CNPG to 3 instances with anti-affinity, operator and notification to 2 replicas, and k3s to 3 servers with embedded etcd. Storage is already RWX NFS, so pods can run on any node.
+
+### 10.4 Rollback
+
+- Services: `helm rollback` / `kubectl rollout undo`. Safe because of N-1 contracts and expand/contract migrations.
+- Probes: revert `ProbeRollout.image`.
+- Strangler step: revert the HTTPRoute to legacy-core, which stays until cycle 16.
+
+### 10.5 AppArmor and namespace placement (found in cycle 0)
+
+**Problem.** On this node (Ubuntu 26.04, kernel 7.0), containerd's default AppArmor profile (`cri-containerd.apparmor.d`) stops processes from signalling their own child processes. The call fails with EPERM, and the kernel log shows `operation=signal` denials. This broke:
+- PostgreSQL (CNPG);
+- Kaniko builds;
+- legacy-core's receiver restarts and PQ cancel (12 unit tests fail without the fix).
+
+**Fix (user-approved).**
+- Pods in privileged namespaces set `securityContext.appArmorProfile.type: Unconfined`.
+- This is a k3s-only chart setting, `APPARMOR_UNCONFINED`, so EKS and other clusters can leave it off. Amazon Linux 2023 and Bottlerocket usually have no AppArmor [unverified].
+- PSA `baseline` forbids `Unconfined`. Any service whose pods signal their own children therefore runs in a PSA-privileged namespace (`streaminsight-ingest`):
+
+| Service | Signals children? | Namespace |
+|---|---|---|
+| probe pods (one per source; ffmpeg, srt-live-transmit, ristreceiver) | yes | `streaminsight-ingest` |
+| source-controller (operator) | no; it creates pods in `streaminsight-ingest` through RBAC | `streaminsight-staging` |
+| pq-service worker (process-group kill on cancel) | yes | `streaminsight-ingest` (`pq-api` stays in staging) |
+| media-batch worker (job subprocess timeout kill) | yes | `streaminsight-ingest` |
+| media-inspector (ffmpeg decode and proxy processes) | yes | `streaminsight-ingest` |
+| ts-analysis worker (`run_job` subprocess) | yes when it kills on timeout | `streaminsight-ingest` |
+| web-ui, registry, alarm, scte35, metrics, notification, health, catalog APIs | no | `streaminsight-staging` (baseline) |
+| PostgreSQL, NATS | yes (PostgreSQL) | `streaminsight-data` |
+| Kaniko | yes | `streaminsight-build` |
+
+**Later hardening.** A custom AppArmor profile, loaded on nodes and referenced as `Localhost`, that allows signals to own children would let these services return to a tighter profile. PSA `baseline` permits `Localhost` profiles [unverified; check the PSA docs before relying on it]. Not needed for the migration.
+
+---
+
+## 11. Trade-offs of major decisions
+
+| Decision | Chosen | Alternatives | Why / cost |
+|---|---|---|---|
+| Live-source runtime | **one pod per source**, operator + `LiveSource` CRD | pooled workers + bin-packing (draft 1); Deployment or StatefulSet per source | user preference; kubelet does supervision; per-source isolation, limits, logs and metrics; adding nodes adds capacity. Cost: an operator to build; per-pod overhead (about 10-20 MB, to be measured); needs `max-pods` 250; pod-bound below about 10 Mb/s (shared fallback available) |
+| Configuration store for inputs | `LiveSource` CR as the source of truth | registry DB + sync to CRs | one source of truth; Kubernetes-native reconcile. Cost: config backup equals cluster backup (etcd snapshot or `kubectl get livesources -o yaml` CronJob to NFS) |
+| Messaging | NATS JetStream | Kafka, RabbitMQ, Redis, Postgres queues | streams + KV + work queues + request-reply in one light system; KEDA scaler. Cost: one more stateful component |
+| Autoscaling | KEDA for job workers and the metrics writer; HPA CPU for APIs; probes sized by configuration + node autoscaling | HPA everywhere | HPA cannot scale from zero or on lag; probe count is not a load signal |
+| Database | PostgreSQL per service (CNPG on NFS by default) | SQLite per service, TSDBs | portable, multi-replica. Cost: NFS latency risk, measured in cycle 0 |
+| Storage | `si-storage` `fs` over NFS RWX now, `s3` later | S3 only | user choice; tools read files in place |
+| Multicast | hostNetwork `multicast-host` probes on labelled nodes | Multus, relay | preserves timing; no extra CNI; no pod IPs. Cost: privileged namespace; per-port socket scan to be measured |
+| Listener ports | operator-allocated host ports on `listener-host` nodes | per-source Services | avoids the 2,768-port NodePort cap and kube-proxy growth. Cost: address changes on node failure |
+| Control plane | SQLite single node -> 3-server embedded etcd from the 2nd node | external DB from day one | follows k3s guidance; thresholds from the benchmark |
+| Build | Kaniko community fork, pinned, mirrored to ECR | rootless BuildKit | keeps the documented workflow; no node security changes. Cost: depends on a community fork |
+| Migration | strangler with legacy-core in k3s, shadow on the same sources, configuration-only migration | big bang | reversible per route; no production changes; parity on live sources. Cost: double connections to sources during staging; no history or media files in the new system (they stay on the production host) |
+
+---
+
+## 12. Decisions
+
+### 12.1 Decisions recorded (user, 2026-11-01)
+
+| Topic | Decision | Where applied |
+|---|---|---|
+| Staging sources | Staging uses the **same SRT sources as production** (they accept multiple connections); no separate staging feeds | 9.0, cycle 0 and cycle 12 (full shadow run on all inputs) |
+| Storage | The **NFS-backed StorageClass is the only cluster default**; remove the default annotation from `local-path`; media uses the **`fs` backend over NFS PVCs** | 6.1, 7.1, cycle 0 prerequisite 1 |
+| Scale | Target unknown; **a load-test/benchmark cycle with scaling acceptance criteria** decides capacity | cycle 14 |
+| Authentication | **None**; rely on network isolation | 2.3, 9.0 |
+| Multicast | **hostNetwork for the multicast pool is acceptable** if it does not hurt scalability. Verified: it removes the pod-IP limit; per-node limits are `max-pods`, memory, NIC bandwidth and possibly per-port socket lookup (benchmarked) | 8.3, cycle 14 criterion 3 |
+| Cluster hygiene | **Approved**: fix the double default StorageClass, raise `net.core.rmem_max` to 134217728, add the multicast node label | cycle 0 prerequisites (status in 12.2) |
+| Pod limit | `max-pods=250` | done (12.2) |
+| Build tool | Architect's call: **Kaniko community fork (`osscontainertools/kaniko`)**, pinned by digest, mirrored to ECR | 10.2 |
+| Data migration | **Configuration only** at cutover: inputs, passphrases, notification settings. No captures, uploads, PQ files or capture metadata; no metrics, alarms, SCTE-35, health or analysis history | 6.2, cycles 7-9 (no backfill), cycle 16 |
+| Multicast reachability | The k3s node receives the same multicast as production on `bond0`. **Risk resolved**; cycle 0 keeps per-group, IGMP and link-speed checks as verification | 9.0, cycle 0 acceptance |
+| Database storage | PostgreSQL and NATS **may use `local-path`** if NFS commit latency p99 is above 20 ms. Local disk is limited (54 GB root, 37 GB free): enough up to about 100-120 sources, see the sizing | 6.1, **6.4** |
+| Topology | **Multi-node allowed** and designed for, but the **second node is deferred until the migration is done**. All cycles run single-node (SQLite datastore); the multi-node benchmark is a follow-up | 4.1, 5.8, 5.9, 10.3, cycle 14 |
+| Listener inputs | **An address change after node failure is acceptable; no node pinning** | 5.6, 8.4 |
+| Live inputs | **One input per pod**; thousands of sources by adding nodes | section 5, 4.2, 8, cycles 11-14 |
+
+### 12.2 Cluster state (2026-11-02, after cycle 0)
+
+| Item | State |
+|---|---|
+| `nfs` is the only default StorageClass | done |
+| Node labels `streaminsight.io/multicast=true`, `streaminsight.io/if-media=bond0` (203.0.113.28/29, 10 Gb/s active-backup) | done |
+| Kubelet `max-pods=250` | done |
+| `net.core.rmem_max=134217728` | done |
+| Baseline commit | done: `1eab3b9` |
+| Namespaces `streaminsight-staging` (baseline), `-ingest`, `-data`, `-build` (privileged) | done |
+| PostgreSQL and NATS on `local-path` (NFS p99 67-75 ms) | done (user-approved exception) |
+| AppArmor Unconfined in privileged namespaces (k3s-only `APPARMOR_UNCONFINED`) | done (user-approved) |
+| `streaminsight.io/listener=true` label | not needed until the first listener input |
+
+### 12.3 Still pending with the user
+
+None.
+
+### 12.4 To decide later (not blocking)
+
+- Custom AppArmor profile to replace Unconfined (section 10.5).
+- LACP on `bond0` before the cycle 14 benchmark.
+- If the source count grows past about 100 on `local-path`: choose between shortening PID rollup retention to 7 days, adding a local data disk, or moving the metrics database back to NFS (section 6.4).
+
+---
+
+## Appendix A. Legacy endpoint routing table (final owner)
+
+| Legacy path | Owner |
+|---|---|
+| `/`, static | web-ui |
+| `GET /api/status` | health-service (composition of `LiveSource` list + KV state) |
+| `GET /api/health`, `GET /api/interfaces`, `DELETE /api/database` | health-service |
+| `GET|POST /api/notifications`, `POST /api/notifications/test` | notification-service |
+| `POST /api/streams`, `DELETE /api/streams/{id}`, `POST /api/streams/{id}/enabled`, `GET /api/inputs/export`, `POST /api/inputs/import`, `POST /api/inputs/apply` | source-registry |
+| `GET /api/streams/{id}/thumbnail`, `/pidstats`, `POST /api/capture` (buffer/record), `POST /api/capture/stop`, `POST|DELETE /api/capture/trigger` | probe pod (via source-registry probe-gateway, NATS request-reply) |
+| `GET /api/streams/{id}/bitrates`, `/srt` | metrics-service (history) + probe (live last hour) |
+| `GET /api/streams/{id}/series`, `GET /api/metrics` | metrics-service |
+| `GET /api/alarms`, `/api/alarms/list|summary|timeline|facets` | alarm-service |
+| `GET /api/scte35`, `/api/scte35/facets` | scte35-service |
+| `POST /api/analyze`, `GET /api/analyses`, `GET /api/analysis/{id}`, PSI export | ts-analysis |
+| `GET /api/files`, `POST /api/upload`, `GET /api/capture/download`, `POST /api/capture/meta`, `DELETE /api/capture` | media-catalog |
+| `GET|POST /api/audio`, `POST /api/media/align`, `POST /api/media/captions`, `GET /api/media/jobs/{key}`, `GET /api/media/captions/{key}/{file}` | media-batch |
+| `GET /api/media/info|index|frame|metrics`, `POST /api/media/proxy`, `GET /api/media/proxy/{key}`, `GET /media/proxy/{key}.mp4` | media-inspector |
+| `/api/pq/*` | pq-service |
+
+## Appendix B. Sources consulted
+
+- Kubernetes: [large clusters](https://kubernetes.io/docs/setup/best-practices/cluster-large/), [sysctls](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/), [Leases](https://kubernetes.io/docs/concepts/architecture/leases/), [Lease API](https://kubernetes.io/docs/reference/kubernetes-api/coordination/lease-v1/), [scheduler plugins](https://kubernetes.io/docs/reference/scheduling/config/), [ingress-nginx retirement](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/), [v1.36 sneak peek](https://kubernetes.io/blog/2026/03/30/kubernetes-v1-36-sneak-peek/), [Ingress2Gateway 1.0](https://kubernetes.io/blog/2026/03/20/ingress2gateway-1-0-release/)
+- k3s: [datastore](https://docs.k3s.io/datastore), [requirements](https://docs.k3s.io/installation/requirements), [resource profiling](https://docs.k3s.io/reference/resource-profiling), [server flags](https://docs.k3s.io/cli/server), [Multus and IPAM](https://docs.k3s.io/networking/multus-ipams)
+- Managed Kubernetes pod density: [EKS instance types](https://docs.aws.amazon.com/eks/latest/userguide/choosing-instance-type.html), [AKS IP planning](https://learn.microsoft.com/en-us/azure/aks/concepts-network-ip-address-planning), [GKE max pods per node](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/flexible-pod-cidr), [OKE flannel](https://docs.oracle.com/en-us/iaas/Content/ContEng/Concepts/contengpodnetworking_topic-flannel_CNI_plugin.htm), [OKE VCN-native](https://docs.oracle.com/en-us/iaas/Content/ContEng/Concepts/contengpodnetworking_topic-OCI_CNI_plugin.htm)
+- KEDA: [NATS JetStream scaler](https://keda.sh/docs/2.18/scalers/nats-jetstream/)
+- NATS: [retention policies](https://docs.nats.io/learn/jetstream/retention-policies), [Kubernetes deployment](https://docs.nats.io/learn/deployment/kubernetes)
+- CloudNativePG: [docs](https://cloudnative-pg.io/docs/1.28/), [storage](https://cloudnative-pg.io/docs/1.28/storage/)
+- Clouds and multicast: [GCP VPC](https://cloud.google.com/vpc/docs/vpc), [GCP Cloud Multicast](https://docs.cloud.google.com/vpc/docs/multicast/overview), [Azure VNet FAQ](https://learn.microsoft.com/en-us/azure/virtual-network/virtual-networks-faq), [AWS TGW multicast](https://docs.aws.amazon.com/vpc/latest/tgw/how-multicast-works.html), [OCI VCN FAQ](https://www.oracle.com/uk/cloud/networking/virtual-cloud-network/faq/)
+- Object storage: [GCS interoperability](https://docs.cloud.google.com/storage/docs/interoperability), [OCI S3 compatibility](https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/s3compatibleapi_topic-Amazon_S3_Compatibility_API_Support.htm), [MinIO maintenance mode (InfoQ)](https://infoq.com/news/2025/12/minio-s3-api-alternatives/), [Garage](https://garagehq.deuxfleurs.fr/)
+- Build: [osscontainertools/kaniko](https://github.com/osscontainertools/kaniko)
+- Linux: [socket(7)](https://man7.org/linux/man-pages/man7/socket.7.html), [cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)

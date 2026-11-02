@@ -1,0 +1,24 @@
+# Cycle 0 JetStream stream: TELEMETRY retention 2 h / 2 GiB (plan 6.4). Other streams are created by
+# the service that owns them. Applied by install.sh (idempotent: 'stream add' is skipped if present).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nats-streams-bootstrap
+  namespace: streaminsight-data
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: nats-box
+          image: natsio/nats-box:0.20.0
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              S="--server nats://nats.streaminsight-data.svc:4222"
+              if nats $S stream info TELEMETRY >/dev/null 2>&1; then echo "TELEMETRY exists"; exit 0; fi
+              nats $S stream add TELEMETRY --subjects "si.v1.telemetry.>" --storage file \
+                --retention limits --discard old --max-age 2h --max-bytes 2GiB \
+                --max-msgs=-1 --max-msg-size=-1 --replicas 1 --dupe-window 2m --defaults

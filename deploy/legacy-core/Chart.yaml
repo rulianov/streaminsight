@@ -1,0 +1,6 @@
+apiVersion: v2
+name: legacy-core
+description: Unmodified streamscope monolith (baseline 1eab3b9, v0.14.0) for the strangler migration
+type: application
+version: 0.1.0
+appVersion: "0.14.0"

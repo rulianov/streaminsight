@@ -1,0 +1,95 @@
+{{- $cfgDir := printf "%s/config" .Values.persistence.mountPath }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "legacy-core.name" . }}
+  labels: {{- include "legacy-core.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate            # single instance, hostNetwork port and SQLite: never two at once
+  selector:
+    matchLabels: {{- include "legacy-core.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "legacy-core.labels" . | nindent 8 }}
+      annotations:
+        {{- if not .Values.config.existingSecret }}
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- end }}
+    spec:
+      hostNetwork: {{ .Values.hostNetwork }}
+      dnsPolicy: {{ ternary "ClusterFirstWithHostNet" "ClusterFirst" .Values.hostNetwork }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        - name: seed-config
+          image: "{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              mkdir -p {{ $cfgDir }} {{ .Values.persistence.mountPath }}/captures {{ .Values.persistence.mountPath }}/uploads {{ .Values.persistence.mountPath }}/cache
+              if [ ! -f {{ $cfgDir }}/config.json ] || [ "{{ .Values.config.reseedConfig }}" = "true" ]; then
+                # Force container-side port and paths (D5) so a copy of the production config works as-is.
+                python - <<'PY'
+              import json
+              c = json.load(open("/seed/config.json"))
+              m = "{{ .Values.persistence.mountPath }}"
+              c.update(http_port={{ int .Values.httpPort }}, database=m + "/streamscope.db",
+                       capture_dir=m + "/captures", upload_dir=m + "/uploads", cache_dir=m + "/cache")
+              json.dump(c, open("{{ $cfgDir }}/config.json", "w"), indent=2)
+              PY
+                chmod 0600 {{ $cfgDir }}/config.json
+                echo "config seeded"
+              else
+                echo "config present, kept"
+              fi
+          volumeMounts:
+            - { name: data, mountPath: {{ .Values.persistence.mountPath }} }
+            - { name: seed, mountPath: /seed, readOnly: true }
+      containers:
+        - name: legacy-core
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["streamscope", "--config", "{{ $cfgDir }}/config.json"]
+          ports:
+            - { name: http, containerPort: {{ .Values.httpPort }}, protocol: TCP }
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- with .Values.extraEnv }}
+          env: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          # Readiness follows the app being up, NOT stream liveness (inputs reconnect inside the app).
+          readinessProbe:
+            httpGet: { path: /api/health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /api/health, port: http }
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          startupProbe:
+            httpGet: { path: /api/health, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: {{ .Values.persistence.mountPath }} }
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "legacy-core.name" . }}-data
+        - name: seed
+          {{- if .Values.config.existingSecret }}
+          secret:
+            secretName: {{ .Values.config.existingSecret }}
+            defaultMode: 0400
+          {{- else }}
+          configMap:
+            name: {{ include "legacy-core.name" . }}-config
+          {{- end }}

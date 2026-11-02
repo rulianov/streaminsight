@@ -1,0 +1,41 @@
+# Environment
+
+## Source monolith (READ-ONLY)
+- App: http://192.0.2.159/
+- Server: `ssh root@192.0.2.159`
+- You may inspect how it is deployed and how features work (read files,
+  `ps`, `systemctl status`, `docker ps`, `cat` configs, logs, curl the app).
+- NEVER make changes on this server: no writes, edits, restarts, installs,
+  deletes, or config changes. If a change seems needed, stop and ask.
+
+## Source code
+- Monolith source: `./src` (treat as read-only reference; don't refactor in place).
+- New microservices go in `./services/<name>/`, not in `./src`.
+- Built with GitHub Copilot (ChatGPT models). Chat history is in `chat.json`
+  (large: never read it whole, use grep/jq to search for specific features
+  or design decisions). It shows intent; the code and the running app are
+  the source of truth.
+- If `./src` and the deployed server at 192.0.2.159 differ, report it, don't guess.
+- Stack: <language/framework>. Run locally: `<command>`. Tests: `<command>`.
+
+## Kubernetes (k3s, single node)
+- Always use the kubeconfig:
+  `kubectl get pods -A --kubeconfig=$HOME/.kube/k3s.yaml`
+- Node SSH: `ssh rulianov@192.0.2.105`
+- Deploy with kubectl (Helm or Kustomize manifests in `deploy/`).
+- Never read or print the kubeconfig contents.
+
+## Image build
+- Build containers with Kaniko on 192.0.2.105 (as a Kubernetes job/pod in
+  the k3s cluster, not local docker build).
+
+## Image registry
+- AWS ECR private registry, region us-east-1.
+- Tag as `<account-id>.dkr.ecr.us-east-1.amazonaws.com/<service>:<tag>`.
+- Use the existing aws CLI profile. Don't ask for or write credentials.
+
+## Workflow
+- Architecture plan lives in docs/migration-plan.md.
+- Use the architect agent for design, coder agent for implementation.
+- architect -> coder -> tester (code) -> deployer -> tester (cluster).
+- One service per cycle. Don't start the next until tester reports pass.

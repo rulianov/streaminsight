@@ -1,0 +1,27 @@
+# nats/nats Helm chart 2.15.2 (NATS server 2.15.2). One replica, JetStream on a 4Gi PVC.
+# Storage class: local-path (JetStream on NFS is a poor fit; see deploy/platform/README-storage.md).
+config:
+  cluster:
+    enabled: false
+  jetstream:
+    enabled: true
+    fileStore:
+      enabled: true
+      dir: /data
+      pvc:
+        enabled: true
+        size: 4Gi
+        storageClassName: local-path
+      maxSize: 3Gi          # keep headroom below the PVC size
+    memoryStore:
+      enabled: false
+  nats:
+    port: 4222
+  monitor:
+    enabled: true
+    port: 8222
+  merge: {}
+natsBox:
+  enabled: true
+promExporter:
+  enabled: false

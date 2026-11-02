@@ -1,0 +1,17 @@
+{{- if not .Values.config.existingSecret }}
+{{- $cfg := merge (dict
+      "http_port" (int .Values.httpPort)
+      "database" (printf "%s/streamscope.db" .Values.persistence.mountPath)
+      "capture_dir" (printf "%s/captures" .Values.persistence.mountPath)
+      "upload_dir" (printf "%s/uploads" .Values.persistence.mountPath)
+      "cache_dir" (printf "%s/cache" .Values.persistence.mountPath)
+      "streams" .Values.config.streams) .Values.config.base }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "legacy-core.name" . }}-config
+  labels: {{- include "legacy-core.labels" . | nindent 4 }}
+data:
+  config.json: |
+{{ toPrettyJson $cfg | indent 4 }}
+{{- end }}

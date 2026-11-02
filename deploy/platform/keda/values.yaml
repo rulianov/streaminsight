@@ -1,0 +1,7 @@
+# KEDA chart 2.21.0. Scales job workers and the metrics writer (not probes).
+operator:
+  replicaCount: 1
+metricsServer:
+  replicaCount: 1
+webhooks:
+  enabled: true

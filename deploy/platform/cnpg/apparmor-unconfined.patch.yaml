@@ -1,0 +1,14 @@
+# Applied by install.sh only when APPARMOR_UNCONFINED=true (k3s on Ubuntu 26.04 / kernel 7.0: containerd's default
+# AppArmor profile denies signals between postgres processes -> "could not signal for checkpoint: Permission denied").
+# Restates the operator's default pod security context (uid/gid 26, non-root, seccomp RuntimeDefault) because
+# podSecurityContext replaces the defaults as a whole. Leave APPARMOR_UNCONFINED unset on EKS.
+spec:
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 26
+    runAsGroup: 26
+    fsGroup: 26
+    seccompProfile:
+      type: RuntimeDefault
+    appArmorProfile:
+      type: Unconfined

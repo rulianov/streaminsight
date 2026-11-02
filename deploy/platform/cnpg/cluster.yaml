@@ -1,0 +1,34 @@
+# One PostgreSQL cluster for all services (one database + role per service, created per cycle).
+# Storage: default StorageClass (nfs). If the cycle 0 fsync test shows p99 commit > 20 ms, set
+# storageClass/walStorage.storageClass below to local-path (plan 6.1) and re-create the cluster.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: si-pg
+  namespace: streaminsight-data
+spec:
+  instances: 1                # 3 when multi-node (plan 10.3)
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.7-standard-trixie
+  primaryUpdateStrategy: unsupervised
+  enableSuperuserAccess: false
+  storage:
+    size: 8Gi                 # local-path has no quota; ~5 GB expected at 13 sources (plan 6.4)
+    storageClass: local-path  # local-path by decision (see README-storage.md)
+  walStorage:
+    size: 2Gi
+    storageClass: local-path
+  postgresql:
+    parameters:
+      max_wal_size: "1GB"
+      min_wal_size: "128MB"
+      shared_buffers: "256MB"
+      log_min_duration_statement: "500"
+  bootstrap:
+    initdb:
+      database: si
+      owner: si
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { memory: 2Gi }
+  monitoring:
+    enablePodMonitor: false

@@ -1,0 +1,67 @@
+# Kaniko build Job template. Rendered by deploy/kaniko/build.sh (envsubst). The build context is
+# streamed into the init container (kubectl exec + tar), so no PVC or registry for contexts is needed.
+# Variables: JOB_NAME SERVICE TAG DESTINATION KANIKO_IMAGE NAMESPACE
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ${JOB_NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/part-of: streaminsight
+    streaminsight.io/build-service: ${SERVICE}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 5400
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        job-name: ${JOB_NAME}
+        streaminsight.io/build-service: ${SERVICE}
+    spec:
+      restartPolicy: Never
+      initContainers:
+        - name: context-receiver
+          image: busybox:1.37.0
+          # build.sh runs: tar -C <dir> -cf - . | kubectl exec -i -c context-receiver ... -- tar -xf - -C /workspace
+          command: ["/bin/sh", "-c", "mkdir -p /workspace; until [ -f /workspace/.context-done ]; do sleep 1; done"]
+          volumeMounts:
+            - { name: workspace, mountPath: /workspace }
+      containers:
+        - name: kaniko
+          image: ${KANIKO_IMAGE}
+          args:
+            - --context=dir:///workspace
+            - --dockerfile=/workspace/Dockerfile
+            - --destination=${DESTINATION}
+            - --cache=false
+            - --compressed-caching=false
+            - --snapshot-mode=redo
+            - --use-new-run
+            - --log-format=text
+            # @EXTRA_ARGS@
+          env:
+            # AWS credentials for ECR push come from Secret kaniko-aws (created out of band by
+            # create-aws-secret.sh from the local aws CLI profile; never stored in this repo).
+            # docker-credential-ecr-login (bundled in the Kaniko image) reads them.
+            - name: AWS_REGION
+              value: us-east-1
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: { secretKeyRef: { name: kaniko-aws, key: AWS_ACCESS_KEY_ID } }
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: kaniko-aws, key: AWS_SECRET_ACCESS_KEY } }
+            - name: AWS_SESSION_TOKEN
+              valueFrom: { secretKeyRef: { name: kaniko-aws, key: AWS_SESSION_TOKEN, optional: true } }
+          # @APPARMOR@
+          resources:
+            requests: { cpu: "2", memory: 4Gi, ephemeral-storage: 4Gi }
+            limits: { memory: 10Gi, ephemeral-storage: 20Gi }
+          volumeMounts:
+            - { name: workspace, mountPath: /workspace }
+            - { name: docker-config, mountPath: /kaniko/.docker }
+      volumes:
+        - name: workspace
+          emptyDir: {}
+        - name: docker-config
+          configMap:
+            name: kaniko-docker-config

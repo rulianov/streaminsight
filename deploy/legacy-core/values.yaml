@@ -1,0 +1,89 @@
+# Namespace: streaminsight-ingest (PSA privileged; hostNetwork is not allowed in baseline).
+image:
+  # Set to <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-core
+  repository: ""
+  tag: ""                     # e.g. 0.14.0-1eab3b9
+  pullPolicy: IfNotPresent
+
+replicaCount: 1               # fixed: the monolith is single-instance (SQLite, one global lock)
+
+# Container port (D5: production uses 80; container uses 8080, the Service maps 80 -> 8080).
+# With hostNetwork the pod binds this port on the node: pick a free one.
+httpPort: 8080
+service:
+  port: 80
+
+hostNetwork: true
+nodeSelector:
+  streaminsight.io/multicast: "true"
+
+# Needed for raw/multicast sockets (SO_TIMESTAMPNS, SO_RXQ_OVFL) and port binding. Runs as root.
+securityContext:
+  runAsUser: 0
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+    add: [NET_RAW, NET_BIND_SERVICE]
+  # k3s on Ubuntu 26.04 (kernel 7.0): containerd's default AppArmor profile denies a process signalling its own
+  # children (receiver restarts, planned shutdown and PQ cancel fail with EPERM). Needs a privileged-PSA namespace.
+  # Remove this block on clusters whose nodes do not hit the denial (for example EKS on AL2023/Bottlerocket).
+  appArmorProfile:
+    type: Unconfined
+
+persistence:
+  size: 20Gi
+  # SQLite runs in WAL mode; on NFS (4 KiB fsync p50 about 45 ms here) /api/health took about 5 s and the pod never became
+  # ready. local-path (about 0.25 ms) answers in about 2 ms. RWO, so one replica pinned to this node (fine for a legacy facade).
+  storageClassName: local-path
+  accessMode: ReadWriteOnce
+  mountPath: /var/lib/streamscope
+
+# Optional: existing PVC holding captures/uploads. Not used; everything is under mountPath.
+resources:
+  requests: { cpu: 2, memory: 4Gi }
+  limits: { memory: 8Gi }
+
+terminationGracePeriodSeconds: 90   # D4
+
+# --- Configuration -------------------------------------------------------------------------
+# The app writes its config atomically (config.json mode 0600), so it lives on the data PVC at
+# <mountPath>/config/config.json and is SEEDED on first start only (never overwritten, so UI edits
+# survive restarts). Two seed sources:
+#   1. config.existingSecret: Secret with key config.json (full production config including SRT/RIST
+#      passphrases). Created out of band, e.g. from the production file (read-only copy), never in git:
+#        kubectl -n streaminsight-ingest create secret generic legacy-core-config \
+#          --from-file=config.json=<local copy of /etc/streamscope/config.json>
+#   2. otherwise the ConfigMap rendered from `config.base` + `config.streams` below (no secrets).
+# Pick `reseedConfig: true` for one rollout to overwrite the PVC config from the seed.
+config:
+  existingSecret: ""
+  reseedConfig: false
+  base:
+    http_bind: 0.0.0.0
+    access_log: false
+    max_upload_bytes: 53687091200       # 50 GiB, matches production
+    rcvbuf_bytes: 134217728             # 128 MiB; kernel doubles it to 256 MiB (needs rmem_max=134217728)
+    retention_days: 30
+    media_dirs: []
+  # Inputs matching production (13: 7 SRT caller, 6 UDP multicast, 1 RIST caller). The production
+  # list is NOT in this repo (CLAUDE.md: server is read-only, passphrases are secrets), so ship
+  # streams via existingSecret. Non-secret example of the schema (see config.example.json):
+  streams: []
+  # - id: mc-example
+  #   name: Example multicast
+  #   url: udp://239.1.1.1:5000
+  #   interface: bond0
+  #   enabled: false
+  #   expected_bitrate_bps: 0
+  #   bitrate_tolerance_percent: 15.0
+  #   capture_seconds: 60
+
+extraEnv: []
+
+# --- Gateway route (strangler): all paths go to legacy-core until later cycles split them off ---
+route:
+  enabled: true
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []
+  prefix: /

@@ -1,0 +1,10 @@
+# Docker config selecting the ECR credential helper (no secrets here).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kaniko-docker-config
+data:
+  config.json: |
+    {
+      "credsStore": "ecr-login"
+    }
