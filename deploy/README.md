@@ -6,7 +6,7 @@ in [`docs/migration-plan.md`](../docs/migration-plan.md); this file covers prere
 deploy procedure only.
 
 > **Status.** Cycle 0 files are written (not yet applied to the cluster; see "Cycle 0 runbook" at the end). The `deploy/<name>/` charts and
-> `deploy/platform/` manifests described below are created cycle by cycle (cycle 1 `deploy/web-ui` is written, not yet applied). Sections marked *(planned)* describe the intended layout from the plan.
+> `deploy/platform/` manifests described below are created cycle by cycle (cycle 1 `deploy/web-ui` and cycle 2 `deploy/pq-service` are written, not yet applied). Sections marked *(planned)* describe the intended layout from the plan.
 
 ## 1. Environments
 
@@ -199,6 +199,29 @@ tests/cycle1/run-all.sh
 - Rollback: `helm rollback web-ui` (pods), or `helm upgrade web-ui ... --reuse-values --set route.enabled=false` / `helm uninstall web-ui`
   (UI back on legacy-core; its route is never modified).
 - Order: deploy web-ui after cycle 0 and before any API cycle. Later API cycles do not touch the web-ui route.
+
+### 5.2 Cycle 2: pq-service
+
+Picture-quality comparisons (`/api/pq/*`): `pq-api` Deployment (2 replicas) plus `pq-worker`, a KEDA ScaledJob that starts one
+Kubernetes Job per queued comparison (max 1 at a time). Queue and job state live in PostgreSQL database `pq`; result files on
+an NFS RWX PVC; media is read from legacy-core's PVC `legacy-core-data`, mounted read-only at the same path. Namespace
+`streaminsight-ingest` (AppArmor Unconfined, so cancel can kill the comparison's process group). Design: `docs/cycle2-pq-service.md`.
+
+```bash
+aws ecr create-repository --repository-name streaminsight/pq-service --image-tag-mutability IMMUTABLE --region us-east-1
+deploy/pq-service/db-init.sh                              # role + Database CR in si-pg, Secret pq-db (no password is printed)
+services/pq-service/prepare-context.sh                    # baseline 1eab3b9 streamscope + adapter -> build-context/pq-service
+deploy/kaniko/build.sh pq-service build-context/pq-service 1.0.0-<sha7>
+helm upgrade --install pq-service deploy/pq-service -n streaminsight-ingest \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/pq-service --set image.tag=1.0.0-<sha7> --wait
+tests/cycle2/run-all.sh
+```
+
+- A pre-install/pre-upgrade hook Job runs `python -m pq_service migrate` (idempotent). `db-init.sh` must run first (hook and KEDA need Secret `pq-db`).
+- The route (`PathPrefix /api/pq`, attached to Gateway `streaminsight`) beats legacy-core's `PathPrefix /`. Rollback of traffic:
+  `helm upgrade pq-service deploy/pq-service -n streaminsight-ingest --reuse-values --set route.enabled=false`; pods: `helm rollback pq-service`.
+- Set `--set appArmorUnconfined=false` on clusters without the containerd AppArmor denial (for example EKS).
+- Test clips (`si-test-*`) are written to the legacy data PVC by the tests and removed by `tests/cycle2/99-cleanup.sh`.
 
 ## 6. Troubleshooting
 

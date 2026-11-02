@@ -1,0 +1,66 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: pq-worker
+  labels: {{- include "pq.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  pollingInterval: {{ .Values.worker.pollingInterval }}
+  maxReplicaCount: {{ .Values.worker.concurrency }}
+  successfulJobsHistoryLimit: {{ .Values.worker.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.worker.failedJobsHistoryLimit }}
+  rollout:
+    strategy: gradual          # a helm upgrade must not delete a Job that is running a comparison
+  scalingStrategy:
+    strategy: default
+  jobTargetRef:
+    parallelism: 1
+    completions: 1
+    backoffLimit: 0            # the application retries (reaper, PQ_MAX_ATTEMPTS)
+    podReplacementPolicy: Failed   # no replacement pod while the old one terminates (cancel/SIGTERM re-queue)
+    activeDeadlineSeconds: {{ .Values.worker.activeDeadlineSeconds }}
+    ttlSecondsAfterFinished: {{ .Values.worker.ttlSecondsAfterFinished }}
+    template:
+      metadata:
+        labels: {{- include "pq.labels" . | nindent 10 }}
+          app.kubernetes.io/component: worker
+        {{- with .Values.podAnnotations }}
+        annotations: {{- toYaml . | nindent 10 }}
+        {{- end }}
+      spec:
+        restartPolicy: Never
+        automountServiceAccountToken: false
+        enableServiceLinks: false
+        terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+        securityContext: {{- include "pq.podSecurityContext" . | nindent 10 }}
+        containers:
+          - name: pq-worker
+            image: "{{ include "pq.image" . }}"
+            imagePullPolicy: {{ .Values.image.pullPolicy }}
+            args: ["worker"]
+            env:
+              {{- include "pq.env" . | nindent 14 }}
+              - { name: PQ_WORK_DIR, value: /work }
+            securityContext: {{- include "pq.containerSecurityContext" . | nindent 14 }}
+            resources: {{- toYaml .Values.worker.resources | nindent 14 }}
+            volumeMounts:
+              - { name: legacy, mountPath: {{ .Values.legacy.mountPath }}, readOnly: true }
+              - { name: results, mountPath: {{ .Values.results.mountPath }} }
+              - { name: work, mountPath: /work }
+              - { name: tmp, mountPath: /tmp }
+        volumes:
+          - name: legacy
+            persistentVolumeClaim: { claimName: {{ .Values.legacy.claimName }}, readOnly: true }
+          - name: results
+            persistentVolumeClaim: { claimName: pq-service-results }
+          - name: work
+            emptyDir: { sizeLimit: {{ .Values.worker.scratchSize }} }
+          - name: tmp
+            emptyDir: {}
+  triggers:
+    - type: postgresql
+      metadata:
+        query: "SELECT count(*) FROM jobs WHERE status='queued'"
+        targetQueryValue: "1"
+      authenticationRef:
+        name: pq-db

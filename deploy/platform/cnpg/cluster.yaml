@@ -17,6 +17,13 @@ spec:
   walStorage:
     size: 2Gi
     storageClass: local-path
+  managed:
+    roles:
+      - name: pq                 # cycle 2; password Secret created by deploy/pq-service/db-init.sh
+        ensure: present
+        login: true
+        passwordSecret:
+          name: pq-db-credentials
   postgresql:
     parameters:
       max_wal_size: "1GB"

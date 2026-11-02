@@ -1,0 +1,23 @@
+{{- if .Values.route.enabled }}
+# Lives next to Service pq-api in streaminsight-ingest (no ReferenceGrant needed) and attaches to the Gateway in
+# streaminsight-staging (allowedRoutes selector: namespaces labelled app.kubernetes.io/part-of=streaminsight).
+# PathPrefix /api/pq beats legacy-core's PathPrefix / (longest prefix wins) and matches by path element (/api/pqx stays legacy).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: pq-service
+  labels: {{- include "pq.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: {{ .Values.route.prefix | quote }} }
+      backendRefs:
+        - name: pq-api
+          port: {{ .Values.api.service.port }}
+{{- end }}

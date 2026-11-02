@@ -1,0 +1,47 @@
+# pq-service
+
+Picture-quality (VMAF/PSNR/SSIM) comparison service extracted from the streamscope monolith in migration
+cycle 2. Design: [`docs/cycle2-pq-service.md`](../../docs/cycle2-pq-service.md). Chart: `deploy/pq-service/`.
+
+## How it reuses the monolith
+
+`streamscope` (git baseline `1eab3b9`, unmodified) is pip-installed in the image. `pq_service.adapters` supplies
+the plain attributes `PqJobs` methods use, and calls the original functions unbound:
+
+| Role | Adapter | Original calls |
+|---|---|---|
+| pq-api | `Catalog` | `PqJobs.resolve/files/probe/csv`; `PqJobs.submit(_Submission, body)` (per request, collects the job docs, then `store.insert_jobs`) |
+| pq-worker | `RunAdapter` | `PqJobs._run` (subprocess `python -m streamscope.worker pq`, progress parsing, 12 h timeout, error mapping, re-queue on stop) and `PqJobs._kill` (`killpg`) |
+
+## Processes (`python -m pq_service <role>`)
+
+- `api` : HTTP on `PQ_HTTP_PORT` (8080), `/healthz`, `/readyz`, the 7 `/api/pq/*` routes, plus the reaper thread.
+- `worker` : claim one queued job, heartbeat every `PQ_HEARTBEAT_S`, run, save, exit 0 (also when the comparison failed).
+- `migrate` : create/upgrade the schema (idempotent, advisory lock). Helm runs it as a pre-install/pre-upgrade hook.
+
+## Configuration (env)
+
+`PQ_DB_URL` (required), `PQ_DB_SCHEMA` (public), `PQ_ROOTS` (JSON `[[label, path], ...]`, ordered),
+`PQ_CACHE_EXCLUDE`, `PQ_RESULTS_DIR`, `PQ_WORK_DIR`, `PQ_THREADS` (6), `PQ_HTTP_PORT`, `PQ_HEARTBEAT_S` (2),
+`PQ_STALE_S` (90), `PQ_REAP_INTERVAL_S` (30), `PQ_MAX_ATTEMPTS` (3), `PQ_AUTO_MIGRATE=1` (API migrates at start),
+`POD_NAME`. Logs are JSON lines on stdout.
+
+## Tests (offline)
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install "psycopg[binary]==3.2.13" numpy psutil pgserver      # pgserver is optional: a throwaway PostgreSQL
+pip install ../../build-context/pq-service/baseline              # or PYTHONPATH=<git archive 1eab3b9 src>
+PYTHONPATH=src python -m unittest discover -s tests -t .
+```
+
+The store contract suite runs against an in-memory fake always and against real PostgreSQL when `PQ_TEST_DB_URL`
+is set or `pgserver` is installed (otherwise those classes are skipped). The baseline PQ tests
+(`tests/test_pq.py`, needs ffmpeg) run in the image: `python -m unittest discover -s /opt/pq-service/baseline/tests -p test_pq.py`.
+
+## Build
+
+```bash
+services/pq-service/prepare-context.sh        # build-context/pq-service from baseline 1eab3b9 + this directory
+deploy/kaniko/build.sh pq-service build-context/pq-service 1.0.0-<sha7>
+```

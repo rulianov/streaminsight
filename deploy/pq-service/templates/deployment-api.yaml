@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pq-api
+  labels: {{- include "pq.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: {{ .Values.api.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels: {{- include "pq.api.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "pq.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.api.terminationGracePeriodSeconds }}
+      securityContext: {{- include "pq.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: pq-api
+          image: "{{ include "pq.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["api"]
+          ports:
+            - { name: http, containerPort: {{ .Values.api.httpPort }}, protocol: TCP }
+          env:
+            {{- include "pq.env" . | nindent 12 }}
+            - { name: PQ_HTTP_PORT, value: {{ .Values.api.httpPort | quote }} }
+          securityContext: {{- include "pq.containerSecurityContext" . | nindent 12 }}
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          {{- if gt (int .Values.api.preStopSleepSeconds) 0 }}
+          lifecycle:
+            preStop:
+              exec: { command: ["sleep", "{{ .Values.api.preStopSleepSeconds }}"] }
+          {{- end }}
+          resources: {{- toYaml .Values.api.resources | nindent 12 }}
+          volumeMounts:
+            - { name: legacy, mountPath: {{ .Values.legacy.mountPath }}, readOnly: true }
+            - { name: results, mountPath: {{ .Values.results.mountPath }} }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: legacy
+          persistentVolumeClaim: { claimName: {{ .Values.legacy.claimName }}, readOnly: true }
+        - name: results
+          persistentVolumeClaim: { claimName: pq-service-results }
+        - name: tmp
+          emptyDir: {}

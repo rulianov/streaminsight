@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pq-service-results
+  labels: {{- include "pq.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep      # result files outlive a helm uninstall; delete the PVC by hand
+spec:
+  accessModes: [{{ .Values.results.accessMode }}]
+  {{- with .Values.results.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.results.size }}

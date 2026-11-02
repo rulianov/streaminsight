@@ -724,6 +724,8 @@ NFS is above the 20 ms p99 rule (section 6.1), so the approved exception applies
 
 ### Cycle 2: pq-service
 
+**Status: IN PROGRESS.** The design is in `docs/cycle2-pq-service.md`. It deviates from this section in three ways: the queue is a PostgreSQL table, polled by a KEDA ScaledJob, instead of NATS `JOBS_PQ`; the worker memory limit is 5Gi with no CPU limit; and the service mounts `legacy-core-data` read-only until cycle 5.
+
 - **Scope**: `pq.py`, `pq_jobs.py` (including the uncommitted `extended` option), `worker._pq`. `pq-api` (HPA) and `pq-worker` (KEDA on `JOBS_PQ`, 0..N; 6 CPU / 3 Gi request, 8 CPU / 4 Gi limit). Job state moves to `pq.jobs`. Cancel via `si.v1.pq.cancel.<id>`, killing the process group as `pq_jobs._kill` does. FIFOs on `emptyDir`.
 - **Placement**: `pq-worker` runs in `streaminsight-ingest` with AppArmor Unconfined, because cancel signals its own process group (section 10.5); `pq-api` runs in staging. Job scratch uses `emptyDir`; PQ media is read from NFS; no SQLite or fsync-heavy files on NFS.
 - **API**: `/api/pq/files`, `/api/pq/probe`, `GET|POST /api/pq/jobs`, `GET|DELETE /api/pq/jobs/{id}`, `/api/pq/jobs/{id}/csv`, plus `/v1/pq/*`.

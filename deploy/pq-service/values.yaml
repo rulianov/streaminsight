@@ -1,0 +1,89 @@
+# Namespace: streaminsight-ingest (PSA privileged). Cycle 2, design: docs/cycle2-pq-service.md
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/pq-service   (required)
+  repository: ""
+  tag: ""                     # required, e.g. 1.0.0-<sha7>
+  pullPolicy: IfNotPresent
+
+# k3s on Ubuntu 26.04 (kernel 7.0): containerd's default AppArmor profile denies a process signalling its own
+# children. The worker kills its comparison process group (cancel) and the API's ffprobe subprocess.run(timeout=120)
+# kills on timeout. Needs a privileged-PSA namespace. Set false on clusters without the denial (e.g. EKS).
+appArmorUnconfined: true
+
+# Same user for API and worker. Files written by legacy-core (root, umask 022) are world-readable.
+# Fallback if a listed media file is unreadable: runAsUser 0 (capabilities stay dropped).
+runAsUser: 10001
+
+podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+
+# --- Database -------------------------------------------------------------------------------------------------
+# Secret created by deploy/pq-service/db-init.sh (never in git / values). Key `uri` holds the full connection URI.
+database:
+  secretName: pq-db
+  secretKey: uri
+  schema: public
+  migrate: true               # pre-install/pre-upgrade hook Job: `python -m pq_service migrate` (idempotent)
+
+# --- Media inputs and results ----------------------------------------------------------------------------------
+# Legacy-core's PVC, mounted READ-ONLY at the SAME path so absolute paths from the UI/API stay valid.
+# RWO local-path: API, worker and legacy-core must share the node (true on the single-node cluster).
+legacy:
+  claimName: legacy-core-data
+  mountPath: /var/lib/streamscope
+roots:                        # ordered, as app.py builds them
+  - ["PQ references", "/var/lib/streamscope/pq/references"]
+  - ["PQ outputs", "/var/lib/streamscope/pq/outputs"]
+  - ["Captures", "/var/lib/streamscope/captures"]
+  - ["Uploads", "/var/lib/streamscope/uploads"]
+cacheExclude: /var/lib/streamscope/cache
+
+results:
+  storageClassName: nfs
+  accessMode: ReadWriteMany
+  size: 10Gi
+  mountPath: /var/lib/pq-service/results
+
+# --- pq-api ---------------------------------------------------------------------------------------------------
+api:
+  replicaCount: 2
+  httpPort: 8080
+  service:
+    port: 80
+  resources:
+    requests: { cpu: 200m, memory: 256Mi }
+    limits: { memory: 1Gi }
+  terminationGracePeriodSeconds: 30
+  preStopSleepSeconds: 5      # let the gateway drop the endpoint before the pod stops (no 5xx during rollouts)
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+# --- pq-worker (KEDA ScaledJob: one Kubernetes Job per comparison) ----------------------------------------------
+worker:
+  concurrency: 1              # maxReplicaCount; the monolith runs one comparison at a time (tested at 1 only)
+  pollingInterval: 5
+  threads: 6                  # PQ_THREADS (libvmaf n_threads); os.cpu_count() inside a container is the node's 88
+  heartbeatSeconds: 2         # cancel latency
+  staleSeconds: 90            # reaper: re-queue a running job without heartbeat for this long
+  maxAttempts: 3
+  reapIntervalSeconds: 30
+  activeDeadlineSeconds: 43800     # 12 h job timeout + 10 min
+  ttlSecondsAfterFinished: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  terminationGracePeriodSeconds: 30
+  scratchSize: 5Gi            # emptyDir /work (FIFOs, logs); never NFS
+  resources:                  # no CPU limit: decoders and libvmaf burst (nice 15 keeps them behind live probes)
+    requests: { cpu: 6, memory: 3Gi }
+    limits: { memory: 5Gi }
+
+# --- Gateway route (strangler: PathPrefix /api/pq beats legacy-core's PathPrefix /) ---------------------------------
+# Lives next to the Service in streaminsight-ingest (no ReferenceGrant needed) and attaches cross-namespace to the
+# Gateway in streaminsight-staging (its allowedRoutes selector accepts namespaces labelled part-of=streaminsight).
+# Rollback: route.enabled=false (traffic returns to legacy-core, whose own PQ queue never stopped).
+route:
+  enabled: true
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []
+  prefix: /api/pq

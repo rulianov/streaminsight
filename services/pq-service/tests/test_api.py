@@ -1,0 +1,247 @@
+"""HTTP layer + Catalog: shapes, status codes and error texts, with parity checks against the real PqJobs."""
+from __future__ import annotations
+
+import http.client
+import json
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+from streamscope.pq_jobs import CSV_COLUMNS, PqJobs
+
+from pq_service.adapters import Catalog
+from pq_service.api import make_handler
+from pq_service.config import Config
+from pq_service.store import QUEUE_FULL
+
+from .fakes import RESULT, fake_probe
+from .helpers import job_doc, make_store, store_kinds
+
+
+class ApiBase:
+    kind = ""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="pq-api-")).resolve()
+        for d in ("references", "outputs", "captures", "uploads", "cache", "results"):
+            (self.tmp / d).mkdir()
+        self.ref = self.tmp / "references" / "ref.mov"
+        self.out = self.tmp / "outputs" / "out.ts"
+        self.out2 = self.tmp / "outputs" / "out2.ts"
+        for f in (self.ref, self.out, self.out2):
+            f.write_bytes(b"x" * 100)
+        (self.tmp / "references" / "notes.txt").write_text("no")
+        (self.tmp / "cache" / "hidden.mov").write_bytes(b"x")
+        self.roots = [("PQ references", self.tmp / "references"), ("PQ outputs", self.tmp / "outputs"),
+                      ("Captures", self.tmp / "captures"), ("Uploads", self.tmp / "uploads")]
+        self.store = make_store(self.kind)
+        self.cfg = Config.from_env({"PQ_DB_URL": "x", "PQ_RESULTS_DIR": str(self.tmp / "results")})
+        self.catalog = Catalog(self.roots, self.tmp / "cache", self.store, self.tmp / "results")
+        self.patch = mock.patch("streamscope.pq_jobs.probe", fake_probe)
+        self.patch.start()
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.catalog, self.store, self.cfg))
+        self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, args=(0.02,), daemon=True).start()
+        self.port = self.httpd.server_address[1]
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.patch.stop()
+        if hasattr(self.store, "drop"):
+            self.store.drop()
+
+    def req(self, method, path, body=None, raw=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        data = raw if raw is not None else (json.dumps(body) if body is not None else None)
+        conn.request(method, path, body=data, headers={"Content-Type": "application/json"} if data else {})
+        resp = conn.getresponse()
+        payload = resp.read()
+        headers = {k.lower(): v for k, v in resp.getheaders()}
+        conn.close()
+        return resp.status, headers, payload
+
+    def j(self, method, path, body=None):
+        status, headers, payload = self.req(method, path, body)
+        return status, json.loads(payload), headers
+
+    def post_jobs(self, outputs=None, **extra):
+        body = {"reference": {"path": str(self.ref)},
+                "outputs": outputs if outputs is not None else [{"path": str(self.out)}]}
+        body.update(extra)
+        return self.j("POST", "/api/pq/jobs", body)
+
+    # ------------------------------------------------------------------ tests
+    def test_files_shape_and_roots(self):
+        status, doc, headers = self.j("GET", "/api/pq/files")
+        self.assertEqual(status, 200)
+        self.assertEqual(list(doc), ["roots", "files", "models", "max_seconds", "max_outputs"])
+        self.assertEqual([r["label"] for r in doc["roots"]], ["PQ references", "PQ outputs", "Captures", "Uploads"])
+        self.assertEqual(sorted(f["name"] for f in doc["files"]), ["out.ts", "out2.ts", "ref.mov"])
+        self.assertEqual(set(doc["models"]), {"hd", "4k", "phone"})
+        self.assertEqual((doc["max_seconds"], doc["max_outputs"]), (3600, 12))
+        self.assertEqual(headers["x-served-by"], "pq-service")
+        self.assertEqual(headers["cache-control"], "no-store")
+        self.assertEqual(headers["content-type"], "application/json")
+
+    def test_files_identical_to_legacy_pqjobs(self):
+        legacy_cache = Path(tempfile.mkdtemp())
+        legacy = PqJobs(legacy_cache, dict(self.roots) | {}, None)
+        legacy.cache_dir = (self.tmp / "cache").resolve()
+        try:
+            self.assertEqual(self.j("GET", "/api/pq/files")[1], json.loads(json.dumps(legacy.files())))
+        finally:
+            legacy.stop()
+
+    def test_compact_json(self):
+        _, _, raw = self.req("GET", "/api/pq/files")
+        self.assertNotIn(b", ", raw)
+        self.assertNotIn(b'": ', raw)
+
+    def test_probe(self):
+        status, doc, _ = self.j("GET", f"/api/pq/probe?path={self.ref}")
+        self.assertEqual((status, doc["name"], doc["streams"][0]["width"]), (200, "ref.mov", 480))
+        for q, text in (("", "choose a file"),
+                        ("?path=/etc/passwd", "the file is outside the picture-quality, capture and upload folders"),
+                        (f"?path={self.tmp}/cache/hidden.mov",
+                         "the file is outside the picture-quality, capture and upload folders"),
+                        (f"?path={self.tmp}/references/notes.txt", "notes.txt is not a supported video file")):
+            status, doc, _ = self.j("GET", "/api/pq/probe" + q)
+            self.assertEqual((status, doc), (400, {"error": text}), q)
+
+    def test_submit_list_get(self):
+        status, docs, _ = self.post_jobs([{"path": str(self.out)}, {"path": str(self.out2), "scan": "tff"}],
+                                         model="phone", extended=True, max_duration_s=60, manual_offset_s=1.5)
+        self.assertEqual(status, 202)
+        self.assertEqual(len(docs), 2)
+        d = docs[1]
+        self.assertEqual((d["status"], d["progress"], d["model"], d["extended"], d["max_duration_s"],
+                          d["manual_offset_s"]), ("queued", 0.0, "phone", True, 60, 1.5))
+        self.assertEqual(d["output"], {"path": str(self.out2), "name": "out2.ts", "stream": 0, "scan": "tff"})
+        self.assertEqual(d["reference"]["name"], "ref.mov")
+        self.assertRegex(d["id"], r"^[0-9]{10}-[0-9a-f]{8}$")
+        status, listed, _ = self.j("GET", "/api/pq/jobs")
+        self.assertEqual({x["id"] for x in listed}, {x["id"] for x in docs})
+        self.assertEqual(listed, sorted(listed, key=lambda x: x["created"], reverse=True))
+        status, one, _ = self.j("GET", f"/api/pq/jobs/{docs[0]['id']}")
+        self.assertEqual((status, one), (200, docs[0]))
+
+    def test_validation_matches_legacy(self):
+        legacy_cache = Path(tempfile.mkdtemp())
+        legacy = PqJobs(legacy_cache, dict(self.roots), None)
+        legacy.cache_dir = (self.tmp / "cache").resolve()
+        ref, out = {"path": str(self.ref)}, {"path": str(self.out)}
+        cases = [{}, {"reference": ref}, {"reference": ref, "outputs": []},
+                 {"reference": ref, "outputs": [out] * 13}, {"reference": ref, "outputs": [out], "model": "x"},
+                 {"reference": ref, "outputs": [out], "max_duration_s": 4},
+                 {"reference": ref, "outputs": [out], "max_duration_s": 3601},
+                 {"reference": ref, "outputs": [out], "max_duration_s": "9"},
+                 {"reference": ref, "outputs": [out], "manual_offset_s": "a"},
+                 {"reference": ref, "outputs": [out], "manual_offset_s": 7201},
+                 {"reference": ref, "outputs": [out], "extended": 1},
+                 {"reference": ref, "outputs": [{"path": str(self.out), "scan": "x"}]},
+                 {"reference": ref, "outputs": [{"path": str(self.out), "stream": 99}]},
+                 {"reference": {"path": "/etc/passwd"}, "outputs": [out]},
+                 {"reference": ref, "outputs": ["nope"]}, {"reference": "nope", "outputs": [out]}]
+        try:
+            for body in cases:
+                with self.assertRaises(Exception) as ctx:
+                    legacy.submit(body)
+                status, doc, _ = self.j("POST", "/api/pq/jobs", body)
+                self.assertEqual((status, doc), (400, {"error": str(ctx.exception)}), body)
+        finally:
+            legacy.stop()
+        self.assertEqual(self.j("GET", "/api/pq/jobs")[1], [])         # nothing was created
+        # malformed body / array body
+        self.assertEqual(self.req("POST", "/api/pq/jobs", raw="{nope")[0], 400)
+        status, doc, _ = self.j("POST", "/api/pq/jobs", [1, 2])
+        self.assertEqual(status, 400)
+
+    def test_oversized_body(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.putrequest("POST", "/api/pq/jobs")
+        conn.putheader("Content-Length", str((1 << 20) + 1))
+        conn.endheaders()
+        resp = conn.getresponse()
+        self.assertEqual((resp.status, json.loads(resp.read())), (400, {"error": "request body too large"}))
+
+    def test_queue_cap(self):
+        for _ in range(3):
+            self.assertEqual(self.post_jobs([{"path": str(self.out)}] * 12)[0], 202)
+        self.assertEqual(self.post_jobs([{"path": str(self.out)}] * 4)[0], 202)      # 40 active
+        status, doc, _ = self.post_jobs()
+        self.assertEqual((status, doc), (400, {"error": QUEUE_FULL}))
+        self.assertEqual(len(self.j("GET", "/api/pq/jobs")[1]), 40)
+
+    def test_queue_cap_race_is_caught_at_insert(self):
+        self.store.insert_jobs([job_doc(created=1_700_000_000.0 + i) for i in range(39)])
+        with mock.patch.object(self.store, "active_statuses", return_value={}):   # stale snapshot
+            status, doc, _ = self.post_jobs([{"path": str(self.out)}] * 2)
+        self.assertEqual((status, doc), (400, {"error": QUEUE_FULL}))
+        self.assertEqual(len(self.store.list_docs()), 39)
+
+    def test_not_found_variants(self):
+        for path in ("/api/pq/jobs/123", "/api/pq/jobs/0000000000-deadbeef", "/api/pq/jobs/123/csv"):
+            self.assertEqual(self.j("GET", path)[:2], (400, {"error": "comparison not found"}), path)
+        self.assertEqual(self.req("GET", "/api/pq/nope")[0], 404)
+        self.assertEqual(self.req("GET", "/api/pq/jobs/XYZ")[0], 404)
+        self.assertEqual(self.j("POST", "/api/pq/nope", {})[:2], (404, {"error": "not found"}))
+        self.assertEqual(self.j("DELETE", "/api/pq/nope")[:2], (404, {"error": "not found"}))
+        self.assertEqual(self.j("DELETE", "/api/pq/jobs/0000000000-deadbeef")[:2],
+                         (400, {"error": "comparison not found"}))
+
+    def complete_job(self):
+        doc = job_doc(created=1_700_000_000.0)
+        self.store.insert_jobs([doc])
+        claimed = self.store.claim("pod-x")
+        claimed.update(status="complete", progress=1.0, finished=1.0)
+        self.store.save_from_worker(claimed, "pod-x")
+        return doc
+
+    def test_result_and_csv(self):
+        doc = self.complete_job()
+        self.assertNotIn("result", self.j("GET", f"/api/pq/jobs/{doc['id']}")[1])      # file not yet visible
+        self.assertEqual(self.j("GET", f"/api/pq/jobs/{doc['id']}/csv")[:2],
+                         (400, {"error": "the comparison has no results yet"}))
+        (self.tmp / "results" / f"{doc['id']}.result.json").write_text(json.dumps(RESULT))
+        status, got, _ = self.j("GET", f"/api/pq/jobs/{doc['id']}")
+        self.assertEqual((status, got["result"]["compare"]["frames"]), (200, 3))
+        status, headers, body = self.req("GET", f"/api/pq/jobs/{doc['id']}/csv")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["content-type"], "text/csv; charset=utf-8")
+        self.assertEqual(headers["content-disposition"], "attachment; filename*=UTF-8''vmaf-out-vs-ref.csv")
+        lines = body.decode().splitlines()
+        self.assertEqual(lines[0], ",".join(CSV_COLUMNS[c] for c in CSV_COLUMNS if c in RESULT["frames"]))
+        self.assertEqual(len(lines), 4)
+
+    def test_delete_removes_row_and_result(self):
+        doc = self.complete_job()
+        result = self.tmp / "results" / f"{doc['id']}.result.json"
+        result.write_text("{}")
+        self.assertEqual(self.j("DELETE", f"/api/pq/jobs/{doc['id']}")[:2], (200, {"deleted": doc["id"]}))
+        self.assertFalse(result.exists())
+        self.assertEqual(self.j("GET", "/api/pq/jobs")[1], [])
+
+    def test_health_and_ready(self):
+        self.assertEqual(self.req("GET", "/healthz")[0], 200)
+        self.assertEqual(self.req("GET", "/readyz")[0], 200)
+        with mock.patch.object(self.store, "ping", side_effect=OSError("db down")):
+            self.assertEqual(self.req("GET", "/readyz")[0], 503)
+            self.assertEqual(self.req("GET", "/healthz")[0], 200)       # liveness does not depend on the DB
+
+    def test_db_error_is_503_not_traceback(self):
+        import psycopg
+        with mock.patch.object(self.store, "list_docs", side_effect=psycopg.OperationalError("down")):
+            status, doc, _ = self.j("GET", "/api/pq/jobs")
+        self.assertEqual((status, doc), (503, {"error": "database unavailable"}))
+
+
+for _kind in store_kinds():
+    globals()[f"Api_{_kind}"] = type(f"Api_{_kind}", (ApiBase, unittest.TestCase), {"kind": _kind})
+del _kind
+
+if __name__ == "__main__":
+    unittest.main()
