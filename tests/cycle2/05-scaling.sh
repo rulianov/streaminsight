@@ -6,8 +6,10 @@ need_pf; media_ensure
 IDLE_WAIT="${IDLE_WAIT:-60}"
 n=$(curl -s "$P/api/pq/jobs" | jq '[.[]|select(.status=="queued" or .status=="running")]|length')
 [[ "$n" == "0" ]] || { bad "queue not empty ($n active)"; finish; exit 1; }
-for ((i=0; i<IDLE_WAIT; i++)); do [[ "$(worker_pods | grep -c .)" == "0" ]] && break; sleep 1; done
-[[ "$(worker_pods | grep -c .)" == "0" ]] && ok "idle: 0 worker pods" || bad "worker pods present while idle: $(worker_pods | tr '\n' ' ')"
+# Finished (Succeeded/Failed) pods stay for ttlSecondsAfterFinished / history limits; only live pods count as scaled up.
+live() { worker_pods | awk '$2=="Running"||$2=="Pending"'; }
+for ((i=0; i<IDLE_WAIT; i++)); do [[ "$(live | grep -c .)" == "0" ]] && break; sleep 1; done
+[[ "$(live | grep -c .)" == "0" ]] && ok "idle: 0 running/pending worker pods" || bad "worker pods present while idle: $(live | tr '\n' ' ')"
 check "ScaledJob pq-worker is Ready" test "$(KI get scaledjob pq-worker -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = "True"
 # Three outputs of the same clip (extended): three jobs in the queue, to be run strictly one after another.
 r=$(submit "$P" "$(printf '{"reference":{"path":"%s"},"outputs":[{"path":"%s"},{"path":"%s"},{"path":"%s"}],"model":"hd","extended":true}' "$REF" "$OUT1" "$OUT2" "$OUT1")")

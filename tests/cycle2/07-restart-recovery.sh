@@ -9,11 +9,20 @@ start_job() { # prints id; waits until running and mid-way
   local r id; r=$(submit "$P" "$(body_one true)"); id=$(echo "$r" | jq -r '.[0].id'); echo "$id"
 }
 started_of() { curl -s "$P/api/pq/jobs/$1" | jq -r '.started // 0'; }
+job_pod() { db_sql "SELECT worker FROM jobs WHERE id=%s" "$1"; }      # the pod that really owns the job
+# A true SIGKILL cannot be sent from here: `kubectl delete --grace-period=0 --force` still gives the container
+# SIGTERM (the kubelet waits ~2 s), and the worker then releases the job gracefully (that is case (a)). To exercise the
+# reaper we put the database in the state a SIGKILL leaves behind: the row stays `running`, owned by a worker that no
+# longer heartbeats (the row is re-labelled so the dying worker cannot release it or heartbeat it), then force-delete.
+crash_pod() { # job_id pod
+  db_sql "UPDATE jobs SET worker='crashed-' || worker WHERE id=%s AND status='running'" "$1" >/dev/null
+  KI delete pod "$2" --grace-period=0 --force >/dev/null 2>&1
+}
 attempts_of() { db_sql "SELECT attempts FROM jobs WHERE id=%s" "$1"; }
 
 # (a) SIGTERM: pod deletion with the default grace period.
 id=$(start_job); wait_status "$P" "$id" running 90 || { bad "(a) not running"; finish; exit 1; }
-pod=$(wait_worker_pod 30); wait_progress "$P" "$id" 0.1 300 >/dev/null || echo "NOTE: (a) job finished early; use a longer CLIP_SECONDS"
+pod=$(job_pod "$id"); wait_progress "$P" "$id" 0.1 300 >/dev/null || echo "NOTE: (a) job finished early; use a longer CLIP_SECONDS"
 s0=$(started_of "$id")
 KI delete pod "$pod" --wait=false >/dev/null
 requeued=0
@@ -27,10 +36,10 @@ done
 wait_status "$P" "$id" complete && ok "(a) job completed after the restart" || bad "(a) job did not complete"
 cleanup_jobs
 
-# (b) crash: force-delete the worker pod (SIGKILL, no graceful re-queue).
+# (b) crash: worker dies without releasing the job (see crash_pod); the reaper must re-queue it.
 id=$(start_job); wait_status "$P" "$id" running 90 || { bad "(b) not running"; finish; exit 1; }
-pod=$(wait_worker_pod 30); sleep 3
-KI delete pod "$pod" --grace-period=0 --force >/dev/null 2>&1
+pod=$(job_pod "$id"); sleep 3
+crash_pod "$id" "$pod"
 limit=$((90 + 30 + 20)); t0=$(date +%s); rq=0
 while (( $(date +%s) - t0 < limit )); do
   a=$(attempts_of "$id"); [[ "$a" == "1" ]] && { rq=1; break; }; sleep 3
@@ -54,9 +63,9 @@ if [[ "${SKIP_CRASH_LOOP:-0}" == "1" ]]; then echo "SKIP: (d) crash loop"; finis
 id=$(start_job)
 for k in 1 2 3; do
   wait_status "$P" "$id" running 120 || { bad "(d) attempt $k: job not running"; break; }
-  pod=$(wait_worker_pod 60) || { bad "(d) attempt $k: no worker pod"; break; }
+  pod=$(job_pod "$id"); [[ -n "$pod" && "$pod" != None ]] || { bad "(d) attempt $k: no worker pod"; break; }
   sleep 3
-  KI delete pod "$pod" --grace-period=0 --force >/dev/null 2>&1
+  crash_pod "$id" "$pod"
   db_sql "UPDATE jobs SET heartbeat_at = now() - interval '5 minutes' WHERE id=%s AND status='running'" "$id" >/dev/null   # skip the 90 s wait
   for ((i=0; i<90; i++)); do
     st=$(status_of "$P" "$id"); a=$(attempts_of "$id")

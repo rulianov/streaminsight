@@ -93,6 +93,10 @@ wait_status() {
   local base="$1" id="$2" want="$3" t="${4:-$JOB_TIMEOUT}" i s
   for ((i=0; i<t; i++)); do
     s=$(status_of "$base" "$id"); [[ "$s" == "$want" ]] && return 0
+    # No answer at all: the port-forward died (it follows one pod; a rollout of pq-api kills it). Restart it.
+    if [[ -z "$s" || "$s" == "null" ]] && ! curl -s -o /dev/null --max-time 3 "$base/api/pq/jobs"; then
+      [[ "$base" == "$P" ]] && pq_pf_start || legacy_pf_start
+    fi
     [[ "$s" == "failed" && "$want" != "failed" ]] && { echo "job $id failed: $(curl -s "$base/api/pq/jobs/$id" | jq -r .error)"; return 1; }
     sleep 1
   done
