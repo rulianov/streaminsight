@@ -219,7 +219,8 @@ tests/cycle2/run-all.sh
 
 - A pre-install/pre-upgrade hook Job runs `python -m pq_service migrate` (idempotent). `db-init.sh` must run first (hook and KEDA need Secret `pq-db`).
 - The route (`PathPrefix /api/pq`, attached to Gateway `streaminsight`) beats legacy-core's `PathPrefix /`. Rollback of traffic:
-  `helm upgrade pq-service deploy/pq-service -n streaminsight-ingest --reuse-values --set route.enabled=false`; pods: `helm rollback pq-service`.
+  `helm upgrade pq-service deploy/pq-service -n streaminsight-ingest --reset-then-reuse-values --set route.enabled=false`; pods: `helm rollback pq-service`.
+- Helm 4 applies server-side. KEDA rewrites `cpu` of the ScaledJob container request as the string `"6"`, so `worker.resources.requests.cpu` must be a quoted string in values (a bare `6` makes `helm upgrade` fail with an apply conflict with manager `keda`). Use `--reset-then-reuse-values` (not `--reuse-values`) so chart default changes are picked up. Rolling back to a revision from before this fix needs `--force-conflicts` on the upgrade.
 - Set `--set appArmorUnconfined=false` on clusters without the containerd AppArmor denial (for example EKS).
 - Test clips (`si-test-*`) are written to the legacy data PVC by the tests and removed by `tests/cycle2/99-cleanup.sh`.
 

@@ -27,7 +27,9 @@ curl -s "$GATEWAY_URL/api/pq/jobs/$id" | jq -e '.result.frames.vmaf|length>0' >/
 hdr=$(curl -sI --max-time 15 "$GATEWAY_URL/api/pq/jobs/$id/csv" | tr -d '\r'); curl -s "$GATEWAY_URL/api/pq/jobs/$id/csv" | head -1 | grep -q '^output_time_s,reference_time_s' && ok "CSV via Gateway has the header row" || bad "CSV header wrong"
 [[ "$(curl -s -X DELETE "$GATEWAY_URL/api/pq/jobs/$id")" == "{\"deleted\":\"$id\"}" ]] && ok "DELETE via Gateway" || bad "DELETE via Gateway failed"
 # The UI itself (web-ui static + app.js) still loads; the Picture quality tab exists.
-curl -s "$GATEWAY_URL/" | grep -q 'data-view="quality"\|data-view="pq"\|Picture quality' && ok "UI has the Picture quality tab" || bad "Picture quality tab not found in index.html"
+# Fetch first, then grep: `curl | grep -q` under pipefail fails with curl exit 23 when grep exits early.
+page=$(curl -s --max-time 15 "$GATEWAY_URL/")
+grep -q 'data-view="quality">Picture quality<' <<<"$page" && ok "UI has the Picture quality tab" || bad "Picture quality tab not found in index.html"
 if [[ "${CHROME_CHECK:-0}" == "1" ]] && node -e "require('puppeteer')" 2>/dev/null; then
   node "$ROOT/tests/cycle1/console-errors.js" "$GATEWAY_URL" "$(curl -s "$GATEWAY_URL/" | grep -Eo 'data-view="[^"]+"' | sed -E 's/data-view="//; s/"$//' | sort -u | tr '\n' ' ')" \
     && ok "no console errors on any tab" || bad "console errors in a tab"

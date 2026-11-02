@@ -248,7 +248,7 @@ spec:
 
 Precedence: `PathPrefix /api/pq` (length 7) beats legacy-core's `PathPrefix /` (length 1). The web-ui Exact routes are unaffected. `/api/pq` matches `/api/pq/...` by path element, not `/api/pqx`.
 
-**Rollback** = `helm upgrade pq-service deploy/pq-service --reuse-values --set route.enabled=false` (or `kubectl -n streaminsight-ingest delete httproute pq-service`). Traffic then returns to legacy-core, whose own PQ queue never stopped. Jobs created in pq-service are not visible in legacy after rollback, and the reverse also holds; this is accepted for staging.
+**Rollback** = `helm upgrade pq-service deploy/pq-service --reset-then-reuse-values --set route.enabled=false` (or `kubectl -n streaminsight-ingest delete httproute pq-service`). Traffic then returns to legacy-core, whose own PQ queue never stopped. Jobs created in pq-service are not visible in legacy after rollback, and the reverse also holds; this is accepted for staging.
 
 ## 6. Tester acceptance
 

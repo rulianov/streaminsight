@@ -74,7 +74,8 @@ worker:
   terminationGracePeriodSeconds: 30
   scratchSize: 5Gi            # emptyDir /work (FIFOs, logs); never NFS
   resources:                  # no CPU limit: decoders and libvmaf burst (nice 15 keeps them behind live probes)
-    requests: { cpu: 6, memory: 3Gi }
+    # cpu must be a STRING: KEDA rewrites it as "6" in the ScaledJob and Helm's server-side apply conflicts on 6 vs "6".
+    requests: { cpu: "6", memory: 3Gi }
     limits: { memory: 5Gi }
 
 # --- Gateway route (strangler: PathPrefix /api/pq beats legacy-core's PathPrefix /) ---------------------------------

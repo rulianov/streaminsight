@@ -5,14 +5,21 @@ source "$(dirname "$0")/common.sh"
 RPS="${RPS:-5}"
 served() { curl -sI --max-time 15 "$GATEWAY_URL$1" | tr -d '\r' | grep -i '^x-served-by:' | awk '{print $2}'; }
 img=$(KI get deploy pq-api -o jsonpath='{.spec.template.spec.containers[0].image}'); repo="${PQ_IMAGE_REPO:-${img%:*}}"; tag="${PQ_IMAGE_TAG:-${img##*:}}"
-H() { HELM upgrade "$HELM_RELEASE" "$ROOT/deploy/pq-service" --reuse-values --set image.repository="$repo" --set image.tag="$tag" "$@"; }
+H() { HELM upgrade "$HELM_RELEASE" "$ROOT/deploy/pq-service" --reset-then-reuse-values --set image.repository="$repo" --set image.tag="$tag" "$@"; }
+# Safety net: whatever happens (failure, Ctrl-C, kill), leave the route enabled.
+ROUTE_OFF=0
+restore_route() {
+  if [[ "$ROUTE_OFF" == "1" ]]; then echo "restoring route.enabled=true"; H --set route.enabled=true --wait --timeout 120s >/dev/null 2>&1 && ROUTE_OFF=0; fi
+  cleanup
+}
+trap restore_route EXIT; trap 'exit 130' INT TERM
 # (1) route
 [[ "$(served /api/pq/files)" == "pq-service" ]] && ok "route on: pq-service serves /api/pq/files" || bad "route not serving before the test"
-H --set route.enabled=false --wait --timeout 120s >/dev/null && ok "helm upgrade route.enabled=false" || bad "upgrade failed"
+ROUTE_OFF=1; H --set route.enabled=false --wait --timeout 120s >/dev/null && ok "helm upgrade route.enabled=false" || bad "upgrade failed"
 sleep 6
 [[ -z "$(served /api/pq/files)" ]] && ok "route off: legacy-core serves /api/pq/files (no X-Served-By)" || bad "pq-service still serves"
 [[ "$(code "$GATEWAY_URL/api/pq/files")" == "200" ]] && ok "UI tab API works against legacy" || bad "GET /api/pq/files failed via legacy"
-H --set route.enabled=true --wait --timeout 120s >/dev/null && sleep 6
+H --set route.enabled=true --wait --timeout 120s >/dev/null && ROUTE_OFF=0; sleep 6
 [[ "$(served /api/pq/files)" == "pq-service" ]] && ok "route back on" || bad "route did not come back"
 # (2) helm rollback under load
 LOAD_LOG=$(mktemp)

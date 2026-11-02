@@ -38,16 +38,21 @@ pq_pf_start() {
 }
 
 # ---- job bookkeeping and cleanup ------------------------------------------------------------------------------
-PJOBS=(); LJOBS=(); PAUSED=0
-track_p() { PJOBS+=("$1"); }
-track_l() { LJOBS+=("$1"); }
+# Ids live in a file, not in shell arrays: submit() is normally called inside $(...) (a subshell), where array
+# updates would be lost and cleanup_jobs would leave the jobs behind.
+PJOBS=(); LJOBS=(); PAUSED=0; TRACK_FILE=$(mktemp)
+track_p() { PJOBS+=("$1"); echo "P $1" >> "$TRACK_FILE"; }
+track_l() { LJOBS+=("$1"); echo "L $1" >> "$TRACK_FILE"; }
 pause_workers()   { KI annotate scaledjob pq-worker autoscaling.keda.sh/paused=true --overwrite >/dev/null && PAUSED=1; }
 unpause_workers() { KI annotate scaledjob pq-worker autoscaling.keda.sh/paused- >/dev/null 2>&1; PAUSED=0; }
 cleanup_jobs() {
-  local id
-  for id in ${PJOBS[@]+"${PJOBS[@]}"}; do curl -s -o /dev/null --max-time 10 -X DELETE "$P/api/pq/jobs/$id"; done
-  for id in ${LJOBS[@]+"${LJOBS[@]}"}; do curl -s -o /dev/null --max-time 10 -X DELETE "$L/api/pq/jobs/$id"; done
-  PJOBS=(); LJOBS=()
+  local w id
+  while read -r w id; do
+    [[ -z "$id" ]] && continue
+    if [[ "$w" == "P" ]]; then curl -s -o /dev/null --max-time 10 -X DELETE "$P/api/pq/jobs/$id"
+    else curl -s -o /dev/null --max-time 10 -X DELETE "$L/api/pq/jobs/$id"; fi
+  done < "$TRACK_FILE"
+  : > "$TRACK_FILE"; PJOBS=(); LJOBS=()
 }
 cleanup() {
   cleanup_jobs
@@ -56,6 +61,7 @@ cleanup() {
   [[ -n "$PPF_PID" ]] && kill "$PPF_PID" 2>/dev/null
   [[ -n "${LOAD_PID:-}" ]] && kill "$LOAD_PID" 2>/dev/null
   [[ -n "${LOAD_LOG:-}" ]] && rm -f "$LOAD_LOG"
+  rm -f "$TRACK_FILE"
   return 0
 }
 trap cleanup EXIT
@@ -109,7 +115,7 @@ wait_worker_pod() { local i p; for ((i=0; i<${1:-60}; i++)); do p=$(running_work
 active_jobs() { KI get jobs -l app.kubernetes.io/component=worker -o jsonpath='{range .items[*]}{.status.active}{"\n"}{end}' 2>/dev/null | grep -c '^1$' || true; }
 # Run SQL read/write inside a pq-api pod (credentials stay in the pod). $1 = SQL, $2.. = params. Prints tab-separated rows.
 db_sql() {
-  local args="[]"
+  local args="null"   # no params at all: a literal % (LIKE 'x%') must not be parsed as a placeholder
   [[ $# -gt 1 ]] && args=$(printf '%s\n' "${@:2}" | jq -R . | jq -sc .)
   KI exec -i deploy/pq-api -- env "SQL=$1" "ARGS=$args" python - <<'PY'
 import json, os, psycopg
