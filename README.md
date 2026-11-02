@@ -254,6 +254,8 @@ After the upgrade, hard-refresh the browser (Ctrl+Shift+R) so it loads the new w
 
 **Upgrading to 0.12 or later** also requires FFmpeg 9.0.2 or newer (Installation step 1) before the restart. Keep the previous binaries so you can roll back: `cp -a /usr/local/bin/ffmpeg /usr/local/bin/ffmpeg.prev; cp -a /usr/local/bin/ffprobe /usr/local/bin/ffprobe.prev`. Frame indexes, thumbnails and playback proxies are keyed to the decoder build and rebuild automatically on first use; reload open Inspector sources.
 
+**Upgrading to 0.14 or later** adds the **Picture quality** tab. Nothing else to install: it uses the libvmaf in the FFmpeg 9.0.2 build required since 0.12. The folders `pq/references` and `pq/outputs` are created next to the database at start-up.
+
 **Upgrading to 0.13 or later** adds RIST inputs: install `rist-tools` (Installation step 1) if you will use them. Existing SRT inputs keep working unchanged (caller, no encryption unless the URL already carried a passphrase). After the restart StreamInsight rewrites `/etc/streamscope/config.json` without access for other users on the next settings change; to do it now: `chmod o-rwx /etc/streamscope/config.json`.
 
 **Rolling back**
@@ -590,7 +592,7 @@ The workflow follows Netflix's published VMAF practice and adds what broadcast m
 4. **Resolution.** Both sides are scaled with bicubic to the display of the viewing model (1920×1080 for HD TV and phone, 3840×2160 for 4K TV), keeping the reference's aspect ratio, in limited range, at 10 bits if either side is above 8 bits. This is how VMAF is defined: it scores the picture on the display, so a 480×270 output is judged as shown full-screen on an HD TV. Outputs with a different display aspect ratio (letterbox, pillarbox, crop) are refused.
 5. **Colour.** If both sides carry different colour matrix tags (BT.601 / BT.709 / BT.2020), the output is converted to the reference's matrix. Untagged files are compared as coded (scalers keep values and drop tags). HDR (PQ/HLG) is compared only with HDR, with a warning that the VMAF models are trained on SDR.
 6. **Alignment.** Small thumbnails of every picture are matched by content: a global search finds the offset of the output in the reference (the output may start anywhere, before or after), then tracking re-checks the offset every 0.5 s on moving content. Pictures missing from the output (packet loss, an encoder or capture outage of any length) or repeated in it are detected and the pairing re-synchronises at the exact picture; each event is listed with its time. Frozen pictures are compared with the advancing reference, so the scores show what a viewer saw. If the match is not reliable (static, black or repetitive content, or a different programme), the comparison stops with the reason; enter the offset manually in that case.
-7. **Scoring.** Each aligned pair goes through libvmaf in one pass: VMAF (`vmaf_v0.6.1`, `vmaf_4k_v0.6.1`, or the phone model), VMAF NEG (no enhancement gain, which discounts sharpening), PSNR Y/Cb/Cr, SSIM and MS-SSIM. Pooled values: mean, harmonic mean (penalises bad stretches), minimum, 1st and 5th percentiles, median and standard deviation.
+7. **Scoring.** Each aligned pair goes through libvmaf in one pass: VMAF (`vmaf_v0.6.1`, `vmaf_4k_v0.6.1`, or the phone model), PSNR Y/Cb/Cr and SSIM. Tick **Also VMAF NEG and MS-SSIM** to add VMAF NEG (no enhancement gain, which discounts sharpening) and MS-SSIM; they take about 5× longer. Pooled values: mean, harmonic mean (penalises bad stretches), minimum, 1st and 5th percentiles, median and standard deviation.
 
 Each result lists the exact FFmpeg filter chains, the scorer settings, the alignment evidence (match score and separation from the next candidate) and all warnings, so a result can be reproduced with plain FFmpeg.
 
@@ -598,11 +600,27 @@ Viewing model guide: **HD TV** (`vmaf_v0.6.1`) for 1080p TV viewing at three pic
 
 Validated on this server with real broadcast content (a 60 s ProRes 422 HQ 1080i29.97 master made from the ION capture), each output found and aligned automatically:
 
-PQ_VALIDATION_TABLE
+| Output                                             | Alignment found                                  | VMAF mean (harm. / 5% / min) | PSNR-Y  | SSIM   |
+| -------------------------------------------------- | ------------------------------------------------ | ---------------------------- | ------- | ------ |
+| 1080i29.97 H.264 8 Mb/s                            | offset 0, interlaced on both sides               | 96.1 (96.0 / 93.2 / 81.5)    | 48.4 dB | 0.9993 |
+| 720p59.94 H.264 6 Mb/s, started 2 s late           | offset 2.002 s                                   | 91.8 (91.8 / 89.1 / 81.7)    | 41.6 dB | 0.9990 |
+| 720p59.94 H.264 6 Mb/s with a 3 s capture outage   | "180 pictures missing at 00:00:25.008", re-synced | 92.2 (92.1 / 90.2 / 87.4)    | 41.8 dB | 0.9991 |
+| 480×270p29.97 H.264 400 kb/s                       | every 2nd reference picture, phase 0             | 50.7 (49.5 / 41.0 / 24.8)    | 31.4 dB | 0.9813 |
+
+Comparing the source with itself gives VMAF 99.4 and PSNR at the 10-bit ceiling (tests).
 
 ### Resources
 
-PQ_RESOURCES
+Measured on this server (20 × Xeon E5-2698 v4 2.2 GHz, 31 GB) with 6 scorer threads (the default `pq_threads` for 20 cores), 1080p comparison, while all live inputs were running:
+
+| Metric set                                                  | Speed (1080p pairs/s) | Time for 1 min of 59.94 p output | CPU               |
+| ----------------------------------------------------------- | --------------------- | --------------------------------- | ----------------- |
+| Standard: VMAF, PSNR Y/Cb/Cr, SSIM (default)                | 17–19                 | about 3–3.5 min                   | about 6.5 cores   |
+| Extended: also VMAF NEG and MS-SSIM (tick the option)       | about 5                | about 12 min                      | about 6.5 cores   |
+
+Time grows with the comparison resolution (the 4K model is about 4× slower) and with the output picture rate (29.97 p outputs need half the pairs). Memory: about 1.4 GB per running comparison with the standard metrics and 2.2 GB with the extended set (thumbnails of up to one hour of pictures, a one-second picture buffer and libvmaf). Temporary data stays in the cache folder on the data disk, never on the root file system. Only one comparison runs at a time; the rest wait in the queue.
+
+The live receivers were unaffected during these measurements: about 25 minutes of continuous scoring raised host CPU to 41% busy with no new socket drops, RTP loss or continuity errors on any of the 13 inputs (Hallmark's continuity errors occur at the same rate all day and come from its source). **No extra hardware is needed** for occasional comparisons: CPU use averaged 16% before, and a comparison adds about a third of the cores at the lowest priority. If you plan to score many hours of content every day, add about 8 cores (and raise `pq_threads` to 10–12, which roughly doubles the speed) so comparisons finish sooner; memory is sufficient.
 
 ## Configuration
 

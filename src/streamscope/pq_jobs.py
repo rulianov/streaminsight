@@ -34,8 +34,9 @@ MAX_SECONDS = 3600
 MAX_OUTPUTS = 12
 MAX_QUEUED = 40
 JOB_TIMEOUT_S = 12 * 3600
-CSV_COLUMNS = ("t", "ref_t", "output_frame", "reference_frame", "vmaf", "vmaf_neg", "psnr_y", "psnr_cb", "psnr_cr",
-               "ssim", "ms_ssim")
+CSV_COLUMNS = {"t": "output_time_s", "ref_t": "reference_time_s", "output_frame": "output_picture",
+               "reference_frame": "reference_picture", "vmaf": "vmaf", "vmaf_neg": "vmaf_neg", "psnr_y": "psnr_y_db",
+               "psnr_cb": "psnr_cb_db", "psnr_cr": "psnr_cr_db", "ssim": "ssim", "ms_ssim": "ms_ssim"}
 
 
 def _ratio(value: Any) -> float | None:
@@ -91,8 +92,8 @@ def _summary_line(result: dict[str, Any]) -> dict[str, Any]:
     return {
         "vmaf": summary["vmaf"].get("mean"), "vmaf_harmonic": summary["vmaf"].get("harmonic_mean"),
         "vmaf_min": summary["vmaf"].get("min"), "vmaf_p5": summary["vmaf"].get("p5"),
-        "vmaf_neg": summary["vmaf_neg"].get("mean"), "psnr_y": summary["psnr_y"].get("mean"),
-        "ssim": summary["ssim"].get("mean"), "ms_ssim": summary["ms_ssim"].get("mean"),
+        "vmaf_neg": summary.get("vmaf_neg", {}).get("mean"), "psnr_y": summary["psnr_y"].get("mean"),
+        "ssim": summary["ssim"].get("mean"), "ms_ssim": summary.get("ms_ssim", {}).get("mean"),
         "frames": result["compare"]["frames"], "offset_s": alignment.get("offset_s"),
         "events": len(alignment.get("events", [])), "warnings": len(result.get("warnings", [])),
         "output_format": f"{output['width']}x{output['height']}{'i' if output['interlaced'] else 'p'} "
@@ -212,6 +213,9 @@ class PqJobs:
         offset = data.get("manual_offset_s")
         if offset is not None and (type(offset) not in (int, float) or abs(offset) > 2 * MAX_SECONDS):
             raise ValueError("manual offset must be a number of seconds")
+        extended = data.get("extended", False)
+        if type(extended) is not bool:
+            raise ValueError("extended must be true or false")
         created = []
         with self.lock:
             if sum(job["status"] in ("queued", "running") for job in self.jobs.values()) + len(outputs) > MAX_QUEUED:
@@ -219,7 +223,7 @@ class PqJobs:
             for output in outputs:
                 job = {"id": f"{int(time.time())}-{uuid.uuid4().hex[:8]}", "status": "queued", "progress": 0.0,
                        "created": time.time(), "reference": reference, "output": output, "model": model,
-                       "max_duration_s": duration, "manual_offset_s": offset}
+                       "max_duration_s": duration, "manual_offset_s": offset, "extended": extended}
                 self.jobs[job["id"]] = job
                 self._save(job)
                 created.append(job)
@@ -244,9 +248,9 @@ class PqJobs:
         frames = job["result"]["frames"]
         buffer = io.StringIO()
         writer = csv.writer(buffer)
-        writer.writerow(("output_time_s", "reference_time_s", "output_picture", "reference_picture", "vmaf",
-                         "vmaf_neg", "psnr_y_db", "psnr_cb_db", "psnr_cr_db", "ssim", "ms_ssim"))
-        writer.writerows(zip(*(frames[column] for column in CSV_COLUMNS)))
+        columns = [column for column in CSV_COLUMNS if column in frames]
+        writer.writerow([CSV_COLUMNS[column] for column in columns])
+        writer.writerows(zip(*(frames[column] for column in columns)))
         name = f"vmaf-{Path(job['output']['name']).stem}-vs-{Path(job['reference']['name']).stem}.csv"
         return name, buffer.getvalue().encode()
 
@@ -298,6 +302,7 @@ class PqJobs:
         work.mkdir(exist_ok=True)
         params = {"reference": job["reference"], "output": job["output"], "model": job["model"],
                   "max_duration_s": job["max_duration_s"], "manual_offset_s": job["manual_offset_s"],
+                  "extended": job.get("extended", False),
                   "threads": self.threads, "work_dir": str(work)}
         tail: deque[str] = deque(maxlen=12)
         try:

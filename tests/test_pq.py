@@ -113,9 +113,11 @@ class MediaTests(unittest.TestCase):
                 "work_dir": str(self.root), **extra}
 
     def test_identity_scores_near_perfect(self):
-        result = pq.run(self.params(self.reference, max_duration_s=5), lambda v: None)
+        result = pq.run(self.params(self.reference, max_duration_s=5, extended=True), lambda v: None)
         self.assertEqual(result["alignment"]["offset_s"], 0)
         self.assertGreater(result["summary"]["vmaf"]["mean"], 97)
+        self.assertGreater(result["summary"]["vmaf_neg"]["mean"], 97)
+        self.assertGreater(result["summary"]["ms_ssim"]["mean"], .999)
         self.assertGreater(result["summary"]["psnr_y"]["mean"], 60)
         self.assertTrue(result["reference"]["interlaced"])
         self.assertIn("bwdif=mode=send_field:parity=tff", result["reference"]["filters"])
@@ -129,6 +131,7 @@ class MediaTests(unittest.TestCase):
         self.assertEqual((result["compare"]["width"], result["compare"]["height"]), (1920, 1080))
         frames = result["frames"]
         self.assertEqual(len(frames["vmaf"]), result["compare"]["frames"])
+        self.assertEqual(set(result["summary"]), {"vmaf", "psnr_y", "psnr_cb", "psnr_cr", "ssim"})
         self.assertGreater(result["compare"]["frames"], 180)
         self.assertTrue(30 < result["summary"]["psnr_y"]["mean"] < 60)
         self.assertTrue(0 < result["summary"]["vmaf"]["mean"] < 100)

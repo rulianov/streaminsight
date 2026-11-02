@@ -364,17 +364,20 @@ def _escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
 
 
-def _vmaf_filter(model: dict[str, Any], threads: int, log: Path) -> str:
+def _vmaf_filter(model: dict[str, Any], threads: int, log: Path, extended: bool = False) -> str:
     # Model options sit inside a filter option inside a filtergraph: two escaping levels, so "\\:".
     sep = "\\\\:"
     main = f"version={model['version']}{sep}name=vmaf" + (f"{sep}enable_transform=true" if model.get("transform") else "")
-    return (f"[0:v][1:v]libvmaf=model={main}|version={model['neg']}{sep}name=vmaf_neg"
-            f":feature=name=psnr|name=float_ssim|name=float_ms_ssim:n_threads={threads}"
+    models = main + (f"|version={model['neg']}{sep}name=vmaf_neg" if extended else "")
+    # MS-SSIM and the NEG model cost about 5x the scoring time (measured on this class of server), so opt-in.
+    features = "name=psnr|name=float_ssim" + ("|name=float_ms_ssim" if extended else "")
+    return (f"[0:v][1:v]libvmaf=model={models}:feature={features}:n_threads={threads}"
             f":log_fmt=json:log_path={_escape(str(log))}")
 
 
 def measure(ref: dict[str, Any], dis: dict[str, Any], pairs: list[tuple[int, int]], compare: dict[str, Any],
-            model: dict[str, Any], threads: int, work: Path, progress: Callable[[float], None]) -> dict[str, list]:
+            model: dict[str, Any], threads: int, work: Path, progress: Callable[[float], None],
+            extended: bool = False) -> dict[str, list]:
     """Decode both sides at the comparison size and stream the aligned pairs into libvmaf through FIFOs."""
     width, height, pix = compare["width"], compare["height"], compare["pix_fmt"]
     frame_bytes = width * height * 3 // 2 * (2 if pix.endswith("le") else 1)
@@ -391,7 +394,7 @@ def measure(ref: dict[str, Any], dis: dict[str, Any], pairs: list[tuple[int, int
 
     scorer = subprocess.Popen(media._low([media._tool("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", "error",
                                           *raw, "-i", str(fifo_dis), *raw, "-i", str(fifo_ref),
-                                          "-lavfi", _vmaf_filter(model, threads, log), "-f", "null", "-"]),
+                                          "-lavfi", _vmaf_filter(model, threads, log, extended), "-f", "null", "-"]),
                               stdout=subprocess.DEVNULL, stderr=logs["scorer"])
     # Lossy captures make decoders log continuously; files, not pipes, so a full pipe can never stall them.
     decoders = {name: subprocess.Popen(_decoder(side, compare), stdout=subprocess.PIPE, stderr=logs[name],
@@ -473,7 +476,8 @@ def measure(ref: dict[str, Any], dis: dict[str, Any], pairs: list[tuple[int, int
     frames = json.loads(log.read_text())["frames"]
     if len(frames) != len(pairs):
         raise ValueError(f"libvmaf scored {len(frames)} pictures for {len(pairs)} pairs")
-    return {name: [round(float(frame["metrics"][key]), 5) for frame in frames] for name, key in METRICS.items()}
+    names = {name: key for name, key in METRICS.items() if key in frames[0]["metrics"]} if frames else {}
+    return {name: [round(float(frame["metrics"][key]), 5) for frame in frames] for name, key in names.items()}
 
 
 def summary(values: list[float], harmonic: bool = False) -> dict[str, float]:
@@ -537,6 +541,7 @@ def compare_settings(ref: dict[str, Any], dis: dict[str, Any], model: dict[str, 
 def run(params: dict[str, Any], progress: Callable[[float], None]) -> dict[str, Any]:
     model = MODELS[params["model"]]
     threads = int(params.get("threads") or max(2, min(8, (os.cpu_count() or 2) // 3)))
+    extended = bool(params.get("extended"))
     ref = _side({**params["reference"], "max_seconds": MAX_SECONDS}, "reference")
     dis = _side({**params["output"], "max_seconds": params.get("max_duration_s", MAX_SECONDS)}, "output")
     compare, warnings = compare_settings(ref, dis, model)
@@ -562,7 +567,8 @@ def run(params: dict[str, Any], progress: Callable[[float], None]) -> dict[str, 
     if alignment["outside_reference"]:
         warnings.append(f"{alignment['outside_reference']} output picture(s) lie outside the reference and were not scored")
     with tempfile.TemporaryDirectory(dir=params.get("work_dir")) as work:
-        scores = measure(ref, dis, kept, compare, model, threads, Path(work), lambda v: progress(.45 + v * .55))
+        scores = measure(ref, dis, kept, compare, model, threads, Path(work), lambda v: progress(.45 + v * .55),
+                         extended)
     dis_times = dis["times"] - dis["times"][0]
     ref_times = ref["times"] - ref["times"][0]
     frames = {"t": [round(float(dis_times[d]), 4) for _, d in kept],
@@ -578,8 +584,8 @@ def run(params: dict[str, Any], progress: Callable[[float], None]) -> dict[str, 
     return {
         "version": 1, "model": params["model"], "model_label": model["label"],
         "reference": describe(ref), "output": describe(dis),
-        "compare": {**compare, "frames": len(kept), "threads": threads,
-                    "vmaf_filter": _vmaf_filter(model, threads, Path("libvmaf.json"))},
+        "compare": {**compare, "frames": len(kept), "threads": threads, "extended": extended,
+                    "vmaf_filter": _vmaf_filter(model, threads, Path("libvmaf.json"), extended)},
         "alignment": alignment, "warnings": warnings,
         "summary": {name: summary(values, harmonic=name.startswith("vmaf")) for name, values in scores.items()},
         "frames": frames,

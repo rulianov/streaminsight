@@ -6090,7 +6090,7 @@ $('#pq-form').onsubmit = async (e) => {
   if (!outputs.length) return toast('Tick at least one output');
   if (outputs.some((o) => o.stream == null)) return toast('Wait until every output has been read');
   const body = {reference: {path: f.reference.value, stream: +f.ref_stream.value, scan: f.ref_scan.value},
-    outputs, model: f.model.value, max_duration_s: +f.max_duration_s.value};
+    outputs, model: f.model.value, max_duration_s: +f.max_duration_s.value, extended: f.extended.checked};
   if (f.manual_offset_s.value.trim() !== '') body.manual_offset_s = +f.manual_offset_s.value;
   try {
     const created = await api('/api/pq/jobs', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
@@ -6184,7 +6184,16 @@ async function showPqResults() {
 function renderPqResults() {
   const rows = PQ.rows,
     first = rows[0].r,
-    n = (v, d = 2) => (v == null ? '—' : fmtNum(v, d));
+    n = (v, d = 2) => (v == null ? '—' : fmtNum(v, d)),
+    has = (metric) => rows.some(({r}) => r.frames[metric]);
+  $$('#pq-metric button').forEach((button) => {
+    button.disabled = !has(button.dataset.metric);
+    button.title = button.disabled ? 'Not computed: tick "Also VMAF NEG and MS-SSIM" when starting the comparison' : '';
+  });
+  if (!has(PQ.metric)) {
+    PQ.metric = 'vmaf';
+    $$('#pq-metric button').forEach((b) => b.classList.toggle('active', b.dataset.metric === 'vmaf'));
+  }
   $('#pq-result-title').textContent = `Reference: ${first.reference.name}`;
   $('#pq-result-note').textContent = `${first.model_label} · compared at ${first.compare.width}×${first.compare.height} ${first.compare.bit_depth}-bit · x axis: output time · hover for per-picture values`;
   $('#pq-legend').innerHTML = rows.map((row) => `<label><i style="background:${row.color}"></i>${esc(row.r.output.name)}</label>`).join('');
@@ -6192,7 +6201,7 @@ function renderPqResults() {
   $('#pq-details').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Output</th><th>Format</th><th class="num">Pictures</th><th class="num">VMAF mean</th><th class="num">Harmonic</th><th class="num">1%</th><th class="num">5%</th><th class="num">Min</th><th class="num">VMAF NEG</th><th class="num">PSNR Y / Cb / Cr</th><th class="num">SSIM</th><th class="num">MS-SSIM</th><th class="num">Offset</th></tr></thead><tbody>${rows
     .map(({r, color}) => {
       const s = r.summary;
-      return `<tr><td><i class="pq-dot" style="background:${color}"></i> ${esc(r.output.name)}</td><td>${r.output.width}×${r.output.height}${r.output.interlaced ? 'i' : 'p'} ${fmtNum(r.output.rate / (r.output.interlaced ? 2 : 1), 3)} ${esc(r.output.codec || '')}</td><td class="num">${r.compare.frames}</td><td class="num"><b>${n(s.vmaf.mean)}</b></td><td class="num">${n(s.vmaf.harmonic_mean)}</td><td class="num">${n(s.vmaf.p1)}</td><td class="num">${n(s.vmaf.p5)}</td><td class="num">${n(s.vmaf.min)}</td><td class="num">${n(s.vmaf_neg.mean)}</td><td class="num">${n(s.psnr_y.mean)} / ${n(s.psnr_cb.mean)} / ${n(s.psnr_cr.mean)}</td><td class="num">${n(s.ssim.mean, 4)}</td><td class="num">${n(s.ms_ssim.mean, 4)}</td><td class="num">${align(r).offset_s != null ? fmtNum(align(r).offset_s, 3) + ' s' : '—'}</td></tr>`;
+      return `<tr><td><i class="pq-dot" style="background:${color}"></i> ${esc(r.output.name)}</td><td>${r.output.width}×${r.output.height}${r.output.interlaced ? 'i' : 'p'} ${fmtNum(r.output.rate / (r.output.interlaced ? 2 : 1), 3)} ${esc(r.output.codec || '')}</td><td class="num">${r.compare.frames}</td><td class="num"><b>${n(s.vmaf.mean)}</b></td><td class="num">${n(s.vmaf.harmonic_mean)}</td><td class="num">${n(s.vmaf.p1)}</td><td class="num">${n(s.vmaf.p5)}</td><td class="num">${n(s.vmaf.min)}</td><td class="num">${n(s.vmaf_neg?.mean)}</td><td class="num">${n(s.psnr_y.mean)} / ${n(s.psnr_cb.mean)} / ${n(s.psnr_cr.mean)}</td><td class="num">${n(s.ssim.mean, 4)}</td><td class="num">${n(s.ms_ssim?.mean, 4)}</td><td class="num">${align(r).offset_s != null ? fmtNum(align(r).offset_s, 3) + ' s' : '—'}</td></tr>`;
     })
     .join('')}</tbody></table></div>${rows
     .map(({r, color}) => {
@@ -6223,7 +6232,7 @@ function drawPqChart() {
     hi = -Infinity;
   for (const {r} of PQ.rows) {
     t1 = Math.max(t1, r.frames.t[r.frames.t.length - 1] || 0);
-    for (const v of r.frames[metric]) {
+    for (const v of r.frames[metric] || []) {
       if (v < lo) lo = v;
       if (v > hi) hi = v;
     }
@@ -6251,6 +6260,7 @@ function drawPqChart() {
     x.fillText(fmtSec(t).slice(0, 8), Math.min(px(t) - 25, w - 60), h - 5);
   }
   for (const {r, color} of PQ.rows) {
+    if (!r.frames[metric]) continue;
     const t = r.frames.t,
       v = r.frames[metric];
     x.strokeStyle = color;
@@ -6305,7 +6315,7 @@ $('#pq-chart').addEventListener('mousemove', (event) => {
     t = ((event.clientX - rect.left - plot.L) / (plot.w - plot.L - 8)) * plot.t1;
   if (t < 0 || t > plot.t1) return (tip.style.display = 'none');
   const [label, decimals] = PQ_METRICS[PQ.metric];
-  const lines = PQ.rows.map(({r}) => {
+  const lines = PQ.rows.filter(({r}) => r.frames[PQ.metric]).map(({r}) => {
     const times = r.frames.t;
     let low = 0, high = times.length - 1;
     while (low < high) {
