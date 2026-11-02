@@ -6,8 +6,7 @@ in [`docs/migration-plan.md`](../docs/migration-plan.md); this file covers prere
 deploy procedure only.
 
 > **Status.** Cycle 0 files are written (not yet applied to the cluster; see "Cycle 0 runbook" at the end). The `deploy/<name>/` charts and
-> `deploy/platform/` manifests described below are created cycle by cycle, so only this file exists
-> today. Sections marked *(planned)* describe the intended layout from the plan.
+> `deploy/platform/` manifests described below are created cycle by cycle (cycle 1 `deploy/web-ui` is written, not yet applied). Sections marked *(planned)* describe the intended layout from the plan.
 
 ## 1. Environments
 
@@ -180,6 +179,26 @@ Follow the cycles in `docs/migration-plan.md` section 9:
 14. scale benchmark
 15. health-service and node-agent
 16. legacy retirement and production cutover (copies configuration only)
+
+### 5.1 Cycle 1: web-ui
+
+Static UI on unprivileged nginx (`nginxinc/nginx-unprivileged:1.28.2-alpine3.23-slim`), namespace `streaminsight-staging`.
+Needs legacy-core and the Gateway from cycle 0 (the new route sits beside the legacy route; nothing is removed).
+
+```bash
+aws ecr create-repository --repository-name streaminsight/web-ui --image-tag-mutability IMMUTABLE --region us-east-1
+services/web-ui/prepare-context.sh                       # static/* from git baseline 1eab3b9, byte-identical
+deploy/kaniko/build.sh web-ui build-context/web-ui 1.0.0-<sha7>
+helm upgrade --install web-ui deploy/web-ui -n streaminsight-staging \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/web-ui --set image.tag=1.0.0-<sha7> --wait
+tests/cycle1/run-all.sh
+```
+
+- The `HTTPRoute` takes only the exact paths `/`, `/index.html`, `/app.js`, `/styles.css`, `/notifications-guide.html`.
+  Exact beats legacy-core's `PathPrefix /`, so `/api/*`, `/media/proxy/*`, `/healthz` and unknown paths still go to legacy-core.
+- Rollback: `helm rollback web-ui` (pods), or `helm upgrade web-ui ... --reuse-values --set route.enabled=false` / `helm uninstall web-ui`
+  (UI back on legacy-core; its route is never modified).
+- Order: deploy web-ui after cycle 0 and before any API cycle. Later API cycles do not touch the web-ui route.
 
 ## 6. Troubleshooting
 

@@ -1,0 +1,42 @@
+# Namespace: streaminsight-staging (PSA baseline, warn/audit restricted). This pod satisfies "restricted".
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/web-ui
+  repository: ""
+  tag: ""                     # e.g. 1.0.0-<sha7>
+  pullPolicy: IfNotPresent
+
+replicaCount: 2
+containerPort: 8080
+service:
+  port: 80
+
+# Extra pod annotations; `--set-string podAnnotations.rollout=$(date +%s)` forces a rolling update with an unchanged tag.
+podAnnotations: {}
+
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { memory: 128Mi }
+
+terminationGracePeriodSeconds: 30
+preStopSleepSeconds: 5        # let the gateway drop the endpoint before nginx drains (no 5xx during rollouts)
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# --- Gateway route (strangler step, plan Appendix A: "/", static -> web-ui) -----------------------
+# Only these exact paths move from legacy-core. Exact beats the legacy route's PathPrefix "/" in Gateway API
+# precedence, and every other path (/api/*, /media/proxy/*, unknown paths, /healthz) still reaches legacy-core.
+# The legacy-core HTTPRoute is not touched. Rollback: `helm rollback web-ui` / `helm uninstall web-ui` (or set
+# route.enabled=false) and the legacy route serves the UI again.
+route:
+  enabled: true
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []
+  exactPaths:
+    - /
+    - /index.html
+    - /app.js
+    - /styles.css
+    - /notifications-guide.html

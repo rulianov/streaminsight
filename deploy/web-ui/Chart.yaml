@@ -1,0 +1,6 @@
+apiVersion: v2
+name: web-ui
+description: StreamInsight static UI (monolith static/* at baseline 1eab3b9) on an unprivileged nginx; strangler step for the UI paths
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
