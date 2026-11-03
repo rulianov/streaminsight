@@ -3,13 +3,14 @@
 # header-only oversize / zero length; tus protocol details and a small real TS through tus with analyze=true.
 source "$(dirname "$0")/common.sh"
 tools_start || exit 1
-SAMP=$(mktemp); SAMPLER_PID=$(pod_sampler "$SAMP" "$SEL_CAT" 2); trap 'kill $SAMPLER_PID 2>/dev/null; rm -f $SAMP' EXIT
+SAMP=$(mktemp); SAMPLER_PID=$(cat_sampler "$SAMP" 2); trap 'kill $SAMPLER_PID 2>/dev/null; rm -f $SAMP' EXIT
 free0=$(root_free_mb)
 absorb < <(T expect100.py "$(echo $GSVC | sed 's#http://##')")
 out=$(T upload_single.py "$GSVC" 2147483648 si5-2g.ts si5-seed-2g 2>&1); echo "$out" | grep -v '^PATH' | absorb
 echo "$out" | grep '^PATH' | sed 's/^PATH //' | while read -r p aid x; do track_file "$p"; echo "AID $aid" ; done | tee /tmp/si5-aid.txt >/dev/null
-kill $SAMPLER_PID 2>/dev/null; sample_peaks "$SAMP" | sed 's/^/  /'
-peak=$(sample_peaks "$SAMP" | awk '/^ALL/{print $2}'); [[ -n "$peak" ]] && awk -v p="$peak" 'BEGIN{exit !(p<300)}' && ok "catalog pod memory peak ${peak} MiB (< 300 MiB) during the 2 GiB upload" || bad "memory peak '${peak}' MiB"
+kill $SAMPLER_PID 2>/dev/null; cat_peaks "$SAMP" | sed 's/^/  /'
+read -r _ peak dirty cpu < <(cat_peaks "$SAMP" | awk '/^ALL/')
+[[ -n "$peak" ]] && awk -v p="$peak" 'BEGIN{exit !(p<300)}' && ok "catalog pod RSS (anon) peak ${peak} MiB (< 300 MiB) during the 2 GiB upload; dirty page cache peak ${dirty} MiB" || bad "RSS peak '${peak}' MiB"
 m=$(Tb lib_probe.py "$PSVC" "$UP/si5-2g.ts"); echo "  title in the P list: $m"; [[ "$m" == "Big upload" ]] && ok "P lists the 2 GiB upload with its title (meta.source checked in 03)" || bad "title '$m'"
 free1=$(root_free_mb); d=$((free0-free1)); (( d < 200 )) && ok "node root disk delta ${d} MB during the 2 GiB upload" || bad "root disk delta ${d} MB"
 # small real TS through tus

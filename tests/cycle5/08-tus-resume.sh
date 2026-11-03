@@ -21,7 +21,7 @@ fi
 # client into the pod
 cat "$CDIR/lib.py" "$CDIR/tus_client.py" | KI exec -i "$TOOLS" -- sh -c 'cat > /tmp/tusrun.py'
 KI exec "$TOOLS" -- sh -c "rm -f $LOG; nohup python /tmp/tusrun.py http://media-catalog-api.$ING_NS.svc.cluster.local $SIZE $SEED $NAME 268435456 false > $LOG 2>&1 &"
-SAMP=$(mktemp); SAMPLER_PID=$(pod_sampler "$SAMP" "$SEL_CAT" 3)
+SAMP=$(mktemp); SAMPLER_PID=$(cat_sampler "$SAMP" 3)
 tl() { kx exec "$TOOLS" -- tail -n "${1:-1}" $LOG; }
 lastsent() { kx exec "$TOOLS" -- sh -c "grep ' SENT ' $LOG | tail -1 | awk '{print \$3}'"; }
 lastpod() { kx exec "$TOOLS" -- sh -c "grep 'PATCH start' $LOG | tail -1 | awk '{print \$5}'"; }
@@ -72,7 +72,7 @@ n_err=$(kx exec "$TOOLS" -- sh -c "grep -c 'ERR PATCH' $LOG"); echo "  PATCH err
 (( n_err >= 1 )) && ok "the SIGKILL cut a PATCH in flight (client saw the error and resumed)" || echo "  NOTE: no PATCH was in flight when the container died"
 # throughput and resources
 dt=$((T1-T0)); echo "  upload wall time ${dt} s incl. kills = $((SIZE/dt/1000000)) MB/s average; NIC enp1s0f0 rx+tx bytes during run: $(( ($(echo $nicU1|awk '{print $1+$2}') - $(echo $nicU0|awk '{print $1+$2}'))/1000000 )) MB"
-sample_peaks "$SAMP" | sed 's/^/  /'; rm -f "$SAMP"
+cat_peaks "$SAMP" | sed 's/^/  /'; rm -f "$SAMP"
 # recording during the upload
 if [[ -n "$REC" ]]; then
   sleep 5; RSZ=$(LX sh -c "stat -c %s $REC"); echo "  recording during upload: $RSZ bytes (baseline ${BSZ:-n/a})"; rs1=$(rec_status); echo "  status before: $rs0" | cut -c1-250; echo "  status after : $rs1" | cut -c1-250

@@ -182,3 +182,35 @@ with psycopg.connect(os.environ['CAT_DB_URL'], autocommit=True) as c:
         for row in cur.fetchall(): print('\t'.join(str(v) for v in row))
 " 2>/dev/null
 }
+
+# cat_sampler <outfile> [interval] : lines "epoch pod anon_bytes dirty_bytes cache_bytes cpu_usec" for every Running catalog pod (anon = the RSS that matters;
+# memory.peak also counts clean page cache, which fills up to the limit while a file is read back and is reclaimable)
+cat_sampler() {
+  local out="$1" iv="${2:-2}"
+  ( while :; do
+      for p in $(KI get pods -l "$SEL_CAT" --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null); do
+        ( r=$(KI exec "$p" -c media-catalog-api -- sh -c 'echo $(grep -E "^(anon|file_dirty|file) " /sys/fs/cgroup/memory.stat | cut -d" " -f2 | tr "\n" " ") $(grep usage_usec /sys/fs/cgroup/cpu.stat | cut -d" " -f2)' 2>/dev/null); [[ -n "$r" ]] && echo "$(date +%s.%N | cut -c1-14) $p $r" >> "$out" ) &
+      done
+      sleep "$iv"
+    done ) >/dev/null 2>&1 &
+  echo $!; disown $! 2>/dev/null
+}
+# cat_peaks <file> : per pod peak anon / dirty (MiB) and peak and mean CPU (cores); last line "ALL max_anon max_dirty max_cpu"
+cat_peaks() {
+  python3 - "$1" <<'PY'
+import collections, sys
+rows = collections.defaultdict(list)
+for line in open(sys.argv[1]).read().splitlines():
+    f = line.split()
+    if len(f) == 7: rows[f[1]].append((float(f[0]), int(f[2]), int(f[3]), int(f[4]), int(f[5])))
+ma = md = mc = 0
+for pod, r in sorted(rows.items()):
+    r.sort(); a = max(x[1] for x in r) / 1048576; d = max(x[2] for x in r) / 1048576
+    rates = [(b[4] - x[4]) / 1e6 / (b[0] - x[0]) for x, b in zip(r, r[1:]) if b[0] - x[0] > 0.5]
+    pc = max(rates) if rates else 0.0
+    mean = (r[-1][4] - r[0][4]) / 1e6 / (r[-1][0] - r[0][0]) if len(r) > 1 and r[-1][0] > r[0][0] else 0.0
+    ma, md, mc = max(ma, a), max(md, d), max(mc, pc)
+    print(f"  {pod}: {len(r)} samples, anon (RSS) peak {a:.0f} MiB, dirty page cache peak {d:.0f} MiB, cpu peak {pc:.2f} cores, mean {mean:.2f}")
+print(f"ALL {ma:.0f} {md:.0f} {mc:.2f}")
+PY
+}
