@@ -1,0 +1,14 @@
+# Pins for the image build (pip install -c constraints.txt). Design: docs/cycle3-media-batch.md section 2.1.
+#
+# numpy, srt, defusedxml and psutil MUST equal the versions in the running legacy-core image, because srt controls the
+# SRT/WebVTT text and numpy the alignment similarity ("identical artifacts"). Get them read-only (deployer or tester):
+#   kubectl -n streaminsight-ingest exec deploy/legacy-core -- pip freeze | grep -iE '^(numpy|srt|defusedxml|psutil)=='
+# and append the four lines below before the first build. Until then those four are unpinned (the baseline ranges apply).
+#
+#   numpy==<legacy-core version>
+#   srt==<legacy-core version>
+#   defusedxml==<legacy-core version>
+#   psutil==<legacy-core version>
+#
+# Same driver as pq-service:
+psycopg[binary]==3.2.13

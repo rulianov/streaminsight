@@ -224,6 +224,42 @@ tests/cycle2/run-all.sh
 - Set `--set appArmorUnconfined=false` on clusters without the containerd AppArmor denial (for example EKS).
 - Test clips (`si-test-*`) are written to the legacy data PVC by the tests and removed by `tests/cycle2/99-cleanup.sh`.
 
+### 5.3 Cycle 3: media-batch
+
+Batch media analysis: alignment (`POST /api/media/align`), caption extraction (`POST /api/media/captions`, `GET /api/media/captions/{key}/{file}`),
+job status (`GET /api/media/jobs/{key}`) and audio levels (`GET|POST /api/audio`). `media-batch-api` Deployment (2 replicas) plus two KEDA
+ScaledJobs from one image: `media-batch-worker` (align + captions, max 1 at a time, as the monolith's `Semaphore(1)`) and `media-batch-audio`
+(max 2 at a time; the monolith is unbounded). Queue and job state live in PostgreSQL database `mediabatch`; results and caches are files on an NFS
+RWX PVC `media-batch-data` (20Gi) with the monolith's layout; media is read from legacy-core's PVC `legacy-core-data`, mounted read-only at the
+same path. Namespace `streaminsight-ingest` (AppArmor Unconfined on the workers only). Design: `docs/cycle3-media-batch.md`.
+
+```bash
+aws ecr create-repository --repository-name streaminsight/media-batch --image-tag-mutability IMMUTABLE --region us-east-1
+# 1. pins: append numpy/srt/defusedxml/psutil from the running legacy-core image to services/media-batch/constraints.txt (see its header)
+kubectl -n streaminsight-ingest exec deploy/legacy-core -- pip freeze | grep -iE '^(numpy|srt|defusedxml|psutil)=='
+# 2. platform: the role `mediabatch` is in deploy/platform/cnpg/cluster.yaml (managed.roles); db-init.sh adds it if the file was not applied
+deploy/media-batch/db-init.sh                             # role + Database CR in si-pg, Secret media-batch-db (no password is printed)
+services/media-batch/prepare-context.sh                   # baseline 1eab3b9 streamscope + adapter -> build-context/media-batch
+deploy/kaniko/build.sh media-batch build-context/media-batch 1.0.0-<sha7>      # tag format <semver>-<sha7>
+helm upgrade --install media-batch deploy/media-batch -n streaminsight-ingest \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-batch --set image.tag=1.0.0-<sha7> --wait
+tests/cycle3/run-all.sh
+```
+
+- A pre-install/pre-upgrade hook Job runs `python -m media_batch migrate` (idempotent). `db-init.sh` must run first (hook and KEDA need the Secret).
+  The Secret name is `APP_SECRET` for the script (default `media-batch-db`) and `database.secretName` for the chart; keep them equal.
+- The route (one rule, Exact `/api/media/align`, PathPrefix `/api/media/captions`, PathPrefix `/api/media/jobs`, Exact `/api/audio`) beats
+  legacy-core's `PathPrefix /` and is disjoint from `/api/pq` and from the cycle 4 media-inspector paths. Nobody may claim `PathPrefix /api/media`.
+  Rollback of traffic: `helm upgrade media-batch deploy/media-batch -n streaminsight-ingest --reset-then-reuse-values --set route.enabled=false`
+  (legacy-core's own `MediaJobs` never stopped; job keys and caches are not shared between the two sides); pods: `helm rollback media-batch`.
+- Both ScaledJobs use `scalingStrategy: accurate`: the trigger counts only queued rows, so KEDA's `default` would hold back the second audio job.
+- Helm 4 applies server-side. KEDA rewrites `cpu` of the ScaledJob container requests as strings, so `workers.*.resources.requests.cpu` must be quoted
+  strings in values. Use `--reset-then-reuse-values` (not `--reuse-values`) so chart default changes are picked up.
+- `constraints.txt` must pin numpy, srt, defusedxml and psutil to the legacy-core image versions, otherwise artifact parity can fail for reasons unrelated to the service.
+- Set `--set worker.appArmorUnconfined=false` on clusters without the containerd AppArmor denial (for example EKS). The API never needs it (`api.appArmorUnconfined: false`).
+- Media roots default to `captures` and `uploads` under `/var/lib/streamscope`; if the staging config has non-empty `media_dirs`, add them to `mediaRoots` in values (the tester verifies this).
+- Test clips (`si-*`) are written to the legacy data PVC by the tests and removed by `tests/cycle3/99-cleanup.sh`.
+
 ## 6. Troubleshooting
 
 | Symptom | Check |

@@ -24,6 +24,11 @@ spec:
         login: true
         passwordSecret:
           name: pq-db-credentials
+      - name: mediabatch         # cycle 3; password Secret created by deploy/media-batch/db-init.sh
+        ensure: present
+        login: true
+        passwordSecret:
+          name: mediabatch-db-credentials
   postgresql:
     parameters:
       max_wal_size: "1GB"

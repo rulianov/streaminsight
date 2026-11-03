@@ -1,0 +1,117 @@
+# Namespace: streaminsight-ingest (PSA privileged). Cycle 3, design: docs/cycle3-media-batch.md
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-batch   (required)
+  repository: ""
+  tag: ""                     # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+# Same user for API and workers. Files written by legacy-core (root, umask 022) are world-readable.
+# Fallback if a listed media file is unreadable: runAsUser 0 (capabilities stay dropped).
+runAsUser: 10001
+
+podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+
+# --- Database -------------------------------------------------------------------------------------------------
+# Secret created by deploy/media-batch/db-init.sh (never in git / values). Key `uri` holds the full connection URI.
+# db-init.sh takes the Secret name from its APP_SECRET env; keep both in step if you change it.
+database:
+  secretName: media-batch-db
+  secretKey: uri
+  schema: public
+  migrate: true               # pre-install/pre-upgrade hook Job: `python -m media_batch migrate` (idempotent)
+
+# --- Media inputs ---------------------------------------------------------------------------------------------
+# Legacy-core's PVC, mounted READ-ONLY at the SAME path so absolute paths from the UI/API stay valid.
+# RWO local-path: API, workers and legacy-core must share the node (true on the single-node cluster; ends in cycle 5).
+legacy:
+  claimName: legacy-core-data
+  mountPath: /var/lib/streamscope
+# Media roots as legacy-core resolves them (capture_dir, upload_dir, then the staging config's media_dirs).
+# The tester verifies that media_dirs is [] in the staging config; append its entries here if it is not.
+mediaRoots:
+  - /var/lib/streamscope/captures
+  - /var/lib/streamscope/uploads
+
+# --- Results and caches -----------------------------------------------------------------------------------------
+# NFS RWX PVC owned by media-batch: cache/media-jobs/<key>.json, media-jobs/artifacts/<key>/, audio/<key>.json, index/, alignment/.
+data:
+  claimName: media-batch-data
+  storageClassName: nfs
+  accessMode: ReadWriteMany
+  size: 20Gi
+  mountPath: /var/lib/media-batch
+  cacheSubdir: cache          # MB_CACHE_DIR = mountPath/cacheSubdir (part of the job key: do not change after go-live)
+
+# --- media-batch-api ------------------------------------------------------------------------------------------
+api:
+  replicaCount: 2
+  httpPort: 8080
+  service:
+    port: 80
+  # The API starts no subprocess, so it keeps the container runtime's default AppArmor profile.
+  appArmorUnconfined: false
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 1Gi }
+  terminationGracePeriodSeconds: 30
+  preStopSleepSeconds: 5      # let the gateway drop the endpoint before the pod stops (no 5xx during rollouts)
+  tmpSize: 256Mi
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+# --- Workers (KEDA ScaledJobs: one Kubernetes Job per claimed row) ---------------------------------------------
+# k3s on Ubuntu 26.04 (kernel 7.0): containerd's default AppArmor profile denies a process signalling its own
+# children. run_job(isolate=True) uses os.killpg, subprocess.run(timeout=...) kills children, and SIGTERM handling kills
+# descendants. Needs a privileged-PSA namespace. Set false on clusters without the denial (e.g. EKS). Workers only.
+worker:
+  appArmorUnconfined: true
+  pollingInterval: 5
+  heartbeatSeconds: 2
+  staleSeconds: 90            # reaper: re-queue a running job without heartbeat for this long
+  maxAttempts: 3
+  reapIntervalSeconds: 30
+  queueLimit: 4               # legacy constant (MediaJobs.request); changing it breaks parity
+  ttlSecondsAfterFinished: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  terminationGracePeriodSeconds: 30
+  workSize: 2Gi               # emptyDir /work (caption exports, capped at 256 MiB, plus bitmap PNG folders); never NFS
+  tmpSize: 1Gi                # emptyDir /tmp (run_job result files)
+
+# Two ScaledJobs from one template and one image. `scalingStrategy: accurate`: the trigger query counts only `queued`
+# rows (running jobs are claimed rows), so KEDA's `default` strategy would subtract running Jobs from a queue length that
+# already excludes them and hold back the second audio job. With maxReplicaCount 1 both strategies behave the same.
+# No CPU limit: decoders burst (nice 15 / 10 and ionice keep them behind live probes and legacy-core).
+# cpu MUST be a quoted STRING: KEDA rewrites it as "2" in the ScaledJob and Helm's server-side apply conflicts on 2 vs "2".
+workers:
+  media:
+    name: media-batch-worker
+    class: media
+    tasks: [align, captions]    # mirrors Semaphore(1) in media_jobs.py: one media job at a time
+    maxReplicaCount: 1
+    activeDeadlineSeconds: 2400 # 1800 s job timeout plus publish
+    resources:
+      requests: { cpu: "2", memory: 1Gi }
+      limits: { memory: 4Gi }
+  audio:
+    name: media-batch-audio
+    class: audio
+    tasks: [audio]              # legacy runs audio outside the media slot and without a bound; 2 at a time here
+    maxReplicaCount: 2
+    activeDeadlineSeconds: 3900 # 3600 s job timeout plus publish
+    resources:
+      requests: { cpu: "1", memory: 512Mi }
+      limits: { memory: 2Gi }
+
+# --- Gateway route (strangler) -----------------------------------------------------------------------------------
+# Lives next to the Service in streaminsight-ingest (no ReferenceGrant needed) and attaches cross-namespace to the
+# Gateway in streaminsight-staging (its allowedRoutes selector accepts namespaces labelled part-of=streaminsight).
+# Exact beats PathPrefix, then the longest prefix: these rules beat legacy-core's PathPrefix / and do not overlap
+# pq-service (/api/pq) or the cycle 4 media-inspector paths. Nobody may claim PathPrefix /api/media.
+# Rollback: route.enabled=false (traffic returns to legacy-core, whose own MediaJobs never stopped).
+route:
+  enabled: true
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []
