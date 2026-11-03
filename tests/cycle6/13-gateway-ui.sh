@@ -69,7 +69,7 @@ c=$(gcode -X DELETE -H 'Content-Type: application/json' --data-binary '{"scope":
 PIN="http://ts-analysis-api.$ING_NS.svc.cluster.local"; LIN="http://legacy-core.$ING_NS.svc.cluster.local"; rid=$(analyze P "$R1"); wait_analysis P "$rid"
 for what in "/api/analyses?limit=200" "/api/analysis/$rid" "/api/analysis/17"; do
   p=$(KI exec -i "$TOOLS_POD" -- python - "$(jq -cn --arg b "$PIN" --arg p "$what" '{base:$b,paths:[$p],threads:1,duration:12,rps:20}')" < "$CDIR/loadgen.py" | jq -c '{n:.requests,errors,p50_ms,p95_ms}')
-  l=$(KI exec -i "$TOOLS_POD" -- python - "$(jq -cn --arg b "$LIN" --arg p "$([[ $what == "/api/analysis/$rid" ]] && echo /api/analysis/21 || echo "$what")" '{base:$b,paths:[$p],threads:1,duration:12,rps:20}')" < "$CDIR/loadgen.py" | jq -c '{n:.requests,errors,p50_ms,p95_ms}')
+  l=$(KI exec -i "$TOOLS_POD" -- python - "$(jq -cn --arg b "$LIN" --arg p "$([[ $what == "/api/analysis/$rid" ]] && echo /api/analysis/17 || echo "$what")" '{base:$b,paths:[$p],threads:1,duration:12,rps:20}')" < "$CDIR/loadgen.py" | jq -c '{n:.requests,errors,p50_ms,p95_ms}')
   echo "TIMING $what: service $p | monolith $l"
 done
 finish
