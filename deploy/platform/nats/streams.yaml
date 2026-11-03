@@ -24,6 +24,7 @@ spec:
                   --max-msgs=-1 --max-msg-size=-1 --replicas 1 --dupe-window 2m --defaults
               fi
               # Cycle 6: EVENTS. Later cycles add subjects with `nats stream edit`.
+              # (the JSON output escapes ">" as \u003e, so the final check greps the prefix only.)
               # Never add request-reply subjects (si.v1.probe.cmd.>): the stream would answer them with a PubAck.
               if nats $S stream info EVENTS >/dev/null 2>&1; then echo "EVENTS exists"; else
                 cat > /tmp/events.json <<'EOF'
@@ -31,4 +32,4 @@ spec:
               EOF
                 nats $S stream add EVENTS --config /tmp/events.json
               fi
-              nats $S stream info EVENTS -j | grep -q 'si.v1.scte35.>'
+              nats $S stream info EVENTS -j | grep -q 'si.v1.scte35.'
