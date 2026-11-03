@@ -164,7 +164,7 @@ class ForwardingTest(unittest.TestCase):
         self.other.affinity.refresh()
         self.assertEqual(self.other.affinity._idle, {})
 
-    def test_head_and_body_are_one_write_direct_and_relayed(self):
+    def test_coalesced_head_and_body_wire_format_direct_and_relayed(self):
         import socket
         for entry in (self.owner, self.other):
             sock = socket.create_connection(("127.0.0.1", entry.port), timeout=10)

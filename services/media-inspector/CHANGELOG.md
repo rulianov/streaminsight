@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2
+- Cycle 4 fix (tester, warm p95 gate 1.5x legacy missed at 1.46-1.62x): the in-service affinity hop is cheaper.
+  The relay now speaks raw HTTP/1.1 to the owner (prebuilt request bytes, `readline` head parsing instead of
+  `http.client`'s email-based parser, `TCP_NODELAY`, keep-alive pool kept); bodies up to 4 MiB are read whole and leave
+  with the response head in one write (also for locally served frames: one segment instead of two); the resolved path used
+  as the hash key is remembered for 5 s. Unsupported framing (chunked, 1xx) or a truncated body before anything was sent
+  falls back to serving locally (`affinity_fallback`). Owner selection, headers, status codes and bodies are unchanged.
+
 ## 1.0.1
 - Fix (cycle 4 tester): a request with `Expect: 100-continue` (curl sends it for bodies > 1 MiB) crashed the handler thread
   (`AttributeError: _sent` in `end_headers`, called by http.server before `send_response`) and the client got no answer. The
