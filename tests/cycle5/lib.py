@@ -32,3 +32,30 @@ def pctl(v, q):
     v = sorted(v); return v[min(len(v) - 1, int(round(q * (len(v) - 1))))] if v else 0
 def finish():
     print(f"-- {FAILS} failed"); sys.exit(1 if FAILS else 0)
+# ---- deterministic, non-sparse, seekable data: block i (1 MiB) = SHAKE-256(seed || i) expanded to 1 MiB (BLAKE2b-seeded) ----
+BLK = 1 << 20
+def block(seed, i, ts=False):
+    d = bytearray(hashlib.shake_256(hashlib.blake2b(seed + str(i).encode(), digest_size=32).digest()).digest(BLK))
+    if ts:
+        d[0::188] = b"\x47" * len(d[0::188])
+    return bytes(d)
+def stream(seed, start, end, ts=False):
+    """yield the bytes [start, end) of the infinite stream (1 MiB pieces)"""
+    pos = start
+    while pos < end:
+        i, o = divmod(pos, BLK)
+        b = block(seed, i, ts)[o:o + min(BLK - o, end - pos)]
+        yield b; pos += len(b)
+def expected_sha(seed, size, ts=False):
+    h = hashlib.sha256()
+    for b in stream(seed, 0, size, ts): h.update(b)
+    return h.hexdigest()
+def download_sha(base, path, timeout=900):
+    h, p, _ = split(base); c = http.client.HTTPConnection(h, p, timeout=timeout)
+    c.request("GET", "/api/capture/download?path=" + urllib.parse.quote(path)); r = c.getresponse()
+    s = hashlib.sha256(); n = 0
+    while True:
+        b = r.read(1 << 20)
+        if not b: break
+        s.update(b); n += len(b)
+    c.close(); return r.status, n, s.hexdigest()

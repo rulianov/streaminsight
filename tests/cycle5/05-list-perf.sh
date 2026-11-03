@@ -6,11 +6,13 @@ n=$(LX sh -c "ls $CAPS/si5-perf 2>/dev/null | wc -l" | tr -d ' ')
 if [[ "$n" -lt 1990 ]]; then
   LXI python - "$CAPS/si5-perf" <<'PY'
 import os, sys, time
+from concurrent.futures import ThreadPoolExecutor
 d = sys.argv[1]; os.makedirs(d, exist_ok=True); now = time.time()
-for i in range(1990):
+def mk(i):   # NFS file creation costs ~1.3 s per file sequentially on this share (finding): 48 threads
     p = f"{d}/p{i:04d}.ts"
     with open(p, "wb") as f: f.write(bytes([0x47, 0, 0x10, 0x10]) + bytes(184))
     os.utime(p, (now - i - 100, now - i - 100))
+with ThreadPoolExecutor(48) as ex: list(ex.map(mk, range(1990)))
 PY
 fi
 n=$(LX sh -c "ls $CAPS/si5-perf | wc -l" | tr -d ' '); [[ "$n" -ge 1990 ]] && ok "$n synthetic files in captures/si5-perf" || bad "only $n synthetic files"

@@ -25,6 +25,7 @@ p95l, p95p = pctl(res["L"], .95), pctl(res["P"], .95)
 print(f"  OVERALL L p50 {pctl(res['L'], .5)*1000:.0f} p95 {p95l*1000:.0f} ms | P p50 {pctl(res['P'], .5)*1000:.0f} p95 {p95p*1000:.0f} ms | ratio P/L p95 {p95p/p95l:.2f}")
 check(n >= 2000, f"list has >= 2000 files ({n})")
 check(p95p <= 1.5 * p95l, f"P p95 {p95p*1000:.0f} ms <= 1.5 x L p95 {p95l*1000:.0f} ms (ratio {p95p/p95l:.2f})")
-la = [(f["name"], f["size"]) for f in sa["files"]]; lb = [(f["name"], f["size"]) for f in sb["files"] if "out.ts" not in f["name"]]
-check(sorted(la) == sorted(lb) or len(la) == len(lb) + 1, "same set of files on L and P at 2000+ (2000-entry cut-off branch)")
+la = {(f["name"], f["size"]) for f in sa["files"]}; lb = {(f["name"], f["size"]) for f in sb["files"]}
+common = len(la & lb)
+check(len(sa["files"]) == len(sb["files"]) == 2000 and common >= 1995, f"both stop at the legacy 2000-entry cut-off (unsorted branch); {common} of 2000 entries identical (the rest differ with directory order and the dangling out.ts symlink)", (len(sa["files"]), len(sb["files"]), common))
 finish()

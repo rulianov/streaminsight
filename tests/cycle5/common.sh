@@ -98,3 +98,75 @@ for link, tgt in ((f"{caps}/si5-{run}-link.ts", f"{caps}/si5-{run}-c1.ts"), (f"{
 PY
   ok "test media created (3 captures + pcap sibling, nested, symlinks, upper-case, unicode name, notes.txt, 2 uploads)"
 }
+
+# ---- scratch catalog pods (own DB schema `catscratch`, the same si-media mount; never the shared Deployment) --------------------------------
+# scr_pod <name> '<json object of env overrides>' : a pod built from the live Deployment's pod spec with the overrides, labelled ct5-scratch.
+# The importer is off unless the overrides turn it on (it must not write the shared tables: the scratch schema is separate anyway).
+SCR_SCHEMA=catscratch
+scr_pod() {
+  local name="$1" ov="${2:-{\}}"
+  KI delete pod "$name" --ignore-not-found --wait=true >/dev/null 2>&1
+  KI get deploy media-catalog-api -o json | jq --arg n "$name" --arg sch "$SCR_SCHEMA" --argjson ov "$ov" '
+    .spec.template.spec as $s
+    | {apiVersion:"v1", kind:"Pod", metadata:{name:$n, labels:{"app.kubernetes.io/name":"ct5-scratch"}},
+       spec:($s | .terminationGracePeriodSeconds=20 | .automountServiceAccountToken=false | .enableServiceLinks=false
+         | .containers[0].lifecycle=null | .containers[0].resources={requests:{cpu:"50m",memory:"128Mi"},limits:{memory:"1Gi"}}
+         | .containers[0].env = ((.containers[0].env | map(. as $e | select(($e.name != "CAT_DB_SCHEMA") and (($ov | has($e.name)) | not)))) + [{name:"CAT_DB_SCHEMA",value:$sch}] + ($ov | to_entries | map({name:.key,value:.value}))))}' \
+    | KI apply -f - >/dev/null || return 1
+  local i; for ((i=0; i<90; i++)); do [[ "$(KI get pod "$name" -o jsonpath='{.status.phase}' 2>/dev/null)" == Running ]] && break; sleep 1; done
+  # the app needs the schema before it serves requests: migrate inside the pod (idempotent), the app retries the DB itself
+  KI exec "$name" -c media-catalog-api -- python -m media_catalog migrate >/dev/null 2>&1 || true
+  for ((i=0; i<30; i++)); do [[ -n "$(scr_ip "$name")" ]] && break; sleep 1; done
+}
+scr_ip() { KI get pod "$1" -o jsonpath='{.status.podIP}' 2>/dev/null; }
+scr_url() { echo "http://$(scr_ip "$1"):8080"; }
+scr_cleanup() { KI get pods -l app.kubernetes.io/name=ct5-scratch -o name 2>/dev/null | xargs -r kubectl --kubeconfig="$KUBECONFIG" -n "$ING_NS" delete --ignore-not-found --wait=false >/dev/null 2>&1; true; }
+
+# ---- resource sampling from inside the pods (cgroup v2), copied from cycle 6 ----
+pod_sampler() {
+  local out="$1" sel="$2" iv="${3:-2}"
+  ( while :; do
+      for p in $(KI get pods -l "$sel" --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null); do
+        ( r=$(KI exec "$p" -- sh -c 'echo $(cat /sys/fs/cgroup/memory.current) $(cat /sys/fs/cgroup/memory.peak) $(grep usage_usec /sys/fs/cgroup/cpu.stat | cut -d" " -f2)' 2>/dev/null); [[ -n "$r" ]] && echo "$(date +%s.%N | cut -c1-14) $p $r" >> "$out" ) &
+      done
+      sleep "$iv"
+    done ) >/dev/null 2>&1 &
+  echo $!; disown $! 2>/dev/null
+}
+# sample_peaks <file> : per pod: peak memory (MiB, memory.peak), peak and mean CPU (cores, from usage_usec deltas); one summary line per pod, then "ALL maxmem maxcpu"
+sample_peaks() {
+  python3 - "$1" <<'PY'
+import collections, sys
+rows = collections.defaultdict(list)
+try:
+    lines = open(sys.argv[1]).readlines()
+except OSError:
+    lines = []
+for line in lines:
+    f = line.split()
+    if len(f) == 5:
+        rows[f[1]].append((float(f[0]), int(f[2]), int(f[3]), int(f[4])))
+mm = mc = 0
+for pod, r in sorted(rows.items()):
+    r.sort()
+    peak = max(x[2] for x in r) / 1048576
+    rates = [(b[3] - a[3]) / 1e6 / (b[0] - a[0]) for a, b in zip(r, r[1:]) if b[0] - a[0] > 0.5]
+    pc = max(rates) if rates else 0.0
+    mean = (r[-1][3] - r[0][3]) / 1e6 / (r[-1][0] - r[0][0]) if len(r) > 1 and r[-1][0] > r[0][0] else 0.0
+    mm, mc = max(mm, peak), max(mc, pc)
+    print(f"  {pod}: {len(r)} samples, memory peak {peak:.0f} MiB, cpu peak {pc:.2f} cores, mean {mean:.2f} cores")
+print(f"ALL {mm:.0f} {mc:.2f}")
+PY
+}
+
+
+SEL_CAT='app.kubernetes.io/name=media-catalog,app.kubernetes.io/component=api'
+# rx_tx : bytes received/sent on the NFS NIC of the node
+nic_bytes() { node "awk '/enp1s0f0/ {gsub(\":\",\" \"); print \$2, \$10}' /proc/net/dev"; }
+root_free_mb() { node "df -m --output=avail / | tail -1" | tr -d ' '; }
+# record_rec <seconds> : start a record on hallmark through legacy-core (L from the workstation via exec), prints the path
+rec_status() { LX python -c "
+import urllib.request,json,sys
+s=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/status'))
+x=[v for v in s['streams'] if v['id']=='hallmark'][0]; m=x['metrics']
+print(json.dumps({'status':x['status'],'error':x['error'],'rtp_loss':m['rtp_loss'],'cc':m['cc_errors'],'sync':m['sync_errors'],'rec':x.get('recording'),'last':x.get('last_recording')}))"; }
