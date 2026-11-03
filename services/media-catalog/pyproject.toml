@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "media-catalog"
+version = "1.0.0"
+description = "StreamInsight media catalog service (file listing, capture metadata, delete, uploads incl. tus resumable uploads) over the unmodified streamscope code"
+requires-python = ">=3.11"
+# streamscope 0.14.0 (baseline 1eab3b9) is installed from the build context before this package.
+dependencies = ["psycopg[binary]>=3.2,<4"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

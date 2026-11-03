@@ -38,6 +38,21 @@ persistence:
   accessMode: ReadWriteOnce
   mountPath: /var/lib/streamscope
 
+# --- Media volume ("Step A" of cycle 5, docs/cycle5-media-catalog.md 4.3) ---------------------------------------------------
+# Default OFF: nothing changes until it is run. With media.claimName set (to `si-media`, created by
+# deploy/media-catalog/storage/si-media.yaml, whose init Job must have completed first), each entry of media.subPaths is mounted from that
+# NFS RWX PVC over the SAME absolute path inside the data mount (<persistence.mountPath>/<subPath>), so every `path` string, capture_meta
+# key and reader keeps working: captures/, uploads/ and pq/ then live on si-media and legacy-core-data keeps only SQLite, config and cache.
+# captures/.thumbnail-slots is a per-pod emptyDir over the NFS path (fcntl.flock slots: no NFS lock round trips, nothing stale after a crash).
+# The Deployment is Recreate: the inputs reconnect in about a minute, so run it when no recording is active.
+# Rollback: `--set media.claimName=` (copy files created since the move back into legacy-core-data first, see deploy/README.md 5.6).
+media:
+  claimName: ""               # "" = off (default)
+  subPaths: [captures, uploads, pq]
+  thumbnailSlots:
+    enabled: true             # emptyDir over <captures>/.thumbnail-slots (only when media.claimName is set)
+    sizeLimit: 8Mi
+
 # Optional: existing PVC holding captures/uploads. Not used; everything is under mountPath.
 resources:
   requests: { cpu: 2, memory: 4Gi }

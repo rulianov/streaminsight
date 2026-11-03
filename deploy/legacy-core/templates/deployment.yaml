@@ -80,10 +80,28 @@ spec:
           resources: {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             - { name: data, mountPath: {{ .Values.persistence.mountPath }} }
+            {{- if .Values.media.claimName }}
+            # Step A: media subdirectories from the NFS PVC, nested over the data mount at the same absolute paths.
+            {{- range .Values.media.subPaths }}
+            - { name: media, mountPath: {{ $.Values.persistence.mountPath }}/{{ . }}, subPath: {{ . }} }
+            {{- end }}
+            {{- if .Values.media.thumbnailSlots.enabled }}
+            - { name: thumbnail-slots, mountPath: {{ .Values.persistence.mountPath }}/captures/.thumbnail-slots }
+            {{- end }}
+            {{- end }}
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: {{ include "legacy-core.name" . }}-data
+        {{- if .Values.media.claimName }}
+        - name: media
+          persistentVolumeClaim:
+            claimName: {{ .Values.media.claimName }}
+        {{- if .Values.media.thumbnailSlots.enabled }}
+        - name: thumbnail-slots
+          emptyDir: { sizeLimit: {{ .Values.media.thumbnailSlots.sizeLimit }} }
+        {{- end }}
+        {{- end }}
         - name: seed
           {{- if .Values.config.existingSecret }}
           secret:

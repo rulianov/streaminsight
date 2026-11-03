@@ -1,0 +1,23 @@
+# Changelog
+
+## 1.0.0
+- First extraction (migration cycle 5) of the media library of the monolith (baseline `1eab3b9`, v0.14.0):
+  `GET /api/files`, `GET /api/capture/download` (Range), `POST /api/capture/meta`, `DELETE /api/capture`, `POST /api/upload`
+  (raw body, `X-Filename`, `X-Capture-*`, 50 GiB cap); same JSON shapes, status codes and error texts.
+- Runs the **unmodified** `streamscope` code: the handler subclasses `streamscope.app.ApiHandler` and reuses `_upload`,
+  `_serve_file`, `_send`, `_json`, `_query`; `MonitorManager.list_media / resolve_media / capture_download / set_capture_meta`,
+  `clean_capture_meta` and `MEDIA_EXTENSIONS` unbound, on a duck-typed manager. Only the validation half of `delete_capture` is copied
+  (`adapters.validate_deletable`); `tests/test_identity.py` pins every reused function and the copy by sha256 of the source.
+- `capture_meta` lives in PostgreSQL (database `catalog`). Bridge until cycle 12: an importer polls legacy-core's `GET /api/files`
+  (every `CAT_IMPORT_INTERVAL_S`, and on demand before a listing that shows a newer file), and catalog writes are written through to
+  legacy-core's `POST /api/capture/meta` (retried 1/5/30 s).
+- `DELETE /api/capture` validates as legacy does, asks the in-use checkers (`CAT_INUSE_URLS`, contract in `api/openapi.yaml`), then
+  delegates the unlink to legacy-core and passes its answer through byte for byte; 503 `legacy-core is unavailable; try again` if it is down.
+- Resumable uploads: tus 1.0.0 (core, creation, expiration, termination) on `/v1/uploads`. Partial data in `.staging/<uuid>.part` on
+  the same NFS export as `uploads/`, session state in PostgreSQL with a PATCH lease (423 while another request writes), the offset is
+  `fstat` of the part file, finishing is one atomic rename, the janitor completes anything a crash left behind.
+- Upload analysis: `POST /api/analyze` through the gateway Service (`CAT_ANALYZE_URL`), so it follows whichever service owns the route.
+- Additions: `/v1/files`, `/v1/files/meta`, `/v1/files/content`, `/v1/resolve` (internal), `X-Served-By: media-catalog`, `X-SI-Pod`,
+  `/healthz`, `/readyz` (staging writable, roots readable, database), `/internal/status`.
+- Deliberate differences from the monolith: a failed `POST /api/upload` closes the connection (an unread body must not corrupt a reused
+  gateway connection); a database outage returns 503 `{"error":"database unavailable"}`.

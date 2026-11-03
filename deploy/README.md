@@ -358,6 +358,75 @@ tests/cycle6/run-all.sh
   `DELETE /api/database` with `scope=all` only to a stub legacy. The staging `EVENTS` stream keeps the test messages for 7 days (`PURGE_EVENTS=1` empties it; it holds nothing else until cycle 8).
 - Worker sizing measured by the tester (`tests/cycle6/12-resources-hpa.sh`): see `docs/migration-plan.md`, cycle 6 findings; the 1Gi request / 4Gi limit are conservative.
 
+### 5.6 Cycle 5: media-catalog (and "Step A", the storage move)
+
+The media library: `GET /api/files`, `GET /api/capture/download` (Range), `POST /api/capture/meta`, `DELETE /api/capture`, `POST /api/upload`
+(raw body, 50 GiB cap) and the additive `/v1/files*` and resumable **tus 1.0.0** `/v1/uploads*`. `media-catalog-api` Deployment (HPA 2..4, PDB
+`minAvailable: 1`, default AppArmor profile). `capture_meta` lives in PostgreSQL database `catalog` (role `catalog`, Secret `media-catalog-db`).
+Namespace `streaminsight-ingest`. Design: `docs/cycle5-media-catalog.md`.
+
+**Step A, the storage move, comes first.** Media stops living on `legacy-core-data` (local-path, 23 GB free on the root disk): the NFS RWX PVC
+**`si-media`** (500Gi) becomes authoritative for `captures/`, `uploads/`, `pq/` and `.staging/`. legacy-core mounts its subdirectories over the **same
+absolute paths** (`/var/lib/streamscope/{captures,uploads,pq}`), so no path string, `capture_meta` key or earlier harness changes. Order matters:
+
+```bash
+export KUBECONFIG=<path to k3s.yaml>          # never print it
+# A1. PVC + folder-creating Job (uid 65534, folders 0777 WITHOUT sticky bit). Must complete BEFORE legacy-core mounts si-media.
+kubectl apply -f deploy/media-catalog/storage/si-media.yaml
+kubectl -n streaminsight-ingest wait --for=condition=complete job/si-media-init --timeout=120s
+# A2. Pre-flight (read-only). Must print nothing; if it prints files, scale legacy-core to 0 and copy them first
+#     (a Job with `cp -a --no-clobber`, mounting legacy-core-data read-only and si-media).
+kubectl -n streaminsight-ingest exec deploy/legacy-core -- find /var/lib/streamscope/captures /var/lib/streamscope/uploads /var/lib/streamscope/pq -type f ! -path '*/.thumbnail-slots/*'
+# A3. legacy-core mounts si-media (Recreate: the 13 inputs reconnect in about a minute; do it when NO recording is active).
+helm upgrade legacy-core deploy/legacy-core -n streaminsight-ingest --reset-then-reuse-values --set media.claimName=si-media --wait
+kubectl -n streaminsight-ingest exec deploy/legacy-core -- sh -c 'mount | grep -E "streamscope/(captures|uploads|pq)"'   # NFS submounts + the thumbnail-slots emptyDir
+# A4. The readers switch to si-media (values only, same mount path; the pods are no longer tied to the legacy node).
+for r in media-inspector media-batch pq-service; do
+  helm upgrade $r deploy/$r -n streaminsight-ingest --reset-then-reuse-values --set legacy.claimName=si-media --wait
+done
+# A5. Smoke: cycle 3 tests 03-04, cycle 4 tests 03-04 (parity subset), cycle 2 test 03 (one PQ job).
+```
+
+Then the catalog itself:
+
+```bash
+aws ecr create-repository --repository-name streaminsight/media-catalog --image-tag-mutability IMMUTABLE --region us-east-1
+# 1. platform: the role `catalog` is in deploy/platform/cnpg/cluster.yaml (managed.roles); db-init.sh adds it if the file was not applied
+deploy/media-catalog/db-init.sh                          # role + Database CR `catalog` in si-pg, Secret media-catalog-db (no password is printed)
+services/media-catalog/prepare-context.sh                # baseline 1eab3b9 streamscope + adapter -> build-context/media-catalog
+deploy/kaniko/build.sh media-catalog build-context/media-catalog 1.0.0-<sha7>      # tag format <semver>-<sha7>
+helm upgrade --install media-catalog deploy/media-catalog -n streaminsight-ingest \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-catalog --set image.tag=1.0.0-<sha7> --wait
+tests/cycle5/run-all.sh
+```
+
+- `db-init.sh` must run first (the migrate hook needs the Secret): `DB=catalog ROLE=catalog APP_SECRET=media-catalog-db` are its defaults; the Secret name must equal
+  `database.secretName`. A pre-install/pre-upgrade hook Job runs `python -m media_catalog migrate` (idempotent).
+- To try the service before it takes traffic, install with `--set route.enabled=false` and test against the Service (`media-catalog-api`), then flip the route on.
+- **Route** (one rule, seven matches): Exact `/api/files`, `/api/upload`, `/api/capture/download`, `/api/capture/meta`, Exact `/api/capture` **with `method: DELETE`**,
+  PathPrefix `/v1/files` and `/v1/uploads`. `POST /api/capture` (buffer/record), `/api/capture/stop` and `/api/capture/trigger` stay with legacy-core, so the
+  tester must check that a buffer capture still reaches legacy-core (Traefik 3.7.10+ supports HTTPRoute method matching). Nobody may claim `PathPrefix /api/capture`, `/api/media` or `/v1`.
+- **Mounts**: the catalog mounts only `si-media` (read-write) at `/var/lib/streamscope`; no `legacy-core-data`. The init container `media-dirs` (uid 65534) re-creates
+  `captures uploads .staging` as 0777 on a share where the storage Job did not run, because the kubelet would create missing directories as `nobody`, mode 0755, and uid 10001 could not write (cycle 4 lesson).
+- **Bridge until cycle 12**: the catalog polls legacy-core's `GET /api/files` every 10 s (and before a listing that shows a newer file) to import titles of recordings, and writes its own
+  metadata changes through to legacy-core's `POST /api/capture/meta`. `DELETE /api/capture` is validated here and the unlink is delegated to legacy-core (503 if it is down).
+  Knobs: `config.legacyUrl`, `config.importIntervalSeconds` (0 = off), `config.inUseUrls` (cycle 6 adds ts-analysis), `config.analyzeUrl` (gateway `/api/analyze`).
+- **Uploads**: single-request `POST /api/upload` (the UI) and tus `/v1/uploads`. Partial tus data lives in `si-media/.staging/<uuid>.part` and finishes with an atomic rename into `uploads/`.
+  The PATCH lease (`config.leaseSeconds`, 15) answers 423 while another request writes; `config.uploadExpirySeconds` (86400) expires idle sessions; the janitor (60 s, one replica per tick) cleans up.
+  If recordings starve during a big upload on the 1 Gb/s NFS link, set `--set config.uploadWriteMBps=50` (per-pod throttle, tus PATCH only).
+- **Draining**: `terminationGracePeriodSeconds: 300`, `CAT_DRAIN_S` 280, preStop sleep 5 s. A rolling update or scale-down lets running uploads finish for up to 280 s; a tus client resumes on another pod afterwards.
+  The HPA scales down only after 600 s of stabilisation, so fewer long single-request uploads are cut.
+- cpu in `api.resources` is a quoted string (same SSA lesson as the ScaledJobs). Use `--reset-then-reuse-values` (not `--reuse-values`) so chart default changes are picked up.
+- Test files created by the tests (`si-test-*`) are removed by `tests/cycle5/99-cleanup.sh`; uploads cannot be deleted through the API.
+
+**Rollback.**
+- Traffic: `helm upgrade media-catalog deploy/media-catalog -n streaminsight-ingest --reset-then-reuse-values --set route.enabled=false`. legacy-core then serves the same files on the same NFS paths;
+  metadata edited through the catalog was written through, except the `source` of uploads. Pods: `helm rollback media-catalog`. The `catalog` database and `si-media` stay.
+- Step A (independent of the catalog route), in reverse order: (1) `helm upgrade ... --set legacy.claimName=legacy-core-data` for media-inspector, media-batch and pq-service;
+  (2) copy the files created since the move back (`cp -a` from `si-media` into `legacy-core-data`, after checking the free root-disk space with `df /` on the node);
+  (3) `helm upgrade legacy-core deploy/legacy-core -n streaminsight-ingest --reset-then-reuse-values --set media.claimName=` (empty = off; Recreate again, no recording active).
+  Files that stay hidden under the overlays in `legacy-core-data` take root-disk space; today that is nothing.
+
 ## 6. Troubleshooting
 
 | Symptom | Check |

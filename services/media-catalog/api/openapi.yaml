@@ -1,0 +1,129 @@
+openapi: 3.0.3
+info:
+  title: media-catalog
+  version: 1.0.0
+  description: |
+    The media library. `/api/*` paths keep the monolith's behaviour exactly (they are what the UI calls); `/v1/*` is the additive
+    contract for other services (plan 4.4: additive-only). Resumable uploads follow tus 1.0.0 (core, creation, expiration,
+    termination); see https://tus.io/protocols/resumable-upload.
+    Every response carries `X-Served-By: media-catalog` and `X-SI-Pod`.
+paths:
+  /api/files:
+    get:
+      summary: Legacy listing, newest first (unsorted once 2000 files are reached, as in the monolith)
+      responses:
+        "200": { description: "{roots, files:[{path,name,size,mtime,root,pcap_available,meta,deletable}]}" }
+  /api/capture/download:
+    get:
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string, enum: [ts, pcap], default: ts } }
+      responses:
+        "200": { description: file, honours Range (206, 416 with `Content-Range: bytes */size`) }
+        "400": { description: '{"error": text}' }
+  /api/capture/meta:
+    post:
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/MetaWrite" } } } }
+      responses:
+        "200": { description: the stored row, schema Meta }
+        "400": { description: '{"error": text}' }
+  /api/capture:
+    delete:
+      summary: Delete a capture (validated here, in-use checked, unlinked by legacy-core until cycle 12)
+      requestBody: { content: { application/json: { schema: { type: object, required: [path], properties: { path: { type: string } } } } } }
+      responses:
+        "200": { description: legacy-core's own body, '{"deleted":true,"path","bytes"}' }
+        "400": { description: '{"error": text}' }
+        "503": { description: 'an in-use checker or legacy-core did not answer' }
+  /api/upload:
+    post:
+      summary: Single-request upload (raw body; headers X-Filename and URL-encoded X-Capture-Title|Reference|Description)
+      responses:
+        "201": { description: '{"path","analysis_id"}' }
+        "400": { description: 'JSON {"error": text}; the connection is closed afterwards' }
+  /v1/files:
+    get:
+      parameters: [{ name: root, in: query, schema: { type: string, enum: [captures, uploads] } }]
+      responses:
+        "200": { description: '{"files":[{key,root,name,size,mtime,path,pcap_available,deletable,meta}]}; key is "captures/<rel>" or "uploads/<rel>"' }
+    delete:
+      parameters: [{ name: path, in: query, required: true, schema: { type: string } }]
+      responses: { "200": { description: same as DELETE /api/capture } }
+  /v1/files/meta:
+    get:
+      parameters: [{ name: path, in: query, required: true, schema: { type: string } }]
+      responses: { "200": { description: the Meta row or null } }
+    put:
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/MetaWrite" } } } }
+      responses: { "200": { description: the stored row } }
+  /v1/files/content:
+    get:
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string, enum: [ts, pcap] } }
+      responses: { "200": { description: same as /api/capture/download } }
+  /v1/resolve:
+    get:
+      summary: Internal (not routed at the gateway). Other services resolve in-process on their own si-media mount in this cycle.
+      parameters: [{ name: path, in: query, required: true, schema: { type: string } }]
+      responses: { "200": { description: '{"key","path","size","mtime_ns"}' } }
+  /v1/uploads:
+    options:
+      responses: { "204": { description: "Tus-Version 1.0.0, Tus-Extension creation,expiration,termination, Tus-Max-Size" } }
+    post:
+      summary: "tus creation. Tus-Resumable 1.0.0 is required on every tus request but OPTIONS (else 412)."
+      parameters:
+        - { name: Upload-Length, in: header, required: true, schema: { type: integer } }
+        - { name: Upload-Metadata, in: header, description: "filename, title, reference, description (base64 values), analyze (true|false, default true)", schema: { type: string } }
+      responses:
+        "201": { description: "Location: /v1/uploads/<uuid>, Upload-Expires" }
+        "400": { description: "unsupported capture file name | invalid upload size | Upload-Defer-Length is not supported | metadata errors" }
+        "413": { description: "Upload-Length above Tus-Max-Size" }
+  /v1/uploads/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+    head:
+      summary: Upload-Offset is the size of the staged file (fstat), Upload-Length, Upload-Expires
+      responses: { "200": {}, "404": {}, "410": { description: expired, terminated or failed } }
+    patch:
+      summary: Append at Upload-Offset (Content-Type application/offset+octet-stream, Content-Length required)
+      responses:
+        "204": { description: "Upload-Offset; the final one also carries X-SI-Path and X-SI-Analysis-Id" }
+        "409": { description: "offset mismatch; Upload-Offset holds the stored size" }
+        "411": {}
+        "413": {}
+        "415": {}
+        "423": { description: "another request holds the upload lease; Retry-After 5" }
+    delete:
+      responses: { "204": {}, "404": {}, "410": {} }
+    get:
+      summary: JSON status (not part of tus)
+      responses: { "200": { description: '{"id","filename","length","offset","status","path","analysis_id","error","expires"}' } }
+components:
+  schemas:
+    Meta:
+      type: object
+      properties:
+        path: { type: string }
+        title: { type: string, maxLength: 120 }
+        reference: { type: string, maxLength: 64 }
+        description: { type: string, maxLength: 2000 }
+        source: { type: string }
+        created: { type: number, description: epoch seconds }
+        updated: { type: number, description: epoch seconds }
+    MetaWrite:
+      type: object
+      required: [path]
+      properties:
+        path: { type: string }
+        title: { type: string }
+        reference: { type: string }
+        description: { type: string }
+# ---------------------------------------------------------------------------------------------------------------------
+# In-use checker contract (implemented by ts-analysis from cycle 6, by the probe gateway from cycle 12). The catalog calls
+# every URL in CAT_INUSE_URLS before it delegates a delete; a checker that does not answer 200 with this shape gives the
+# caller a 503 "<host> is unavailable; try again".
+#
+#   GET <checker>/v1/in-use?path=<absolute resolved path>
+#   200 {"in_use": true|false, "reason": "<text shown to the user>"}
+#   ts-analysis reason: "wait for the running analysis to finish before deleting this capture"
+# ---------------------------------------------------------------------------------------------------------------------
