@@ -8,7 +8,6 @@ fsync (one NFS COMMIT) and drop the cached pages (`posix_fadvise DONTNEED`) ever
 from __future__ import annotations
 
 import os
-import threading
 from pathlib import Path
 
 SYNC_EVERY = 32 << 20
@@ -22,32 +21,35 @@ def flush_and_drop(fd: int) -> None:
         pass
 
 
-class PartSyncer:
-    """For the unmodified legacy `_upload`, which writes `.<name>.part` in a plain loop: a helper thread opens the same file by path
-    every `interval` seconds, fsyncs it (that flushes the inode's dirty pages whichever descriptor wrote them) and drops the cache."""
+class SyncedBody:
+    """Request-body wrapper for the unmodified legacy `_upload`, which reads 1 MiB and writes it to `.<name>.part` in a plain loop.
+    Every SYNC_EVERY bytes the reader first fsyncs that file by path (an fsync on any descriptor flushes the inode's dirty pages) and drops
+    the cached pages. The fsync BLOCKS the upload thread, so the client is held back to the speed of the NFS share (back-pressure): a
+    helper thread that only syncs in the background is not enough, because the client can write faster than NFS commits (measured:
+    ~65 MB/s in, ~45 MB/s out, the container died at the 1 GiB limit with 800 MiB dirty)."""
 
-    def __init__(self, part: Path, interval: float = 1.0) -> None:
-        self.part, self.interval = part, interval
-        self.halt = threading.Event()
-        self.thread = threading.Thread(target=self._run, name="part-syncer", daemon=True)
+    def __init__(self, raw: object, part: Path) -> None:
+        self._raw, self._part, self._unsynced = raw, part, 0
 
-    def __enter__(self) -> "PartSyncer":
-        self.thread.start()
-        return self
+    def read(self, size: int = -1) -> bytes:
+        if self._unsynced >= SYNC_EVERY:
+            self.sync()
+        data = self._raw.read(size)
+        self._unsynced += len(data)
+        return data
 
-    def __exit__(self, *_: object) -> None:
-        self.halt.set()
-        self.thread.join(timeout=30)
+    def sync(self) -> None:
+        self._unsynced = 0
+        try:
+            fd = os.open(self._part, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            flush_and_drop(fd)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
 
-    def _run(self) -> None:
-        while not self.halt.wait(self.interval):
-            try:
-                fd = os.open(self.part, os.O_RDONLY)
-            except OSError:
-                continue
-            try:
-                flush_and_drop(fd)
-            except OSError:
-                pass
-            finally:
-                os.close(fd)
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._raw, name)

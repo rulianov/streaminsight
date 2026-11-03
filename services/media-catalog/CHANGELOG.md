@@ -3,8 +3,9 @@
 ## 1.0.1
 - Fix (found by the cycle 5 cluster tester): any upload larger than about 1 GiB OOM-killed the container (exit 137, anon RSS ~40 MiB) because
   the pages written to NFS stay dirty/unstable and are charged to the container's memory cgroup until a COMMIT (kernel cgroup writeback does
-  not cover NFS). tus PATCH now fsyncs and drops the cache every 32 MiB; the unmodified legacy `_upload` is helped by a `PartSyncer`
-  thread that fsyncs `.<name>.part` every second. New module `writeback.py`, tests in `tests/test_writeback.py`.
+  not cover NFS; a client writes faster than NFS commits, so a background sync is not enough). tus PATCH now fsyncs and drops the cache
+  every 32 MiB (inline, so it is also back-pressure); the unmodified legacy `_upload` gets a `SyncedBody` request-body wrapper that does the same
+  on `.<name>.part` between two reads. New module `writeback.py`, tests in `tests/test_writeback.py`.
 
 ## 1.0.0
 - First extraction (migration cycle 5) of the media library of the monolith (baseline `1eab3b9`, v0.14.0):

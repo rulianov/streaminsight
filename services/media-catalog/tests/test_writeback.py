@@ -19,22 +19,22 @@ class WritebackTest(unittest.TestCase):
                 flush_and_drop(f.fileno())
             self.assertEqual(p.read_bytes(), b"x" * 4096)
 
-    def test_part_syncer_runs_while_the_file_grows_and_stops_promptly(self):
+    def test_synced_body_syncs_the_part_every_window_and_passes_data_through(self):
+        import io
+        import media_catalog.writeback as wb
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / ".a.ts.part"
+            p.write_bytes(b"")
             calls = []
-            import media_catalog.writeback as wb
             real = wb.flush_and_drop
             wb.flush_and_drop = lambda fd: (calls.append(fd), real(fd))
+            old = wb.SYNC_EVERY
+            wb.SYNC_EVERY = 4096
             try:
-                t0 = time.monotonic()
-                with PartSyncer(p, interval=0.05):
-                    time.sleep(0.12)                     # file does not exist yet: no error
-                    with open(p, "wb") as f:
-                        f.write(b"y" * 1000)
-                    time.sleep(0.2)
-                self.assertLess(time.monotonic() - t0, 3)
+                body = wb.SyncedBody(io.BytesIO(b"z" * 20000), p)
+                got = b"".join(iter(lambda: body.read(1024), b""))
             finally:
-                wb.flush_and_drop = real
-            self.assertTrue(calls, "the syncer never flushed the growing file")
-            self.assertFalse([t for t in threading.enumerate() if t.name == "part-syncer"])
+                wb.flush_and_drop, wb.SYNC_EVERY = real, old
+            self.assertEqual(got, b"z" * 20000)
+            self.assertGreaterEqual(len(calls), 4)
+            self.assertEqual(body.tell(), 20000)           # attribute passthrough
