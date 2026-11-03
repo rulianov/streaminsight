@@ -1,5 +1,5 @@
-# Cycle 0 JetStream stream: TELEMETRY retention 2 h / 2 GiB (plan 6.4). Other streams are created by
-# the service that owns them. Applied by install.sh (idempotent: 'stream add' is skipped if present).
+# JetStream streams: TELEMETRY 2 h / 2 GiB (cycle 0) and EVENTS 7 d / 256 MiB (cycle 6), plan 6.4. Other streams are
+# created by the service that owns them. Applied by install.sh (idempotent: 'stream add' is skipped if present).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -18,7 +18,17 @@ spec:
           args:
             - |
               S="--server nats://nats.streaminsight-data.svc:4222"
-              if nats $S stream info TELEMETRY >/dev/null 2>&1; then echo "TELEMETRY exists"; exit 0; fi
-              nats $S stream add TELEMETRY --subjects "si.v1.telemetry.>" --storage file \
-                --retention limits --discard old --max-age 2h --max-bytes 2GiB \
-                --max-msgs=-1 --max-msg-size=-1 --replicas 1 --dupe-window 2m --defaults
+              if nats $S stream info TELEMETRY >/dev/null 2>&1; then echo "TELEMETRY exists"; else
+                nats $S stream add TELEMETRY --subjects "si.v1.telemetry.>" --storage file \
+                  --retention limits --discard old --max-age 2h --max-bytes 2GiB \
+                  --max-msgs=-1 --max-msg-size=-1 --replicas 1 --dupe-window 2m --defaults
+              fi
+              # Cycle 6: EVENTS. Later cycles add subjects with `nats stream edit`.
+              # Never add request-reply subjects (si.v1.probe.cmd.>): the stream would answer them with a PubAck.
+              if nats $S stream info EVENTS >/dev/null 2>&1; then echo "EVENTS exists"; else
+                cat > /tmp/events.json <<'EOF'
+              {"name":"EVENTS","subjects":["si.v1.scte35.>","si.v1.analysis.>"],"retention":"limits","storage":"file","discard":"old","max_age":604800000000000,"max_bytes":268435456,"max_msgs":-1,"max_msg_size":-1,"max_msgs_per_subject":-1,"max_consumers":-1,"num_replicas":1,"duplicate_window":120000000000}
+              EOF
+                nats $S stream add EVENTS --config /tmp/events.json
+              fi
+              nats $S stream info EVENTS -j | grep -q 'si.v1.scte35.>'

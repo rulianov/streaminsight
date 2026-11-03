@@ -34,6 +34,11 @@ spec:
         login: true
         passwordSecret:
           name: mediainspector-db-credentials
+      - name: analysis           # cycle 6; password Secret created by deploy/ts-analysis/db-init.sh
+        ensure: present
+        login: true
+        passwordSecret:
+          name: analysis-db-credentials
   postgresql:
     parameters:
       max_wal_size: "1GB"

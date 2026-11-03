@@ -800,6 +800,8 @@ Findings (tester):
 
 ### Cycle 6: ts-analysis
 
+**Status: DESIGNED (2026-11-03), coding next.** Design in `docs/cycle6-ts-analysis.md`. Deviations: PostgreSQL queue (not NATS `JOBS_ANALYSIS`); API in `streaminsight-ingest` (needs `legacy-core-data`); the analyses list is a merged view over legacy-core with service IDs starting at 1,000,000; ts-analysis takes `DELETE /api/database` as an interim fan-out until health-service (cycle 15); concurrency capped at 4; hourly retention pruning; auto-analysis stays in legacy-core until cycle 12. New NATS stream `EVENTS` (7 d / 256 MiB, subjects `si.v1.scte35.>` and `si.v1.analysis.>`) in `deploy/platform/nats/streams.yaml`; role `analysis` in `deploy/platform/cnpg/cluster.yaml` (both applied to the cluster by the deployer).
+
 - **Scope**: `analyze_async` (`monitor.py:2347`), `worker._analyze`, `psi_export.py`, `analyses`. KEDA worker on `JOBS_ANALYSIS`. File SCTE-35 events are published as `scte35.event` (`source_id = file:<name>`). Nothing consumes them until cycle 8. This is an accepted gap.
 - **Dependency**: auto-analysis after a recording (`receiver.py:118`) stays in legacy-core until cycle 12.
 - **Acceptance**: report JSON for three reference TS files equals the monolith's; progress is reported; no job stays "running" after a pod kill (`store.py:94` rule).
