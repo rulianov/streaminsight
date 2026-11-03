@@ -37,7 +37,7 @@ seccompProfile: { type: RuntimeDefault }
     secretKeyRef: { name: {{ .Values.database.secretName }}, key: {{ .Values.database.secretKey }} }
 - { name: TA_DB_SCHEMA, value: {{ .Values.database.schema | quote }} }
 - { name: TA_MEDIA_ROOTS, value: {{ .Values.mediaRoots | toJson | quote }} }
-- { name: TA_ID_BASE, value: {{ .Values.config.idBase | quote }} }
+- { name: TA_ID_BASE, value: {{ .Values.config.idBase | int64 | quote }} }
 - { name: TA_HEARTBEAT_S, value: {{ .Values.config.heartbeatSeconds | quote }} }
 - { name: TA_STALE_S, value: {{ .Values.config.staleSeconds | quote }} }
 - { name: TA_MAX_ATTEMPTS, value: {{ .Values.config.maxAttempts | quote }} }
