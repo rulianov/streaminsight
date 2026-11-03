@@ -164,6 +164,134 @@ class ForwardingTest(unittest.TestCase):
         self.other.affinity.refresh()
         self.assertEqual(self.other.affinity._idle, {})
 
+    def test_head_and_body_are_one_write_direct_and_relayed(self):
+        import socket
+        for entry in (self.owner, self.other):
+            sock = socket.create_connection(("127.0.0.1", entry.port), timeout=10)
+            sock.sendall(f"GET /api/media/frame?path={self.video}&stream=0&n=2 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode())
+            data = b""
+            while chunk := sock.recv(1 << 16):
+                data += chunk
+            sock.close()
+            head, _, body = data.partition(b"\r\n\r\n")
+            self.assertTrue(body.startswith(b"\x89PNG"), entry.cfg.pod_name)
+            self.assertIn(f"Content-Length: {len(body)}".encode(), head)
+
+    def test_owner_key_resolution_is_cached_but_errors_are_not(self):
+        for _ in range(3):
+            self.assertEqual(self.frame(self.other, 1)[0], 200)
+        self.assertEqual(self.other.req("GET", "/api/media/frame?path=/etc/passwd&n=0")[0], 400)
+        self.assertEqual(self.other.req("GET", "/api/media/frame?path=/etc/passwd&n=0")[0], 400)
+
+
+class FakePeer:
+    """A raw TCP peer that answers each request with a scripted byte string (to exercise the raw relay's edge cases)."""
+
+    def __init__(self, replies):
+        import socket
+        import threading
+        self.replies, self.requests = list(replies), []
+        self.srv = socket.socket(); self.srv.bind(("127.0.0.1", 0)); self.srv.listen(8)
+        self.addr = f"127.0.0.1:{self.srv.getsockname()[1]}"
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            try:
+                conn, _ = self.srv.accept()
+            except OSError:
+                return
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            self.requests.append(data)
+            reply = self.replies.pop(0) if self.replies else b""
+            conn.sendall(reply)
+            if not reply.endswith(b"KEEP"):
+                conn.close()
+
+    def stop(self):
+        self.srv.close()
+
+
+class RawRelayTest(unittest.TestCase):
+    def aff(self):
+        return Affinity(True, "10.0.0.1", "x", 1, 5, 2, 2)
+
+    def test_small_body_is_read_whole_and_the_request_carries_the_hop_header(self):
+        peer = FakePeer([b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 5\r\nX-SI-Pod: p\r\nFoo: bar\r\n\r\nhello"])
+        try:
+            hop = self.aff().forward(peer.addr, "GET", "/api/media/frame?n=1")
+            self.assertTrue(hop.read_small())
+            self.assertEqual((hop.status, hop.body), (200, b"hello"))
+            self.assertEqual(dict(hop.headers), {"Content-Type": "image/png", "Content-Length": "5", "X-SI-Pod": "p"})
+            self.assertIn(b"X-SI-Hop: 1", peer.requests[0])
+            self.assertTrue(peer.requests[0].startswith(b"GET /api/media/frame?n=1 HTTP/1.1\r\n"))
+        finally:
+            peer.stop()
+
+    def test_big_body_is_streamed_in_pieces(self):
+        body = b"x" * (5 << 20)
+        peer = FakePeer([b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body])
+        try:
+            hop = self.aff().forward(peer.addr, "GET", "/")
+            self.assertFalse(hop.read_small())
+            got = []
+            hop.stream(got.append)
+            self.assertEqual(b"".join(got), body)
+            self.assertGreater(len(got), 1)
+        finally:
+            peer.stop()
+
+    def test_connection_is_pooled_after_a_complete_keepalive_response_and_not_after_close(self):
+        peer = FakePeer([b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokKEEP"[:-4]])
+        try:
+            aff = self.aff()
+            aff._peers = [peer.addr]
+            hop = aff.forward(peer.addr, "GET", "/")
+            hop.read_small()
+            self.assertEqual(len(aff._idle.get(peer.addr, [])), 1)
+            peer.replies.append(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok")
+            peer.srv  # new request: the pooled socket was closed by the fake peer -> stale retry on a fresh one
+            hop = aff.forward(peer.addr, "GET", "/")
+            hop.read_small()
+            self.assertEqual(aff._idle.get(peer.addr, []), [])
+        finally:
+            peer.stop()
+
+    def test_unsupported_or_broken_responses_return_none_so_the_caller_serves_locally(self):
+        for reply in (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", b"garbage\r\n\r\n", b"",
+                      b"HTTP/1.1 100 Continue\r\n\r\n"):
+            peer = FakePeer([reply])
+            try:
+                self.assertIsNone(self.aff().forward(peer.addr, "GET", "/"), reply)
+            finally:
+                peer.stop()
+
+    def test_truncated_body_raises_and_is_not_pooled(self):
+        peer = FakePeer([b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort"])
+        try:
+            aff = self.aff()
+            aff._peers = [peer.addr]
+            hop = aff.forward(peer.addr, "GET", "/")
+            with self.assertRaises(OSError):
+                hop.read_small()
+            self.assertEqual(aff._idle.get(peer.addr, []), [])
+        finally:
+            peer.stop()
+
+    def test_head_response_has_no_body_even_with_a_content_length(self):
+        peer = FakePeer([b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n"])
+        try:
+            hop = self.aff().forward(peer.addr, "HEAD", "/")
+            self.assertTrue(hop.read_small())
+            self.assertEqual((hop.status, hop.body, dict(hop.headers)["Content-Length"]), (200, b"", "99"))
+        finally:
+            peer.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,24 +18,37 @@ from streamscope.app import ApiHandler, IndexCache
 
 from . import __version__
 from .adapters import Files, ProxyService, Proxies, decoder_revision
-from .affinity import HOP_HEADER, Affinity, log_counters
+from .affinity import HOP_HEADER, SMALL_BODY, Affinity, log_counters
 from .config import Config
 from .log import log
 
 SERVED_BY = "media-inspector"
 CACHE_SUBDIRS = ("index", "hdr", "proxy", "frames")      # legacy layout under MI_CACHE_DIR
+RESOLVE_TTL_S = 5.0
 FORWARDED = ("/api/media/frame", "/api/media/index")
 
 
 def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: Any, cfg: Config,
                  affinity: Affinity, state: dict[str, Any] | None = None) -> type[ApiHandler]:
     state = state if state is not None else {"active": 0, "lock": threading.Lock()}
+    resolved: dict[str | None, tuple[float, str]] = {}
 
     class Handler(ApiHandler):
         manager = files
         proxies = None            # set below (the class attribute name is the monolith's)
         indexes = IndexCache()    # per process, LRU 16, as legacy
         server_version = "media-inspector"
+        disable_nagle_algorithm = True    # head and body leave in one write; never wait for a delayed ACK on a small tail
+
+        def flush_headers(self) -> None:
+            # Cycle 4 fix: a response whose body is already in memory goes out with its head in ONE write/segment
+            # (the stdlib writes the head and then the body: two syscalls, two segments, one more wake-up per hop).
+            body = self.__dict__.pop("_coalesce", None)
+            if body is None or not hasattr(self, "_headers_buffer"):
+                return super().flush_headers()
+            data = b"".join(self._headers_buffer) + body
+            self._headers_buffer = []
+            self.wfile.write(data)
 
         def log_message(self, fmt: str, *args: object) -> None:   # structured request log in _guard
             pass
@@ -66,7 +79,20 @@ def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: 
                     affinity.counters.add("frame_local_hit" if json.loads(info).get("cached") else "frame_local_miss")
                 except (ValueError, AttributeError):
                     pass
-            ApiHandler._send(self, body, content_type, status, headers)
+            # Same bytes as ApiHandler._send (pinned by test_identity), but small bodies leave with the head in one write.
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for name, value in (headers or {"Cache-Control": "no-store"}).items():
+                self.send_header(name, value)
+            if self.command != "HEAD" and len(body) <= SMALL_BODY:
+                self._coalesce = body
+                self.end_headers()
+                self.__dict__.pop("_coalesce", None)
+            else:
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
 
         def _request_json(self) -> dict:
             if int(self.headers.get("Content-Length", "0")) > 1 << 20:
@@ -93,13 +119,26 @@ def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: 
                     ms=round((time.time() - started) * 1000, 1))
 
         # ---- affinity
+        def _owner_key(self, value: str | None) -> str:
+            """Resolved path used as the hash key. Successful resolutions are remembered for a few seconds (the realpath
+            walk is a measurable part of the hop); a wrong or stale key can only pick another owner, never a wrong answer,
+            because the owner validates the path itself. Errors are not cached and are raised for the normal path."""
+            now = time.monotonic()
+            hit = resolved.get(value)
+            if hit and now - hit[0] < RESOLVE_TTL_S:
+                return hit[1]
+            key = str(self._media(value))
+            if len(resolved) >= 512:
+                resolved.clear()
+            resolved[value] = (now, key)
+            return key
+
         def _hop(self, query: dict[str, str]) -> bool:
             """Forward this frame/index request to its owner replica. True = answered (relayed)."""
             if not affinity.enabled or self.headers.get(HOP_HEADER):
                 return False
             try:
-                source = self._media(query.get("path"))
-                owner = affinity.owner(str(source), int(query.get("stream") or 0))
+                owner = affinity.owner(self._owner_key(query.get("path")), int(query.get("stream") or 0))
             except Exception:                          # validation errors come from the normal path, verbatim
                 return False
             if owner is None:
@@ -108,13 +147,23 @@ def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: 
             if hop is None:
                 affinity.counters.add("affinity_fallback")
                 return False
+            try:
+                small = hop.read_small()               # nothing has been sent to the client yet: a failure here falls back
+            except OSError:
+                affinity.counters.add("affinity_fallback")
+                return False
             affinity.counters.add("forwarded")
             self.send_response(hop.status)
             for name, value in hop.headers:
                 self.send_header(name, value)
-            self.end_headers()
             try:
-                hop.stream((lambda _b: None) if self.command == "HEAD" else self.wfile.write)
+                if small:
+                    self._coalesce = None if self.command == "HEAD" else hop.body
+                    self.end_headers()
+                    self.__dict__.pop("_coalesce", None)
+                else:
+                    self.end_headers()
+                    hop.stream((lambda _b: None) if self.command == "HEAD" else self.wfile.write)
             except (OSError, ValueError):
                 self.close_connection = True           # truncated body: the client sees a short read, not a reused stream
             return True
