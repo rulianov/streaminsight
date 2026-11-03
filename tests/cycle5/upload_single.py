@@ -6,8 +6,16 @@ c = http.client.HTTPConnection(h, p, timeout=1800)
 c.putrequest("POST", "/api/upload"); c.putheader("X-Filename", name); c.putheader("X-Capture-Title", "Big%20upload"); c.putheader("X-Capture-Reference", "BU")
 c.putheader("Content-Length", str(size)); c.endheaders()
 t0 = time.time(); sent = 0
-for b in stream(seed, 0, size, ts=True):
-    c.send(b); sent += len(b)
+try:
+    for b in stream(seed, 0, size, ts=True):
+        c.send(b); sent += len(b)
+except Exception as e:
+    print(f"  send failed after {sent} bytes ({time.time() - t0:.0f} s): {e!r}")
+    try:
+        r = c.getresponse(); print("  server had answered:", r.status, r.read()[:200], r.getheader("X-Served-By"))
+    except Exception as e2:
+        print("  no response:", repr(e2))
+    bad(f"single POST of {size/2**30:.2f} GiB failed after {sent} bytes"); finish()
 r = c.getresponse(); body = r.read(); dt = time.time() - t0
 print(f"  single POST of {size/2**30:.2f} GiB: {r.status} in {dt:.0f} s = {size/dt/1e6:.0f} MB/s ({size*8/dt/1e6:.0f} Mb/s) {body[:150]!r} served-by {r.getheader('X-Served-By')} pod {r.getheader('X-SI-Pod')}")
 d = json.loads(body)

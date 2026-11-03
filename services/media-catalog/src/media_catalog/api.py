@@ -24,6 +24,7 @@ from .janitor import Janitor
 from .legacy import Analyzer, Counters, Importer, InUseChecker, LegacyClient, Unavailable, WriteThrough
 from .log import log
 from .tus import TUS_VERSION, Reply, TusError, TusService
+from .writeback import PartSyncer
 
 SERVED_BY = "media-catalog"
 UPLOAD_ID_PATH = re.compile(r"/v1/uploads/([^/]+)")
@@ -240,7 +241,9 @@ def make_handler(app: App) -> type[ApiHandler]:
             path, _ = self._query()
             if path == "/api/upload":
                 try:
-                    self._upload()                    # ApiHandler._upload, unbound and unchanged
+                    part = catalog.upload_dir / f".{Path(self.headers.get('X-Filename', 'capture.ts')).name}.part"
+                    with PartSyncer(part):            # keeps the cgroup page cache small during a multi-GiB write (writeback.py)
+                        self._upload()                # ApiHandler._upload, unbound and unchanged
                 except BaseException:
                     self.close_connection = True      # the body may be unread or half read: never reuse the connection
                     raise

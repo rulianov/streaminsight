@@ -21,6 +21,7 @@ from typing import Any
 from .adapters import UPLOADED_SOURCE, Catalog, clean_capture_meta
 from .config import Config
 from .log import log
+from .writeback import SYNC_EVERY, flush_and_drop
 
 TUS_VERSION = "1.0.0"
 TUS_EXTENSIONS = "creation,expiration,termination"
@@ -257,7 +258,7 @@ class TusService:
             handle.seek(request_offset)
             if set_timeout:
                 set_timeout(max(1.0, self.cfg.lease_s * 0.5))     # a stalled client gives the lease back before it expires
-            remaining, last_renew = content_length, time.monotonic()
+            remaining, last_renew, unsynced = content_length, time.monotonic(), 0
             try:
                 while remaining and not self.abort.is_set():
                     try:
@@ -268,6 +269,11 @@ class TusService:
                         break
                     handle.write(chunk)
                     remaining -= len(chunk)
+                    unsynced += len(chunk)
+                    if unsynced >= SYNC_EVERY:                    # bound the page cache charged to the cgroup (see writeback.py)
+                        handle.flush()
+                        flush_and_drop(handle.fileno())
+                        unsynced = 0
                     self.throttle.wait(len(chunk))
                     if time.monotonic() - last_renew >= LEASE_RENEW_S:
                         if not self.store.renew_lease(upload_id, token, self.cfg.lease_s):
@@ -275,7 +281,7 @@ class TusService:
                             break
                         last_renew = time.monotonic()
                 handle.flush()
-                os.fsync(handle.fileno())                         # one NFS COMMIT
+                flush_and_drop(handle.fileno())                   # the last NFS COMMIT
                 stored = os.fstat(handle.fileno()).st_size
             except OSError as exc:
                 self.store.release_lease(upload_id, token)
