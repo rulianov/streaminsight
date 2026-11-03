@@ -39,6 +39,11 @@ spec:
         login: true
         passwordSecret:
           name: analysis-db-credentials
+      - name: catalog            # cycle 5; password Secret created by deploy/media-catalog/db-init.sh
+        ensure: present
+        login: true
+        passwordSecret:
+          name: catalog-db-credentials
   postgresql:
     parameters:
       max_wal_size: "1GB"

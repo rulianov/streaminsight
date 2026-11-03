@@ -794,6 +794,8 @@ Findings (tester):
 
 ### Cycle 5: media-catalog
 
+**Status: DESIGNED (2026-11-03), coding next.** Design in `docs/cycle5-media-catalog.md`. Key points: Step A (serial platform change) creates the NFS RWX PVC `si-media` and mounts its subPaths (`captures`, `uploads`, `pq`) over the same absolute paths in legacy-core; media-inspector, media-batch, pq-service and ts-analysis then read media from `si-media` (`legacy.claimName=si-media`). The catalog API runs in `streaminsight-ingest`, owns `capture_meta` in PostgreSQL `catalog` (imported from legacy-core every 10 s until cycle 12), delegates delete to legacy-core `DELETE /api/capture` (which owns the in-use check), keeps the legacy single-PUT upload and adds tus 1.0.0 resumable uploads at `/v1/uploads`. Routes: Exact `/api/files`, `/api/upload`, `/api/capture/download`, `/api/capture/meta`, Exact `/api/capture` with method DELETE, PathPrefix `/v1/files` and `/v1/uploads`; nobody claims `PathPrefix /api/capture` or `PathPrefix /v1`. Root disk free is 23 GB now (plan 6.4 assumed 37 GB); the node reaches NFS over a 1 Gb/s NIC, so tester gate 6.6 checks recordings during a 10 GiB upload.
+
 - **Scope**: `list_media`, `resolve_media`, `capture_download`, `delete_capture`, `set_capture_meta`, `_upload` (`app.py:648`); `capture_meta`; `si-storage` `fs` becomes authoritative on the `si-media` RWX PVC. Chunked, resumable upload API; the legacy single-PUT path is kept.
 - **Dependency**: "in use by a recording" checks go to legacy-core until cycle 12, then to `si.v1.probe.cmd.<source>.in_use`.
 - **Acceptance**: file list equals the monolith's for the same roots; a 10 GiB upload resumes after a pod kill; delete refuses files being recorded; traversal is rejected.
