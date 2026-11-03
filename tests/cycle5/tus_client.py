@@ -35,7 +35,7 @@ while True:
         last = time.time(); n = 0
         for piece in stream(seed, off, end):
             c.send(piece); n += len(piece)
-            if time.time() - last > 5: say("SENT", off + n, pod); last = time.time()
+            if time.time() - last > 1: say("SENT", off + n, pod); last = time.time()
         r = c.getresponse(); r.read(); say("PATCH end", r.getheader("Upload-Offset"), r.status, r.getheader("X-SI-Path") or "")
         if r.status == 409: say("CONFLICT", r.getheader("Upload-Offset"))
         c.close()

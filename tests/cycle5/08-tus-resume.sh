@@ -24,7 +24,7 @@ cat "$CDIR/lib.py" "$CDIR/tus_client.py" | KI exec -i "$TOOLS" -- sh -c 'cat > /
 KI exec "$TOOLS" -- sh -c "rm -f $LOG; nohup python /tmp/tusrun.py http://media-catalog-api.$ING_NS.svc.cluster.local $SIZE $SEED $NAME 268435456 false > $LOG 2>&1 &"
 SAMP=$(mktemp); SAMPLER_PID=$(cat_sampler "$SAMP" 3)
 tl() { kx "$TOOLS" -- tail -n "${1:-1}" $LOG; }
-lastsent() { kx "$TOOLS" -- sh -c "grep ' SENT ' $LOG | tail -1 | awk '{print \$3}'"; }
+lastsent() { kx "$TOOLS" -- sh -c "grep ' SENT \| PATCH start ' $LOG | tail -1 | awk '{if (\$2==\"SENT\") print \$3; else print \$4}'"; }
 lastpod() { kx "$TOOLS" -- sh -c "grep 'PATCH start' $LOG | tail -1 | awk '{print \$5}'"; }
 # wait for upload start (the client first computes the expected sha256)
 for i in $(seq 120); do kx "$TOOLS" -- grep -q "CREATED" $LOG 2>/dev/null && break; sleep 2; done
