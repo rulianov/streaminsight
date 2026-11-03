@@ -724,7 +724,17 @@ NFS is above the 20 ms p99 rule (section 6.1), so the approved exception applies
 
 ### Cycle 2: pq-service
 
-**Status: IN PROGRESS.** The design is in `docs/cycle2-pq-service.md`. It deviates from this section in three ways: the queue is a PostgreSQL table, polled by a KEDA ScaledJob, instead of NATS `JOBS_PQ`; the worker memory limit is 5Gi with no CPU limit; and the service mounts `legacy-core-data` read-only until cycle 5.
+**Status: DONE (2026-11-02).** Image `pq-service:1.0.0-123be05`, Helm release `pq-service` (rev 14) in `streaminsight-ingest`. Unit tests (baseline 8 + service 83) and cluster tests 01-09 pass (`tests/cycle2/run-all.sh`).
+
+Findings:
+- KEDA 2.21 honours `autoscaling.keda.sh/paused` on a ScaledJob; the status `Paused` column lags after removal.
+- KEDA writes `requests.cpu` as a string, so the chart must quote it (`"6"`); otherwise `helm upgrade` hits a server-side-apply conflict. Use `--reset-then-reuse-values`. Rolling back to a revision from before this fix needs `--force-conflicts`.
+- `kubectl delete --force --grace-period=0` still delivers SIGTERM, so a real crash is emulated by relabelling the row's worker first. A real SIGKILL was not tested.
+- Do not run memory-heavy tests inside the live pq-api pod (1Gi limit): the API was OOM-killed. Use a one-shot test pod.
+- Gateway requests whose URL contains `etc/passwd` are dropped upstream (also for legacy paths); not caused by this service. Check whether an IDS/filter sits in front of 192.0.2.105.
+- Not done: real-capture parity pair, worker concurrency above 1, a manual pass of the Picture quality tab.
+
+Design: the design is in `docs/cycle2-pq-service.md`. It deviates from this section in three ways: the queue is a PostgreSQL table, polled by a KEDA ScaledJob, instead of NATS `JOBS_PQ`; the worker memory limit is 5Gi with no CPU limit; and the service mounts `legacy-core-data` read-only until cycle 5.
 
 - **Scope**: `pq.py`, `pq_jobs.py` (including the uncommitted `extended` option), `worker._pq`. `pq-api` (HPA) and `pq-worker` (KEDA on `JOBS_PQ`, 0..N; 6 CPU / 3 Gi request, 8 CPU / 4 Gi limit). Job state moves to `pq.jobs`. Cancel via `si.v1.pq.cancel.<id>`, killing the process group as `pq_jobs._kill` does. FIFOs on `emptyDir`.
 - **Placement**: `pq-worker` runs in `streaminsight-ingest` with AppArmor Unconfined, because cancel signals its own process group (section 10.5); `pq-api` runs in staging. Job scratch uses `emptyDir`; PQ media is read from NFS; no SQLite or fsync-heavy files on NFS.
