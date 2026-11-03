@@ -15,7 +15,9 @@ rs=$(KI get pods -l app.kubernetes.io/name=media-inspector -o jsonpath='{range .
 [[ "$(echo "$rs" | tr ' ' '\n' | awk -F= 'NF==2{s+=$2} END{print s+0}')" == 0 ]] && ok "no container restarts" || bad "restarts: $rs"
 pdb=$(KI get pdb media-inspector-api -o jsonpath='{.status.currentHealthy}/{.spec.minAvailable} allowed={.status.disruptionsAllowed}'); echo "  PDB: $pdb"
 for p in $(api_pods); do
-  n=$(KI logs "$p" -c media-inspector-api --tail=-1 2>/dev/null | grep -cE 'Traceback|"level": *"error"|"level":"error"'); w=$(KI logs "$p" -c media-inspector-api --tail=-1 2>/dev/null | grep -cE '"level": *"warning"|"level":"warning"')
+  n=$(KI logs "$p" -c media-inspector-api --tail=-1 2>/dev/null | grep -E 'Traceback|"level": *"error"|"level":"error"' | grep -vc '"event": "proxy.failed".*worker stopped unexpectedly, attempts used up'); w=$(KI logs "$p" -c media-inspector-api --tail=-1 2>/dev/null | grep -cE '"level": *"warning"|"level":"warning"')
+  # proxy.failed "worker stopped unexpectedly, attempts used up" is the reaper's designed error line for the crash loop that 09 (e)
+  # provokes on purpose (any replica may run the reaper); it is not counted here (cycle 4 fix: the check was order/luck dependent).
   [[ "$n" == 0 ]] && ok "$p: log clean (0 errors/tracebacks, $w warnings)" || { bad "$p: $n error lines in the log"; KI logs "$p" -c media-inspector-api --tail=-1 | grep -E 'Traceback|"level": *"error"|"level":"error"' | sort | uniq -c | sort -rn | head -5 | cut -c1-220; }
 done
 wl=$(KI get pods -l app.kubernetes.io/component=proxy -o name 2>/dev/null); nw=0; for p in $wl; do nw=$((nw+1)); KI logs "$p" --tail=-1 2>/dev/null | grep -E 'Traceback|"level": *"error"' | head -3; done; echo "  finished proxy worker pods kept by Job TTL: $nw"

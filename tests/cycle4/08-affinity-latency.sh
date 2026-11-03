@@ -5,7 +5,12 @@
 # 1 and 4 clients; p95(P) <= 1.5 x p95(L); gateway figure recorded; if it misses: JPG-only comparison (body size) and numbers for the
 # design's fallback, NO silent architecture change. (4) cold step latency p50/p95 (record). (5) emptyDir stays <= 2.1 GiB.
 source "$(dirname "$0")/common.sh"
-need_pf; media_ensure; pods_pf_start || { bad "pod port-forwards"; finish; exit 1; }
+need_pf; media_ensure
+# The gates assume the 2 baseline replicas. Earlier checks (05/07 load) can leave the HPA at 3-4 until its 600 s scale-down window
+# passes (cycle 4 fix: wait for it instead of failing "peer set incomplete" on an environmental transient).
+for ((w=0; w<200; w++)); do n=$(api_pods | wc -l | tr -d ' '); [[ "$n" == 2 ]] && KI rollout status deploy/media-inspector-api --timeout=5s >/dev/null 2>&1 && break; (( w == 0 )) && echo "  waiting for the HPA to return to 2 replicas (now $n)"; sleep 5; done
+echo "  api replicas: $(api_pods | wc -l | tr -d ' ')"
+pods_pf_start || { bad "pod port-forwards"; finish; exit 1; }
 tools_start && ok "in-cluster tools pod ready" || { bad "tools pod"; finish; exit 1; }
 LIN="http://legacy-core.$ING_NS.svc.cluster.local"; PIN="http://media-inspector-api.$ING_NS.svc.cluster.local"; GIN="http://traefik.kube-system.svc.cluster.local"
 N=239; NS=$(python3 -c "print(list(range(0,$N+1)))")
