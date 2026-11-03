@@ -1,0 +1,84 @@
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/alarm-service   (required)
+  repository: ""
+  tag: ""                     # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+runAsUser: 10001
+
+podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+
+# --- Database -------------------------------------------------------------------------------------------------
+# Secret created by deploy/alarm-service/db-init.sh (DB=alarms ROLE=alarms APP_SECRET=alarm-service-db); never in git / values.
+# Key `uri` holds the full connection URI. Keep secretName equal to APP_SECRET.
+database:
+  secretName: alarm-service-db
+  secretKey: uri
+  schema: public
+  migrate: true               # pre-install/pre-upgrade hook Job: `python -m alarm_service migrate` (idempotent, expand-only)
+
+# --- Application settings (env AL_*) --------------------------------------------------------------------------
+config:
+  idBase: 1000000000          # first native (probe) alarm ID; legacy ids stay far below. NEVER lower after go-live.
+  # DB-down fallback: GET /api/alarms* is forwarded to legacy-core while legacyFallback is true (until cycle 16).
+  # An empty legacyUrl disables it entirely.
+  legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local
+  legacyFallback: true
+  natsUrl: nats://nats.streaminsight-data.svc:4222
+  stream: EVENTS
+  subjectFilter: "si.v1.alarm.>"
+  resyncSubject: si.v1.legacy.bridge.resync.alarms      # core request-reply, never in a stream
+  retentionDays: 30           # = `retention_days` of the staging config (/api/status); the tester verifies it
+  publishRecorded: false      # si.v1.alarm.recorded; cycle 10 turns it on (halves the EVENTS volume until then)
+  antiEntropySeconds: 60      # raise to 300 if the digest scan exceeds 1 s (design 3.4)
+  antiEntropyMaxLag: 100      # never compare against a backlog larger than this many messages
+  batchMax: 500
+  batchMs: 50
+
+# --- alarm-service-api --------------------------------------------------------------------------------------------
+api:
+  replicaCount: 2             # only used when autoscaling.enabled=false (otherwise the HPA owns replicas)
+  httpPort: 8080
+  service:
+    port: 80
+  # No child processes: the container runtime's default AppArmor profile is enough. Toggle kept for clusters/profiles that need it.
+  appArmorUnconfined: false
+  resources:
+    requests: { cpu: "200m", memory: 256Mi }
+    limits: { memory: 768Mi }  # a 10,000-row list is about 2.5 MB of JSON plus the rows
+  terminationGracePeriodSeconds: 30
+  preStopSleepSeconds: 5
+  tmpSize: 64Mi
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  cpuAverageUtilization: 70
+
+# --- alarm-service-ingest -----------------------------------------------------------------------------------------
+# ONE ordered consumer applies events in stream order, so it is NOT autoscaled. RollingUpdate maxSurge 1 / maxUnavailable 0 is safe:
+# two pods during a rollout are serialised by the row lock on ingest_state (design 3.3).
+ingest:
+  replicaCount: 1
+  httpPort: 8080
+  appArmorUnconfined: false
+  resources:
+    requests: { cpu: "50m", memory: 128Mi }
+    limits: { memory: 512Mi }
+  terminationGracePeriodSeconds: 30
+  tmpSize: 64Mi
+
+# --- Gateway route (strangler) ---------------------------------------------------------------------------------------
+# Lives next to Service alarm-service-api in streaminsight-staging (the Gateway's namespace, no ReferenceGrant needed).
+# DEFAULT FALSE: deploy both services, run gate A and the 24 h soak, THEN --set route.enabled=true (design 0, 7.2): there is no
+# backfill, so enabling at once would show an empty Alarms tab for older ranges.
+# Rollback: route.enabled=false (legacy-core never stopped storing alarms; bridge and ingest keep the service current).
+route:
+  enabled: false
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []

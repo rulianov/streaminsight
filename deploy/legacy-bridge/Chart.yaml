@@ -1,0 +1,7 @@
+apiVersion: v2
+name: legacy-bridge
+description: "StreamInsight legacy bridge (Deployment legacy-bridge): tails legacy-core SQLite read-only and publishes si.v1.alarm.* events to NATS JetStream. No database, no route."
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+# Namespace: streaminsight-ingest (the namespace-scoped legacy-core-data PVC lives there). Cycle 7, design: docs/cycle7-bridge-alarms.md

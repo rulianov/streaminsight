@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.alarm.acked v1",
+  "description": "Alarms were acknowledged (action ack) or un-acknowledged (action unack) through /v1. Subject si.v1.alarm.acked, header Nats-Msg-Id = alarm-service/acked/<uuid>. Always published (rare).",
+  "type": "object",
+  "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
+  "properties": {
+    "schema": {"const": "si.alarm.acked"},
+    "v": {"const": 1},
+    "id": {"type": "string"},
+    "ts": {"type": "number"},
+    "source_id": {"const": "alarm-service"},
+    "producer": {"type": "string", "pattern": "^alarm-service@"},
+    "data": {
+      "type": "object",
+      "required": ["action", "by", "count"],
+      "properties": {
+        "action": {"enum": ["ack", "unack"]},
+        "by": {"type": ["string", "null"]},
+        "count": {"type": "integer"},
+        "ids": {"type": "array", "items": {"type": "integer"}},
+        "filter": {"type": "object"}
+      }
+    }
+  }
+}

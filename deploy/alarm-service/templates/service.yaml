@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: alarm-service-api
+  labels: {{- include "al.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "al.api.selector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.api.service.port }}
+      targetPort: http

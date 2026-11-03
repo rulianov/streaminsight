@@ -1,0 +1,89 @@
+openapi: 3.0.3
+info:
+  title: alarm-service
+  version: 1.0.0
+  description: >
+    Legacy paths of the monolith (same JSON bytes, status codes and error texts; docs/cycle7-bridge-alarms.md section 1) plus the additive /v1 API.
+    Every response carries X-Served-By: alarm-service; answers forwarded to legacy-core while the database is down (AL_LEGACY_FALLBACK=true,
+    GET /api/alarms* only) also carry X-SI-Upstream: legacy-core. There is no authentication (plan 12.1).
+    Ownership of `acknowledged`: the monolith has no ack (no code path writes the column, no endpoint, no UI control). The flag in every
+    /api/alarms* row is the SERVICE's value: 0 until /v1/alarms/ack is used. Nothing is written back to legacy-core.
+paths:
+  /api/alarms/list:
+    get:
+      summary: Alarm rows, newest first (key order id, ts, stream_id, priority, code, message, pid, value, acknowledged)
+      parameters:
+        - {name: until, in: query, schema: {type: number}, description: default now}
+        - {name: since, in: query, schema: {type: number}, description: default until - 60*minutes}
+        - {name: minutes, in: query, schema: {type: number, default: 15}}
+        - {name: stream_id, in: query, schema: {type: string}}
+        - {name: stream_ids, in: query, schema: {type: string}, description: comma separated}
+        - {name: code, in: query, schema: {type: string}}
+        - {name: codes, in: query, schema: {type: string}, description: comma separated}
+        - {name: priority, in: query, schema: {type: integer}}
+        - {name: priorities, in: query, schema: {type: string}, description: comma separated integers; whole priority groups OR individual codes}
+        - {name: pid, in: query, schema: {type: integer}}
+        - {name: limit, in: query, schema: {type: integer, default: 2000, maximum: 10000}, description: negative means no limit}
+      responses:
+        "200": {description: array of rows}
+        "400": {description: "{error}: time range is empty | invalid number ..."}
+        "503": {description: database unavailable (and legacy fallback off or legacy unreachable)}
+  /api/alarms/summary:
+    get:
+      summary: "{since, until, rows:[{stream_id, code, pid, priority, count, first_ts, last_ts, last_message}]}; last_message is of all time for that (stream, code, pid)"
+      responses: {"200": {description: ok}, "400": {description: bad filter}}
+  /api/alarms/timeline:
+    get:
+      summary: "{since, until, bucket_s, rows:[{t, stream_id, code, priority, count}]}; bucket from the legacy nice list, `buckets` default 120"
+      responses: {"200": {description: ok}, "400": {description: bad filter}}
+  /api/alarms/facets:
+    get:
+      summary: "{codes:[{code,priority,count}], streams:[{stream_id,count}], pids:[{pid,count}], p1_last_hour}"
+      parameters: [{name: since, in: query, schema: {type: number}}]
+      responses: {"200": {description: ok}}
+  /api/alarms:
+    get:
+      summary: Raw rows (kept for parity; not called by the UI)
+      parameters:
+        - {name: stream_id, in: query, schema: {type: string}}
+        - {name: since, in: query, schema: {type: number}}
+        - {name: limit, in: query, schema: {type: integer, default: 500, maximum: 5000}}
+      responses: {"200": {description: array of rows, newest first}}
+  /v1/alarms:
+    get:
+      summary: Same filters as the legacy list plus acknowledged=0|1, origin=legacy|probe, before_id (keyset paging after the row with that id in (ts desc, id desc) order); limit at most 10000
+      responses:
+        "200": {description: "{items:[row + origin], next_before_id: id|null}"}
+        "400": {description: bad parameter}
+  /v1/alarms/summary: {get: {summary: legacy shape, responses: {"200": {description: ok}}}}
+  /v1/alarms/timeline: {get: {summary: legacy shape, responses: {"200": {description: ok}}}}
+  /v1/alarms/facets: {get: {summary: legacy shape, responses: {"200": {description: ok}}}}
+  /v1/alarms/stats:
+    get:
+      summary: "{rows, legacy_rows, window_start_ts, last_seq, stream_last_seq, ingest_lag_s, ingest_lag_messages, ingest_status_stale, last_antientropy_at, mismatched_blocks}"
+      responses: {"200": {description: ok}}
+  /v1/alarms/report:
+    get:
+      summary: "Spreadsheet of the filtered alarms (additive, P2: the monolith has none). format=xlsx|xls|csv, sheets Alarms (UI CSV columns) and Summary. xls is capped at 65,535 rows (error 'too many rows for xls; use xlsx'), xlsx/csv at 200,000"
+      responses:
+        "200": {description: attachment}
+        "400": {description: bad format or too many rows}
+  /v1/alarms/ack:
+    post:
+      summary: 'Body {ids:[...]} or {filter:{...list filters...}, until: number, by?: string}; a bulk ack requires `until` so it never touches alarms raised after the click. Publishes si.v1.alarm.acked.'
+      responses: {"200": {description: "{acknowledged: <count newly acked>}"}, "400": {description: invalid body}}
+  /v1/alarms/unack:
+    post:
+      summary: Inverse of ack
+      responses: {"200": {description: "{unacknowledged: <count>}"}, "400": {description: invalid body}}
+  /v1/admin/resync:
+    post:
+      summary: Ask the ingest pod to run an anti-entropy round now
+      responses: {"202": {description: "{requested: true}"}}
+  /v1/admin/purge:
+    post:
+      summary: 'Body {scope: all|stream, stream_id?, before_ts?, confirmation: "DELETE"}. Deletes NATIVE (probe-origin) rows only; legacy rows mirror legacy-core and come back through anti-entropy unless legacy deleted them too.'
+      responses: {"200": {description: "{deleted:{alarms:n}}"}, "400": {description: invalid body}}
+  /healthz: {get: {summary: liveness, responses: {"200": {description: ok}}}}
+  /readyz: {get: {summary: readiness (database only), responses: {"200": {description: ready}, "503": {description: database unavailable}}}}
+  /metrics: {get: {summary: Prometheus text, responses: {"200": {description: ok}}}}

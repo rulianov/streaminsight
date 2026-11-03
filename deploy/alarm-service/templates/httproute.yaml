@@ -1,0 +1,27 @@
+{{- if .Values.route.enabled }}
+# Lives next to Service alarm-service-api in streaminsight-staging (the Gateway's namespace: no ReferenceGrant needed).
+# Exact beats PathPrefix, then the longest prefix wins, so these beat legacy-core's PathPrefix /.
+# PathPrefix matches whole path elements: /api/alarms/{list,summary,timeline,facets}, unknown subpaths (legacy 404 HTML) and
+# /v1/alarms[/...] match; /api/alarmsX does not. Disjoint from legacy-core's other owners (media-batch, media-inspector, pq-service,
+# web-ui, ts-analysis, media-catalog). Nobody claims PathPrefix /v1 or /api (cycle 5 rule). No method matches (core features only).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: alarm-service
+  labels: {{- include "al.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path: { type: Exact, value: /api/alarms }
+        - path: { type: PathPrefix, value: /api/alarms }
+        - path: { type: PathPrefix, value: /v1/alarms }
+      backendRefs:
+        - name: alarm-service-api
+          port: {{ .Values.api.service.port }}
+{{- end }}
