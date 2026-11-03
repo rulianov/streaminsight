@@ -30,6 +30,7 @@ class WritebackTest(unittest.TestCase):
             try:
                 body = wb.SyncedBody(io.BytesIO(b"z" * 20000), p)
                 got = b"".join(iter(lambda: body.read(1024), b""))
+                body.close()
             finally:
                 wb.flush_and_drop, wb.SYNC_EVERY = real, old
             self.assertEqual(got, b"z" * 20000)

@@ -242,8 +242,11 @@ def make_handler(app: App) -> type[ApiHandler]:
             if path == "/api/upload":
                 try:
                     part = catalog.upload_dir / f".{Path(self.headers.get('X-Filename', 'capture.ts')).name}.part"
-                    self.rfile = SyncedBody(self.rfile, part)   # fsync every 32 MiB: back-pressure and a small cgroup page cache (writeback.py)
-                    self._upload()                    # ApiHandler._upload, unbound and unchanged
+                    body = self.rfile = SyncedBody(self.rfile, part)   # async fsync every 64 MiB: back-pressure and a small cgroup page cache (writeback.py)
+                    try:
+                        self._upload()                # ApiHandler._upload, unbound and unchanged
+                    finally:
+                        body.close()
                 except BaseException:
                     self.close_connection = True      # the body may be unread or half read: never reuse the connection
                     raise
