@@ -50,9 +50,12 @@ def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: 
             super().send_header(keyword, value)
 
         def end_headers(self) -> None:
-            if "x-served-by" not in self._sent:
+            # `Expect: 100-continue` (curl sends it for bodies > 1 MiB) makes http.server call end_headers() without
+            # send_response(), so _sent may not exist yet (cycle 4 tester finding: the connection was dropped).
+            sent = self.__dict__.setdefault("_sent", set())
+            if "x-served-by" not in sent:
                 self.send_header("X-Served-By", SERVED_BY)
-            if "x-si-pod" not in self._sent:
+            if "x-si-pod" not in sent:
                 self.send_header("X-SI-Pod", cfg.pod_name)
             super().end_headers()
 

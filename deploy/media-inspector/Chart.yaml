@@ -3,4 +3,4 @@ name: media-inspector
 description: StreamInsight media inspector (media-inspector-api Deployment with frame affinity + KEDA ScaledJob media-inspector-proxy), strangler step for /api/media/{info,index,frame,metrics,proxy} and /media/proxy
 type: application
 version: 0.1.0
-appVersion: "1.0.0"
+appVersion: "1.0.1"

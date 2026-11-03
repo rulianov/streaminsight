@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1
+- Fix (cycle 4 tester): a request with `Expect: 100-continue` (curl sends it for bodies > 1 MiB) crashed the handler thread
+  (`AttributeError: _sent` in `end_headers`, called by http.server before `send_response`) and the client got no answer. The
+  monolith answers `100 Continue` and then 400 `request body too large`; so does the service now (`test_expect_100_continue_with_an_oversized_body`).
+
 ## 1.0.0
 - First extraction (migration cycle 4) of the media inspector of the monolith (baseline `1eab3b9`, v0.14.0):
   `GET /api/media/info`, `/api/media/index`, `/api/media/frame`, `/api/media/metrics`, `POST /api/media/proxy`,

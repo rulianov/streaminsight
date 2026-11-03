@@ -101,7 +101,7 @@ class ApiBase:
         with mock.patch("os.access", return_value=False):
             self.assertEqual(self.r.req("GET", "/readyz")[0], 503)
         doc = self.r.j("GET", "/internal/status")[1]
-        self.assertEqual((doc["service"], doc["pod"], doc["version"]), ("media-inspector", "pod-a", "1.0.0"))
+        self.assertEqual((doc["service"], doc["pod"], doc["version"]), ("media-inspector", "pod-a", "1.0.1"))
         self.assertRegex(doc["decoder_revision"]["digest"], r"^[0-9a-f]{16}$")
         self.assertEqual(doc["decoder_revision"]["decode_threads"], media.DECODE_THREADS)
 
@@ -155,6 +155,25 @@ class ApiBase:
             resp = conn.getresponse()
             self.assertEqual((resp.status, json.loads(resp.read())), (400, {"error": "request body too large"}))
             conn.close()
+
+    def test_expect_100_continue_with_an_oversized_body(self):
+        """curl sends `Expect: 100-continue` for bodies > 1 MiB; http.server then calls end_headers() before send_response()
+        (cycle 4 tester finding: AttributeError `_sent`, connection dropped). Legacy answers 100 then the 400."""
+        import socket
+        for server in (self.r, self.legacy):
+            with socket.create_connection(("127.0.0.1", server.port), timeout=10) as s:
+                s.sendall(b"POST /api/media/proxy HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n"
+                          b"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n" % ((1 << 20) + 1))
+                s.settimeout(10)
+                data = b""
+                while b"request body too large" not in data:
+                    chunk = s.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+            self.assertTrue(data.startswith(b"HTTP/1.1 100"), data[:60])
+            self.assertIn(b"HTTP/1.1 400", data)
+            self.assertIn(b'{"error":"request body too large"}', data)
 
     def test_post_body_that_is_not_an_object_is_400(self):
         self.assertEqual(self.r.j("POST", "/api/media/proxy", [1, 2])[0], 400)
