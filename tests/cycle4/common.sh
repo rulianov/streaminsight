@@ -29,28 +29,46 @@ KI() { K -n "$ING_NS" "$@"; }
 urlenc() { python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$1"; }
 
 # ---- port-forwards --------------------------------------------------------------------------------------------
-# kubectl port-forward dies now and then (pod replaced, API server hiccup, a client closing a connection with unread data), so each one runs under
-# a tiny supervisor loop that restarts it within a second, and every curl retries (connection refused / reset / timeouts) a few times.
-curl() { command curl --retry 8 --retry-delay 1 --retry-all-errors "$@"; }
-LPF_PID=""; PPF_PID=""; APF_PID=""; BPF_PID=""
-pf_free() { local p; p=$(lsof -ti "tcp:$1" -sTCP:LISTEN 2>/dev/null); [[ -n "$p" ]] && kill $p 2>/dev/null; sleep 0.3; }   # an orphaned port-forward from an aborted run
-pf_kill() { [[ -n "$1" ]] && { pkill -P "$1" 2>/dev/null; kill "$1" 2>/dev/null; }; return 0; }
-pf_wait() { local url="$1" i; for i in $(seq 40); do command curl -s -o /dev/null --max-time 2 "$url" && return 0; sleep 0.5; done; return 1; }
-pf_run() { # port target remote-port  -> sets PF_PID (the supervisor)
-  pf_free "$1"
-  ( while :; do KI port-forward "$2" "$1:$3" >/dev/null 2>&1; sleep 1; done ) 2>/dev/null & PF_PID=$!
+# kubectl port-forward dies now and then (pod replaced, API server hiccup) or stays alive without serving (lost stream). Each one runs under a
+# supervisor loop that probes the local port every 3 s and restarts kubectl after two failed probes. Supervisors are tracked by pid files in
+# $PFDIR (not shell variables: the helpers are also called inside $(...) subshells), start is idempotent, cleanup kills them all.
+# Every curl has a default --max-time and retries refused / reset / empty replies.
+PFDIR=$(mktemp -d)
+curl() { # curl wrapper: default --max-time 300 (a stalled transfer must not hang a test), a few retries
+  local a mt=1; for a in "$@"; do [[ "$a" == --max-time || "$a" == -m ]] && mt=0; done
+  if (( mt )); then command curl --max-time 300 --retry 5 --retry-delay 1 --retry-all-errors "$@"; else command curl --retry 5 --retry-delay 1 --retry-all-errors "$@"; fi
 }
-legacy_pf_start() { pf_kill "$LPF_PID"; pf_run "$LPORT" svc/legacy-core 80; LPF_PID=$PF_PID; pf_wait "$L/api/health"; }
-p_pf_start() { pf_kill "$PPF_PID"; pf_run "$PPORT" svc/media-inspector-api 80; PPF_PID=$PF_PID; pf_wait "$P/healthz"; }
+pf_free() { local p; p=$(lsof -ti "tcp:$1" -sTCP:LISTEN 2>/dev/null); [[ -n "$p" ]] && kill $p 2>/dev/null; sleep 0.3; }   # an orphan from an aborted run
+pf_stop() { local f="$PFDIR/$1" p; [[ -f "$f" ]] || return 0; p=$(cat "$f"); pkill -P "$p" 2>/dev/null; kill "$p" 2>/dev/null; rm -f "$f"; return 0; }
+pf_stop_all() { local f; for f in "$PFDIR"/*; do [[ -f "$f" ]] && pf_stop "$(basename "$f")"; done; rm -rf "$PFDIR"; return 0; }
+pf_wait() { local url="$1" i; for i in $(seq 60); do command curl -s -o /dev/null --max-time 2 "$url" && return 0; sleep 0.5; done; return 1; }
+pf_run() { # port target remote-port health-path : idempotent
+  local f="$PFDIR/$1"; [[ -f "$f" ]] && kill -0 "$(cat "$f")" 2>/dev/null && return 0
+  pf_free "$1"
+  ( while :; do
+      kubectl --kubeconfig="$KUBECONFIG" -n "$ING_NS" port-forward "$2" "$1:$3" >/dev/null 2>&1 & k=$!; fails=0   # (not via KI(): a function in the background hides kubectl one subshell deeper)
+      while kill -0 "$k" 2>/dev/null; do
+        sleep 3
+        if command curl -s -o /dev/null -m 3 "http://127.0.0.1:$1$4"; then fails=0; else fails=$((fails+1)); (( fails >= 2 )) && { kill "$k" 2>/dev/null; break; }; fi
+      done
+      wait "$k" 2>/dev/null; sleep 1
+    done ) >/dev/null 2>&1 &
+  echo $! > "$f"; disown $! 2>/dev/null
+}
+legacy_pf_start() { pf_run "$LPORT" svc/legacy-core 80 /api/health; pf_wait "$L/api/health"; }
+p_pf_start() { pf_run "$PPORT" svc/media-inspector-api 80 /healthz; pf_wait "$P/healthz"; }
 api_pods() { KI get pods -l app.kubernetes.io/name=media-inspector,app.kubernetes.io/component=api --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort; }
-pods_pf_start() { # port-forward to the first two Running API pods
+pods_pf_start() { # (re)target the pod port-forwards at the first two Running API pods
   local a b; read -r a b < <(api_pods | head -2 | tr '\n' ' ')
-  pf_kill "$APF_PID"; pf_kill "$BPF_PID"
-  PODA="$a"; PODB="$b"
-  pf_run "$APORT" "pod/$a" 8080; APF_PID=$PF_PID; pf_run "$BPORT" "pod/$b" 8080; BPF_PID=$PF_PID
+  pf_stop "$APORT"; pf_stop "$BPORT"; PODA="$a"; PODB="$b"
+  pf_run "$APORT" "pod/$a" 8080 /healthz; pf_run "$BPORT" "pod/$b" 8080 /healthz
   pf_wait "$PA/healthz" && pf_wait "$PB/healthz"
 }
-ensure_pf() { command curl -s -o /dev/null --max-time 3 "$L/api/health" || legacy_pf_start; command curl -s -o /dev/null --max-time 3 "$P/healthz" || p_pf_start; [[ -z "$APF_PID" ]] || { command curl -s -o /dev/null --max-time 3 "$PA/healthz" && command curl -s -o /dev/null --max-time 3 "$PB/healthz"; } || pods_pf_start; return 0; }
+ensure_pf() { # the supervisors heal kubectl; only a replaced API pod needs a new target
+  legacy_pf_start; p_pf_start
+  if [[ -f "$PFDIR/$APORT" ]] && ! { KI get pod "$PODA" >/dev/null 2>&1 && KI get pod "$PODB" >/dev/null 2>&1; }; then pods_pf_start; fi
+  return 0
+}
 need_pf() { legacy_pf_start && ok "port-forward legacy-core" || { bad "cannot reach legacy-core"; finish; exit 1; }
             p_pf_start && ok "port-forward media-inspector-api" || { bad "cannot reach media-inspector-api"; finish; exit 1; }; }
 
@@ -73,7 +91,7 @@ cleanup_proxies() {
 cleanup() {
   cleanup_proxies
   [[ -n "$PAUSED" ]] && unpause_all
-  local p; for p in "$LPF_PID" "$PPF_PID" "$APF_PID" "$BPF_PID"; do pf_kill "$p"; done
+  pf_stop_all
   for p in "${LOAD_PID:-}" "${SAMPLER_PID:-}"; do [[ -n "$p" ]] && kill $p 2>/dev/null; done
   [[ -n "${LOAD_LOG:-}" ]] && rm -f "$LOAD_LOG"
   rm -f "$TRACK_FILE"

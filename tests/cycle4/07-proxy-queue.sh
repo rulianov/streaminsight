@@ -33,7 +33,10 @@ for ((i=0; i<180; i++)); do
   live=$(proxy_pods_live | grep -c .); (( live > peak )) && peak=$live
   da=$(proxy_doc A "$ka"); db=$(proxy_doc B "$ka"); ea=$(proxy_doc A "$kb"); eb=$(proxy_doc B "$kb"); reads=$((reads+4))
   for d in "$da" "$db" "$ea" "$eb"; do [[ "$(echo "$d" | jq -r .status)" == missing ]] && miss=$((miss+1)); done
-  [[ "$(echo "$da" | jq -r .status)" != "$(echo "$db" | jq -r .status)" ]] && mism=$((mism+1))
+  # A is read before B (~0.1 s apart): "A running, B complete" is just the moment the build finished between the two reads. What must never
+  # happen is B behind A in time or any `missing`/`failed` on one replica only.
+  sa=$(echo "$da" | jq -r .status); sb=$(echo "$db" | jq -r .status)
+  [[ "$sa" == "$sb" || ( "$sa" == running && "$sb" == complete ) ]] || mism=$((mism+1))
   diff=$(awk -v a="$(echo "$da" | jq -r '.progress // 0')" -v b="$(echo "$db" | jq -r '.progress // 0')" 'BEGIN{d=a-b; if(d<0)d=-d; print d}'); maxdiff=$(awk -v a="$maxdiff" -v b="$diff" 'BEGIN{print (b>a)?b:a}')
   pa=$(echo "$da" | jq -r '.progress // 0'); pb=$(echo "$ea" | jq -r '.progress // 0'); awk -v a="$pa" -v b="$pb" 'BEGIN{exit !(a>0 && b>0 && a<1 && b<1)}' && both=$((both+1))
   [[ "$(echo "$da" | jq -r .status)" == complete && "$(echo "$ea" | jq -r .status)" == complete ]] && break; sleep 1
@@ -42,7 +45,7 @@ echo "  A/B: $((i+1)) polls x4 ($reads reads): live worker pods peak $peak, poll
 (( peak >= 2 )) && ok "A and B built in parallel (peak $peak live worker pods)" || bad "A/B were not parallel (peak $peak)"
 (( both >= 1 )) && ok "both progressed concurrently in $both polls" || bad "no poll saw both with 0<progress<1"
 (( miss == 0 )) && ok "status polled on BOTH replicas: never missing ($reads reads)" || bad "$miss `missing` answers from a replica"
-(( mism == 0 )) && ok "same status on both replicas in every poll (progress differs at most $maxdiff between consecutive reads)" || bad "$mism status mismatches between replicas"
+(( mism == 0 )) && ok "same status on both replicas in every poll (only the finishing instant may differ by the 0.1 s between the two reads; progress differs at most $maxdiff)" || bad "$mism status mismatches between replicas"
 [[ "$(proxy_doc A "$ka" | jq -cS 'del(.created)')" == "$(proxy_doc B "$ka" | jq -cS 'del(.created)')" && "$(proxy_doc A "$kb" | jq -r .status)" == complete ]] && ok "complete docs identical on both replicas" || bad "complete docs differ between replicas"
 t1=$(now_s); wait_no_workers 60 && ok "0 live worker pods within 60 s after completion ($(awk -v a=$t1 -v b=$(now_s) 'BEGIN{printf "%.0f",b-a}') s)" || bad "workers still live 60 s after completion"
 # ---- (3) six distinct proxies: max 4 concurrent ----
