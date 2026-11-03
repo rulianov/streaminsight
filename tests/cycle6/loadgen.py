@@ -1,9 +1,11 @@
 """In-cluster bounded load generator (runs in the tools pod: python 3.12 of the service image; stdlib only).
 usage: kubectl exec -i ta6-tools -- python - '<json spec>' < loadgen.py   -> one JSON result line
-spec: {"base": "http://host", "paths": ["/api/analysis/1000001", "/api/analyses?limit=200"], "threads": 8, "duration": 150, "rps": 120, "timeout": 30}
+spec: {"base": "http://host", "paths": ["/api/analysis/1000001", "/api/analyses?limit=200"], "threads": 8, "duration": 150, "rps": 120, "timeout": 30,
+       "stop_file": "/tmp/stop-x"}   (stop_file: the run ends early, after its in-flight requests, as soon as that file exists)
 Every request opens a new connection (like a gateway spreading over pods). rps is the TOTAL cap (the load stays bounded); duration in seconds."""
 import http.client
 import json
+import os
 import sys
 import threading
 import time
@@ -18,7 +20,7 @@ codes, lat, lock = {}, [], threading.Lock()
 
 def worker(k):
     i, nxt = k, time.time()
-    while time.time() < end:
+    while time.time() < end and not (spec.get("stop_file") and os.path.exists(spec["stop_file"])):
         nxt += gap
         t = time.perf_counter()
         try:
@@ -43,4 +45,4 @@ ts = [threading.Thread(target=worker, args=(k,)) for k in range(n_threads)]
 lat.sort()
 print(json.dumps({"requests": sum(codes.values()), "codes": codes, "errors": sum(v for k, v in codes.items() if k != "200"),
                   "p50_ms": round(lat[len(lat) // 2], 1) if lat else None, "p95_ms": round(lat[int(len(lat) * .95) - 1], 1) if lat else None,
-                  "seconds": spec["duration"]}))
+                  "seconds": round(time.time() - (end - spec["duration"]), 1), "max_ms": round(lat[-1], 1) if lat else None}))

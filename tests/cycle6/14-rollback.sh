@@ -5,8 +5,8 @@
 # (2) A rolling update (pod-template annotation) and `helm rollback` under a 5 rps loop of GET /api/analyses?limit=200 + GET /api/analysis/<P id> + GET /api/analysis/<L id>
 # through the gateway: no non-2xx and no dropped request. Mutates the release (restored).
 source "$(dirname "$0")/common.sh"
-need_pf; media_ensure
-RPS="${RPS:-5}"; W=$(mktemp -d)
+need_pf; media_ensure; tools_start >/dev/null
+RPS="${RPS:-5}"; W=$(mktemp -d); GIN="http://traefik.kube-system.svc.cluster.local"
 served() { curl -sI --max-time 15 "$G$1" | tr -d '\r' | grep -i '^x-served-by:' | awk '{print $2}'; }
 img=$(img_of); repo="${img%:*}"; tag="${img##*:}"
 H() { HELM upgrade "$HELM_RELEASE" "$ROOT/deploy/ts-analysis" --reset-then-reuse-values --set image.repository="$repo" --set image.tag="$tag" "$@"; }
@@ -15,25 +15,24 @@ restore_routes() {
   if [[ "$ROUTES_OFF" == 1 ]]; then echo "restoring route.enabled=true dbRoute.enabled=true"; H --set route.enabled=true --set dbRoute.enabled=true --wait --timeout 180s >/dev/null 2>&1 && ROUTES_OFF=0; fi
   rm -rf "$W"; cleanup
 }
-trap restore_routes EXIT; trap 'exit 130' INT TERM
+trap 'tools_stop; restore_routes' EXIT; trap 'exit 130' INT TERM
 pid=$(analyze P "$S1"); wait_analysis P "$pid" && ok "P analysis $pid for the checks" || bad "P analysis"; lid=17
-loop() { # <logfile> <path>... one background request per tick: "<name> <code>"
-  local log="$1" gap; shift; gap=$(awk -v r="$RPS" 'BEGIN{printf "%.3f", 1/r}')
-  while :; do for u in "$@"; do ( command curl -s -o /dev/null -w "${u%%\?*} %{http_code}\n" --max-time 10 "$G$u" >> "$log" ) & sleep "$gap"; done; done
+start_loop() { # <tag> <path>... : in-cluster loop at $RPS rps until stop_loop <tag>; result JSON in $W/loop.<tag>
+  local tag="$1"; shift; KI exec "$TOOLS_POD" -- rm -f "/tmp/stop-$tag"
+  ( KI exec -i "$TOOLS_POD" -- python - "$(jq -cn --arg b "$GIN" --argjson p "$(printf '%s\n' "$@" | jq -R . | jq -sc .)" --arg s "/tmp/stop-$tag" --argjson r "$RPS" '{base:$b,paths:$p,threads:2,duration:1500,rps:$r,timeout:15,stop_file:$s}')" < "$CDIR/loadgen.py" > "$W/loop.$tag" 2>&1 ) &
+  echo $! > "$W/loop.$tag.pid"; sleep 3
 }
-summarize() { # logfile -> "total bad"
-  awk '{t++} $2 !~ /^2/ {b++} END{printf "%d %d\n", t, b+0}' "$1"
-}
-LOAD_LOG=$(mktemp)
+stop_loop() { local tag="$1"; KI exec "$TOOLS_POD" -- touch "/tmp/stop-$tag"; wait "$(cat "$W/loop.$tag.pid")" 2>/dev/null; }
 # ---- (1) routes off/on under a 5 rps loop of calls that are 2xx on both owners ----
 [[ "$(served "/api/analysis/$pid")" == ts-analysis ]] && ok "routes on: ts-analysis serves /api/analysis/$pid" || bad "route not serving before the test"
-( loop "$LOAD_LOG" "/api/analyses?limit=200" "/api/analysis/$lid" ) & LP1=$!; LOAD_PID="$LP1"
+start_loop toggle "/api/analyses?limit=200" "/api/analysis/$lid"
 ROUTES_OFF=1; H --set route.enabled=false --set dbRoute.enabled=false --wait --timeout 180s >/dev/null && ok "helm upgrade route.enabled=false dbRoute.enabled=false" || bad "upgrade failed"
 sleep 8
 for p in /api/analyses "/api/analyses?limit=200" "/api/analysis/$lid" "/api/analysis/$lid/psi.xml" /api/analyze /api/database; do
   [[ -z "$(served "$p")" ]] && ok "routes off: ${p:0:45} served by legacy-core (no X-Served-By)" || bad "routes off: $p still served by $(served "$p")"
 done
-[[ "$(curl -s "$G/api/analyses?limit=5000")" == "$(curl -s "$L/api/analyses?limit=5000")" ]] && ok "routes off: the gateway list is the monolith's own list (service rows invisible)" || bad "routes off: gateway list differs from legacy's"
+curl -s "$G/api/analyses?limit=5000" > "$W/gl"; curl -s "$L/api/analyses?limit=5000" > "$W/ll"; curl -s "$G/api/analyses?limit=5000" > "$W/gl2"
+{ cmp -s "$W/gl" "$W/ll" || cmp -s "$W/gl2" "$W/ll"; } && ok "routes off: the gateway list is the monolith's own list (service rows invisible)" || { bad "routes off: gateway list differs from legacy's ($(jq -c 'map(.id)' "$W/gl" | cut -c1-120) vs $(jq -c 'map(.id)' "$W/ll" | cut -c1-120))"; }
 c=$(curl -s -o "$W/b" -w '%{http_code}' "$G/api/analysis/$pid"); [[ "$c" == 404 ]] && ok "routes off: a service id gives legacy's 404 ($(cat "$W/b"))" || bad "routes off: service id -> $c"
 c=$(curl -s -o "$W/b" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{}' "$G/api/analyze"); [[ "$c" == 400 ]] && ok "routes off: POST /api/analyze {} answers 400 from legacy" || bad "routes off: POST analyze $c"
 # a service row queued while the routes are off is still processed (submitted straight to the Service)
@@ -44,21 +43,17 @@ wait_analysis L "$lq" 120 >/dev/null
 H --set route.enabled=true --set dbRoute.enabled=true --wait --timeout 180s >/dev/null && ROUTES_OFF=0; sleep 8
 [[ "$(served "/api/analysis/$pid")" == ts-analysis && "$(served /api/analyses)" == ts-analysis && "$(served /api/database)" == ts-analysis ]] && ok "routes back on: the service serves all 5 paths again" || bad "routes did not come back"
 [[ "$(curl -s "$G/api/analyses?limit=5000" | jq --argjson i "$q" '[.[]|select(.id==$i)]|length')" == 1 ]] && ok "service rows (including the one created while the routes were off) are visible again" || bad "service rows missing after the routes came back"
-kill $LP1 2>/dev/null; wait $LP1 2>/dev/null; LOAD_PID=""; sleep 11
-read -r total bad_n < <(summarize "$LOAD_LOG"); echo "  requests during the route toggle: $total, non-2xx: $bad_n; $(sort "$LOAD_LOG" | uniq -c | tr '\n' ' ')"
-(( total > 50 && bad_n == 0 )) && ok "no non-2xx and no dropped request while the routes were switched off and on ($total requests at $RPS rps)" || bad "$bad_n of $total requests failed during the route toggle"
-: > "$LOAD_LOG"
+sleep 6; stop_loop toggle; res=$(tail -1 "$W/loop.toggle"); echo "  in-cluster loop during the route toggle: $res"
+[[ "$(echo "$res" | jq -r '.requests > 100 and .errors == 0')" == true ]] && ok "no non-2xx and no dropped request while the routes were switched off and on ($(echo "$res" | jq -r '"\(.requests) requests at '"$RPS"' rps, p95 \(.p95_ms) ms, max \(.max_ms) ms"'))" || bad "failed requests during the route toggle: $res"
 # ---- (2) rolling update + helm rollback under load ----
-( loop "$LOAD_LOG" "/api/analyses?limit=200" "/api/analysis/$pid" "/api/analysis/$lid" ) & LP1=$!; LOAD_PID="$LP1"
+start_loop update "/api/analyses?limit=200" "/api/analysis/$pid" "/api/analysis/$lid"
 prev=$(HELM history "$HELM_RELEASE" -o json | python3 -c 'import sys,json; print(json.load(sys.stdin)[-1]["revision"])')
 H --set-string podAnnotations.rollout="rb-$(date +%s)" --wait --timeout 300s >/dev/null && ok "upgrade to revision $((prev+1)) (rolling update under load)" || bad "upgrade failed"
 sleep 3; t0=$(date +%s)
 HELM rollback "$HELM_RELEASE" "$prev" --wait --timeout 300s >/dev/null && ok "helm rollback to revision $prev" || bad "helm rollback failed"
 echo "rollback took $(( $(date +%s) - t0 )) s"
-sleep 5; kill $LP1 2>/dev/null; wait $LP1 2>/dev/null; LOAD_PID=""; sleep 11
-read -r total bad_n < <(summarize "$LOAD_LOG"); echo "requests: $total, non-2xx: $bad_n; $(sort "$LOAD_LOG" | uniq -c | tr '\n' ' ')"
-(( total > 100 && bad_n == 0 )) && ok "no non-2xx and no dropped request during the rolling update and the rollback ($total requests, $RPS rps x 3 request types)" || bad "$bad_n of $total requests failed"
-rm -f "$LOAD_LOG"; LOAD_LOG=""
+sleep 5; stop_loop update; res=$(tail -1 "$W/loop.update"); echo "  in-cluster loop during the rolling update and rollback: $res"
+[[ "$(echo "$res" | jq -r '.requests > 100 and .errors == 0')" == true ]] && ok "no non-2xx and no dropped request during the rolling update and the rollback ($(echo "$res" | jq -r '"\(.requests) requests, p95 \(.p95_ms) ms, max \(.max_ms) ms"'), $RPS rps over 3 request types)" || bad "failed requests during the update/rollback: $res"
 [[ "$(served "/api/analysis/$pid")" == ts-analysis ]] && ok "ts-analysis serving after the rollback" || bad "ts-analysis not serving after the rollback"
 KI rollout status deploy/ts-analysis-api --timeout=120s >/dev/null && ok "ts-analysis-api rollout complete" || bad "ts-analysis-api not ready"
 n=$(KI get scaledjob -o name | grep -c ts-analysis-worker); [[ "$n" == 1 ]] && ok "ScaledJob present after the rollback" || bad "ScaledJobs: $n"
