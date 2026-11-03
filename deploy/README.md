@@ -419,6 +419,11 @@ tests/cycle5/run-all.sh
 - cpu in `api.resources` is a quoted string (same SSA lesson as the ScaledJobs). Use `--reset-then-reuse-values` (not `--reuse-values`) so chart default changes are picked up.
 - Test files created by the tests (`si-test-*`) are removed by `tests/cycle5/99-cleanup.sh`; uploads cannot be deleted through the API.
 
+**Deployed 2026-11-03** (no deploy/ fixes were needed): image `1.0.0-33b4bc6` (`sha256:e75ccd54a00febe792e5aed1e188807266051aa30a979d0eb62cf7c4fe42d3be`); Step A also switched
+ts-analysis (`--set legacy.claimName=si-media`), which the loop above lists only for the three older readers; helm revisions legacy-core 3, media-inspector 51, media-batch 13,
+pq-service 15, ts-analysis 23, media-catalog 1. The in-use checker was set through the chart (`--set 'config.inUseUrls={http://ts-analysis-api.streaminsight-ingest.svc.cluster.local}'`),
+not by patching the Deployment. The reader pods mount `si-media` read-only, so test files must be created from the legacy-core pod (or through the catalog).
+
 **Rollback.**
 - Traffic: `helm upgrade media-catalog deploy/media-catalog -n streaminsight-ingest --reset-then-reuse-values --set route.enabled=false`. legacy-core then serves the same files on the same NFS paths;
   metadata edited through the catalog was written through, except the `source` of uploads. Pods: `helm rollback media-catalog`. The `catalog` database and `si-media` stay.
