@@ -23,7 +23,8 @@ img_of() { KI get deploy media-catalog-api -o jsonpath='{.spec.template.spec.con
 cat_pods() { KI get pods -l app.kubernetes.io/name=media-catalog,app.kubernetes.io/component=api --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | sort; }
 # kubectl exec streams over the workstation link die now and then; run the long-running work inside pods and retry short reads
 kx() { local i out rc; for i in 1 2 3; do out=$(KI exec "$@" 2>/dev/null); rc=$?; (( rc == 0 )) && { printf '%s\n' "$out"; return 0; }; sleep 1; done; return $rc; }
-LX() { KI exec deploy/legacy-core -c legacy-core -- "$@"; }       # run in the legacy-core pod (root; creates files like real captures)
+LX() { KI exec deploy/legacy-core -c legacy-core -- "$@"; }
+LXI() { KI exec -i deploy/legacy-core -c legacy-core -- "$@"; }  # with stdin       # run in the legacy-core pod (root; creates files like real captures)
 
 # ---- tools pod: the catalog image running sleep (python client, no mounts) ---------------------------------------------------------
 TOOLS=ct5-tools
@@ -51,7 +52,7 @@ YAML
 }
 tools_stop() { KI delete pod "$TOOLS" --ignore-not-found --wait=false >/dev/null 2>&1; }
 # T <script.py> args... : run a script of this directory in the tools pod (stdin); output on stdout
-T() { local s="$1"; shift; KI exec -i "$TOOLS" -- python - "$@" < "$CDIR/$s"; }
+T() { local s="$1"; shift; cat "$CDIR/lib.py" "$CDIR/$s" | KI exec -i "$TOOLS" -- python - "$@"; }
 # Tb <script.py> args... : same, with retries (read-only work)
 Tb() { local s="$1" i out rc; shift; for i in 1 2 3; do out=$(T "$s" "$@" 2>&1); rc=$?; (( rc == 0 || rc == 1 )) && { printf '%s\n' "$out"; return $rc; }; sleep 2; done; printf '%s\n' "$out"; return $rc; }
 # count PASS/FAIL lines printed by a python script
@@ -71,3 +72,29 @@ live_pods_ready() { KI get pods -l app.kubernetes.io/name=media-catalog -o jsonp
 denials() { node 'sudo -n dmesg | grep "apparmor=\"DENIED\"" | grep -v "comm=\"coredns\"" | grep -vc "signal=urg"' 2>/dev/null; }
 helm_chart_args() { echo "$ROOT/deploy/media-catalog"; }
 trap 'true' EXIT
+
+# ---- test media (created from the legacy-core pod so the files are owned by 65534 like real captures) ---------------------------------
+RUN=t1
+media_ensure() {
+  if LX sh -c "test -s $CAPS/si5-$RUN-c3.ts && test -L $CAPS/si5-$RUN-out2.ts && test -e $UP/si5-$RUN-u2.ts && test -e '$CAPS/si5-$RUN é ü.ts'" 2>/dev/null; then ok "test media present (si5-$RUN-*)"; return 0; fi
+  LXI python - "$CAPS" "$UP" "$RUN" <<'PY' || { bad "cannot create test media"; return 1; }
+import os, sys, time
+caps, up, run = sys.argv[1:4]
+def ts(path, n, mt=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        for i in range(n): f.write(bytes([0x47, 0x01, 0x00, 0x10 | (i & 15)]) + bytes([i & 255]) * 184)
+    if mt: os.utime(path, (mt, mt))
+now = time.time()
+ts(f"{caps}/si5-{run}-c1.ts", 5000, now - 30); ts(f"{caps}/si5-{run}-c2.ts", 800, now - 20); ts(f"{caps}/si5-{run}-c3.ts", 300, now - 10)
+open(f"{caps}/si5-{run}-c1.pcap", "wb").write(os.urandom(4096))
+ts(f"{caps}/sub/si5-{run}-n.ts", 100, now - 25); ts(f"{caps}/si5-{run}-x.TS", 100, now - 24); ts(f"{caps}/si5-{run} é ü.ts", 100, now - 23)
+open(f"{caps}/si5-{run}-notes.txt", "w").write("not media\n")
+ts(f"{up}/si5-{run}-u1.ts", 400, now - 40); ts(f"{up}/si5-{run}-u2.ts", 400, now - 35)
+open(f"/var/lib/streamscope/pq/si5-{run}-secret.txt", "w").write("secret\n")
+for link, tgt in ((f"{caps}/si5-{run}-link.ts", f"{caps}/si5-{run}-c1.ts"), (f"{caps}/si5-{run}-out.ts", "/var/lib/streamscope/config/config.json"), (f"{caps}/si5-{run}-out2.ts", f"/var/lib/streamscope/pq/si5-{run}-secret.txt")):
+    if os.path.lexists(link): os.unlink(link)
+    os.symlink(tgt, link)
+PY
+  ok "test media created (3 captures + pcap sibling, nested, symlinks, upper-case, unicode name, notes.txt, 2 uploads)"
+}
