@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.scte35.event v1",
+  "description": "One SCTE-35 event found in an analysed file. Subject si.v1.scte35.event, header Nats-Msg-Id = ts-analysis/<analysis_id>/scte35/<i>. Consumers deduplicate on `id`.",
+  "type": "object",
+  "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
+  "properties": {
+    "schema": {"const": "si.scte35.event"},
+    "v": {"const": 1},
+    "id": {"type": "string", "description": "uuid5(NAMESPACE_URL, 'ts-analysis/<analysis_id>/scte35/<i>')"},
+    "ts": {"type": "number", "description": "event.timestamp (wall clock of the analysis, seconds since the epoch)"},
+    "source_id": {"type": "string", "pattern": "^file:", "description": "file:<file name>, the legacy stream_id of a file event"},
+    "producer": {"type": "string", "pattern": "^ts-analysis@"},
+    "data": {
+      "type": "object",
+      "required": ["origin", "analysis_id", "path", "event"],
+      "properties": {
+        "origin": {"const": "file"},
+        "analysis_id": {"type": "integer"},
+        "path": {"type": "string"},
+        "event": {"type": "object", "description": "result.scte35[i], unchanged; Store.scte35(source_id, event) derives command, event_id and pts_time from it"}
+      }
+    }
+  }
+}

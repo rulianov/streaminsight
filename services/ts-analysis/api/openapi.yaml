@@ -1,0 +1,65 @@
+openapi: 3.0.3
+info:
+  title: ts-analysis
+  version: 1.0.0
+  description: >
+    Legacy paths of the monolith (same shapes, status codes and error texts; docs/cycle6-ts-analysis.md section 1) plus the /v1 subset
+    for later cycles. Every response carries X-Served-By: ts-analysis; answers forwarded to legacy-core also carry X-SI-Upstream: legacy-core.
+paths:
+  /api/analyze:
+    post:
+      summary: Queue an analysis of a media file (path must resolve inside the media roots)
+      requestBody: {content: {application/json: {schema: {type: object, required: [path], properties: {path: {type: string}}}}}}
+      responses:
+        "202": {description: queued, content: {application/json: {schema: {type: object, properties: {analysis_id: {type: integer}}}}}}
+        "400": {description: "{error}: 'path' | path is outside the configured media directories | file does not exist | request body too large"}
+        "503": {description: database unavailable}
+  /api/analyses:
+    get:
+      summary: Analyses of both stores, merged, newest first
+      parameters:
+        - {name: limit, in: query, schema: {type: integer, default: 500, maximum: 5000}}
+        - {name: since, in: query, schema: {type: number}}
+        - {name: stream_id, in: query, description: ignored (as in legacy), schema: {type: string}}
+      responses:
+        "200":
+          description: "rows {id, ts, path, status running|complete|failed, error, capture, progress?}; header X-SI-Partial: legacy-core|ts-analysis when one side is unreachable"
+        "503": {description: both stores unreachable}
+  /api/analysis/{id}:
+    get:
+      summary: One analysis ({id, ts, path, status, result, error, capture}); ids below 1,000,000 are forwarded to legacy-core
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      responses: {"200": {description: ok}, "404": {description: '{"error":"not found"}'}, "502": {description: legacy-core unavailable}}
+  /api/analysis/{id}/psi.xml:
+    get:
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}, {name: mode, in: query, schema: {type: string}},
+                   {name: pid, in: query, schema: {type: string}}, {name: table_id, in: query, schema: {type: string}}, {name: index, in: query, schema: {type: string}}]
+      responses: {"200": {description: PSI/SI sections as XML attachment}}
+  /api/analysis/{id}/psi.bin:
+    get:
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      responses: {"200": {description: PSI/SI sections as binary attachment}}
+  /api/database:
+    delete:
+      summary: Interim clean-database facade (own analyses; everything else forwarded to legacy-core until health-service, cycle 15)
+      requestBody: {content: {application/json: {schema: {type: object, required: [confirmation, scope],
+        properties: {confirmation: {const: DELETE}, scope: {enum: [all, analysis, stream]}, analysis_id: {type: integer}, stream_id: {type: string}, reset_counters: {type: boolean}}}}}}
+      responses: {"200": {description: '{"deleted": {...}, "warning"?}'}, "400": {description: legacy validation texts}}
+  /v1/analyses:
+    get:
+      summary: Queued and running analyses of this service (internal statuses)
+      parameters: [{name: status, in: query, schema: {enum: [queued, running]}}, {name: path, in: query, schema: {type: string}}]
+      responses: {"200": {description: "[{id, path, status}]"}}
+    post:
+      summary: Same as POST /api/analyze for service callers
+      responses: {"202": {description: '{"id"}'}}
+  /v1/analyses/stats:
+    get:
+      responses: {"200": {description: '{"running": <queued + running>}'}}
+  /v1/in-use:
+    get:
+      summary: In-use checker contract (media-catalog CAT_INUSE_URLS)
+      parameters: [{name: path, in: query, required: true, schema: {type: string}, description: absolute resolved path}]
+      responses:
+        "200": {description: '{"in_use": bool, "reason": "wait for the running analysis to finish before deleting this capture"}; in_use is true while a queued or running analysis of this service targets the path'}
+        "400": {description: path is required}

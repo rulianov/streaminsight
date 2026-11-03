@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.analysis.done v1",
+  "description": "An analysis finished (complete or failed). Subject si.v1.analysis.done, header Nats-Msg-Id = ts-analysis/<analysis_id>/done. No consumer yet.",
+  "type": "object",
+  "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
+  "properties": {
+    "schema": {"const": "si.analysis.done"},
+    "v": {"const": 1},
+    "id": {"type": "string", "description": "uuid5(NAMESPACE_URL, 'ts-analysis/<analysis_id>/done')"},
+    "ts": {"type": "number"},
+    "source_id": {"type": "string", "pattern": "^file:"},
+    "producer": {"type": "string", "pattern": "^ts-analysis@"},
+    "data": {
+      "type": "object",
+      "required": ["analysis_id", "path", "status", "error", "scte35_count"],
+      "properties": {
+        "analysis_id": {"type": "integer"},
+        "path": {"type": "string"},
+        "status": {"enum": ["complete", "failed"]},
+        "error": {"type": ["string", "null"]},
+        "scte35_count": {"type": "integer"}
+      }
+    }
+  }
+}

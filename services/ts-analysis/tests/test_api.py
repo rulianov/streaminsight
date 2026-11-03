@@ -1,0 +1,339 @@
+"""Merge with legacy-core, forwarding for IDs below the base, degraded modes, the DELETE fan-out and the /v1 subset.
+legacy-core is a stub HTTP server."""
+from __future__ import annotations
+
+import json
+import socket
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+from ts_analysis.adapters import MetaCache
+from ts_analysis.api import IN_USE_REASON, make_context, make_handler
+from ts_analysis.config import Config
+
+from .helpers import http, make_store, serve, store_kinds
+from .ts_fixture import write_ts
+
+
+class LegacyStub:
+    """Records requests; answers from `self.routes[(method, path)] -> (status, headers, body)`."""
+
+    def __init__(self):
+        self.calls = []
+        self.routes = {}
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def _do(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length) if length else b""
+                outer.calls.append((self.command, self.path, body))
+                key = (self.command, self.path.split("?")[0])
+                status, headers, payload = outer.routes.get(key, (404, {}, b'{"error":"not found"}'))
+                self.send_response(status)
+                self.send_header("Content-Type", headers.get("Content-Type", "application/json"))
+                self.send_header("Content-Length", str(len(payload)))
+                for k, v in headers.items():
+                    if k != "Content-Type":
+                        self.send_header(k, v)
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(payload)
+
+            do_GET = do_DELETE = do_POST = _do
+
+        self.httpd, self.port = serve(H)
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.port}"
+
+
+def closed_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+LEG_ROWS = [{"id": 29, "ts": 900.0, "path": "/p/old.ts", "status": "complete", "error": None, "capture": None},
+            {"id": 28, "ts": 100.0, "path": "/p/older.ts", "status": "failed", "error": "x", "capture": None}]
+
+
+class ApiBase:
+    kind = ""
+    legacy_url = None          # None: stub
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ta-api-")).resolve()
+        (self.tmp / "captures").mkdir()
+        self.ts = write_ts(self.tmp / "captures" / "a.ts")
+        self.stub = LegacyStub()
+        self.stub.routes[("GET", "/api/analyses")] = (200, {}, json.dumps(LEG_ROWS, separators=(",", ":")).encode())
+        self.store = make_store(self.kind)
+        self.store.migrate()
+        self.start(self.stub.url)
+
+    def start(self, legacy_url, store=None):
+        env = {"TA_DB_URL": "x", "TA_LEGACY_URL": legacy_url, "TA_MEDIA_ROOTS": json.dumps([str(self.tmp / "captures")])}
+        self.cfg = Config.from_env(env)
+        self.meta = MetaCache("x", fetch=lambda: {str(self.ts): {"title": "T"}})
+        self.ctx = make_context(self.cfg, store or self.store, self.meta)
+        self.httpd, self.port = serve(make_handler(self.ctx))
+
+    def tearDown(self):
+        self.httpd.shutdown(); self.httpd.server_close()
+        self.stub.httpd.shutdown(); self.stub.httpd.server_close()
+        if hasattr(self.store, "drop"):
+            self.store.drop()
+
+    def req(self, method, path, body=None, **kw):
+        return http(self.port, method, path, body, **kw)
+
+    def j(self, method, path, body=None):
+        s, h, b = self.req(method, path, body)
+        return s, json.loads(b), h
+
+    def finish(self, i, result=None):
+        job = self.store.claim("pod")
+        self.assertEqual(job["id"], i)
+        self.store.complete(i, "pod", json.dumps(result) if result is not None else None, [])
+
+
+class MergeTests(ApiBase):
+    def test_empty_own_table_gives_legacy_bytes(self):
+        raw = self.stub.routes[("GET", "/api/analyses")][2]
+        s, h, b = self.req("GET", "/api/analyses?limit=200")
+        self.assertEqual((s, b), (200, raw))
+        self.assertEqual(self.stub.calls[-1][1], "/api/analyses?limit=200")           # original query string forwarded
+        self.assertEqual(h["x-served-by"], "ts-analysis")
+        self.assertNotIn("x-si-partial", h)
+
+    def test_merge_sorted_by_ts_and_truncated(self):
+        a = self.store.create(str(self.ts), ts=500.0)
+        b = self.store.create(str(self.ts), ts=1000.0)
+        s, rows, _ = self.j("GET", "/api/analyses")
+        self.assertEqual([r["id"] for r in rows], [b, 29, a, 28])
+        self.assertEqual(rows[0]["capture"], {"title": "T"})
+        self.assertEqual(rows[0]["progress"], 0.0)                                      # queued shown as running
+        self.assertEqual(rows[1], LEG_ROWS[0])                                          # legacy rows as returned
+        _, rows, _ = self.j("GET", "/api/analyses?limit=2")
+        self.assertEqual([r["id"] for r in rows], [b, 29])
+        self.assertEqual(self.store.rows(None, 0), [])          # limit=0 on the legacy side is legacy's own answer
+
+    def test_equal_ts_puts_the_higher_id_first(self):
+        a = self.store.create(str(self.ts), ts=900.0)
+        _, rows, _ = self.j("GET", "/api/analyses")
+        self.assertEqual([r["id"] for r in rows][:2], [a, 29])
+
+    def test_bad_query_is_a_400_before_legacy_is_asked(self):
+        n = len(self.stub.calls)
+        s, body, _ = self.j("GET", "/api/analyses?limit=x")
+        self.assertEqual((s, body), (400, {"error": "invalid literal for int() with base 10: 'x'"}))
+        self.assertEqual(len(self.stub.calls), n)
+
+    def test_legacy_unreachable_gives_own_rows_and_partial_header(self):
+        self.httpd.shutdown(); self.httpd.server_close()
+        self.start(f"http://127.0.0.1:{closed_port()}")
+        a = self.store.create(str(self.ts), ts=500.0)
+        s, rows, h = self.j("GET", "/api/analyses")
+        self.assertEqual((s, [r["id"] for r in rows], h["x-si-partial"]), (200, [a], "legacy-core"))
+
+    def test_legacy_error_status_counts_as_unreachable(self):
+        self.stub.routes[("GET", "/api/analyses")] = (500, {}, b"{}")
+        s, rows, h = self.j("GET", "/api/analyses")
+        self.assertEqual((s, rows, h["x-si-partial"]), (200, [], "legacy-core"))
+
+    def test_both_unreachable_is_503(self):
+        class Down:
+            def rows(self, *a): import psycopg; raise psycopg.OperationalError("down")
+            get = ping = active_count = create = rows
+        self.httpd.shutdown(); self.httpd.server_close()
+        self.start(f"http://127.0.0.1:{closed_port()}", Down())
+        s, body, _ = self.j("GET", "/api/analyses")
+        self.assertEqual((s, body), (503, {"error": "database unavailable"}))
+
+    def test_database_down_gives_legacy_rows_and_partial_header(self):
+        class Down:
+            def rows(self, *a): import psycopg; raise psycopg.OperationalError("down")
+            get = ping = active_count = create = rows
+        self.httpd.shutdown(); self.httpd.server_close()
+        self.start(self.stub.url, Down())
+        s, rows, h = self.j("GET", "/api/analyses")
+        self.assertEqual((s, rows, h["x-si-partial"]), (200, LEG_ROWS, "ts-analysis"))
+        s, body, _ = self.j("POST", "/api/analyze", {"path": str(self.ts)})
+        self.assertEqual((s, body), (503, {"error": "database unavailable"}))
+        self.assertEqual(self.req("GET", "/readyz")[0], 503)
+        self.assertEqual(self.req("GET", "/healthz")[0], 200)
+
+    def test_no_legacy_url_disables_merge_and_forwarding(self):
+        self.httpd.shutdown(); self.httpd.server_close()
+        self.start("")
+        a = self.store.create(str(self.ts))
+        calls = len(self.stub.calls)
+        _, rows, _ = self.j("GET", "/api/analyses")
+        self.assertEqual([r["id"] for r in rows], [a])
+        self.assertEqual(self.j("GET", "/api/analysis/5")[:2], (404, {"error": "not found"}))
+        self.assertEqual(len(self.stub.calls), calls)
+
+
+class ForwardTests(ApiBase):
+    def test_detail_below_base_is_forwarded_verbatim(self):
+        self.stub.routes[("GET", "/api/analysis/29")] = (200, {"Cache-Control": "no-store"}, b'{"id":29,"result":{"b":1,"a":2}}')
+        s, h, b = self.req("GET", "/api/analysis/29")
+        self.assertEqual((s, b), (200, b'{"id":29,"result":{"b":1,"a":2}}'))
+        self.assertEqual((h["x-si-upstream"], h["x-served-by"], h["cache-control"]), ("legacy-core", "ts-analysis", "no-store"))
+        s, _, b = self.req("GET", "/api/analysis/7")                                      # legacy 404 relayed
+        self.assertEqual((s, b), (404, b'{"error":"not found"}'))
+
+    def test_psi_below_base_is_forwarded_with_query_and_disposition(self):
+        self.stub.routes[("GET", "/api/analysis/29/psi.xml")] = (
+            200, {"Content-Type": "application/xml", "Content-Disposition": 'attachment; filename="x.xml"'}, b"<xml/>")
+        s, h, b = self.req("GET", "/api/analysis/29/psi.xml?mode=generic&pid=0")
+        self.assertEqual((s, b, h["content-type"], h["content-disposition"]), (200, b"<xml/>", "application/xml", 'attachment; filename="x.xml"'))
+        self.assertEqual(self.stub.calls[-1][:2], ("GET", "/api/analysis/29/psi.xml?mode=generic&pid=0"))
+
+    def test_ids_at_or_above_the_base_are_local(self):
+        i = self.store.create(str(self.ts))
+        self.assertEqual(i, 1_000_000)
+        calls = len(self.stub.calls)
+        s, item, _ = self.j("GET", f"/api/analysis/{i}")
+        self.assertEqual((s, item["id"], item["status"], item["result"], item["capture"]), (200, i, "running", None, {"title": "T"}))
+        self.assertEqual(self.j("GET", f"/api/analysis/{i + 5}")[:2], (404, {"error": "not found"}))
+        self.assertEqual(len(self.stub.calls), calls)
+
+    def test_legacy_connection_failure_is_a_502(self):
+        self.httpd.shutdown(); self.httpd.server_close()
+        self.start(f"http://127.0.0.1:{closed_port()}")
+        s, body, _ = self.j("GET", "/api/analysis/29")
+        self.assertEqual((s, body), (502, {"error": "legacy-core unavailable"}))
+
+    def test_psi_of_a_local_report_runs_in_the_service(self):
+        from streamscope.analyzer import analyze_file
+        i = self.store.create(str(self.ts))
+        self.store.claim("pod"); self.store.complete(i, "pod", json.dumps(analyze_file(self.ts)), [])
+        s, h, b = self.req("GET", f"/api/analysis/{i}/psi.xml?mode=generic")
+        self.assertEqual(s, 200)
+        self.assertIn("a_psi_generic.xml", h["content-disposition"])
+        self.assertNotIn("x-si-upstream", h)
+        self.assertTrue(b.startswith(b"<?xml"))
+
+
+class SubmitTests(ApiBase):
+    def test_post_analyze_inserts_a_queued_row_with_the_legacy_shape(self):
+        s, body, h = self.j("POST", "/api/analyze", {"path": str(self.ts)})
+        self.assertEqual((s, list(body)), (202, ["analysis_id"]))
+        row = self.store.get(body["analysis_id"])
+        self.assertEqual((row["path"], self.store.status_of(body["analysis_id"])), (str(self.ts), "queued"))
+        self.assertGreaterEqual(body["analysis_id"], 1_000_000)
+
+    def test_post_analyze_resolves_the_path_like_legacy(self):
+        link = self.tmp / "captures" / "link.ts"
+        link.symlink_to(self.ts)
+        _, body, _ = self.j("POST", "/api/analyze", {"path": str(link)})
+        self.assertEqual(self.store.get(body["analysis_id"])["path"], str(self.ts))
+        for payload, err in (({}, "'path'"), ({"path": "/etc/passwd"}, "path is outside the configured media directories"),
+                             ({"path": str(self.tmp / "captures" / "nope.ts")}, "file does not exist")):
+            self.assertEqual(self.j("POST", "/api/analyze", payload)[:2], (400, {"error": err}))
+
+    def test_v1_post_returns_id(self):
+        s, body, _ = self.j("POST", "/v1/analyses", {"path": str(self.ts)})
+        self.assertEqual((s, list(body)), (202, ["id"]))
+
+
+class DeleteTests(ApiBase):
+    D = lambda self, **kw: {"confirmation": "DELETE", **kw}
+
+    def setUp(self):
+        super().setUp()
+        self.stub.routes[("DELETE", "/api/database")] = (200, {}, b'{"deleted":{"analyses":2,"alarms":5},"warning":"w"}')
+
+    def test_stream_and_low_analysis_ids_are_forwarded(self):
+        s, h, b = self.req("DELETE", "/api/database", self.D(scope="analysis", analysis_id=29))
+        self.assertEqual((s, h["x-si-upstream"]), (200, "legacy-core"))
+        self.assertEqual(json.loads(self.stub.calls[-1][2]), self.D(scope="analysis", analysis_id=29))
+        self.req("DELETE", "/api/database", self.D(scope="stream", stream_id="s1", reset_counters=True))
+        self.assertEqual(json.loads(self.stub.calls[-1][2])["stream_id"], "s1")
+        self.assertEqual(self.j("DELETE", "/api/database", self.D(scope="stream"))[:2], (400, {"error": "select an input"}))
+
+    def test_own_analysis_is_deleted_locally_unless_active(self):
+        i = self.store.create(str(self.ts))
+        calls = len(self.stub.calls)
+        self.assertEqual(self.j("DELETE", "/api/database", self.D(scope="analysis", analysis_id=i))[:2],
+                         (400, {"error": "wait for this analysis to finish before deleting it"}))
+        self.finish(i, {"x": 1})
+        self.assertEqual(self.j("DELETE", "/api/database", self.D(scope="analysis", analysis_id=i))[:2], (200, {"deleted": {"analyses": 1}}))
+        self.assertEqual(self.j("DELETE", "/api/database", self.D(scope="analysis", analysis_id=i))[:2],
+                         (400, {"error": "analysis record does not exist"}))
+        self.assertEqual(len(self.stub.calls), calls)
+
+    def test_all_refused_while_own_work_is_active_without_forwarding(self):
+        self.store.create(str(self.ts))
+        calls = len(self.stub.calls)
+        self.assertEqual(self.j("DELETE", "/api/database", self.D(scope="all"))[:2],
+                         (400, {"error": "wait for running analyses to finish before clearing the database"}))
+        self.assertEqual(len(self.stub.calls), calls)
+
+    def test_all_adds_the_own_count_and_keeps_the_legacy_warning(self):
+        for _ in range(3):
+            i = self.store.create(str(self.ts)); self.finish(i, {})
+        s, body, _ = self.j("DELETE", "/api/database", self.D(scope="all"))
+        self.assertEqual((s, body), (200, {"deleted": {"analyses": 5, "alarms": 5}, "warning": "w"}))
+        self.assertEqual(self.store.rows(None, -1), [])
+
+    def test_all_keeps_own_rows_when_legacy_refuses(self):
+        i = self.store.create(str(self.ts)); self.finish(i, {})
+        self.stub.routes[("DELETE", "/api/database")] = (400, {}, b'{"error":"wait for running analyses to finish before clearing the database"}')
+        s, body, h = self.j("DELETE", "/api/database", self.D(scope="all"))
+        self.assertEqual((s, body["error"][:8], h["x-si-upstream"]), (400, "wait for", "legacy-core"))
+        self.assertEqual(len(self.store.rows(None, -1)), 1)
+
+    def test_all_with_legacy_down_changes_nothing(self):
+        i = self.store.create(str(self.ts)); self.finish(i, {})
+        self.httpd.shutdown(); self.httpd.server_close()
+        self.start(f"http://127.0.0.1:{closed_port()}")
+        self.assertEqual(self.j("DELETE", "/api/database", self.D(scope="all"))[0], 502)
+        self.assertEqual(len(self.store.rows(None, -1)), 1)
+
+
+class V1Tests(ApiBase):
+    def test_list_stats_and_filters(self):
+        a = self.store.create("/x/a.ts"); b = self.store.create("/x/b.ts")
+        self.store.claim("pod")
+        _, rows, _ = self.j("GET", "/v1/analyses")
+        self.assertEqual(rows, [{"id": a, "path": "/x/a.ts", "status": "running"}, {"id": b, "path": "/x/b.ts", "status": "queued"}])
+        self.assertEqual([r["id"] for r in self.j("GET", "/v1/analyses?status=queued")[1]], [b])
+        self.assertEqual([r["id"] for r in self.j("GET", "/v1/analyses?path=/x/a.ts")[1]], [a])
+        self.assertEqual(self.j("GET", "/v1/analyses?status=complete")[0], 400)
+        self.assertEqual(self.j("GET", "/v1/analyses/stats")[:2], (200, {"running": 2}))
+        self.store.complete(a, "pod", "{}", [])
+        self.assertEqual(self.j("GET", "/v1/analyses/stats")[1], {"running": 1})
+
+    def test_in_use(self):
+        p = "/var/lib/streamscope/captures/a.ts"
+        i = self.store.create(p)
+        s, body, _ = self.j("GET", "/v1/in-use?path=" + p)
+        self.assertEqual((s, body), (200, {"in_use": True, "reason": IN_USE_REASON}))
+        self.assertEqual(IN_USE_REASON, "wait for the running analysis to finish before deleting this capture")
+        self.store.claim("pod")                                                      # running
+        self.assertTrue(self.j("GET", "/v1/in-use?path=" + p)[1]["in_use"])
+        self.assertFalse(self.j("GET", "/v1/in-use?path=" + p + "x")[1]["in_use"])   # other path
+        self.store.complete(i, "pod", "{}", [])
+        self.assertFalse(self.j("GET", "/v1/in-use?path=" + p)[1]["in_use"])         # finished
+        self.assertEqual(self.j("GET", "/v1/in-use")[:2], (400, {"error": "path is required"}))
+
+
+for _kind in store_kinds():
+    for _cls in (MergeTests, ForwardTests, SubmitTests, DeleteTests, V1Tests):
+        globals()[f"{_cls.__name__}_{_kind}"] = type(f"{_cls.__name__}_{_kind}", (_cls, unittest.TestCase), {"kind": _kind})
+del _kind, _cls
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,49 @@
+{{- if .Values.route.enabled }}
+# Lives next to Service ts-analysis-api in streaminsight-ingest (no ReferenceGrant needed) and attaches to the Gateway in
+# streaminsight-staging. Exact beats PathPrefix, then the longest prefix wins, so these beat legacy-core's PathPrefix /.
+# PathPrefix matches whole path elements: /api/analysis/{id}[/psi.xml|/psi.bin] match, /api/analysisX does not.
+# Disjoint from media-batch, media-inspector, pq-service and web-ui.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ts-analysis
+  labels: {{- include "ta.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path: { type: Exact, value: /api/analyze }
+        - path: { type: Exact, value: /api/analyses }
+        - path: { type: PathPrefix, value: /api/analysis }
+      backendRefs:
+        - name: ts-analysis-api
+          port: {{ .Values.api.service.port }}
+{{- end }}
+{{- if .Values.dbRoute.enabled }}
+---
+# Interim owner of DELETE /api/database (the UI's clean-database dialog lists service analyses): switchable on its own.
+# Health-service takes it in cycle 15.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ts-analysis-db
+  labels: {{- include "ta.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path: { type: Exact, value: /api/database }
+      backendRefs:
+        - name: ts-analysis-api
+          port: {{ .Values.api.service.port }}
+{{- end }}
