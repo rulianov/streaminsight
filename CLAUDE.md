@@ -40,9 +40,10 @@
 - architect -> coder -> tester (code) -> deployer -> tester (cluster).
 - Cycles may overlap, with these limits:
   - Design and coding (architect, coder, local unit tests) may run in parallel for
-    independent cycles, at most 3 cycles in flight. Check the dependencies in
-    docs/migration-plan.md first; never start a cycle before the cycles it depends on
-    are done.
+    independent cycles. No fixed count: keep coding ahead of the cluster queue by at
+    most 2 finished cycles waiting for deploy/cluster test; start another cycle only
+    while fewer than 2 are waiting. Check the dependencies in docs/migration-plan.md
+    first; never start a cycle before the cycles it depends on are done.
   - Each parallel cycle works in its own git worktree and branch, touching only its own
     `services/<name>/`, `deploy/<name>/`, `tests/cycleN/` and `docs/cycleN-*.md`.
     Shared files (deploy/README.md, deploy/platform/*, docs/migration-plan.md, this file)
