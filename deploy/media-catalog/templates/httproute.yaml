@@ -1,0 +1,34 @@
+{{- if .Values.route.enabled }}
+# Lives next to Service media-catalog-api in streaminsight-ingest (no ReferenceGrant needed) and attaches to the Gateway
+# in streaminsight-staging (allowedRoutes selector: namespaces labelled app.kubernetes.io/part-of=streaminsight).
+# Exact beats PathPrefix, then the longest prefix wins, then method, so every match here beats legacy-core's PathPrefix /.
+# PathPrefix matches whole path elements (/v1/filesX stays with legacy-core, which answers 404).
+# POST /api/capture (buffer/record), /api/capture/stop and /api/capture/trigger stay with legacy-core (the probe owns them):
+# only DELETE /api/capture is routed here (HTTPRoute method match; the tester verifies it on Traefik, design 6.8).
+# Disjoint from media-batch, media-inspector, pq-service and web-ui. Nobody may claim PathPrefix /api/capture, /api/media or /v1.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: media-catalog
+  labels: {{- include "mc.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path: { type: Exact, value: /api/files }
+        - path: { type: Exact, value: /api/upload }
+        - path: { type: Exact, value: /api/capture/download }
+        - path: { type: Exact, value: /api/capture/meta }
+        - path: { type: Exact, value: /api/capture }
+          method: DELETE                                          # POST /api/capture (buffer/record) stays with legacy-core
+        - path: { type: PathPrefix, value: /v1/files }
+        - path: { type: PathPrefix, value: /v1/uploads }
+      backendRefs:
+        - name: media-catalog-api
+          port: {{ .Values.api.service.port }}
+{{- end }}

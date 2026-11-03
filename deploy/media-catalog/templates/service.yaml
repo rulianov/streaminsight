@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: media-catalog-api
+  labels: {{- include "mc.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "mc.api.selector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.api.service.port }}
+      targetPort: http

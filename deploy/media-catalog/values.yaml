@@ -1,0 +1,86 @@
+# Namespace: streaminsight-ingest. Cycle 5, design: docs/cycle5-media-catalog.md
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-catalog   (required)
+  repository: ""
+  tag: ""                     # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+# uid 10001 (image user). The shared folders on si-media are 0777 without the sticky bit (storage/si-media.yaml), so it can create
+# files there and rename or unlink the root-squashed (65534) files of legacy-core. World-readable files from legacy-core (0644) are enough to read.
+runAsUser: 10001
+
+podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+
+# --- Database -------------------------------------------------------------------------------------------------
+# Secret created by deploy/media-catalog/db-init.sh (never in git / values). Key `uri` holds the full connection URI.
+# db-init.sh takes the Secret name from its APP_SECRET env; keep both in step if you change it.
+database:
+  secretName: media-catalog-db
+  secretKey: uri
+  schema: public
+  migrate: true               # pre-install/pre-upgrade hook Job: `python -m media_catalog migrate` (idempotent)
+
+# --- Media ------------------------------------------------------------------------------------------------------
+# The NFS RWX PVC `si-media` (created by storage/si-media.yaml, "Step A"; NOT owned by this release). It is mounted
+# read-write at the SAME path legacy-core uses, so every absolute path, capture_meta key and earlier harness stays valid.
+# No legacy-core-data mount: the catalog is not pinned to the legacy node.
+media:
+  claimName: si-media
+  mountPath: /var/lib/streamscope
+  # Staging config `media_dirs` (appended to the roots exactly like legacy). The tester verifies it is []. JSON list in the env.
+  mediaDirs: []
+  maxUploadBytes: 53687091200 # 50 GiB, equals legacy-core config.base.max_upload_bytes
+# Init container (uid 65534 = NFS root-squash target): makes sure captures/ uploads/ .staging exist and are 0777 even if the
+# storage Job was not run for a new folder. Harmless when Step A already did it.
+init:
+  enabled: true
+  runAsUser: 65534
+
+# --- Service configuration (env, see docs/cycle5-media-catalog.md 2.2) -------------------------------------------------
+config:
+  legacyUrl: ""               # default http://legacy-core.<release namespace>.svc.cluster.local (importer, write-through, delete delegation)
+  analyzeUrl: http://traefik.kube-system.svc.cluster.local/api/analyze   # via the gateway so it follows the owner of /api/analyze; "" = no analysis after upload
+  inUseUrls: []               # base URLs of in-use checkers (GET <url>/v1/in-use?path=); cycle 6 adds ts-analysis
+  importIntervalSeconds: 10   # legacy-core capture_meta importer; 0 disables it (and the on-demand import)
+  uploadExpirySeconds: 86400  # tus session expiry after the last activity
+  leaseSeconds: 15            # tus PATCH lease
+  uploadWriteMBps: 0          # per-pod tus write throttle in MB/s; 0 = off. Turn on (e.g. 50) if the NFS contention gate fails
+  janitorIntervalSeconds: 60
+
+# --- media-catalog-api --------------------------------------------------------------------------------------------
+api:
+  replicaCount: 2             # only used when autoscaling.enabled=false (otherwise the HPA owns replicas)
+  httpPort: 8080
+  service:
+    port: 80
+  # The catalog starts no subprocesses and sends no signals: the default AppArmor profile is enough (no Unconfined).
+  # cpu MUST be a quoted STRING (same SSA lesson as the ScaledJobs of cycles 3-4).
+  resources:
+    requests: { cpu: "200m", memory: 256Mi }
+    limits: { memory: 1Gi }   # no CPU limit; the server streams in 1 MiB buffers, so memory does not grow with upload size
+  terminationGracePeriodSeconds: 300   # CAT_DRAIN_S (280) + margin: running uploads finish after SIGTERM
+  drainSeconds: 280
+  preStopSleepSeconds: 5      # let the gateway drop the endpoint before the pod stops accepting
+  tmpSize: 64Mi               # emptyDir /tmp
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  cpuAverageUtilization: 300  # of the 200m request
+  scaleDownStabilizationSeconds: 600   # a scale-down cuts the long single-request uploads that ran on the removed pod
+
+# --- Gateway route (strangler) -----------------------------------------------------------------------------------
+# Lives next to the Service in streaminsight-ingest (no ReferenceGrant needed) and attaches cross-namespace to the Gateway
+# in streaminsight-staging. Exact beats PathPrefix, then the longest prefix, then method: these beat legacy-core's PathPrefix /.
+# POST /api/capture (buffer/record), /api/capture/stop and /api/capture/trigger stay with legacy-core: only DELETE /api/capture
+# is matched (HTTPRoute method match). Nobody may claim PathPrefix /api/capture, /api/media or /v1.
+# Rollback: route.enabled=false (traffic returns to legacy-core, which serves the same files on the same NFS paths).
+route:
+  enabled: true
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []
