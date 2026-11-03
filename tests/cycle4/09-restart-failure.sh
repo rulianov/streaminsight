@@ -149,7 +149,7 @@ spec:
         - { name: POD_NAME, value: mi4-nodb }
       securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, readOnlyRootFilesystem: true, appArmorProfile: { type: Unconfined } }
       volumeMounts: [ { name: legacy, mountPath: /var/lib/streamscope, readOnly: true }, { name: scratch, mountPath: /scratch }, { name: tmp, mountPath: /tmp } ]
-  volumes: [ { name: legacy, persistentVolumeClaim: { claimName: legacy-core-data, readOnly: true } }, { name: scratch, emptyDir: {} }, { name: tmp, emptyDir: {} } ]
+  volumes: [ { name: legacy, persistentVolumeClaim: { claimName: si-media, readOnly: true } }, { name: scratch, emptyDir: {} }, { name: tmp, emptyDir: {} } ]
 YAML
   KI wait --for=condition=Ready pod/mi4-nodb --timeout=90s >/dev/null 2>&1 || { bad "(g) scratch pod not ready with DB $dbhost (readiness must not depend on the DB)"; continue; }
   ok "(g) scratch API pod with unreachable DB $dbhost is Ready (readiness independent of the DB)"

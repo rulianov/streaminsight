@@ -28,7 +28,7 @@ spec:
       securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, appArmorProfile: { type: Unconfined } }
       resources: { requests: { cpu: 500m, memory: 1Gi }, limits: { memory: 4Gi } }
       volumeMounts: [ { name: tmp, mountPath: /tmp }, { name: legacy, mountPath: /var/lib/streamscope, readOnly: true } ]
-  volumes: [ { name: tmp, emptyDir: {} }, { name: legacy, persistentVolumeClaim: { claimName: legacy-core-data, readOnly: true } } ]
+  volumes: [ { name: tmp, emptyDir: {} }, { name: legacy, persistentVolumeClaim: { claimName: si-media, readOnly: true } } ]
 YAML
   local i ph=""
   for ((i=0; i<450; i++)); do ph=$(KI get pod "$POD" -o jsonpath='{.status.phase}' 2>/dev/null); [[ "$ph" == Succeeded || "$ph" == Failed ]] && break; sleep 2; done

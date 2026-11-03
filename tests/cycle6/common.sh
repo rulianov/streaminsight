@@ -356,7 +356,7 @@ $(echo "$extra" | sed 's/^/        /')
       securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, readOnlyRootFilesystem: true$unconf }
       resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 2Gi } }
       volumeMounts: [ { name: media, mountPath: /var/lib/streamscope, readOnly: true }, { name: tmp, mountPath: /tmp } ]
-  volumes: [ { name: media, persistentVolumeClaim: { claimName: legacy-core-data, readOnly: true } }, { name: tmp, emptyDir: { sizeLimit: 512Mi } } ]
+  volumes: [ { name: media, persistentVolumeClaim: { claimName: si-media, readOnly: true } }, { name: tmp, emptyDir: { sizeLimit: 512Mi } } ]
 YAML
 }
 scr_migrate() { # create the scratch schema and tables (one-shot pod)

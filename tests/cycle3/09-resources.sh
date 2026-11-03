@@ -39,7 +39,7 @@ spec:
         - { name: tmp, mountPath: /tmp }
         - { name: work, mountPath: /work }
   volumes:
-    - { name: legacy, persistentVolumeClaim: { claimName: legacy-core-data, readOnly: true } }
+    - { name: legacy, persistentVolumeClaim: { claimName: si-media, readOnly: true } }
     - { name: tmp, emptyDir: { sizeLimit: 1Gi } }
     - { name: work, emptyDir: { sizeLimit: 2Gi } }
 YAML

@@ -47,7 +47,7 @@ spec:
       command: ["sh", "-c", $cmd]
       securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, readOnlyRootFilesystem: true }
       volumeMounts: [ { name: legacy, mountPath: /var/lib/streamscope, readOnly: true } ]
-  volumes: [ { name: legacy, persistentVolumeClaim: { claimName: legacy-core-data, readOnly: true } } ]
+  volumes: [ { name: legacy, persistentVolumeClaim: { claimName: si-media, readOnly: true } } ]
 YAML
 for ((i=0; i<90; i++)); do ph=$(KI get pod "$POD" -o jsonpath='{.status.phase}' 2>/dev/null); [[ "$ph" == Succeeded || "$ph" == Failed ]] && break; sleep 1; done
 out=$(KI logs "$POD" 2>&1); echo "$out" | tail -8

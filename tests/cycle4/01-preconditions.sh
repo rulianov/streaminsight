@@ -27,7 +27,7 @@ echo "  decode_threads: legacy=$(KI exec deploy/legacy-core -c legacy-core -- py
 for p in "${PODS[@]}"; do
   m=$(KI exec "pod/$p" -- sh -c "grep -E ' $MCACHE/frames | /var/lib/media-inspector | /var/lib/streamscope ' /proc/mounts | cut -d' ' -f1,2,3,4 | cut -c1-100")
   echo "$m" | grep -q "^[0-9.]*:.* /var/lib/media-inspector nfs4 rw" && echo "$m" | grep -q " $MCACHE/frames ext4 rw" && ok "$p: NFS at /var/lib/media-inspector and ext4 emptyDir at cache/frames" || { bad "$p: mount layout wrong"; echo "$m"; }
-  echo "$m" | grep -q " /var/lib/streamscope ext4 ro" && ok "$p: legacy-core-data mounted read-only" || bad "$p: legacy mount not read-only"
+  echo "$m" | grep -q " /var/lib/streamscope nfs4 ro" && ok "$p: si-media mounted read-only (Step A)" || bad "$p: legacy mount not read-only"
 done
 # uid 10001 can write in the API pod and read media; cannot write the media mount
 out=$(KI exec "pod/${PODS[0]}" -- sh -c "id -u; for d in index hdr proxy frames; do t=$MCACHE/\$d/.w\$\$; touch \$t && rm \$t || echo NOWRITE \$d; done; touch $UP/.x 2>&1 | head -1; n=0; for f in $UP/si4-*; do head -c1 \$f >/dev/null || echo UNREADABLE \$f; n=\$((n+1)); done; echo files=\$n")
