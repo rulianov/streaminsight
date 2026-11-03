@@ -11,7 +11,7 @@ import os
 import threading
 from pathlib import Path
 
-SYNC_EVERY = 64 << 20
+SYNC_EVERY = 128 << 20
 
 
 def flush_and_drop(fd: int) -> None:

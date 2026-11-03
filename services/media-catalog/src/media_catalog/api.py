@@ -242,7 +242,7 @@ def make_handler(app: App) -> type[ApiHandler]:
             if path == "/api/upload":
                 try:
                     part = catalog.upload_dir / f".{Path(self.headers.get('X-Filename', 'capture.ts')).name}.part"
-                    body = self.rfile = SyncedBody(self.rfile, part)   # async fsync every 64 MiB: back-pressure and a small cgroup page cache (writeback.py)
+                    body = self.rfile = SyncedBody(self.rfile, part)   # async fsync every 128 MiB: back-pressure and a small cgroup page cache (writeback.py)
                     try:
                         self._upload()                # ApiHandler._upload, unbound and unchanged
                     finally:
