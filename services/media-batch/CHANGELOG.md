@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1
+- Test-only fix (cycle 3 tester): `ProcessGroupKillTest.test_timeout_kills_grandchildren` treated a killed grandchild that
+  is still a zombie as alive. With python as PID 1 (container entrypoint, no reaper) the orphaned, killed `sleep` stays a
+  zombie (state Z) until the container ends and `os.kill(pid, 0)` succeeds on it, so the test failed in a one-shot pod
+  although the process group was killed. The test now reads `/proc/<pid>/stat` and accepts `Z`. No runtime change: in a
+  worker pod the same zombies exist after a kill but are harmless (verified by `tests/cycle3/02-unit-in-image.sh`).
+
 ## 1.0.0
 - First extraction (migration cycle 3) of the batch media analysis of the monolith (baseline `1eab3b9`, v0.14.0):
   `POST /api/media/align`, `POST /api/media/captions`, `GET /api/media/jobs/{key}`,

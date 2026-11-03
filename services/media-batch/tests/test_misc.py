@@ -87,10 +87,22 @@ class ProcessGroupKillTest(unittest.TestCase):
                 legacy_worker.run_job("align", {}, None, timeout=1, isolate=True)
         self.assertLess(time.time() - started, 10)
         pid = int(pidfile.read_text())
-        for _ in range(50):
+
+        def alive() -> bool:
+            """Running, not merely present: when python is PID 1 (container entrypoint, no reaper) the orphaned,
+            killed grandchild stays a zombie (state Z) until the container ends, and os.kill(pid, 0) succeeds on a zombie."""
             try:
-                os.kill(pid, 0)
-            except OSError:
+                state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            except (OSError, IndexError):       # no /proc entry (gone, or not Linux): fall back to a signal-0 probe
+                try:
+                    os.kill(pid, 0)
+                except OSError:
+                    return False
+                return True
+            return state not in ("Z", "X")
+
+        for _ in range(50):
+            if not alive():
                 break
             time.sleep(0.1)
         else:
