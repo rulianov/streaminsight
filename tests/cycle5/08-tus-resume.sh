@@ -10,6 +10,7 @@ SIZE=$((SIZE_GIB*1073741824)); LOG=/tmp/tus.log
 trap 'for p in "${SAMPLER_PID:-}"; do [[ -n "$p" ]] && kill $p 2>/dev/null; done' EXIT
 free0=$(root_free_mb); nic0=$(nic_bytes); echo "  node root free before: ${free0} MB"
 # baseline recording (no upload) for the expected size
+BSZ=${BSZ:-}; if [[ -n "${SKIP_BASELINE:-}" ]]; then BSZ=${BSZ:-225009680}; fi
 if [[ -z "${SKIP_BASELINE:-}" ]]; then
   r=$(LX python -c "
 import urllib.request,json
@@ -22,16 +23,16 @@ fi
 cat "$CDIR/lib.py" "$CDIR/tus_client.py" | KI exec -i "$TOOLS" -- sh -c 'cat > /tmp/tusrun.py'
 KI exec "$TOOLS" -- sh -c "rm -f $LOG; nohup python /tmp/tusrun.py http://media-catalog-api.$ING_NS.svc.cluster.local $SIZE $SEED $NAME 268435456 false > $LOG 2>&1 &"
 SAMP=$(mktemp); SAMPLER_PID=$(cat_sampler "$SAMP" 3)
-tl() { kx exec "$TOOLS" -- tail -n "${1:-1}" $LOG; }
-lastsent() { kx exec "$TOOLS" -- sh -c "grep ' SENT ' $LOG | tail -1 | awk '{print \$3}'"; }
-lastpod() { kx exec "$TOOLS" -- sh -c "grep 'PATCH start' $LOG | tail -1 | awk '{print \$5}'"; }
+tl() { kx "$TOOLS" -- tail -n "${1:-1}" $LOG; }
+lastsent() { kx "$TOOLS" -- sh -c "grep ' SENT ' $LOG | tail -1 | awk '{print \$3}'"; }
+lastpod() { kx "$TOOLS" -- sh -c "grep 'PATCH start' $LOG | tail -1 | awk '{print \$5}'"; }
 # wait for upload start (the client first computes the expected sha256)
-for i in $(seq 120); do kx exec "$TOOLS" -- grep -q "CREATED" $LOG 2>/dev/null && break; sleep 2; done
+for i in $(seq 120); do kx "$TOOLS" -- grep -q "CREATED" $LOG 2>/dev/null && break; sleep 2; done
 T0=$(date +%s); REC_STARTED=""; K1DONE=""; K2DONE=""; REC=""
 rs0=$(rec_status); nicU0=$(nic_bytes)
 while :; do
   sleep 3
-  if kx exec "$TOOLS" -- grep -q "VERIFY" $LOG; then break; fi
+  if kx "$TOOLS" -- grep -q "VERIFY" $LOG; then break; fi
   (( $(date +%s) - T0 > 2700 )) && { bad "timeout (45 min) waiting for the upload"; break; }
   s=$(lastsent); s=${s:-0}
   if [[ -z "$REC_STARTED" && "$s" -ge $((1<<30)) ]]; then
@@ -53,22 +54,22 @@ print(json.load(urllib.request.urlopen(rq))['path'])") && { REC_STARTED=$(date +
 done
 T1=$(date +%s)
 nicU1=$(nic_bytes); kill $SAMPLER_PID 2>/dev/null
-echo "---- client log (events) ----"; kx exec "$TOOLS" -- sh -c "grep -v ' SENT \| HEAD ' $LOG | cut -c1-260"
-echo "---- HEAD/RESUME ----"; kx exec "$TOOLS" -- sh -c "grep 'RESUME\|ERR\|CONFLICT\| 423 ' $LOG | cut -c1-200"
+echo "---- client log (events) ----"; kx "$TOOLS" -- sh -c "grep -v ' SENT \| HEAD ' $LOG | cut -c1-260"
+echo "---- HEAD/RESUME ----"; kx "$TOOLS" -- sh -c "grep 'RESUME\|ERR\|CONFLICT\| 423 ' $LOG | cut -c1-200"
 [[ -n "$K1DONE" ]] && ok "SIGTERM delivered at ~${K1} GiB" || bad "SIGTERM point never reached"
 [[ -n "$K2DONE" ]] && ok "SIGKILL delivered at ~${K2} GiB" || bad "SIGKILL point never reached"
-ver=$(kx exec "$TOOLS" -- grep VERIFY $LOG)
+ver=$(kx "$TOOLS" -- grep VERIFY $LOG)
 [[ "$ver" == *EQUAL* ]] && ok "sha256 of GET /api/capture/download equals the client's (${ver##*sha256 })" || bad "checksum: $ver"
-info=$(kx exec "$TOOLS" -- grep ' INFO ' $LOG | sed 's/^[0-9.]* INFO //')
+info=$(kx "$TOOLS" -- grep ' INFO ' $LOG | sed 's/^[0-9.]* INFO //')
 echo "  upload info: $info"
 echo "$info" | jq -e --argjson n $SIZE '.status=="complete" and .offset==$n and .length==$n and .error==null' >/dev/null && ok "upload row complete, offset == length == $SIZE" || bad "upload row: $info"
 path=$(echo "$info" | jq -r .path); sz=$(LX sh -c "stat -c %s '$path'"); [[ "$sz" == "$SIZE" ]] && ok "final file is exactly $SIZE bytes on NFS" || bad "size $sz != $SIZE"
 n=$(KI exec "$(cat_pods | head -1)" -c media-catalog-api -- sh -c 'ls -A /var/lib/streamscope/.staging | wc -l' | tr -d ' '); [[ "$n" == 0 ]] && ok ".staging is empty" || bad ".staging has $n entries"
 free1=$(root_free_mb); d=$((free0-free1)); echo "  node root free after: ${free1} MB (delta ${d} MB)"; (( d < 200 && d > -2000 )) && ok "node root disk delta ${d} MB (< 200 MB)" || bad "root disk delta ${d} MB"
 # resume timing: every RESUME gap
-gaps=$(kx exec "$TOOLS" -- sh -c "grep ' RESUME ' $LOG | awk '{print \$4}'"); echo "  resume gaps (s): $(echo $gaps)"
+gaps=$(kx "$TOOLS" -- sh -c "grep ' RESUME ' $LOG | awk '{print \$4}'"); echo "  resume gaps (s): $(echo $gaps)"
 mx=$(echo "$gaps" | sort -n | tail -1); [[ -z "$mx" ]] && echo "  (no interruption needed a resume)" || { awk -v m="$mx" 'BEGIN{exit !(m<=30)}' && ok "client got the stored offset and resumed within 30 s (max gap ${mx} s)" || bad "resume took ${mx} s"; }
-n_err=$(kx exec "$TOOLS" -- sh -c "grep -c 'ERR PATCH' $LOG"); echo "  PATCH errors seen by the client: $n_err (SIGKILL expected to cause >= 1)"
+n_err=$(kx "$TOOLS" -- sh -c "grep -c 'ERR PATCH' $LOG"); echo "  PATCH errors seen by the client: $n_err (SIGKILL expected to cause >= 1)"
 (( n_err >= 1 )) && ok "the SIGKILL cut a PATCH in flight (client saw the error and resumed)" || echo "  NOTE: no PATCH was in flight when the container died"
 # throughput and resources
 dt=$((T1-T0)); echo "  upload wall time ${dt} s incl. kills = $((SIZE/dt/1000000)) MB/s average; NIC enp1s0f0 rx+tx bytes during run: $(( ($(echo $nicU1|awk '{print $1+$2}') - $(echo $nicU0|awk '{print $1+$2}'))/1000000 )) MB"
