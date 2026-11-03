@@ -749,6 +749,17 @@ Design: the design is in `docs/cycle2-pq-service.md`. It deviates from this sect
 
 ### Cycle 3: media-batch (align, captions, audio levels)
 
+**Status: DONE (2026-11-02).** Image `media-batch:1.0.1-9449178`, Helm release `media-batch` (rev 12) in `streaminsight-ingest`. Design in `docs/cycle3-media-batch.md`; cluster tests 01-12 pass (`tests/cycle3/run-all.sh`).
+
+Deviations from the scope below: PostgreSQL queue (not NATS `JOBS_MEDIA`); the API runs in `streaminsight-ingest` (needs `legacy-core-data`); two KEDA ScaledJobs (`media-batch-worker` max 1 for align/captions, `media-batch-audio` max 2) with `scalingStrategy: accurate`; retry cap 3 with the text `the media worker stopped unexpectedly <n> times`. Cycle 4 rule: nobody claims `PathPrefix /api/media`.
+
+Findings:
+- Python deps are pinned to the legacy-core freeze (`constraints.txt`); tool hashes (ffmpeg, ffprobe, ccextractor, tesseract) are identical in both images. pq-service should get the same pin at its next release.
+- A python-PID-1 pod leaves killed grandchildren as zombies; harmless for one-job worker pods (test now treats state Z as dead).
+- Peak memory is far below the limits (align ~100 MiB, captions <50 MiB, audio ~60 MiB); the 4Gi/2Gi limits could be lowered later.
+- Align through the queue takes 6-20 s vs 1-2 s in legacy (KEDA + pod start); worker appears <1 s after submit.
+- Open: the align key includes `DECODE_THREADS` (CPU count), so API replicas on nodes with different core counts miss the cache (needs a `media.py` change); cycle 4 must decide who owns the `index/` and `alignment/` caches; not tested: PostgreSQL/NFS outages, hour-long high-bitrate inputs, real SIGKILL, a manual browser pass.
+
 - **Scope**: `media_jobs.py`, `alignment.py`, `captions.py`, `audio.py`, `MonitorManager.audio_levels`. Image adds ccextractor/tesseract. The job-key identity is unchanged except for a version bump (tool paths and mtimes differ per image, `media_jobs.py:30-33`).
 - **API**: `POST /api/media/align`, `POST /api/media/captions`, `GET /api/media/jobs/{key}`, `GET /api/media/captions/{key}/{file}`, `GET|POST /api/audio`.
 - **Placement**: the worker runs in `streaminsight-ingest` with Unconfined (it kills subprocesses on timeout, section 10.5); the API runs in staging.
