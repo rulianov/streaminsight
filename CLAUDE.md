@@ -38,4 +38,17 @@
 - Architecture plan lives in docs/migration-plan.md.
 - Use the architect agent for design, coder agent for implementation.
 - architect -> coder -> tester (code) -> deployer -> tester (cluster).
-- One service per cycle. Don't start the next until tester reports pass.
+- Cycles may overlap, with these limits:
+  - Design and coding (architect, coder, local unit tests) may run in parallel for
+    independent cycles, at most 3 cycles in flight. Check the dependencies in
+    docs/migration-plan.md first; never start a cycle before the cycles it depends on
+    are done.
+  - Each parallel cycle works in its own git worktree and branch, touching only its own
+    `services/<name>/`, `deploy/<name>/`, `tests/cycleN/` and `docs/cycleN-*.md`.
+    Shared files (deploy/README.md, deploy/platform/*, docs/migration-plan.md, this file)
+    are edited only by the main session when merging, never by parallel agents.
+  - Deploy and cluster tests run one cycle at a time (single node: shared PostgreSQL,
+    KEDA, Gateway, NFS; latency and CPU gates need a quiet node). Queue finished cycles
+    and run them in order. A cycle is done only when its cluster tester reports pass.
+  - Platform changes (namespaces, CNPG roles, storage, node settings) are made serially
+    in the main session; if one changes a convention, re-check cycles already in flight.
