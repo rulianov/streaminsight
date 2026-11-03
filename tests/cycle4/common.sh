@@ -30,7 +30,7 @@ urlenc() { python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv
 
 # ---- port-forwards --------------------------------------------------------------------------------------------
 # kubectl port-forward dies now and then (pod replaced, API server hiccup) or stays alive without serving (lost stream). Each one runs under a
-# supervisor loop that probes the local port every 3 s and restarts kubectl after two failed probes. Supervisors are tracked by pid files in
+# supervisor loop that probes the local port every 3 s and restarts kubectl after four failed probes. Supervisors are tracked by pid files in
 # $PFDIR (not shell variables: the helpers are also called inside $(...) subshells), start is idempotent, cleanup kills them all.
 # Every curl has a default --max-time and retries refused / reset / empty replies.
 PFDIR=$(mktemp -d)
@@ -49,7 +49,8 @@ pf_run() { # port target remote-port health-path : idempotent
       kubectl --kubeconfig="$KUBECONFIG" -n "$ING_NS" port-forward "$2" "$1:$3" >/dev/null 2>&1 & k=$!; fails=0   # (not via KI(): a function in the background hides kubectl one subshell deeper)
       while kill -0 "$k" 2>/dev/null; do
         sleep 3
-        if command curl -s -o /dev/null -m 3 "http://127.0.0.1:$1$4"; then fails=0; else fails=$((fails+1)); (( fails >= 2 )) && { kill "$k" 2>/dev/null; break; }; fi
+        # a port-forward busy with a big transfer answers a probe slowly: only a long outage (4 probes of up to 10 s) counts as stuck
+        if command curl -s -o /dev/null -m 10 "http://127.0.0.1:$1$4"; then fails=0; else fails=$((fails+1)); (( fails >= 4 )) && { kill "$k" 2>/dev/null; break; }; fi
       done
       wait "$k" 2>/dev/null; sleep 1
     done ) >/dev/null 2>&1 &
@@ -156,10 +157,13 @@ spec:
       command: ["sleep", "7200"]
       securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, readOnlyRootFilesystem: true }
       resources: { requests: { cpu: 500m, memory: 256Mi } }
+      volumeMounts: [ { name: tmp, mountPath: /tmp } ]
+  volumes: [ { name: tmp, emptyDir: { sizeLimit: 1Gi } } ]
 YAML
   KI wait --for=condition=Ready pod/"$TOOLS_POD" --timeout=90s >/dev/null
 }
 tools_stop() { KI delete pod "$TOOLS_POD" --ignore-not-found --wait=false >/dev/null 2>&1; }
+tools_cmp() { KI exec -i "$TOOLS_POD" -- python - "$@" < "$CDIR/proxy_cmp.py"; }
 tools_py() { KI exec -i "$TOOLS_POD" -- python - "$@" < "$CDIR/loadgen.py"; }
 
 # ---- test media (synthetic; generated in legacy-core into uploads/ so both services see the same path) --------------------

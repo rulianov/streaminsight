@@ -4,14 +4,10 @@
 # equals the Inspector frame n, scaled alike); Range / 416 / HEAD parity on /media/proxy/<key>.mp4. Cases: prog width 0 (-c:v copy),
 # prog 1280, int auto 960 (deinterlaced), and a REAL live capture at 1280. Also records the time to complete and the worker's decoder digest.
 source "$(dirname "$0")/common.sh"
-need_pf; pods_pf_start || { bad "pod port-forwards"; finish; exit 1; }; media_ensure; real_ensure || { bad "no real capture"; REAL_OK=0; }
-W=$(mktemp -d); trap 'rm -rf "$W"; cleanup' EXIT
+need_pf; pods_pf_start || { bad "pod port-forwards"; finish; exit 1; }; tools_start || { bad "tools pod"; finish; exit 1; }; media_ensure; real_ensure || { bad "no real capture"; REAL_OK=0; }
+W=$(mktemp -d); trap 'rm -rf "$W"; tools_stop; cleanup' EXIT
 dec0=$(KI exec deploy/legacy-core -c legacy-core -- python -c 'import hashlib,json;from streamscope import media;print(hashlib.sha256(json.dumps(media._decoder_revision(),default=str).encode()).hexdigest()[:16])')
-fmd5() { ffmpeg -v error -i "$1" -map 0:v:0 -f framemd5 - 2>/dev/null | grep -v '^#' | awk -F', *' '{print $1","$2","$3","$4","$6}'; }
-pkt()  { ffmpeg -v error -i "$1" -map 0:v:0 -c copy -f md5 - 2>/dev/null; }
-alayout() { ffprobe -v error -show_entries stream=codec_type,codec_name,channels,sample_rate,width,height,pix_fmt,r_frame_rate -of csv=p=0 "$1" | sort | tr '\n' ' '; }
-adur() { ffprobe -v error -select_streams a:0 -show_entries stream=duration -of csv=p=0 "$1" 2>/dev/null | head -1; }
-pcase() { # label file json-body source-stream-for-frames deint parity scaleW
+pcase() { # label file json-body deint parity scaleW
   local label="$1" file="$2" body="$3" deint="$4" parity="$5" w="$6" tl tp rl rp kl kp dl dp
   tl=$(now_s); rl=$(proxy_post L "$body"); rp=$(proxy_post P "$body"); kl=$(echo "$rl" | jq -r .key); kp=$(echo "$rp" | jq -r .key)
   [[ "$kl" == "$kp" && "$kl" =~ ^[0-9a-f]{40}$ ]] && ok "$label: proxy keys equal ($kl)" || { bad "$label: keys differ L=$kl P=$kp"; return; }
@@ -20,56 +16,44 @@ pcase() { # label file json-body source-stream-for-frames deint parity scaleW
   [[ $sl -eq 0 && $sp -eq 0 ]] || { bad "$label: a proxy did not complete (L=$sl P=$sp) L=$(echo "$dl" | jq -c .) P=$(echo "$dp" | jq -c .)"; return; }
   ok "$label: both complete (submit to complete: L $(awk -v a=$tl -v b=$tl1 'BEGIN{printf "%.0f",b-a}') s, P $(awk -v a=$tl -v b=$tp1 'BEGIN{printf "%.0f",b-a}') s incl. KEDA scale-up and pod start)"
   [[ "$(echo "$dl" | jq -cS 'del(.created)')" == "$(echo "$dp" | jq -cS 'del(.created)')" ]] && ok "$label: complete docs equal except created ($(echo "$dp" | jq -c 'del(.key,.created)'))" || { bad "$label: complete docs differ"; echo "L=$dl"; echo "P=$dp"; }
-  # status doc polled again on both replicas straight from the file+row
   ensure_pf
   for s in A B; do [[ "$(proxy_doc $s $kp | jq -cS 'del(.created)')" == "$(echo "$dp" | jq -cS 'del(.created)')" ]] && ok "$label: GET status on replica $s equal" || bad "$label: replica $s status differs: $(proxy_doc $s $kp)"; done
-  curl -s --max-time 300 -o "$W/$label.L.mp4" "$L/media/proxy/$kl.mp4"; ensure_pf; curl -s --max-time 300 -o "$W/$label.P.mp4" "$P/media/proxy/$kp.mp4"; ensure_pf
-  echo "  sizes: L $(stat -f %z "$W/$label.L.mp4") bytes, P $(stat -f %z "$W/$label.P.mp4") bytes; sha256 L=$(shasum -a 256 < "$W/$label.L.mp4" | cut -c1-12) P=$(shasum -a 256 < "$W/$label.P.mp4" | cut -c1-12)"
-  fmd5 "$W/$label.L.mp4" > "$W/fl"; fmd5 "$W/$label.P.mp4" > "$W/fp"
-  [[ -s "$W/fl" ]] && cmp -s "$W/fl" "$W/fp" && ok "$label: video framemd5 equal ($(wc -l < "$W/fl" | tr -d ' ') frames)" || { bad "$label: video framemd5 differs"; diff "$W/fl" "$W/fp" | head -5; }
-  [[ "$(pkt "$W/$label.L.mp4")" == "$(pkt "$W/$label.P.mp4")" ]] && ok "$label: video packets (compressed) identical" || echo "  NOTE $label: compressed video packets differ although frames equal"
-  [[ "$(alayout "$W/$label.L.mp4")" == "$(alayout "$W/$label.P.mp4")" ]] && ok "$label: stream layout equal ($(alayout "$W/$label.P.mp4"))" || bad "$label: stream layout differs: L=$(alayout "$W/$label.L.mp4") P=$(alayout "$W/$label.P.mp4")"
-  al=$(adur "$W/$label.L.mp4"); ap=$(adur "$W/$label.P.mp4"); [[ "$al" == "$ap" ]] && ok "$label: audio duration equal (${al:-none})" || bad "$label: audio duration L=$al P=$ap"
-  # matched A/B frames: proxy frame at t[n]-source_first_frame+proxy_video_start vs Inspector frame n
-  local e idx ver count n t sf ps fails=0 worst=999
-  ensure_pf
-  e=$(urlenc "$file"); idx=$(curl -s "$P/api/media/index?path=$e&stream=0"); ver=$(echo "$idx" | jq -r .version); count=$(echo "$idx" | jq -r .count)
-  sf=$(echo "$dp" | jq -r .source_first_frame); ps=$(echo "$dp" | jq -r .proxy_video_start); local copied; copied=$(echo "$dp" | jq -r .copied)
-  local pw ph; IFS=, read -r pw ph < <(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$W/$label.P.mp4")
-  for n in 3 $((count/4)) $((count/2)) $((count*3/4)) $((count-4)); do
-    t=$(echo "$idx" | jq -r ".t[$n]"); rm -f "$W/prx.png" "$W/ins.png" "$W/ins2.png"
-    curl -s --max-time 60 -o "$W/ins.png" "$P/api/media/frame?path=$e&stream=0&n=$n&fmt=png&index=$ver&deint=$deint&parity=$parity"
-    tt=$(awk -v t="$t" -v sf="$sf" -v ps="$ps" 'BEGIN{printf "%.6f", t-sf+ps-0.004}')
-    ffmpeg -v error -y -ss "$tt" -i "$W/$label.P.mp4" -frames:v 1 -vf "scale=flags=accurate_rnd+full_chroma_int:in_color_matrix=auto:out_range=full,format=rgb24" "$W/prx.png" 2>/dev/null
-    ffmpeg -v error -y -i "$W/ins.png" -vf "scale=$pw:$ph:flags=bicubic,format=rgb24" "$W/ins2.png"   # (same size for the copy case: lossless) 2>/dev/null
-    if [[ ! -s "$W/prx.png" || ! -s "$W/ins2.png" ]]; then fails=$((fails+1)); echo "   n=$n t=$t: could not extract the frames (proxy $(stat -f %z "$W/prx.png" 2>/dev/null) inspector $(stat -f %z "$W/ins2.png" 2>/dev/null))"; rm -f "$W/prx.png" "$W/ins2.png"; continue; fi
-    if [[ "$copied" == true ]]; then
-      [[ "$(ffmpeg -v error -i "$W/prx.png" -f rawvideo - 2>/dev/null | shasum | cut -c1-12)" == "$(ffmpeg -v error -i "$W/ins2.png" -f rawvideo - 2>/dev/null | shasum | cut -c1-12)" ]] || { fails=$((fails+1)); echo "   n=$n pixels differ (copied proxy must be identical)"; }
-    else
-      # The design asks for PSNR > 45 dB. That is unreachable by construction for libx264 crf 20 (and a swscale resize): the
-      # same frame measures ~33-35 dB for the monolith's own proxy as well (framemd5 of both proxies is equal). The meaningful check
-      # is that the proxy picture is the SAME source picture: its PSNR against frame n must beat frames n-1 and n+1 (cycle 4 tester).
-      local best="" bestv=-1 vals=""
-      for m in $((n-1)) $n $((n+1)); do
-        curl -s --max-time 60 -o "$W/insm.png" "$P/api/media/frame?path=$e&stream=0&n=$m&fmt=png&index=$ver&deint=$deint&parity=$parity"
-        ffmpeg -v error -y -i "$W/insm.png" -vf "scale=$pw:$ph:flags=bicubic,format=rgb24" "$W/insm2.png" 2>/dev/null
-        v=$(ffmpeg -hide_banner -i "$W/prx.png" -i "$W/insm2.png" -lavfi psnr -f null - 2>&1 | grep -o 'average:[a-z0-9.]*' | head -1 | cut -d: -f2); vals="$vals $m=$v"
-        awk -v v="${v:-0}" -v b="$bestv" 'BEGIN{exit !(v=="inf"||v>b)}' && { best=$m; bestv=${v:-0}; }
-      done
-      echo "   n=$n t=$t psnr vs inspector frames:$vals dB (best match: $best)"
-      [[ "$best" == "$n" ]] || fails=$((fails+1))
-      psnr=$(echo "$vals" | tr ' ' '\n' | grep "^$n=" | cut -d= -f2); [[ "$psnr" != inf ]] && worst=$(awk -v a="$worst" -v b="${psnr:-0}" 'BEGIN{print (b<a)?b:a}')
-    fi
-  done
-  (( fails == 0 )) && ok "$label: matched A/B frames at 5 positions ($( [[ $copied == true ]] && echo 'identical pixels (copy)' || echo "frame n is the best match of n-1/n/n+1 every time; PSNR of the match >= $worst dB (crf 20 limit, same as legacy)"))" || bad "$label: $fails of 5 matched frames fail (copied=$copied)"
+  # bulk comparison inside the cluster (same ffmpeg as the services): sizes / sha256, video framemd5 + packets, stream layout, audio duration, A/B frames
+  local count copied sf ps res vs
+  copied=$(echo "$dp" | jq -r .copied); sf=$(echo "$dp" | jq -r .source_first_frame); ps=$(echo "$dp" | jq -r .proxy_video_start); count=$(echo "$dp" | jq -r .source_picture_count)
+  vs=$(echo "$body" | jq -r '.stream // 0')
+  res=$(tools_cmp "$(jq -cn --arg l "http://legacy-core.$ING_NS.svc.cluster.local/media/proxy/$kl.mp4" --arg p "http://media-inspector-api.$ING_NS.svc.cluster.local/media/proxy/$kp.mp4" \
+        --arg pb "http://media-inspector-api.$ING_NS.svc.cluster.local" --arg f "$file" --argjson s "$vs" --arg d "$deint" --arg par "$parity" --argjson cp "$copied" \
+        --argjson sf "$sf" --argjson ps "$ps" --argjson cnt "$count" --argjson w "$w" \
+        '{lurl:$l,purl:$p,pbase:$pb,file:$f,stream:$s,deint:$d,parity:$par,copied:$cp,sf:$sf,ps:$ps,pw:$w,ph:0,samples:[3,($cnt/4|floor),($cnt/2|floor),($cnt*3/4|floor),($cnt-4)]}')" 2>&1 | tail -1)
+  echo "$res" | jq -e . >/dev/null 2>&1 || { bad "$label: in-cluster comparison failed: $(echo "$res" | head -c 300)"; return; }
+  echo "  sizes: L $(echo "$res" | jq -r .L.size) bytes, P $(echo "$res" | jq -r .P.size) bytes; sha256 L=$(echo "$res" | jq -r .L.sha) P=$(echo "$res" | jq -r .P.sha)"
+  [[ "$(echo "$res" | jq -r '.L.sha')" == "$(echo "$res" | jq -r '.P.sha')" && "$(echo "$res" | jq -r .L.status)" == 200 ]] && ok "$label: MP4 byte-identical to legacy's (sha256, $(echo "$res" | jq -r .P.size) bytes)" || echo "  NOTE $label: MP4 bytes differ (frames compared below)"
+  echo "$res" | jq -e '.framemd5_equal' >/dev/null && ok "$label: video framemd5 equal ($(echo "$res" | jq -r .frames) frames)" || bad "$label: video framemd5 differs"
+  echo "$res" | jq -e '.packets_equal' >/dev/null && ok "$label: video packets (compressed) identical" || echo "  NOTE $label: compressed video packets differ although frames equal"
+  [[ "$(echo "$res" | jq -r .layout_L)" == "$(echo "$res" | jq -r .layout_P)" && -n "$(echo "$res" | jq -r .layout_P)" ]] && ok "$label: stream layout equal ($(echo "$res" | jq -r .layout_P))" || bad "$label: stream layout differs: L=$(echo "$res" | jq -r .layout_L) P=$(echo "$res" | jq -r .layout_P)"
+  [[ "$(echo "$res" | jq -c .audio_dur_L)" == "$(echo "$res" | jq -c .audio_dur_P)" ]] && ok "$label: audio duration equal ($(echo "$res" | jq -c .audio_dur_P))" || bad "$label: audio duration L=$(echo "$res" | jq -c .audio_dur_L) P=$(echo "$res" | jq -c .audio_dur_P)"
+  local fails=0 worst=999
+  if [[ "$copied" == true ]]; then
+    fails=$(echo "$res" | jq '[.ab[]|select(.identical!=true)]|length')
+  else
+    # The design asks for PSNR > 45 dB. That is unreachable by construction for libx264 crf 20 (and a swscale resize): the monolith's own proxy of the
+    # same frame measures ~33-37 dB too (framemd5 of both proxies is equal). The meaningful check is that the proxy picture is the SAME source picture:
+    # its PSNR against frame n must beat frames n-1 and n+1 (cycle 4 tester).
+    echo "$res" | jq -r '.ab[]|"   n=\(.n) t=\(.t) psnr vs inspector frames: \(.psnr) best match: \(.best)"'
+    fails=$(echo "$res" | jq '[.ab[]|select(.best!=.n)]|length')
+    worst=$(echo "$res" | jq '[.ab[] | .psnr[(.n|tostring)] | select(. != "inf") | tonumber] | min')
+  fi
+  echo "$res" | jq -r '.ab[]|select(.error)|"   n=\(.n): \(.error)"'
+  (( fails == 0 )) && ok "$label: matched A/B frames at 5 positions ($( [[ $copied == true ]] && echo 'identical pixels (copy)' || echo "frame n is the best match of n-1/n/n+1 every time; lowest PSNR of a match $worst dB (crf 20 limit, same as legacy)"))" || bad "$label: $fails of 5 matched frames fail (copied=$copied)"
   KEYL=$kl; KEYP=$kp; LABEL=$label
 }
 range_case() { # label key : Range / 416 / HEAD parity between L and P for the same key (each side's own file)
   local label="$1" key="$2" size sizel args fl fp big=0 specs; ensure_pf
   size=$(hdr_of <(curl -sI "$P/media/proxy/$key.mp4" | tr -d '\r') content-length); sizel=$(hdr_of <(curl -sI "$L/media/proxy/$key.mp4" | tr -d '\r') content-length)
   [[ "$size" == "$sizel" ]] || echo "  NOTE $label: file sizes differ (L $sizel, P $size): Range headers compared per own size"
-  # files over 8 MB (the 38 MB copy proxy) are not downloaded in full through the port-forward: 1 MB slices and headers only
-  (( size > 8000000 )) && big=1 || curl -s --max-time 300 -o "$W/full.P" "$P/media/proxy/$key.mp4"
+  # files over 2 MB are not downloaded in full through the port-forward: 1 MB slices and headers only
+  (( size > 2000000 )) && big=1 || curl -s --max-time 300 -o "$W/full.P" "$P/media/proxy/$key.mp4"
   specs="0-99 100-1000099 -100 $((size-50))-$((size-1)) $size- $((size+100))- 0-0"; (( big )) || specs="$specs 100- bad"
   for spec in $specs; do
     fl=$(fetch "$L" "/media/proxy/$key.mp4" "$W/rl" -H "Range: bytes=$spec"); fp=$(fetch "$P" "/media/proxy/$key.mp4" "$W/rp" -H "Range: bytes=$spec")
@@ -92,7 +76,7 @@ range_case() { # label key : Range / 416 / HEAD parity between L and P for the s
 e1=$(jq -cn --arg p "$PROG" '{path:$p,stream:0,width:0,deint:"off",parity:"auto"}')
 e2=$(jq -cn --arg p "$PROG" '{path:$p,stream:0,width:1280,deint:"off",parity:"auto"}')
 e3=$(jq -cn --arg p "$INT" '{path:$p,stream:0,width:960,deint:"auto",parity:"auto"}')
-pcase "prog-copy-w0" "$PROG" "$e1" off auto 0; range_case "prog-copy-w0" "$KEYP"
+pcase "prog-copy-w0" "$PROG" "$e1" off auto 1920; range_case "prog-copy-w0" "$KEYP"
 pcase "prog-1280" "$PROG" "$e2" off auto 1280
 pcase "int-auto-960" "$INT" "$e3" auto auto 960; range_case "int-auto-960" "$KEYP"
 if [[ "${REAL_OK:-1}" != 0 ]]; then
