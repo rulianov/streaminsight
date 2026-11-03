@@ -44,6 +44,8 @@ data:
   size: 40Gi
   mountPath: /var/lib/media-inspector
   cacheSubdir: cache          # MI_CACHE_DIR = mountPath/cacheSubdir
+cacheInit:
+  runAsUser: 65534            # NFS root-squash target (owner of the directories the kubelet creates on the share)
 frames:
   sizeLimit: 3Gi              # legacy prune keeps the frame cache at 2 GiB (FRAME_CACHE_BYTES)
 

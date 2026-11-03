@@ -27,6 +27,26 @@ spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ .Values.api.terminationGracePeriodSeconds }}
       securityContext: {{- include "mi.podSecurityContext" . | nindent 8 }}
+      initContainers:
+        # The kubelet creates cache/ on the NFS share (root squashed to nobody, mode 0755) as the mount point of the nested
+        # frames emptyDir; uid 10001 then cannot create index/ hdr/ proxy/. Running as the squash target (the owner) fixes the modes.
+        - name: cache-dirs
+          image: "{{ include "mi.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sh", "-c", "d={{ include "mi.cacheDir" . }}; mkdir -p $d/index $d/hdr $d/proxy && chmod 0777 $d $d/index $d/hdr $d/proxy"]
+          securityContext:
+            runAsUser: {{ .Values.cacheInit.runAsUser }}
+            runAsGroup: {{ .Values.cacheInit.runAsUser }}
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+            seccompProfile: { type: RuntimeDefault }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: cache, mountPath: {{ .Values.data.mountPath }} }
       containers:
         - name: media-inspector-api
           image: "{{ include "mi.image" . }}"
