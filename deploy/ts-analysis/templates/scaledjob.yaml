@@ -1,0 +1,59 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: {{ .Values.worker.name }}
+  labels: {{- include "ta.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  pollingInterval: {{ .Values.worker.pollingInterval }}
+  maxReplicaCount: {{ .Values.worker.maxReplicaCount }}
+  successfulJobsHistoryLimit: {{ .Values.worker.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.worker.failedJobsHistoryLimit }}
+  rollout:
+    strategy: gradual          # a helm upgrade must not delete a Job that is running an analysis
+  scalingStrategy:
+    strategy: accurate         # the query counts only queued rows (see values.yaml)
+  jobTargetRef:
+    parallelism: 1
+    completions: 1
+    backoffLimit: 0            # the application retries (reaper, TA_MAX_ATTEMPTS)
+    podReplacementPolicy: Failed   # no replacement pod while the old one terminates (SIGTERM re-queue)
+    activeDeadlineSeconds: {{ .Values.worker.activeDeadlineSeconds }}
+    ttlSecondsAfterFinished: {{ .Values.worker.ttlSecondsAfterFinished }}
+    template:
+      metadata:
+        labels: {{- include "ta.labels" . | nindent 10 }}
+          app.kubernetes.io/component: worker
+        {{- with .Values.podAnnotations }}
+        annotations: {{- toYaml . | nindent 10 }}
+        {{- end }}
+      spec:
+        restartPolicy: Never
+        automountServiceAccountToken: false
+        enableServiceLinks: false
+        terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+        securityContext: {{- include "ta.podSecurityContext" . | nindent 10 }}
+        containers:
+          - name: {{ .Values.worker.name }}
+            image: "{{ include "ta.image" . }}"
+            imagePullPolicy: {{ .Values.image.pullPolicy }}
+            args: ["worker"]
+            env:
+              {{- include "ta.env" . | nindent 14 }}
+            securityContext: {{- include "ta.containerSecurityContext" (dict "ctx" . "unconfined" .Values.worker.appArmorUnconfined) | nindent 14 }}
+            resources: {{- toYaml .Values.worker.resources | nindent 14 }}
+            volumeMounts:
+              - { name: media, mountPath: {{ .Values.legacy.mountPath }}, readOnly: true }
+              - { name: tmp, mountPath: /tmp }
+        volumes:
+          - name: media
+            persistentVolumeClaim: { claimName: {{ .Values.legacy.claimName }}, readOnly: true }
+          - name: tmp
+            emptyDir: { sizeLimit: {{ .Values.worker.tmpSize }} }
+  triggers:
+    - type: postgresql
+      metadata:
+        query: "SELECT count(*) FROM analyses WHERE status='queued'"
+        targetQueryValue: "1"
+      authenticationRef:
+        name: ts-analysis-db

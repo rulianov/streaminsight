@@ -1,0 +1,106 @@
+# Namespace: streaminsight-ingest (PSA privileged). Cycle 6, design: docs/cycle6-ts-analysis.md
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/ts-analysis   (required)
+  repository: ""
+  tag: ""                     # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+# Same user for API and workers. Files written by legacy-core (root, umask 022) are world-readable. The service never writes media.
+runAsUser: 10001
+
+podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+
+# --- Database -------------------------------------------------------------------------------------------------
+# Secret created by deploy/ts-analysis/db-init.sh (DB=analysis ROLE=analysis APP_SECRET=ts-analysis-db); never in git / values.
+# Key `uri` holds the full connection URI. Keep secretName equal to APP_SECRET.
+database:
+  secretName: ts-analysis-db
+  secretKey: uri
+  schema: public
+  migrate: true               # pre-install/pre-upgrade hook Job: `python -m ts_analysis migrate` (idempotent)
+
+# --- Media inputs (read-only, never written) -------------------------------------------------------------------
+# Today: legacy-core's PVC (RWO local-path, so the pods share the legacy-core node). After cycle 5 Step A set
+#   --set legacy.claimName=si-media     (NFS RWX, same absolute paths captures/ uploads/ pq/: values only, no other change)
+legacy:
+  claimName: legacy-core-data
+  mountPath: /var/lib/streamscope
+mediaRoots:
+  - /var/lib/streamscope/captures
+  - /var/lib/streamscope/uploads
+
+# --- Application settings (env TA_*) --------------------------------------------------------------------------
+config:
+  idBase: 1000000             # first service analysis ID (legacy IDs stay below). NEVER lower after go-live.
+  # Empty string disables merging into /api/analyses and forwarding of IDs below idBase (cycle 16, legacy-core retired).
+  legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local
+  # Capture details (`capture` field) come from the owner of /api/files through the gateway's in-cluster Service.
+  filesUrl: http://traefik.kube-system.svc.cluster.local/api/files
+  # Outbox publisher (API pods only). Empty string disables publishing (rows then accumulate in the outbox table).
+  natsUrl: nats://nats.streaminsight-data.svc:4222
+  retentionDays: 30           # = `retention_days` of the staging config (/api/status); the tester verifies it
+  heartbeatSeconds: 2
+  staleSeconds: 90            # reaper: re-queue a running analysis without heartbeat for this long
+  maxAttempts: 3
+  reapSeconds: 30
+
+# --- ts-analysis-api --------------------------------------------------------------------------------------------
+api:
+  replicaCount: 2             # only used when autoscaling.enabled=false (otherwise the HPA owns replicas)
+  httpPort: 8080
+  service:
+    port: 80
+  # The API starts no child process (PSI export falls back to generic XML: tstabcomp is not in the image), so it keeps
+  # the container runtime's default AppArmor profile. Would need true if TSDuck were added to the image.
+  appArmorUnconfined: false
+  resources:
+    requests: { cpu: "200m", memory: 256Mi }
+    limits: { memory: 1Gi }    # a detail response holds the report text, the parsed dict and the bytes (about 3x)
+  terminationGracePeriodSeconds: 75   # lets a forwarded 70 s call to legacy-core finish
+  preStopSleepSeconds: 5
+  tmpSize: 256Mi
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  cpuAverageUtilization: 80
+
+# --- Worker (KEDA ScaledJob: one Kubernetes Job per claimed row) --------------------------------------------------
+# k3s on Ubuntu 26.04 (kernel 7.0): containerd's default AppArmor profile denies a process signalling its own children.
+# The worker kills its run_job child on SIGTERM / reaped row (psutil). Needs a privileged-PSA namespace. Set false on
+# clusters without the denial (e.g. EKS). Worker only; the API never needs it.
+worker:
+  name: ts-analysis-worker
+  appArmorUnconfined: true
+  pollingInterval: 5
+  maxReplicaCount: 4          # legacy has no cap (one thread + child process per analysis)
+  # `scalingStrategy: accurate`: the trigger counts only `queued` rows (running jobs are claimed rows), so KEDA's `default`
+  # strategy would subtract running Jobs from a queue length that already excludes them.
+  # cpu MUST be a quoted STRING: KEDA rewrites it as "1" in the ScaledJob and Helm's server-side apply conflicts on 1 vs "1".
+  # No CPU limit. Memory grows with content duration (about 200-400 MB per hour of content): 4Gi covers about 10 h.
+  resources:
+    requests: { cpu: "1", memory: 1Gi }
+    limits: { memory: 4Gi }
+  activeDeadlineSeconds: 43200   # 12 h backstop; legacy has no timeout. The reaper then retries.
+  ttlSecondsAfterFinished: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  terminationGracePeriodSeconds: 30
+  tmpSize: 1Gi                # emptyDir /tmp (the run_job result file); the report is stored in PostgreSQL
+
+# --- Gateway routes (strangler) ---------------------------------------------------------------------------------
+# Both live next to the Service in streaminsight-ingest (no ReferenceGrant needed) and attach cross-namespace to the Gateway in
+# streaminsight-staging (namespaces labelled part-of=streaminsight). Exact beats PathPrefix, then the longest prefix.
+# Rollback: route.enabled=false and/or dbRoute.enabled=false (legacy-core never stopped analysing).
+route:
+  enabled: true
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []
+# Interim owner of DELETE /api/database until health-service (cycle 15): analyses of both stores, the rest forwarded.
+dbRoute:
+  enabled: true

@@ -305,6 +305,52 @@ tests/cycle4/run-all.sh
 - Media roots default to `captures` and `uploads` under `/var/lib/streamscope`; if the staging config has non-empty `media_dirs`, add them to `mediaRoots` in values.
 - Set `--set api.appArmorUnconfined=false --set worker.appArmorUnconfined=false` on clusters without the containerd AppArmor denial (for example EKS).
 
+### 5.5 Cycle 6: ts-analysis
+
+Transport-stream file analysis: `POST /api/analyze`, `GET /api/analyses`, `GET /api/analysis/{id}`, `GET /api/analysis/{id}/psi.xml|psi.bin` and the
+interim `DELETE /api/database` facade. `ts-analysis-api` Deployment (HPA 2..4, PDB `minAvailable: 1`) plus the KEDA ScaledJob `ts-analysis-worker`
+(one Kubernetes Job per analysis, max 4 at a time; the monolith is unbounded). Analyses and the queue live in PostgreSQL database `analysis`
+(tables `analyses` and `outbox`); reports are stored as `text`, byte-exact as legacy. Service IDs start at 1,000,000: `GET /api/analyses` merges
+legacy-core's rows and requests for lower IDs are forwarded to legacy-core. File SCTE-35 events are published to the NATS JetStream stream `EVENTS`.
+Media is read-only from legacy-core's PVC (today) or `si-media` (after cycle 5 Step A). Namespace `streaminsight-ingest`; **the worker is AppArmor
+Unconfined, the API is not**. Design: `docs/cycle6-ts-analysis.md`.
+
+```bash
+aws ecr create-repository --repository-name streaminsight/ts-analysis --image-tag-mutability IMMUTABLE --region us-east-1
+# 1. platform (already on main): the role `analysis` is in deploy/platform/cnpg/cluster.yaml (managed.roles) and the stream EVENTS in
+#    deploy/platform/nats/streams.yaml. On an existing cluster re-apply the NATS bootstrap (idempotent) and check the stream BEFORE go-live:
+deploy/platform/install.sh                                # or only the nats-streams-bootstrap Job; 'stream add' is skipped when the stream exists
+kubectl -n streaminsight-data run nats-check --rm -i --restart=Never --image=natsio/nats-box:0.20.0 -- nats --server nats://nats:4222 stream info EVENTS -j   # subjects si.v1.scte35.>, si.v1.analysis.>
+# 2. database: role + Database CR in si-pg, Secret ts-analysis-db (no password is printed)
+DB=analysis ROLE=analysis APP_SECRET=ts-analysis-db COMMENT=ts-analysis deploy/ts-analysis/db-init.sh
+services/ts-analysis/prepare-context.sh                   # baseline 1eab3b9 streamscope + ts_analysis -> build-context/ts-analysis
+deploy/kaniko/build.sh ts-analysis build-context/ts-analysis 1.0.0-<sha7>             # tag format <semver>-<sha7>
+helm upgrade --install ts-analysis deploy/ts-analysis -n streaminsight-ingest \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/ts-analysis --set image.tag=1.0.0-<sha7> --wait
+tests/cycle6/run-all.sh
+```
+
+- A pre-install/pre-upgrade hook Job runs `python -m ts_analysis migrate` (idempotent; it sets the first ID to `config.idBase` while the table is empty).
+  `db-init.sh` must run first (hook and KEDA need the Secret). The Secret name is `APP_SECRET` for the script (default `ts-analysis-db`) and
+  `database.secretName` for the chart; keep them equal. `COMMENT` is only the CNPG role comment (the role normally already exists from `cluster.yaml`).
+- **`config.idBase` (1000000) must never be lowered after go-live**: legacy IDs (SQLite, currently below 100) stay below it, service IDs above.
+- **Two routes**: `ts-analysis` (Exact `/api/analyze`, Exact `/api/analyses`, PathPrefix `/api/analysis`) and `ts-analysis-db` (Exact `/api/database`, interim owner
+  until health-service in cycle 15). Both beat legacy-core's `PathPrefix /` and are disjoint from the other services.
+  Rollback of traffic: `helm upgrade ts-analysis deploy/ts-analysis -n streaminsight-ingest --reset-then-reuse-values --set route.enabled=false --set dbRoute.enabled=false`
+  (legacy-core never stopped analysing; service rows stay in the database but are invisible; queued rows are still processed); pods: `helm rollback ts-analysis`.
+- **Media volume**: `legacy.claimName` (default `legacy-core-data`, RWO, pins the pods to the legacy-core node). After cycle 5 Step A use
+  `--reset-then-reuse-values --set legacy.claimName=si-media` (NFS RWX, mounted read-only at the same `/var/lib/streamscope` paths, values only). The service never writes
+  media, so no NFS permission init container exists. Media roots default to `captures` and `uploads`; add the staging config's `media_dirs` to `mediaRoots` if it is not empty.
+- **Settings in values**: `config.legacyUrl` (empty = no merge or forwarding, cycle 16), `config.filesUrl` (gateway Service for the `capture` details), `config.natsUrl` (empty = no
+  publishing, outbox rows accumulate), `config.retentionDays` (must equal `retention_days` of `/api/status`, 30). NATS and legacy-core are not readiness conditions.
+- **NATS events**: the API pods publish `si.v1.scte35.event` and `si.v1.analysis.done` with header `Nats-Msg-Id`. If the stream is missing the publish fails and rows wait
+  (log `outbox.publish_failed`). Nothing consumes them until cycle 8.
+- The ScaledJob uses `scalingStrategy: accurate` and a quoted `worker.resources.requests.cpu` (KEDA rewrites it; Helm 4 server-side apply conflicts otherwise).
+  Use `--reset-then-reuse-values` (not `--reuse-values`) so chart default changes are picked up. The worker memory limit (4Gi) is an estimate; the tester measures it.
+- `GET /v1/in-use?path=` is the in-use checker for the media-catalog (`CAT_INUSE_URLS` = `http://ts-analysis-api.streaminsight-ingest.svc.cluster.local`).
+- Set `--set worker.appArmorUnconfined=false` on clusters without the containerd AppArmor denial (for example EKS). The API never needs it.
+- `constraints.txt` pins the legacy-core pip freeze plus `nats-py==2.16.0`; the image uses the same `si-media-base` digest, so `ffprobe` (embedded in every report) is the same binary.
+
 ## 6. Troubleshooting
 
 | Symptom | Check |

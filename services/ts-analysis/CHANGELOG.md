@@ -1,0 +1,20 @@
+# Changelog
+
+## 1.0.0
+- First extraction (migration cycle 6) of the transport-stream file analysis of the monolith (baseline `1eab3b9`, v0.14.0):
+  `POST /api/analyze`, `GET /api/analyses`, `GET /api/analysis/{id}`, `GET /api/analysis/{id}/psi.xml|psi.bin` and the interim
+  `DELETE /api/database` facade; same JSON shapes, status codes and error texts.
+- Runs the **unmodified** `streamscope` code: `ApiHandler` is subclassed (`_psi_export`, `_send`, `_json`, `_request_json`,
+  `_query`), `MonitorManager.resolve_media` is reused, and the worker calls `worker.run_job("analyze", ...)`. The report is stored as
+  the `text` of `json.dumps(result)` (never `jsonb`), so key order is the legacy order.
+- Analyses live in PostgreSQL database `analysis` (table `analyses`, also the queue; IDs start at 1,000,000 so they never collide with
+  legacy-core's SQLite IDs). `GET /api/analyses` merges legacy-core's rows; detail, PSI and delete requests for IDs below the base are
+  forwarded to legacy-core.
+- Workers are one Kubernetes Job per claimed row (KEDA ScaledJob, max 4). Pod kill re-queues; a crashed worker is re-queued by the API reaper
+  after 90 s without heartbeat, at most 3 attempts, then `failed` with the legacy text `Service restarted before analysis completed`.
+- File SCTE-35 events and an `analysis.done` event are written to an outbox table in the same transaction as the report and published by the
+  API pods to JetStream stream `EVENTS` (`si.v1.scte35.event`, `si.v1.analysis.done`) with `Nats-Msg-Id` deduplication.
+- `/v1/analyses` subset for later cycles (`GET`, `GET /stats`, `POST`).
+- Deliberate differences from the monolith: header `X-Served-By: ts-analysis` (and `X-SI-Upstream: legacy-core` on forwarded answers,
+  `X-SI-Partial` on a degraded list); a `queued` row is shown as `running` with `progress` 0.0; database outage returns 503
+  `{"error":"database unavailable"}`; `/healthz` and `/readyz`.
