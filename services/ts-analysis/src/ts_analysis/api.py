@@ -86,8 +86,17 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 log("http", method=self.command, path=path, status=self._status, ms=round((time.time() - started) * 1000, 1))
 
         def _relay(self, status: int, headers: dict[str, str], body: bytes) -> None:
-            out = {k: v for k, v in headers.items() if k != "Content-Type"}
+            out = {k: v for k, v in headers.items() if k not in ("Content-Type", "Content-Length")}
             out["X-SI-Upstream"] = "legacy-core"
+            if self.command == "HEAD" and "Content-Length" in headers:
+                # legacy answers HEAD with the size of the body it would send; the relay has no body, so pass the header through
+                self.send_response(status)
+                self.send_header("Content-Type", headers.get("Content-Type", "application/json"))
+                self.send_header("Content-Length", headers["Content-Length"])
+                for name, value in out.items():
+                    self.send_header(name, value)
+                self.end_headers()
+                return
             self._send(body, headers.get("Content-Type", "application/json"), status, out)
 
         def _forward(self, body: bytes | None = None) -> None:

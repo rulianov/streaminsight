@@ -33,6 +33,8 @@ class LegacyClient:
             resp = conn.getresponse()
             payload = resp.read()
             relayed = {name: resp.getheader(name) for name in RELAYED if resp.getheader(name)}
+            if method == "HEAD" and resp.getheader("Content-Length"):
+                relayed["Content-Length"] = resp.getheader("Content-Length")      # no body is read for HEAD: relay the advertised size
             return resp.status, relayed, payload
         except (OSError, http.client.HTTPException, socket.timeout) as exc:
             raise LegacyUnavailable(str(exc)) from exc

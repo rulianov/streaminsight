@@ -350,6 +350,13 @@ tests/cycle6/run-all.sh
 - `GET /v1/in-use?path=` is the in-use checker for the media-catalog (`CAT_INUSE_URLS` = `http://ts-analysis-api.streaminsight-ingest.svc.cluster.local`).
 - Set `--set worker.appArmorUnconfined=false` on clusters without the containerd AppArmor denial (for example EKS). The API never needs it.
 - `constraints.txt` pins the legacy-core pip freeze plus `nats-py==2.16.0`; the image uses the same `si-media-base` digest, so `ffprobe` (embedded in every report) is the same binary.
+- **Deployer findings (cycle 6, fixed)**: (1) Helm printed `config.idBase: 1000000` as `1e+06` in `TA_ID_BASE` (a YAML number becomes a float64), so the migrate hook failed; the helper now renders
+  `{{ .Values.config.idBase | int64 | quote }}`. Keep integers in values files as plain digits and `int64` them in templates. (2) The `nats-streams-bootstrap` Job's final check grepped `si.v1.scte35.>`, but
+  `nats stream info -j` escapes `>` as `\u003e`; the check now greps the prefix `si.v1.scte35.` (the stream itself was created correctly).
+- **Tester**: `tests/cycle6/run-all.sh` (01-14 and 99-cleanup; `ONLY="03 06"`, `FROM=09`, `SKIP_R3=1`, `SKIP_CRASH_LOOP=1`, `SKIP_HPA_DOWN=1`, `KEEP_MEDIA=1`, `PURGE_EVENTS=1`). It uses scratch pods on the schema `tascratch`
+  of the `analysis` database and NetworkPolicies (`ta6-block-nats`, `ta6-block-pg`, selected by pod label) to emulate outages, never takes down the shared PostgreSQL/NATS/legacy-core, and sends
+  `DELETE /api/database` with `scope=all` only to a stub legacy. The staging `EVENTS` stream keeps the test messages for 7 days (`PURGE_EVENTS=1` empties it; it holds nothing else until cycle 8).
+- Worker sizing measured by the tester (`tests/cycle6/12-resources-hpa.sh`): see `docs/migration-plan.md`, cycle 6 findings; the 1Gi request / 4Gi limit are conservative.
 
 ## 6. Troubleshooting
 

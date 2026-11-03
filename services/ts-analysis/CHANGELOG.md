@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+- Fix (cycle 6 tester): `HEAD` on a forwarded id (`/api/analysis/<legacy id>[/psi.xml|psi.bin]`) answered `Content-Length: 0`; the monolith sends the
+  size of the body it would send. The forward now relays the advertised `Content-Length` for HEAD (unit test `test_head_below_base_relays_the_advertised_length`).
+
 ## 1.0.0
 - First extraction (migration cycle 6) of the transport-stream file analysis of the monolith (baseline `1eab3b9`, v0.14.0):
   `POST /api/analyze`, `GET /api/analyses`, `GET /api/analysis/{id}`, `GET /api/analysis/{id}/psi.xml|psi.bin` and the interim

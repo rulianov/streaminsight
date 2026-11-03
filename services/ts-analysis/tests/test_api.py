@@ -48,7 +48,7 @@ class LegacyStub:
                 if self.command != "HEAD":
                     self.wfile.write(payload)
 
-            do_GET = do_DELETE = do_POST = _do
+            do_GET = do_DELETE = do_POST = do_HEAD = _do
 
         self.httpd, self.port = serve(H)
 
@@ -192,6 +192,13 @@ class ForwardTests(ApiBase):
         self.assertEqual((h["x-si-upstream"], h["x-served-by"], h["cache-control"]), ("legacy-core", "ts-analysis", "no-store"))
         s, _, b = self.req("GET", "/api/analysis/7")                                      # legacy 404 relayed
         self.assertEqual((s, b), (404, b'{"error":"not found"}'))
+
+    def test_head_below_base_relays_the_advertised_length(self):
+        # cycle 6 tester finding: HEAD to a forwarded id answered Content-Length 0 (no body is read for HEAD); legacy sends the real size
+        payload = b'{"id":29,"result":{"b":1,"a":2}}'
+        self.stub.routes[("HEAD", "/api/analysis/29")] = (200, {"Cache-Control": "no-store"}, payload)
+        s, h, b = self.req("HEAD", "/api/analysis/29")
+        self.assertEqual((s, b, h["content-length"], h["x-si-upstream"], h["cache-control"]), (200, b"", str(len(payload)), "legacy-core", "no-store"))
 
     def test_psi_below_base_is_forwarded_with_query_and_disposition(self):
         self.stub.routes[("GET", "/api/analysis/29/psi.xml")] = (
