@@ -21,7 +21,7 @@ if [[ "${KEEP_MEDIA:-0}" != 1 ]]; then
   # cache entries the tests created (newer than the marker) on both sides; directories that did not exist before are removed when empty
   KI exec deploy/legacy-core -c legacy-core -- sh -c "cd $LCACHE 2>/dev/null && { for d in index hdr proxy frames; do find \$d -mindepth 1 -newer $MARK_NAME 2>/dev/null | xargs -r rm -rf; done
     for d in index hdr proxy frames; do grep -qx \$d .si4-preexisting 2>/dev/null || rmdir \$d 2>/dev/null; done; rm -f $MARK_NAME .si4-preexisting; }"
-  KI exec deploy/media-inspector-api -- sh -c "cd $MCACHE && for d in index hdr proxy; do find \$d -mindepth 1 -newer $MARK_NAME 2>/dev/null | xargs -r rm -rf; done; rm -f $MARK_NAME"
+  KI exec deploy/media-inspector-api -- sh -c "test -e $MCACHE/$MARK_NAME || echo 'NOTE: no test marker in the media-inspector cache (media_ensure not run): index/hdr/proxy entries are not removed by age'; cd $MCACHE && for d in index hdr proxy; do find \$d -mindepth 1 -newer $MARK_NAME 2>/dev/null | xargs -r rm -rf; done; rm -f $MARK_NAME"
   for p in $(api_pods); do KI exec "pod/$p" -- sh -c "find $MCACHE/frames -mindepth 1 -maxdepth 1 | xargs -r rm -rf" >/dev/null 2>&1; done
 fi
 left=$(db_sql "SELECT count(*) FROM proxy_jobs WHERE params::text LIKE '%/si4-%' OR params::text LIKE '%-buffer.ts%'"); [[ "$left" == 0 ]] && ok "no test proxy rows left in mediainspector" || bad "$left test proxy rows left"

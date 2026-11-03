@@ -40,7 +40,8 @@ wait $LP 2>/dev/null; grep -q 'worker.sigterm' "$W/a.log" && grep -q 'job.releas
 d=$(wait_proxy P "$k" 300); [[ "$(echo "$d" | jq -r .status)" == complete ]] && ok "(a) job completed on a new worker" || bad "(a) job did not complete: $d"
 [[ "$(attempts_of "$k")" == 0 ]] && ok "(a) final attempts = 0" || bad "(a) attempts $(attempts_of "$k")"
 wait_no_workers 90 >/dev/null; [[ "$(tmpleft)" == 0 ]] && ok "(a) no .tmp.mp4 left" || bad "(a) leftover tmp mp4"
-ffprobe -v error -show_entries format=duration -of csv=p=0 <(curl -s "$P/media/proxy/$k.mp4") >/dev/null 2>&1; curl -s -o "$W/a.mp4" "$P/media/proxy/$k.mp4"; ffprobe -v error -show_entries format=duration -of csv=p=0 "$W/a.mp4" | grep -q . && ok "(a) the published MP4 is valid ($(ffprobe -v error -show_entries format=duration -of csv=p=0 "$W/a.mp4") s)" || bad "(a) published MP4 invalid"
+dur=$(KI exec "$TOOLS_POD" -- ffprobe -v error -show_entries format=duration -of csv=p=0 "http://media-inspector-api.$ING_NS.svc.cluster.local/media/proxy/$k.mp4" 2>/dev/null)   # in-cluster: no 90 MB through a port-forward
+[[ "${dur%.*}" == 300 ]] && ok "(a) the published MP4 is valid and complete (duration $dur s of the 300 s source)" || bad "(a) published MP4 invalid or truncated (duration '$dur')"
 # ---- (b1) cancel: row deleted under a live worker ----
 k=$(start_job); pod=$(worker_of "$k"); [[ -n "$pod" ]] || { bad "(b) job never started"; finish; exit 1; }
 KI logs -f "$pod" > "$W/b.log" 2>&1 & LP=$!
