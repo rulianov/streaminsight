@@ -260,6 +260,49 @@ tests/cycle3/run-all.sh
 - Media roots default to `captures` and `uploads` under `/var/lib/streamscope`; if the staging config has non-empty `media_dirs`, add them to `mediaRoots` in values (the tester verifies this).
 - Test clips (`si-*`) are written to the legacy data PVC by the tests and removed by `tests/cycle3/99-cleanup.sh`.
 
+### 5.4 Cycle 4: media-inspector
+
+The media Inspector: `GET /api/media/info`, `/api/media/index`, `/api/media/frame`, `/api/media/metrics`, `POST /api/media/proxy`,
+`GET /api/media/proxy/{key}` and `GET /media/proxy/{key}.mp4` (Range). `media-inspector-api` Deployment (HPA 2..4, PDB `minAvailable: 1`) plus the
+KEDA ScaledJob `media-inspector-proxy` (playback proxies, max 4 at a time; the monolith builds them in unbounded in-process threads). Proxy job state
+lives in PostgreSQL database `mediainspector` (table `proxy_jobs`); indexes, HDR data and proxy MP4s are files on the NFS RWX PVC
+`media-inspector-cache` (40Gi) with the monolith's layout, and `cache/frames` is a per-pod `emptyDir` mounted over the share. Media is read from
+legacy-core's PVC `legacy-core-data`, mounted read-only at the same path. Namespace `streaminsight-ingest`; **API and proxy worker are AppArmor
+Unconfined** (they signal their own ffmpeg children). Design: `docs/cycle4-media-inspector.md`.
+
+```bash
+aws ecr create-repository --repository-name streaminsight/media-inspector --image-tag-mutability IMMUTABLE --region us-east-1
+# 1. platform: the role `mediainspector` is in deploy/platform/cnpg/cluster.yaml (managed.roles); db-init.sh adds it if the file was not applied
+deploy/media-inspector/db-init.sh                         # role + Database CR in si-pg, Secret media-inspector-db (no password is printed)
+services/media-inspector/prepare-context.sh               # baseline 1eab3b9 streamscope + adapter -> build-context/media-inspector
+deploy/kaniko/build.sh media-inspector build-context/media-inspector 1.0.0-<sha7>     # tag format <semver>-<sha7>
+helm upgrade --install media-inspector deploy/media-inspector -n streaminsight-ingest \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-inspector --set image.tag=1.0.0-<sha7> --wait
+tests/cycle4/run-all.sh
+```
+
+- A pre-install/pre-upgrade hook Job runs `python -m media_inspector migrate` (idempotent). `db-init.sh` must run first (hook and KEDA need the Secret).
+  The Secret name is `APP_SECRET` for the script (default `media-inspector-db`) and `database.secretName` for the chart; keep them equal.
+- **Frame affinity** (`affinity.enabled`, default true): a replica forwards `GET /api/media/frame|index` one hop to the replica that owns the
+  file stream (rendezvous hashing over the ready pods of the headless Service `media-inspector-peers`), so the per-pod frame cache keeps a legacy-like
+  hit rate without gateway stickiness. `GET /internal/status` on a pod (not routed by the gateway) shows the peers, the counters and the decoder revision.
+- **Decoder revision guard**: `_decoder_revision()` (ffmpeg/ffprobe size and mtime, `DECODE_THREADS`) is part of every index, frame and proxy key. It is logged
+  at start (`decoder.revision`, API and worker) and its `digest` is in `/internal/status`; it must be equal in legacy-core, both API pods and a proxy worker.
+- The route (one rule: Exact `/api/media/{info,index,frame,metrics}`, PathPrefix `/api/media/proxy` and `/media/proxy`) beats legacy-core's `PathPrefix /`
+  and is disjoint from media-batch and `/api/pq`. Nobody may claim `PathPrefix /api/media`.
+  Rollback of traffic: `helm upgrade media-inspector deploy/media-inspector -n streaminsight-ingest --reset-then-reuse-values --set route.enabled=false`
+  (legacy-core's own `ProxyManager` and caches never stopped; the proxy key is identical, so a built proxy is valid on both sides); pods: `helm rollback media-inspector`.
+- The API has no `replicas` while `autoscaling.enabled=true` (the HPA owns it, min 2). Scale-down stabilisation is 600 s because every scale event remaps about 1/N of the files to cold frame caches.
+- The ScaledJob uses `scalingStrategy: accurate` and a quoted `worker.resources.requests.cpu` (KEDA rewrites it; Helm 4 server-side apply conflicts otherwise).
+  Use `--reset-then-reuse-values` (not `--reuse-values`) so chart default changes are picked up.
+- `constraints.txt` pins the legacy-core pip freeze (same as media-batch); the image uses the same `si-media-base` digest, so ffmpeg is the same binary.
+- The nested `emptyDir` over `cache/frames` needs the kubelet to create the directory on the NFS share at first start (the share is world-writable).
+  Peer changes reach the pods through cluster DNS (CoreDNS caches 30 s by default) plus the 5 s refresh: a new or removed pod is seen within about 35 s; until then a
+  forward to a gone pod falls back to local serving (counter `affinity_fallback`).
+- Proxy MP4s are never deleted by the application (monolith parity, 9.3 GB in production): alert at 80% of the 40Gi PVC. A retention job is not part of cycle 4.
+- Media roots default to `captures` and `uploads` under `/var/lib/streamscope`; if the staging config has non-empty `media_dirs`, add them to `mediaRoots` in values.
+- Set `--set api.appArmorUnconfined=false --set worker.appArmorUnconfined=false` on clusters without the containerd AppArmor denial (for example EKS).
+
 ## 6. Troubleshooting
 
 | Symptom | Check |

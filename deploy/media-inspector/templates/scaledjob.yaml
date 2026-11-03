@@ -1,0 +1,63 @@
+{{- $w := .Values.worker }}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: {{ $w.name }}
+  labels: {{- include "mi.labels" . | nindent 4 }}
+    app.kubernetes.io/component: proxy
+spec:
+  pollingInterval: {{ $w.pollingInterval }}
+  maxReplicaCount: {{ $w.maxReplicaCount }}
+  successfulJobsHistoryLimit: {{ $w.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ $w.failedJobsHistoryLimit }}
+  rollout:
+    strategy: gradual          # a helm upgrade must not delete a Job that is building a proxy
+  scalingStrategy:
+    strategy: accurate         # the query counts only queued rows (see values.yaml)
+  jobTargetRef:
+    parallelism: 1
+    completions: 1
+    backoffLimit: 0            # the application retries (reaper, MI_MAX_ATTEMPTS)
+    podReplacementPolicy: Failed   # no replacement pod while the old one terminates (SIGTERM re-queue)
+    activeDeadlineSeconds: {{ $w.activeDeadlineSeconds }}
+    ttlSecondsAfterFinished: {{ $w.ttlSecondsAfterFinished }}
+    template:
+      metadata:
+        labels: {{- include "mi.labels" . | nindent 10 }}
+          app.kubernetes.io/component: proxy
+        {{- with .Values.podAnnotations }}
+        annotations: {{- toYaml . | nindent 10 }}
+        {{- end }}
+      spec:
+        restartPolicy: Never
+        automountServiceAccountToken: false
+        enableServiceLinks: false
+        terminationGracePeriodSeconds: {{ $w.terminationGracePeriodSeconds }}
+        securityContext: {{- include "mi.podSecurityContext" . | nindent 10 }}
+        containers:
+          - name: {{ $w.name }}
+            image: "{{ include "mi.image" . }}"
+            imagePullPolicy: {{ .Values.image.pullPolicy }}
+            args: ["worker"]
+            env:
+              {{- include "mi.env" . | nindent 14 }}
+            securityContext: {{- include "mi.containerSecurityContext" (dict "ctx" . "unconfined" $w.appArmorUnconfined) | nindent 14 }}
+            resources: {{- toYaml $w.resources | nindent 14 }}
+            volumeMounts:
+              - { name: legacy, mountPath: {{ .Values.legacy.mountPath }}, readOnly: true }
+              - { name: cache, mountPath: {{ .Values.data.mountPath }} }
+              - { name: tmp, mountPath: /tmp }
+        volumes:
+          - name: legacy
+            persistentVolumeClaim: { claimName: {{ .Values.legacy.claimName }}, readOnly: true }
+          - name: cache
+            persistentVolumeClaim: { claimName: {{ .Values.data.claimName }} }
+          - name: tmp
+            emptyDir: { sizeLimit: {{ $w.tmpSize }} }
+  triggers:
+    - type: postgresql
+      metadata:
+        query: "SELECT count(*) FROM proxy_jobs WHERE status='queued'"
+        targetQueryValue: "1"
+      authenticationRef:
+        name: media-inspector-db

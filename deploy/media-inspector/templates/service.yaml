@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: media-inspector-api
+  labels: {{- include "mi.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "mi.api.selector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.api.service.port }}
+      targetPort: http
+---
+# Headless: the API pods resolve this name to the IPs of the READY replicas (frame affinity peers).
+apiVersion: v1
+kind: Service
+metadata:
+  name: media-inspector-peers
+  labels: {{- include "mi.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector: {{- include "mi.api.selector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.api.httpPort }}
+      targetPort: http

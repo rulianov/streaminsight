@@ -1,0 +1,124 @@
+# Namespace: streaminsight-ingest (PSA privileged). Cycle 4, design: docs/cycle4-media-inspector.md
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-inspector   (required)
+  repository: ""
+  tag: ""                     # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+# Same user for API and proxy workers. Files written by legacy-core (root, umask 022) are world-readable.
+# Fallback if a listed media file is unreadable: runAsUser 0 (capabilities stay dropped).
+runAsUser: 10001
+
+podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+
+# --- Database -------------------------------------------------------------------------------------------------
+# Secret created by deploy/media-inspector/db-init.sh (never in git / values). Key `uri` holds the full connection URI.
+# db-init.sh takes the Secret name from its APP_SECRET env; keep both in step if you change it.
+database:
+  secretName: media-inspector-db
+  secretKey: uri
+  schema: public
+  migrate: true               # pre-install/pre-upgrade hook Job: `python -m media_inspector migrate` (idempotent)
+
+# --- Media inputs ---------------------------------------------------------------------------------------------
+# Legacy-core's PVC, mounted READ-ONLY at the SAME path so absolute paths from the UI/API stay valid.
+# RWO local-path: API, proxy workers and legacy-core must share the node (true on the single-node cluster; ends in cycle 5).
+legacy:
+  claimName: legacy-core-data
+  mountPath: /var/lib/streamscope
+# Media roots as legacy-core resolves them (capture_dir, upload_dir, then the staging config's media_dirs).
+# The tester verifies that media_dirs is [] in the staging config; append its entries here if it is not.
+mediaRoots:
+  - /var/lib/streamscope/captures
+  - /var/lib/streamscope/uploads
+
+# --- Cache -------------------------------------------------------------------------------------------------------
+# NFS RWX PVC owned by media-inspector, legacy layout under cache/: index/, hdr/, proxy/ (<key>.mp4, <key>.json). The
+# MP4 proxies are never deleted by the application (legacy parity): alert at 80% (a retention CronJob is not part of cycle 4).
+# cache/frames is NOT on the PVC: a per-pod emptyDir is mounted over it (nested mount) so the frame cache (small files,
+# utime on every hit, tree scan on every put) stays on local disk. The kubelet creates cache/frames on the share at first start.
+data:
+  claimName: media-inspector-cache
+  storageClassName: nfs
+  accessMode: ReadWriteMany
+  size: 40Gi
+  mountPath: /var/lib/media-inspector
+  cacheSubdir: cache          # MI_CACHE_DIR = mountPath/cacheSubdir
+frames:
+  sizeLimit: 3Gi              # legacy prune keeps the frame cache at 2 GiB (FRAME_CACHE_BYTES)
+
+# --- Frame affinity -------------------------------------------------------------------------------------------------
+# A replica forwards GET /api/media/frame|index one hop to the replica that owns (path, stream) (rendezvous hashing over the
+# ready peers of the headless Service). Off = every replica serves everything (hit rate drops). See docs/cycle4-media-inspector.md.
+affinity:
+  enabled: true
+  peersDns: ""                # default media-inspector-peers.<release namespace>.svc.cluster.local
+  refreshSeconds: 5
+  connectSeconds: 1
+  hopTimeoutSeconds: 1900     # read timeout of the hop: covers an index build (1800 s)
+
+# --- media-inspector-api ----------------------------------------------------------------------------------------
+api:
+  replicaCount: 2             # only used when autoscaling.enabled=false (otherwise the HPA owns replicas)
+  httpPort: 8080
+  service:
+    port: 80
+  # The API signals its own children: subprocess.run(timeout=120) kills ffmpeg, run_job (frame_index, 1800 s) calls
+  # process.kill(). k3s on Ubuntu 26.04 (kernel 7.0): containerd's default AppArmor profile denies that. Needs a
+  # privileged-PSA namespace. Set false on clusters without the denial (e.g. EKS).
+  appArmorUnconfined: true
+  # 6 decode slots x 8 threads burst, so no CPU limit (nice 10 / ionice keep decodes behind probes and legacy-core).
+  # cpu MUST be a quoted STRING (same SSA lesson as the ScaledJob).
+  resources:
+    requests: { cpu: "2", memory: 2Gi }
+    limits: { memory: 6Gi }
+  terminationGracePeriodSeconds: 130   # lets a running decode finish (MI_DRAIN_S 120)
+  drainSeconds: 120
+  preStopSleepSeconds: 5      # let the gateway and the peers' DNS drop the endpoint before the pod stops
+  tmpSize: 2Gi                # emptyDir /tmp: decode slices and run_job result files (an index JSON can be tens of MB)
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  cpuAverageUtilization: 150  # of the 2-CPU request
+  scaleDownStabilizationSeconds: 600   # each scale event remaps ~1/N of the files to cold frame caches
+
+# --- Proxy worker (KEDA ScaledJob: one Kubernetes Job per claimed row) --------------------------------------------
+# `scalingStrategy: accurate`: the trigger query counts only `queued` rows (running jobs are claimed rows), so KEDA's
+# `default` strategy would subtract running Jobs from a queue length that already excludes them.
+# cpu MUST be a quoted STRING: KEDA rewrites it as "4" in the ScaledJob and Helm's server-side apply conflicts on 4 vs "4".
+# No CPU limit: libx264 veryfast with 8 threads bursts (nice 10 and ionice in _low).
+worker:
+  name: media-inspector-proxy
+  appArmorUnconfined: true    # SIGTERM handling kills descendants; see api.appArmorUnconfined
+  maxReplicaCount: 4          # A and B of one comparison build in parallel, as legacy (legacy is unbounded)
+  pollingInterval: 5
+  activeDeadlineSeconds: 14400   # backstop (legacy has no timeout); the reaper then retries
+  heartbeatSeconds: 2
+  staleSeconds: 90            # reaper: re-queue a running proxy without heartbeat for this long
+  maxAttempts: 3
+  reapIntervalSeconds: 30
+  ttlSecondsAfterFinished: 600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  terminationGracePeriodSeconds: 30
+  tmpSize: 2Gi
+  resources:
+    requests: { cpu: "4", memory: 1Gi }
+    limits: { memory: 3Gi }
+
+# --- Gateway route (strangler) -----------------------------------------------------------------------------------
+# Lives next to the Service in streaminsight-ingest (no ReferenceGrant needed) and attaches cross-namespace to the
+# Gateway in streaminsight-staging. Exact beats PathPrefix, then the longest prefix: these beat legacy-core's PathPrefix /
+# and are disjoint from media-batch (/api/media/align Exact, /api/media/captions + /api/media/jobs PathPrefix), pq-service
+# (/api/pq) and web-ui. Nobody may claim PathPrefix /api/media.
+# Rollback: route.enabled=false (traffic returns to legacy-core, whose own ProxyManager and caches never stopped).
+route:
+  enabled: true
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []

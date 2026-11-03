@@ -1,0 +1,133 @@
+"""Pins the copied code (adapters.proxy_key <- ProxyManager.request) and every reused function to the originals.
+
+Two layers: (1) behaviour: the real ProxyManager.request is run (thread start stubbed) and must derive the same key and
+raise the same errors as the copy; (2) source digests: if the baseline originals ever change, the copy and the reuse
+assumptions must be reviewed again."""
+from __future__ import annotations
+
+import hashlib
+import inspect
+import tempfile
+import threading
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from streamscope import app, media
+from streamscope.monitor import MonitorManager
+
+from media_inspector.adapters import proxy_key
+
+A = app.ApiHandler
+# sha256 of inspect.getsource(...) in baseline 1eab3b9. A mismatch means the originals changed: re-check copy and reuse.
+BASELINE_DIGESTS = {
+    "ApiHandler._frame": ("5e58f0dc2d326a561cbba76421e867b2a21f0a87a661fb9ead300fe203a9602d", A._frame),
+    "ApiHandler._metrics": ("60cb288109a4d3a49ad2811b4aec577875c133c23b369eafed99566d6bb1f733", A._metrics),
+    "ApiHandler._index": ("6841aa01d40e3cd7b9d98c67a11ff5596253c1535d7dd28e0ce596aa22d288d9", A._index),
+    "ApiHandler._media": ("6d60b0a22b080b9301a65daa90c3d15d1245421f3030d41dafe283954a3e337b", A._media),
+    "ApiHandler._serve_file": ("a43bbe9fed1b4a815cb87c6c0c25ee29731023dbab358d77a77b927bf604e573", A._serve_file),
+    "ApiHandler._send": ("ce62ec10683a5edfe468cc56e4a005a8e58d9c279155976ec0b180a6c9875873", A._send),
+    "ApiHandler._json": ("3cfa26bf5ee80acb22dd19d23706318586b8cc25f310a0cfbab5873f54756342", A._json),
+    "ApiHandler._request_json": ("e1bbfdbb4d6864f414793c999792fe26a508ead785b8a92ec476fc1c4409a762", A._request_json),
+    "ApiHandler._query": ("353ab1b1719ac60f7bdede9e2dad75f028a1542c78c8f470ff6b8ddf0dea0dbc", A._query),
+    "IndexCache.get": ("29f193341064459b44294477e094d03ef49f5b785c19ed4cbb0a4f159f766d69", app.IndexCache.get),
+    "media.probe": ("8ef1366de269c4180d60e22025a8ca5212ce0c5c1a0875fdf0bf257d6a3ecd41", media.probe),
+    "media._file_key": ("66ba9bd66b0fb03914bedd9241d0b201b4c81c4b9e81abc8838d4be18a978e15", media._file_key),
+    "media._index_key": ("2f8415754689f72fc7497cd37277a16e06a0bbc7477621fea06a3cc2e45d3ce4", media._index_key),
+    "media._decoder_revision": ("2fcfe64f9aaad7ff00f4d9d56887e3cdaffa41233849182dac9433f2f1b5ab20", media._decoder_revision),
+    "media.deint_settings": ("29968706dccfba8b442254c9c833c490b8a502dfd636bca2faee50f9056d1aa8", media.deint_settings),
+    "ProxyManager.request": ("73bfc130940034d1594baf9f0afc1ac2882a8a87cbd7e501f4fa5c601044d183", media.ProxyManager.request),
+    "ProxyManager.status": ("c8961140f452aee431d449962738b85e20d9cb6ba4f617fb4a29fd4d2e46ee3d", media.ProxyManager.status),
+    "ProxyManager.path_for": ("264dce49df3de6b056e99529b1c719dc50c33cf7a64a716b31efc3f9b708f24e", media.ProxyManager.path_for),
+    "ProxyManager._build": ("9189930d11b0cd42fc0189ab1c1dcc2e4d861cc92e37433476f1a9b3268b7585", media.ProxyManager._build),
+    "MonitorManager.resolve_media": ("fdb487d5b2fbde1c447533cb29beda4c2d0837443a1fd01a3794e0eea8647662", MonitorManager.resolve_media),
+}
+
+
+class NoThread:
+    """Replaces `threading` inside streamscope.media for ProxyManager.request: no build thread is started."""
+    started = []
+
+    class Thread:
+        def __init__(self, target=None, args=(), daemon=None):
+            NoThread.started.append(args)
+
+        def start(self):
+            pass
+
+    Lock = staticmethod(threading.Lock)
+
+
+class ProxyKeyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="mi-id-")).resolve()
+        self.f = self.tmp / "a.ts"
+        self.f.write_bytes(b"a" * 1000)
+        NoThread.started.clear()
+
+    def legacy(self, stream, deint, parity, width):
+        with mock.patch.object(media, "threading", NoThread):
+            return media.ProxyManager(self.tmp / "cache").request(self.f, stream, deint, parity, width)
+
+    def test_key_matches_legacy_request(self):
+        cases = [(0, "off", "auto", 1280), (0, "1", None, 0), (0, "bwdif", "tff", 960), (1, None, "bff", 1280),
+                 (0, "True", "", 960), (2, "yadif", "bff", 0), (0, "W3FDIF", "TFF", 1280)]
+        for stream, deint, parity, width in cases:
+            legacy = self.legacy(stream, deint, parity, width)
+            key, d, p = proxy_key(self.f, stream, deint, parity, width)
+            self.assertEqual(key, legacy["key"], (stream, deint, parity, width))
+            self.assertRegex(key, r"^[0-9a-f]{40}$")
+            self.assertEqual(legacy, {"key": key, "status": "running", "progress": 0.0})
+            self.assertEqual(NoThread.started[-1][2:5], (stream, d, p))       # _build gets the normalised values
+
+    def test_errors_are_identical(self):
+        cases = [(0, "off", "auto", 720), (0, "foo", "auto", 1280), (0, "off", "foo", 1280), (0, "off", "auto", -1)]
+        for case in cases:
+            with self.assertRaises(ValueError) as legacy:
+                self.legacy(*case)
+            with self.assertRaises(ValueError) as copy:
+                proxy_key(self.f, *case)
+            self.assertEqual(str(copy.exception), str(legacy.exception), case)
+        with self.assertRaises(ValueError) as e:
+            proxy_key(self.f, 0, "off", "auto", 720)
+        self.assertEqual(str(e.exception), "Playback width must be 960, 1280 or 0 (original)")
+
+    def test_key_follows_every_input(self):
+        base = proxy_key(self.f, 0, "off", "auto", 1280)[0]
+        self.assertEqual(base, proxy_key(self.f, 0, "off", "auto", 1280)[0])
+        for other in ((1, "off", "auto", 1280), (0, "auto", "auto", 1280), (0, "off", "tff", 1280), (0, "off", "auto", 960)):
+            self.assertNotEqual(base, proxy_key(self.f, *other)[0], other)
+        self.f.write_bytes(b"changed")
+        self.assertNotEqual(base, proxy_key(self.f, 0, "off", "auto", 1280)[0])
+        with self.assertRaises(OSError):
+            proxy_key(self.tmp / "missing", 0, "off", "auto", 1280)
+
+    def test_complete_proxy_status_is_reused_unbound(self):
+        """Proxies.status is ProxyManager.status itself, so a complete doc is the legacy one."""
+        from media_inspector.adapters import Proxies
+        self.assertIs(Proxies.status, media.ProxyManager.status)
+        self.assertIs(Proxies.path_for, media.ProxyManager.path_for)
+
+
+class DigestTest(unittest.TestCase):
+    def test_originals_are_unchanged_in_the_baseline(self):
+        for name, (digest, func) in BASELINE_DIGESTS.items():
+            got = hashlib.sha256(inspect.getsource(func).encode()).hexdigest()
+            self.assertEqual(got, digest, f"{name} changed in the installed streamscope; review the copy / reuse")
+
+    def test_handler_reuses_not_overrides_the_pinned_helpers(self):
+        from media_inspector.api import make_handler
+        from media_inspector.adapters import Files, Proxies, ProxyService
+        from media_inspector.affinity import Affinity
+        from media_inspector.config import Config
+        cfg = Config.from_env({})
+        files, proxies = Files([], "/tmp/x"), Proxies("/tmp/x", None)
+        handler = make_handler(files, proxies, ProxyService(proxies, None), None, cfg,
+                               Affinity(False, "", "", 8080, 5, 1, 1))
+        for name in ("_frame", "_metrics", "_index", "_media", "_serve_file", "_json", "_query"):
+            self.assertIs(getattr(handler, name), getattr(app.ApiHandler, name), name)
+
+
+if __name__ == "__main__":
+    unittest.main()

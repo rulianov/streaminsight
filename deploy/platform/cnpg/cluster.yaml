@@ -29,6 +29,11 @@ spec:
         login: true
         passwordSecret:
           name: mediabatch-db-credentials
+      - name: mediainspector     # cycle 4; password Secret created by deploy/media-inspector/db-init.sh
+        ensure: present
+        login: true
+        passwordSecret:
+          name: mediainspector-db-credentials
   postgresql:
     parameters:
       max_wal_size: "1GB"
