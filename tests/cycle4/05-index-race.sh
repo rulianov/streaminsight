@@ -13,9 +13,10 @@ race() { # file hop(0|1) n_per_pod  -> writes statuses to $W/race
   for i in $(seq "$3"); do
     for b in "$PA" "$PB"; do
       ( curl -s -o "$W/race.$RANDOM$i" -w '%{http_code} %{time_total}\n' --max-time 300 ${2:+-H "X-SI-Hop: $2"} "$b/api/media/index?path=$e&stream=0" >> "$W/race.codes" ) &
+      pids="$pids $!"
     done
   done
-  wait
+  wait $pids          # only the requests: a bare `wait` would also wait for the kubectl port-forward jobs of this shell forever
 }
 tot400=0; totreq=0; badfinal=0
 for f in "$LONGA" "$LONGB" "$PROGB"; do

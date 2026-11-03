@@ -35,6 +35,7 @@ echo "  load: 4 clients step cold through the 1080p files with bwdif for $LOAD_S
 t0=$(date +%s); peak=2; up=0
 while kill -0 $LP 2>/dev/null; do c=$(KI get hpa media-inspector-api -o jsonpath='{.status.currentReplicas}'); (( c > peak )) && peak=$c; (( c >= 3 && up == 0 )) && { up=$(( $(date +%s) - t0 )); echo "    scaled to $c after $up s ($(hpa))"; }; sleep 10; done
 wait $LP; echo "  load result: $(tail -1 "$W/load.json")  peak replicas $peak; hpa: $(hpa)"
+[[ "$(tail -1 "$W/load.json" | jq -r '.errors')" == 0 ]] && ok "no failed request under the load ($(tail -1 "$W/load.json" | jq -c '{requests,codes}'))" || bad "failed requests under the load: $(tail -1 "$W/load.json" | cut -c1-300)"
 (( peak >= 3 )) && ok "HPA scaled up under load: 2 -> $peak replicas (first >= 3 after ${up}s)" || bad "HPA did not scale up (peak $peak) under $LOAD_S s of 4-client cold stepping"
 for p in $(api_pods); do KI get pod "$p" -o jsonpath='{.metadata.name} ready={.status.containerStatuses[0].ready}{"\n"}'; done | grep -q 'ready=false' && bad "a pod is not ready after the scale-up" || ok "all pods ready after the scale-up"
 if [[ "${SKIP_HPA_DOWN:-0}" == 1 ]]; then echo "SKIP: scale-down wait"; else
@@ -46,7 +47,7 @@ pods_pf_start; KI rollout status deploy/media-inspector-api --timeout=120s >/dev
 # ---- kernel log, disk ----
 d1=$(denials); o1=$(oom_kills); echo "  AppArmor denials by op: $(denials_all_ops)"
 if [[ -z "$d0" || -z "$d1" ]]; then echo "SKIP: cannot read the node kernel log over ssh"; elif (( d1 > d0 )); then bad "new AppArmor signal denials ($d0 -> $d1)"; else ok "no new apparmor DENIED operation=signal lines ($d0 -> $d1)"; fi
-[[ "$o0" == "$o1" ]] && ok "no new OOM kills in the kernel log ($o0 -> $o1)" || bad "OOM kills $o0 -> $o1"
+(( o1 <= o0 )) && ok "no new OOM kills in the kernel log ($o0 -> $o1; the ring buffer rotates, a lower count is not a new kill)" || bad "OOM kills $o0 -> $o1"
 echo "  node disk: $(node 'df -h / | tail -1' 2>/dev/null)"
 for p in $(api_pods); do echo "    $p: frames $(KI exec "pod/$p" -- sh -c "du -sm $MCACHE/frames | cut -f1") MiB, /tmp $(KI exec "pod/$p" -- sh -c 'du -sm /tmp | cut -f1') MiB"; done
 echo "  NFS PVC usage: $(KI exec deploy/media-inspector-api -- sh -c "df -h /var/lib/media-inspector | tail -1")"

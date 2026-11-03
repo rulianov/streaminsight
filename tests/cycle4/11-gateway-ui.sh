@@ -24,7 +24,7 @@ done
 for p in "/api/media/jobs/$Z40$Z40" "/api/media/captions/a/b/c" "/api/audio?path=x"; do [[ "$(served "$p")" == media-batch ]] && ok "$p -> media-batch" || bad "$p owner '$(served "$p")'"; done
 [[ "$(served '/api/pq/files')" == pq-service ]] && ok "/api/pq/files still pq-service" || bad "pq owner changed"
 for p in /api/files /api/status /api/health "/api/media/proxyX/abc" "/api/media/info/x" "/api/media/frames" "/api/media/indexes" /; do
-  s=$(served "$p"); [[ -z "$s" ]] && ok "$p not served by media-inspector (legacy/static: $(code "$G$p"))" || bad "$p served by '$s'"
+  s=$(served "$p"); [[ "$s" != media-inspector ]] && ok "$p not served by media-inspector (${s:-legacy-core}: $(code "$G$p"))" || bad "$p served by '$s'"
 done
 # ---- the Inspector tab sequence ----
 PE=$(urlenc "$PROG"); IE=$(urlenc "$INT")

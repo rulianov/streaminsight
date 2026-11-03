@@ -45,33 +45,36 @@ c1=$(cnt); echo "    counters before $c0 after $c1"
 f0=$(echo "$c0" | jq .fwd); f1=$(echo "$c1" | jq .fwd); (( f1 > f0 )) && ok "forwarded > 0 ($((f1-f0)) hops), affinity_fallback $(echo "$c1" | jq .fb)" || bad "no forwarded requests"
 echo "    reference: legacy hit rate png $LH_PNG jpg $LH_JPG (expected 11/12 = 0.917 and 23/24 = 0.958)"
 # ---- (3) warm p95 ----
-echo "  warm p95: warm-up pass then 3 shuffled passes of the same 240 frames, 1 client and 4 clients (in-cluster)"
-fresh "$S1"; run "$LIN" "$(fj $S1)" png seq 1 1 >/dev/null; fresh "$S2"; run "$PIN" "$(fj $S2)" png seq 1 1 >/dev/null
-for cl in 1 4; do
-  rl=$(run "$LIN" "$(fj $S1)" png shuffle 3 $cl); rp=$(run "$PIN" "$(fj $S2)" png shuffle 3 $cl)
-  show "L warm png, $cl client(s)" "$rl"; show "P warm png, $cl client(s)" "$rp"
-  eval "L95_$cl=$(echo "$rl" | jq .p95)"; eval "P95_$cl=$(echo "$rp" | jq .p95)"; eval "L50_$cl=$(echo "$rl" | jq .p50)"; eval "P50_$cl=$(echo "$rp" | jq .p50)"
-  eval "LHR_$cl=$(echo "$rl" | jq .hit_rate)"; eval "PHR_$cl=$(echo "$rp" | jq .hit_rate)"
-done
-gate() { local c=$1; local l p; eval "l=\$L95_$c p=\$P95_$c"; awk -v l="$l" -v p="$p" 'BEGIN{exit !(p<=1.5*l)}' && ok "warm p95, $c client(s): P $p ms <= 1.5 x L $l ms (ratio $(awk -v l=$l -v p=$p 'BEGIN{printf "%.2f", p/l}'))" || bad "warm p95, $c client(s): P $p ms > 1.5 x L $l ms (ratio $(awk -v l=$l -v p=$p 'BEGIN{printf "%.2f", p/l}'))"; }
-gate 1; gate 4
-echo "  warm p50: L $L50_1/$L50_4 ms, P $P50_1/$P50_4 ms (1/4 clients); warm hit rate L $LHR_1/$LHR_4, P $PHR_1/$PHR_4"
-# the same with the 1080p file (what the Inspector shows: PNGs of ~0.4 MB here, larger on real content): body size drives the hop cost
-echo "  warm p95 with the 1080p file (prog, n=0..239 png): L vs P (Service), 1 and 4 clients"
-fresh "$PROG"; run "$LIN" "$(fj $PROG)" png seq 1 1 >/dev/null; run "$PIN" "$(fj $PROG)" png seq 1 1 >/dev/null
-for cl in 1 4; do
-  rl=$(run "$LIN" "$(fj $PROG)" png shuffle 3 $cl); rp=$(run "$PIN" "$(fj $PROG)" png shuffle 3 $cl)
-  show "L warm 1080p png, $cl client(s)" "$rl"; show "P warm 1080p png, $cl client(s)" "$rp"
-  l=$(echo "$rl" | jq .p95); p=$(echo "$rp" | jq .p95)
-  awk -v l="$l" -v p="$p" 'BEGIN{exit !(p<=1.5*l)}' && ok "warm 1080p p95, $cl client(s): P $p ms <= 1.5 x L $l ms (ratio $(awk -v l=$l -v p=$p 'BEGIN{printf "%.2f", p/l}'))" || bad "warm 1080p p95, $cl client(s): P $p ms > 1.5 x L $l ms (ratio $(awk -v l=$l -v p=$p 'BEGIN{printf "%.2f", p/l}'))"
-done
+# p95 of 720 warm requests is noisy at 3-10 ms (one run 1.42x, the next 1.63x for the same code), so each configuration is measured REPS times,
+# alternating L and P, and the gate is the ratio of the MEDIAN p95s (all values are printed). Four configurations: 640x360 and 1080p files,
+# 1 and 4 clients, PNG. "P direct" talks to the owner pod IP (no hop): the best case any gateway stickiness could give.
+REPS="${REPS:-5}"
+med() { python3 -c "import sys,statistics;print(round(statistics.median(float(x) for x in sys.argv[1:]),2))" "$@"; }
+podip() { KI get pod "$1" -o jsonpath='{.status.podIP}'; }
+warm_compare() { # label file clients fmt
+  local label="$1" f="$2" cl="$3" fmt="${4:-png}" i rl rp rd l_ps="" p_ps="" d_ps="" owner oip
+  fresh "$f"; run "$LIN" "$(fj $f)" "$fmt" seq 1 1 >/dev/null; r=$(run "$PIN" "$(fj $f)" "$fmt" seq 1 1)
+  owner=$(echo "$r" | jq -r '.pods|keys[0]'); oip=$(podip "$owner"); run "http://$oip:8080" "$(fj $f)" "$fmt" seq 1 1 >/dev/null
+  for ((i=0; i<REPS; i++)); do
+    rl=$(run "$LIN" "$(fj $f)" "$fmt" shuffle 3 "$cl"); rp=$(run "$PIN" "$(fj $f)" "$fmt" shuffle 3 "$cl"); rd=$(run "http://$oip:8080" "$(fj $f)" "$fmt" shuffle 3 "$cl")
+    l_ps="$l_ps $(echo "$rl" | jq .p95)"; p_ps="$p_ps $(echo "$rp" | jq .p95)"; d_ps="$d_ps $(echo "$rd" | jq .p95)"
+  done
+  local lm pm dm; lm=$(med $l_ps); pm=$(med $p_ps); dm=$(med $d_ps)
+  echo "    $label, $cl client(s): p95 ms  L [$l_ps ] median $lm | P via Service [$p_ps ] median $pm | P direct to owner [$d_ps ] median $dm"
+  WARM_RATIO=$(awk -v l=$lm -v p=$pm 'BEGIN{printf "%.2f", p/l}'); WARM_DIRECT=$(awk -v l=$lm -v p=$dm 'BEGIN{printf "%.2f", p/l}')
+  awk -v l="$lm" -v p="$pm" 'BEGIN{exit !(p<=1.5*l)}' && ok "warm p95 $label, $cl client(s): P $pm ms <= 1.5 x L $lm ms (median of $REPS; ratio $WARM_RATIO; no-hop ratio $WARM_DIRECT)" || bad "warm p95 $label, $cl client(s): P $pm ms > 1.5 x L $lm ms (median of $REPS; ratio $WARM_RATIO; no-hop ratio $WARM_DIRECT)"
+}
+echo "  warm p95 (in-cluster, Service to Service; $REPS alternating repetitions per configuration)"
+set -- $STEP_FILES
+warm_compare "640x360 png" "$S2" 1; warm_compare "640x360 png" "$S3" 4
+warm_compare "1080p png" "$PROG" 1; warm_compare "1080p png" "$PROG" 4
+warm_compare "640x360 jpg (body-size check)" "$S4" 1 jpg
 # gateway figure (record)
+fresh "$S2"; run "$PIN" "$(fj $S2)" png seq 1 1 >/dev/null
 rg=$(tools_py "$(jq -cn --arg b "$GIN" --argjson f "$(fj $S2)" --argjson ns "$NS" '{base:$b,files:$f,fmt:"png",mode:"shuffle",passes:3,clients:1,ns:$ns}')" 2>&1 | tail -1); show "P warm png via gateway (traefik svc), 1 client" "$rg"
 rg4=$(tools_py "$(jq -cn --arg b "$GIN" --argjson f "$(fj $S2)" --argjson ns "$NS" '{base:$b,files:$f,fmt:"png",mode:"shuffle",passes:3,clients:4,ns:$ns}')" 2>&1 | tail -1); show "P warm png via gateway, 4 clients" "$rg4"
-# ---- JPG-only comparison + single-hop split (diagnostic; always recorded) ----
-fresh "$S1"; run "$LIN" "$(fj $S1)" jpg seq 1 1 >/dev/null; fresh "$S2"; run "$PIN" "$(fj $S2)" jpg seq 1 1 >/dev/null
-rl=$(run "$LIN" "$(fj $S1)" jpg shuffle 3 1); rp=$(run "$PIN" "$(fj $S2)" jpg shuffle 3 1); show "L warm jpg, 1 client" "$rl"; show "P warm jpg, 1 client" "$rp"
-echo "    (PNG body ~$(echo "$rp" | jq .bytes_avg) B avg for jpg; png avg $(run "$PIN" "$(fj $S2)" png shuffle 1 1 | jq .bytes_avg))"
+# the design's fallback (a sticky gateway) is Traefik-specific: only record what the cluster offers (read-only)
+echo "  fallback evaluation (read-only): Gateway API sessionPersistence in the installed HTTPRoute CRD: $(K get crd httproutes.gateway.networking.k8s.io -o json 2>/dev/null | jq -c '[.. | objects | select(has("sessionPersistence"))] | length') ; TraefikService CRD: $(K get crd traefikservices.traefik.io -o name 2>/dev/null || echo absent)"
 # ---- (4) cold step latency ----
 echo "  cold stepping latency (sequential from a fresh file; misses = first frame of each decode window): L miss p50/p95 $(echo "$LCOLD_PNG" | jq -c '[.miss_p50,.miss_p95]') ms, P $(echo "$PCOLD_PNG" | jq -c '[.miss_p50,.miss_p95]') ms; all-request p50/p95 L $(echo "$LCOLD_PNG" | jq -c '[.p50,.p95]') P $(echo "$PCOLD_PNG" | jq -c '[.p50,.p95]')"
 # ---- (5) emptyDir usage after stepping through the two 1080p files completely (PNG ~3 MB each: > 2 GiB written) ----

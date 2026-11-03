@@ -29,9 +29,9 @@ def version(f):
     return json.loads(get("/api/media/index?" + q)[3])
 
 
-def frame_url(f, n, v, deint="off", fmt="png"):
+def frame_url(f, n, v, deint="off", fmt="png", parity="auto"):
     return "/api/media/frame?" + urllib.parse.urlencode({"path": f["path"], "stream": f.get("stream", 0), "n": n, "fmt": fmt,
-                                                         "index": v["version"], "deint": deint, "parity": "auto"})
+                                                         "index": v["version"], "deint": deint, "parity": parity})
 
 
 def pct(vals, p):
@@ -94,20 +94,29 @@ elif mode == "loop":
                       "p50": pct(lat, 50), "p95": pct(lat, 95), "max": pct(lat, 100)}))
 elif mode == "cold":
     stop = time.time() + spec["duration"]
-    stats = {"requests": 0, "errors": 0}
+    stats = {"requests": 0, "errors": 0, "codes": {}, "samples": []}
     lock = threading.Lock()
+
+    combos = [(d, p) for d in ("bwdif", "yadif", "w3fdif", "auto") for p in ("tff", "bff")]
 
     def run(f):
         v = version(f)
         n = 0
         while time.time() < stop:
+            time.sleep(0.008)          # pacing: a new connection per request would exhaust the pod's ephemeral ports (~28k per 60 s)
+            body = b""
             try:
-                st = get(frame_url(f, n % v["count"], v, spec.get("deint", "bwdif")), 120)[0]
-            except Exception:
-                st = 0
+                # every pass over the file switches deinterlacer / field order: a new cache folder, so each pass decodes again
+                combo = combos[(n // v["count"]) % len(combos)]
+                st, _, _, body = get(frame_url(f, n % v["count"], v, combo[0], "png", combo[1]), 120)
+            except Exception as exc:
+                st, body = 0, str(exc).encode()
             with lock:
                 stats["requests"] += 1
                 stats["errors"] += st != 200
+                stats["codes"][str(st)] = stats["codes"].get(str(st), 0) + 1
+                if st != 200 and len(stats["samples"]) < 4:
+                    stats["samples"].append([st, n % v["count"], f["path"][-14:], body[:120].decode(errors="replace")])
             n += 1
     ths = [threading.Thread(target=run, args=(spec["files"][i % len(spec["files"])],)) for i in range(spec["clients"])]
     [t.start() for t in ths]

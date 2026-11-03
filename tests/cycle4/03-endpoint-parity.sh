@@ -70,7 +70,7 @@ head -c 1100000 /dev/zero | tr '\0' 'a' > "$W/big"; printf '{"path":"%s","pad":"
 for ex in "" "-H Expect:"; do   # curl adds `Expect: 100-continue` for bodies > 1 MiB; also without it
   rl=$(curl -s --max-time 30 $ex -X POST -H 'Content-Type: application/json' --data-binary @"$W/big.json" -w '\n%{http_code}' "$L/api/media/proxy"); rp=$(curl -s --max-time 30 $ex -X POST -H 'Content-Type: application/json' --data-binary @"$W/big.json" -w '\n%{http_code}' "$P/api/media/proxy")
   [[ "$rl" == "$rp" && "$rl" == *"request body too large"* ]] && ok "body > 1 MiB (${ex:-with Expect: 100-continue}): $(echo "$rl" | tr '\n' ' ' | head -c 100)" || { bad "body > 1 MiB (${ex:-Expect}) differs"; echo "L=$rl"; echo "P=$rp"; }
-  p_pf_start
+  p_pf_start; legacy_pf_start
 done
 # success shapes at least agree on the error-free status codes
 cmpget "info on the short clip: status" "/api/media/info?path=$A" 

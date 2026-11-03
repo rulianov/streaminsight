@@ -21,6 +21,7 @@ pcase() { # label file json-body source-stream-for-frames deint parity scaleW
   ok "$label: both complete (submit to complete: L $(awk -v a=$tl -v b=$tl1 'BEGIN{printf "%.0f",b-a}') s, P $(awk -v a=$tl -v b=$tp1 'BEGIN{printf "%.0f",b-a}') s incl. KEDA scale-up and pod start)"
   [[ "$(echo "$dl" | jq -cS 'del(.created)')" == "$(echo "$dp" | jq -cS 'del(.created)')" ]] && ok "$label: complete docs equal except created ($(echo "$dp" | jq -c 'del(.key,.created)'))" || { bad "$label: complete docs differ"; echo "L=$dl"; echo "P=$dp"; }
   # status doc polled again on both replicas straight from the file+row
+  ensure_pf
   for s in A B; do [[ "$(proxy_doc $s $kp | jq -cS 'del(.created)')" == "$(echo "$dp" | jq -cS 'del(.created)')" ]] && ok "$label: GET status on replica $s equal" || bad "$label: replica $s status differs: $(proxy_doc $s $kp)"; done
   curl -s --max-time 300 -o "$W/$label.L.mp4" "$L/media/proxy/$kl.mp4"; ensure_pf; curl -s --max-time 300 -o "$W/$label.P.mp4" "$P/media/proxy/$kp.mp4"; ensure_pf
   echo "  sizes: L $(stat -f %z "$W/$label.L.mp4") bytes, P $(stat -f %z "$W/$label.P.mp4") bytes; sha256 L=$(shasum -a 256 < "$W/$label.L.mp4" | cut -c1-12) P=$(shasum -a 256 < "$W/$label.P.mp4" | cut -c1-12)"
@@ -64,27 +65,29 @@ pcase() { # label file json-body source-stream-for-frames deint parity scaleW
   KEYL=$kl; KEYP=$kp; LABEL=$label
 }
 range_case() { # label key : Range / 416 / HEAD parity between L and P for the same key (each side's own file)
-  local label="$1" key="$2" size args fl fp; ensure_pf
+  local label="$1" key="$2" size sizel args fl fp big=0 specs; ensure_pf
   size=$(hdr_of <(curl -sI "$P/media/proxy/$key.mp4" | tr -d '\r') content-length); sizel=$(hdr_of <(curl -sI "$L/media/proxy/$key.mp4" | tr -d '\r') content-length)
   [[ "$size" == "$sizel" ]] || echo "  NOTE $label: file sizes differ (L $sizel, P $size): Range headers compared per own size"
- curl -s --max-time 300 -o "$W/full.P" "$P/media/proxy/$key.mp4"
-  for spec in "0-99" "100-" "-100" "$((size-50))-$((size-1))" "$size-" "$((size+100))-" "0-0" "bad"; do
+  # files over 8 MB (the 38 MB copy proxy) are not downloaded in full through the port-forward: 1 MB slices and headers only
+  (( size > 8000000 )) && big=1 || curl -s --max-time 300 -o "$W/full.P" "$P/media/proxy/$key.mp4"
+  specs="0-99 100-1000099 -100 $((size-50))-$((size-1)) $size- $((size+100))- 0-0"; (( big )) || specs="$specs 100- bad"
+  for spec in $specs; do
     fl=$(fetch "$L" "/media/proxy/$key.mp4" "$W/rl" -H "Range: bytes=$spec"); fp=$(fetch "$P" "/media/proxy/$key.mp4" "$W/rp" -H "Range: bytes=$spec")
     exp_p="$(hdr_of "$W/rp.hdr" content-range)"; exp_l="$(hdr_of "$W/rl.hdr" content-range)"
     if [[ "$size" == "$sizel" ]]; then
       [[ "$fl" == "$fp" && "$exp_l" == "$exp_p" && "$(hdr_of "$W/rl.hdr" content-length)" == "$(hdr_of "$W/rp.hdr" content-length)" && "$(hdr_of "$W/rl.hdr" accept-ranges)" == "$(hdr_of "$W/rp.hdr" accept-ranges)" && "$(hdr_of "$W/rl.hdr" content-type)" == "$(hdr_of "$W/rp.hdr" content-type)" ]] \
         && ok "$label: Range bytes=$spec: L=$fl P=$fp Content-Range '${exp_p}' Content-Length $(hdr_of "$W/rp.hdr" content-length)" || { bad "$label: Range bytes=$spec differs: L=$fl [$exp_l] P=$fp [$exp_p]"; }
+      cmp -s "$W/rl.body" "$W/rp.body" && true || bad "$label: bytes=$spec body differs between L and P"
     else [[ "$fl" == "$fp" ]] && ok "$label: Range bytes=$spec: status $fp equal ([$exp_p])" || bad "$label: Range bytes=$spec status L=$fl P=$fp"; fi
-    if [[ "$fp" == 206 ]]; then
+    if [[ "$fp" == 206 && $big == 0 ]]; then
       s=${spec%%-*}; e=${spec##*-}; [[ -z "$s" ]] && { s=$((size-e)); e=$((size-1)); }; [[ -z "$e" ]] && e=$((size-1))
       [[ "$(tail -c +$((s+1)) "$W/full.P" | head -c $((e-s+1)) | shasum | cut -c1-12)" == "$(shasum < "$W/rp.body" | cut -c1-12)" ]] && ok "$label: bytes=$spec content equals the same slice of the full file" || bad "$label: slice content differs"
     fi
   done
-  fl=$(fetch "$L" "/media/proxy/$key.mp4" "$W/rl"); fp=$(fetch "$P" "/media/proxy/$key.mp4" "$W/rp")
-  [[ "$fl" == 200 && "$fp" == 200 && "$(hdr_of "$W/rp.hdr" accept-ranges)" == bytes && "$(hdr_of "$W/rp.hdr" content-type)" == video/mp4 ]] && ok "$label: no Range: 200, Accept-Ranges: bytes, video/mp4" || bad "$label: no Range L=$fl P=$fp"
-  cmp -s "$W/rp.body" "$W/full.P" && [[ "$(stat -f %z "$W/rp.body")" == "$size" ]] && ok "$label: full body = $size bytes" || bad "$label: full body size mismatch"
   hl=$(curl -sI --max-time 20 "$L/media/proxy/$key.mp4" | tr -d '\r'); hp=$(curl -sI --max-time 20 "$P/media/proxy/$key.mp4" | tr -d '\r')
-  [[ "$(echo "$hl" | head -1 | awk '{print $2}')" == "$(echo "$hp" | head -1 | awk '{print $2}')" && "$(hdr_of <(echo "$hp") accept-ranges)" == bytes && -n "$(hdr_of <(echo "$hp") content-length)" ]] && ok "$label: HEAD: $(echo "$hp" | head -1 | tr -d '\n') Content-Length $(hdr_of <(echo "$hp") content-length)" || bad "$label: HEAD differs: L=$(echo "$hl" | head -1) P=$(echo "$hp" | head -1)"
+  [[ "$(echo "$hl" | head -1 | awk '{print $2}')" == 200 && "$(echo "$hp" | head -1 | awk '{print $2}')" == 200 && "$(hdr_of <(echo "$hp") accept-ranges)" == bytes && "$(hdr_of <(echo "$hp") content-type)" == video/mp4 && "$(hdr_of <(echo "$hp") content-length)" == "$size" ]] \
+    && ok "$label: HEAD / no Range: 200, Accept-Ranges: bytes, video/mp4, Content-Length $size (same as L: $(hdr_of <(echo "$hl") content-length))" || bad "$label: HEAD differs: L=$(echo "$hl" | head -1) P=$(echo "$hp" | head -1)"
+  (( big )) || { fp=$(fetch "$P" "/media/proxy/$key.mp4" "$W/rp"); cmp -s "$W/rp.body" "$W/full.P" && [[ "$(stat -f %z "$W/rp.body")" == "$size" ]] && ok "$label: full body = $size bytes" || bad "$label: full body size mismatch"; }
 }
 e1=$(jq -cn --arg p "$PROG" '{path:$p,stream:0,width:0,deint:"off",parity:"auto"}')
 e2=$(jq -cn --arg p "$PROG" '{path:$p,stream:0,width:1280,deint:"off",parity:"auto"}')

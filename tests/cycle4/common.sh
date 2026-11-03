@@ -29,20 +29,28 @@ KI() { K -n "$ING_NS" "$@"; }
 urlenc() { python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$1"; }
 
 # ---- port-forwards --------------------------------------------------------------------------------------------
+# kubectl port-forward dies now and then (pod replaced, API server hiccup, a client closing a connection with unread data), so each one runs under
+# a tiny supervisor loop that restarts it within a second, and every curl retries (connection refused / reset / timeouts) a few times.
+curl() { command curl --retry 8 --retry-delay 1 --retry-all-errors "$@"; }
 LPF_PID=""; PPF_PID=""; APF_PID=""; BPF_PID=""
 pf_free() { local p; p=$(lsof -ti "tcp:$1" -sTCP:LISTEN 2>/dev/null); [[ -n "$p" ]] && kill $p 2>/dev/null; sleep 0.3; }   # an orphaned port-forward from an aborted run
-pf_wait() { local url="$1" i; for i in $(seq 40); do curl -s -o /dev/null --max-time 2 "$url" && return 0; sleep 0.5; done; return 1; }
-legacy_pf_start() { [[ -n "$LPF_PID" ]] && kill "$LPF_PID" 2>/dev/null; pf_free "$LPORT"; KI port-forward svc/legacy-core "$LPORT:80" >/dev/null 2>&1 & LPF_PID=$!; pf_wait "$L/api/health"; }
-p_pf_start() { [[ -n "$PPF_PID" ]] && kill "$PPF_PID" 2>/dev/null; pf_free "$PPORT"; KI port-forward svc/media-inspector-api "$PPORT:80" >/dev/null 2>&1 & PPF_PID=$!; pf_wait "$P/healthz"; }
+pf_kill() { [[ -n "$1" ]] && { pkill -P "$1" 2>/dev/null; kill "$1" 2>/dev/null; }; return 0; }
+pf_wait() { local url="$1" i; for i in $(seq 40); do command curl -s -o /dev/null --max-time 2 "$url" && return 0; sleep 0.5; done; return 1; }
+pf_run() { # port target remote-port  -> sets PF_PID (the supervisor)
+  pf_free "$1"
+  ( while :; do KI port-forward "$2" "$1:$3" >/dev/null 2>&1; sleep 1; done ) 2>/dev/null & PF_PID=$!
+}
+legacy_pf_start() { pf_kill "$LPF_PID"; pf_run "$LPORT" svc/legacy-core 80; LPF_PID=$PF_PID; pf_wait "$L/api/health"; }
+p_pf_start() { pf_kill "$PPF_PID"; pf_run "$PPORT" svc/media-inspector-api 80; PPF_PID=$PF_PID; pf_wait "$P/healthz"; }
 api_pods() { KI get pods -l app.kubernetes.io/name=media-inspector,app.kubernetes.io/component=api --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort; }
 pods_pf_start() { # port-forward to the first two Running API pods
   local a b; read -r a b < <(api_pods | head -2 | tr '\n' ' ')
-  [[ -n "$APF_PID" ]] && kill "$APF_PID" 2>/dev/null; [[ -n "$BPF_PID" ]] && kill "$BPF_PID" 2>/dev/null
-  PODA="$a"; PODB="$b"; pf_free "$APORT"; pf_free "$BPORT"
-  KI port-forward "pod/$a" "$APORT:8080" >/dev/null 2>&1 & APF_PID=$!; KI port-forward "pod/$b" "$BPORT:8080" >/dev/null 2>&1 & BPF_PID=$!
+  pf_kill "$APF_PID"; pf_kill "$BPF_PID"
+  PODA="$a"; PODB="$b"
+  pf_run "$APORT" "pod/$a" 8080; APF_PID=$PF_PID; pf_run "$BPORT" "pod/$b" 8080; BPF_PID=$PF_PID
   pf_wait "$PA/healthz" && pf_wait "$PB/healthz"
 }
-ensure_pf() { curl -s -o /dev/null --max-time 3 "$L/api/health" || legacy_pf_start; curl -s -o /dev/null --max-time 3 "$P/healthz" || p_pf_start; [[ -z "$APF_PID" ]] || { curl -s -o /dev/null --max-time 3 "$PA/healthz" && curl -s -o /dev/null --max-time 3 "$PB/healthz"; } || pods_pf_start; return 0; }
+ensure_pf() { command curl -s -o /dev/null --max-time 3 "$L/api/health" || legacy_pf_start; command curl -s -o /dev/null --max-time 3 "$P/healthz" || p_pf_start; [[ -z "$APF_PID" ]] || { command curl -s -o /dev/null --max-time 3 "$PA/healthz" && command curl -s -o /dev/null --max-time 3 "$PB/healthz"; } || pods_pf_start; return 0; }
 need_pf() { legacy_pf_start && ok "port-forward legacy-core" || { bad "cannot reach legacy-core"; finish; exit 1; }
             p_pf_start && ok "port-forward media-inspector-api" || { bad "cannot reach media-inspector-api"; finish; exit 1; }; }
 
@@ -65,7 +73,8 @@ cleanup_proxies() {
 cleanup() {
   cleanup_proxies
   [[ -n "$PAUSED" ]] && unpause_all
-  local p; for p in "$LPF_PID" "$PPF_PID" "$APF_PID" "$BPF_PID" "${LOAD_PID:-}" "${SAMPLER_PID:-}"; do [[ -n "$p" ]] && kill "$p" 2>/dev/null; done
+  local p; for p in "$LPF_PID" "$PPF_PID" "$APF_PID" "$BPF_PID"; do pf_kill "$p"; done
+  for p in "${LOAD_PID:-}" "${SAMPLER_PID:-}"; do [[ -n "$p" ]] && kill $p 2>/dev/null; done
   [[ -n "${LOAD_LOG:-}" ]] && rm -f "$LOAD_LOG"
   rm -f "$TRACK_FILE"
   return 0
@@ -92,7 +101,9 @@ worker_of() { db_sql "SELECT coalesce(worker,'') FROM proxy_jobs WHERE key=%s" "
 
 # ---- node (kernel log) -----------------------------------------------------------------------------------------
 node() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$NODE_SSH" "$@"; }
-denials() { node 'sudo -n dmesg | grep -c "apparmor=\"DENIED\" operation=\"signal\""' 2>/dev/null; }
+# signal denials of OUR workloads: CoreDNS (comm="coredns", signal=urg, Go preemption; confined profile signalling unconfined peers) is
+# unrelated and recurs every few hours (cycle 4 tester finding), so it is excluded
+denials() { node 'sudo -n dmesg | grep "apparmor=\"DENIED\" operation=\"signal\"" | grep -vc "comm=\"coredns\""' 2>/dev/null; }
 denials_all_ops() { node 'sudo -n dmesg | grep "apparmor=\"DENIED\"" | grep -o "operation=\"[a-z_]*\"" | sort | uniq -c | tr "\n" " "' 2>/dev/null; }
 oom_kills() { node 'sudo -n dmesg | grep -ci "out of memory: killed\|oom-kill"' 2>/dev/null; }
 
@@ -136,7 +147,7 @@ tools_py() { KI exec -i "$TOOLS_POD" -- python - "$@" < "$CDIR/loadgen.py"; }
 # ---- test media (synthetic; generated in legacy-core into uploads/ so both services see the same path) --------------------
 # si4-prog   1080p25 H.264 yuv420p 20 s + AAC stereo      si4-int   1080i25 H.264 TFF 20 s + MP2
 # si4-disc   two 640x360 segments concatenated (PTS reset) si4-hdr   HEVC Main10 PQ/BT.2020 (if libx265)
-# si4-short  320x240 4 s (fast, for queue/cancel work)     si4-long-a/b  720p 120 s (proxy ~20-60 s: restart tests)
+# si4-short  320x240 4 s (fast, for queue/cancel work)     si4-long-a/b  720p 300 s (proxy ~20-60 s: restart tests)
 # si4-progb  = prog shifted by 1 s (A/B pair)              si4-step-N 640x360 25p 15 s (hit-rate runs, 375 frames)
 # si4-bad    garbage bytes with a .ts name (failing proxy)
 media_ensure() {
@@ -157,7 +168,7 @@ media_ensure() {
     else cp $SHORT $HDR 2>/dev/null || true; fi
     \$ff -f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=700:sample_rate=48000 -t 4 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 25 -c:a aac -f mpegts $SHORT
     [ -s $HDR ] || cp $SHORT $HDR
-    for n in a b; do \$ff -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 120 -c:v libx264 -preset veryfast -pix_fmt yuv420p -g 25 -c:a aac -ac 2 -f mpegts $UP/si4-long-\$n.ts; done
+    for n in a b; do \$ff -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 300 -c:v libx264 -preset veryfast -pix_fmt yuv420p -g 25 -c:a aac -ac 2 -f mpegts $UP/si4-long-\$n.ts; done
     i=0; for f in $STEP_FILES; do i=\$((i+1)); \$ff -f lavfi -i testsrc2=size=640x360:rate=25 -t 15 -vf \"hue=h=\$((i*40))\" -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 25 -f mpegts \$f; done
     head -c 300000 /dev/urandom > $BADSRC
     mkdir -p $LCACHE; test -e $LCACHE/$MARK_NAME || { ls -A $LCACHE > $LCACHE/.si4-preexisting; touch $LCACHE/$MARK_NAME; }" >/dev/null \

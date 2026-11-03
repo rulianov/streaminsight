@@ -21,7 +21,7 @@ start_job() { # prints the key once the row is running with progress > 0.03
   local b r k i p
   KI exec deploy/legacy-core -c legacy-core -- touch "$LONGA"
   b=$(jq -cn --arg p "$LONGA" --arg d "${1:-bwdif}" '{path:$p,stream:0,width:960,deint:$d,parity:"auto"}'); r=$(proxy_post P "$b"); k=$(echo "$r" | jq -r .key)
-  for ((i=0; i<240; i++)); do p=$(db_sql "SELECT status || ' ' || coalesce((doc->>'progress'),'0') FROM proxy_jobs WHERE key=%s" "$k"); [[ "$p" == running* ]] && awk -v v="${p#running }" 'BEGIN{exit !(v>0.03)}' && break; sleep 0.5; done
+  for ((i=0; i<240; i++)); do p=$(proxy_doc P "$k" | jq -r '.progress // 0'); awk -v v="${p:-0}" 'BEGIN{exit !(v>0.03)}' && break; sleep 0.3; done
   echo "$k"
 }
 tmpleft() { KI exec deploy/media-inspector-api -- sh -c "ls $MCACHE/proxy | grep -c 'tmp.mp4\$' || true" 2>/dev/null | tail -1; }
@@ -110,7 +110,7 @@ grep -E "api.stopping" "$W/victim.log" | head -2 | sed 's/^/    victim: /'
 other=$(api_pods | grep -v "$victim" | head -1); KI logs "$other" --tail=200 2>/dev/null | grep -E 'peers.changed' | tail -2 | cut -c1-200 | sed 's/^/    peer set: /'
 echo "    affinity_fallback counter on survivors: $(for b in "$PA" "$PB"; do curl -s "$b/internal/status" | jq -c '.affinity|{fb:.affinity_fallback,fwd:.forwarded,peers:(.peers|length)}'; done | tr '\n' ' ')"
 # ---- (f) SIGTERM drain of in-flight work ----
-fresh "$PROG"; podip=$(KI get pod "$(api_pods | head -1)" -o jsonpath='{.status.podIP}'); target=$(api_pods | head -1)
+ensure_pf; p_pf_start; fresh "$PROG"; target=$(api_pods | head -1); podip=$(KI get pod "$target" -o jsonpath='{.status.podIP}')
 echo "  drain test on $target ($podip): 12 concurrent cold 1080p frame decodes with bwdif, pod deleted 1 s later"
 V=$(curl -s "$P/api/media/index?path=$(urlenc "$PROG")&stream=0" | jq -r .version)
 urls=$(python3 -c "
@@ -174,6 +174,6 @@ done
 KI delete pod mi4-nodb --ignore-not-found --wait=false >/dev/null 2>&1
 # ---- (h) kernel log ----
 d1=$(denials); o1=$(oom_kills)
-if [[ -z "$d0" || -z "$d1" ]]; then echo "SKIP: cannot read the node kernel log over ssh"; elif (( d1 > d0 )); then bad "(h) new AppArmor signal denials ($d0 -> $d1)"; else ok "(h) no new apparmor DENIED operation=signal lines ($d0 -> $d1)"; fi
-[[ "$o0" == "$o1" ]] && ok "(h) no new OOM kills in the kernel log ($o0)" || bad "(h) OOM kills $o0 -> $o1"
+if [[ -z "$d0" || -z "$d1" ]]; then echo "SKIP: cannot read the node kernel log over ssh"; elif (( d1 > d0 )); then bad "(h) new AppArmor signal denials of our workloads ($d0 -> $d1)"; else ok "(h) no new apparmor DENIED operation=signal lines ($d0 -> $d1)"; fi
+(( o1 <= o0 )) && ok "(h) no new OOM kills in the kernel log ($o0 -> $o1; the kernel ring buffer rotates, a lower count is not a new kill)" || bad "(h) OOM kills $o0 -> $o1"
 finish
