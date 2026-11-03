@@ -23,7 +23,7 @@ size = fl["size"]
 s, d = delete(P, rec)
 check(s == 200 and d == {"deleted": True, "path": rec, "bytes": size}, f"DELETE through P after the stop: 200 legacy shape, bytes == size ({size})", (s, d))
 check(rec not in listing(P) and rec not in listing(L), "file gone from the P and L lists")
-s, d, h, t = jget(P, "/v1/files/meta?path=" + urllib.parse.quote(rec)); check(s == 200 and d is None, "catalog metadata row removed (GET /v1/files/meta -> null)", (s, d))
+print("DELETED " + rec)
 time.sleep(12)
 check(rec not in listing(P), "importer does not resurrect the row/file after a further import interval")
 # ---- 2. running analysis on legacy-core (the check happens in legacy-core, under its locks) ----
@@ -52,4 +52,7 @@ while time.time() - t0 < 300:
     if d and d.get("status") in ("complete", "failed"): break
     time.sleep(2)
 print(f"  ts-analysis analysis finished after {time.time() - t0:.0f} s: {d and d.get('status')}")
+time.sleep(3)
+s, dd = delete(P, big)
+check(s == 200 and dd and dd.get("deleted") is True and dd.get("bytes") == 600027568, "after both analyses finished the large capture is deletable through P (200, bytes)", (s, dd))
 finish()

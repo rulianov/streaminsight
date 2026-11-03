@@ -17,4 +17,5 @@ echo "  waiting up to 15 s for the importer"; for i in $(seq 15); do
   n=$(Tb lib_probe.py "$PSVC" "$LC1" 2>/dev/null | tail -1); [[ "$n" == T-one ]] && break; sleep 1; done
 [[ "$n" == T-one ]] && ok "metadata written on L appears in P within the import interval (${i}s)" || bad "metadata not imported (got '$n')"
 absorb < <(T parity.py "$LSVC" "$PSVC" "$UP" "$CAPS" "$RUN")
+track_file "$UP/capture.ts"
 finish

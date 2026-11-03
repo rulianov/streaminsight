@@ -170,3 +170,15 @@ import urllib.request,json,sys
 s=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/status'))
 x=[v for v in s['streams'] if v['id']=='hallmark'][0]; m=x['metrics']
 print(json.dumps({'status':x['status'],'error':x['error'],'rtp_loss':m['rtp_loss'],'cc':m['cc_errors'],'sync':m['sync_errors'],'rec':x.get('recording'),'last':x.get('last_recording')}))"; }
+
+# cat_sql <SQL with %s> [params] : tab-separated rows from the catalog database (credentials stay in the pod)
+cat_sql() {
+  local args="[]"; [[ $# -gt 1 ]] && args=$(printf '%s\n' "${@:2}" | jq -R . | jq -sc .)
+  KI exec -i deploy/media-catalog-api -c media-catalog-api -- env "SQL=$1" "ARGS=$args" python -c "
+import json, os, psycopg
+with psycopg.connect(os.environ['CAT_DB_URL'], autocommit=True) as c:
+    cur = c.execute(os.environ['SQL'], json.loads(os.environ['ARGS']))
+    if cur.description:
+        for row in cur.fetchall(): print('\t'.join(str(v) for v in row))
+" 2>/dev/null
+}
