@@ -296,6 +296,8 @@ tests/cycle4/run-all.sh
 - The ScaledJob uses `scalingStrategy: accurate` and a quoted `worker.resources.requests.cpu` (KEDA rewrites it; Helm 4 server-side apply conflicts otherwise).
   Use `--reset-then-reuse-values` (not `--reuse-values`) so chart default changes are picked up.
 - `constraints.txt` pins the legacy-core pip freeze (same as media-batch); the image uses the same `si-media-base` digest, so ffmpeg is the same binary.
+- The kubelet creates the parent `cache/` on the NFS share as `nobody`, mode 0755 (root squash), as mount point of the nested `frames` emptyDir, so uid 10001 could not create `index/ hdr/ proxy/`
+  (readiness 503, log `cache.mkdir`). The API pods therefore run the init container `cache-dirs` (uid `cacheInit.runAsUser` = 65534, the squash target) that creates them and sets 0777 (cycle 4 deployer finding).
 - The nested `emptyDir` over `cache/frames` needs the kubelet to create the directory on the NFS share at first start (the share is world-writable).
   Peer changes reach the pods through cluster DNS (CoreDNS caches 30 s by default) plus the 5 s refresh: a new or removed pod is seen within about 35 s; until then a
   forward to a gone pod falls back to local serving (counter `affinity_fallback`).
