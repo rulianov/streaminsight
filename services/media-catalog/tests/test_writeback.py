@@ -1,12 +1,9 @@
 """Page-cache bound for long NFS writes (src/media_catalog/writeback.py): the cycle 5 cluster test found an OOMKill at ~1 GiB."""
-import os
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 
-from media_catalog.writeback import PartSyncer, flush_and_drop
+from media_catalog.writeback import flush_and_drop
 
 
 class WritebackTest(unittest.TestCase):
