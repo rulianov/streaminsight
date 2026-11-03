@@ -802,7 +802,7 @@ Findings (tester):
 
 ### Cycle 6: ts-analysis
 
-**Status: TESTED (2026-11-03, tester).** Image `ts-analysis:1.0.1-34a623e`, Helm release `ts-analysis` (revision 22 after the test toggles; content of the 1.0.1 deploy) in `streaminsight-ingest`. Design in `docs/cycle6-ts-analysis.md`; cluster tests 01-14 and 99-cleanup in `tests/cycle6/` (`run-all.sh`) all pass on this image (one full run, plus single reruns of 03/07/10 after test-harness fixes; 03 once lost a request to a port-forward blip and passed on two reruns).
+**Status: DONE (2026-11-03).** Image `ts-analysis:1.0.1-34a623e`, Helm release `ts-analysis` (revision 22 after the test toggles; content of the 1.0.1 deploy) in `streaminsight-ingest`. Design in `docs/cycle6-ts-analysis.md`; cluster tests 01-14 and 99-cleanup in `tests/cycle6/` (`run-all.sh`) all pass on this image (one full run, plus single reruns of 03/07/10 after test-harness fixes; 03 once lost a request to a port-forward blip and passed on two reruns).
 
 Findings (tester):
 - Service bug fixed in 1.0.1: `HEAD` on a forwarded id (`/api/analysis/<legacy id>[/psi.xml|psi.bin]`) answered `Content-Length: 0` (no body is read for HEAD); the monolith sends the size of the body it would send. The forward now relays the advertised length (unit test added). Everything else matched on the first deploy.
