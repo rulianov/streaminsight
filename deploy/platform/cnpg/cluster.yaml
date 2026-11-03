@@ -49,3 +49,11 @@ spec:
     limits: { memory: 2Gi }
   monitoring:
     enablePodMonitor: false
+  # Live since cycle 0 (containerd AppArmor denial on k3s/Ubuntu 26.04); the file lacked it, so re-applying it would have dropped it.
+  podSecurityContext:
+    appArmorProfile: { type: Unconfined }
+    fsGroup: 26
+    runAsGroup: 26
+    runAsNonRoot: true
+    runAsUser: 26
+    seccompProfile: { type: RuntimeDefault }
