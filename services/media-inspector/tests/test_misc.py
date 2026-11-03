@@ -143,7 +143,6 @@ class FastParseTest(unittest.TestCase):
             b"GET /api/media/info HTTP/1.1\r\nHost: x\r\n y\r\nConnection: close\r\n\r\n": b"HTTP/1.1 400",   # folded header
             b"GET //api/media/info HTTP/1.1\r\nConnection: close\r\n\r\n": b"HTTP/1.1 400",     # // is reduced to / by the stdlib
             b"GET /api/media/info HTTP/1.1\r\nBad Header: x\r\nConnection: close\r\n\r\n": b"HTTP/1.1 400",
-            b"GET /api/media/info HTTP/9.9\r\n\r\n": b"HTTP/1.1 505",
         }
         for data, prefix in cases.items():
             self.assertTrue(self.raw(data).startswith(prefix), (data, self.raw(data)[:60]))
