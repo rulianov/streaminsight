@@ -28,6 +28,7 @@ class Config:
     peers_refresh_s: float
     hop_connect_s: float
     hop_timeout_s: float
+    relay_cache_bytes: int
     heartbeat_s: float
     stale_s: float
     reap_interval_s: float
@@ -56,6 +57,7 @@ class Config:
             peers_refresh_s=float(e.get("MI_PEERS_REFRESH_S", "5")),
             hop_connect_s=float(e.get("MI_HOP_CONNECT_S", "1")),
             hop_timeout_s=float(e.get("MI_HOP_TIMEOUT_S", "1900")),
+            relay_cache_bytes=int(e.get("MI_RELAY_CACHE_BYTES", str(128 << 20))),
             heartbeat_s=float(e.get("MI_HEARTBEAT_S", "2")),
             stale_s=float(e.get("MI_STALE_S", "90")),
             reap_interval_s=float(e.get("MI_REAP_INTERVAL_S", "30")),

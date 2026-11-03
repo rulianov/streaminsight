@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from media_inspector.affinity import Affinity, owner_of
+from media_inspector.affinity import Affinity, RelayCache, owner_of
 
 from .helpers import HAVE_FFMPEG, Replica, make_store, make_video
 
@@ -164,6 +164,40 @@ class ForwardingTest(unittest.TestCase):
         self.other.affinity.refresh()
         self.assertEqual(self.other.affinity._idle, {})
 
+    def test_a_repeated_frame_is_answered_by_the_non_owner_from_its_relay_cache(self):
+        other = self.other
+        first = self.frame(other, 7)
+        second = self.frame(other, 7)
+        snap = other.affinity.counters.snapshot()
+        self.assertEqual((snap["forwarded"], snap["relay_cache_hit"]), (1, 1))
+        self.assertEqual(first[2], second[2])
+        self.assertNotIn("x-si-relay", first[1])
+        self.assertEqual(second[1]["x-si-relay"], "cache")
+        self.assertEqual(second[1]["x-si-pod"], self.owner.cfg.pod_name)           # the pod that decoded and cached the frame
+        self.assertTrue(json.loads(second[1]["x-frame-info"])["cached"])            # what the owner answers for the same request
+        for name in ("content-type", "content-length", "cache-control", "x-served-by"):
+            self.assertEqual(first[1][name], second[1][name], name)
+        self.assertEqual(list((other.cache / "frames").iterdir()), [])             # memory only: nothing is stored on the non-owner
+        # other frames, HEAD and index requests are not served from it
+        self.frame(other, 8)
+        self.assertEqual(other.affinity.counters.snapshot()["relay_cache_hit"], 1)
+        other.req("HEAD", f"/api/media/frame?path={self.video}&stream=0&n=7")
+        other.req("GET", f"/api/media/index?path={self.video}&stream=0")
+        other.req("GET", f"/api/media/index?path={self.video}&stream=0")
+        self.assertEqual(other.affinity.counters.snapshot()["relay_cache_hit"], 1)
+
+    def test_a_replaced_media_file_is_never_answered_from_the_relay_cache(self):
+        import os
+        self.frame(self.other, 9)
+        self.frame(self.other, 9)
+        self.assertEqual(self.other.affinity.counters.snapshot()["relay_cache_hit"], 1)
+        st = os.stat(self.video)
+        os.utime(self.video, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))        # new identity -> new keys everywhere
+        status, headers, _ = self.frame(self.other, 9)
+        snap = self.other.affinity.counters.snapshot()
+        self.assertEqual((status, snap["relay_cache_hit"], snap["forwarded"]), (200, 1, 2))
+        self.assertFalse(json.loads(headers["x-frame-info"])["cached"])
+
     def test_coalesced_head_and_body_wire_format_direct_and_relayed(self):
         import socket
         for entry in (self.owner, self.other):
@@ -182,6 +216,35 @@ class ForwardingTest(unittest.TestCase):
             self.assertEqual(self.frame(self.other, 1)[0], 200)
         self.assertEqual(self.other.req("GET", "/api/media/frame?path=/etc/passwd&n=0")[0], 400)
         self.assertEqual(self.other.req("GET", "/api/media/frame?path=/etc/passwd&n=0")[0], 400)
+
+
+class RelayCacheTest(unittest.TestCase):
+    H = [("Content-Type", "image/png"), ("X-Frame-Info", '{"cached": false, "n": 1}')]
+
+    def test_lru_by_bytes_and_size_limits(self):
+        c = RelayCache(1000)
+        c.put("a", (1, 1), self.H, b"x" * 200)
+        c.put("b", (1, 1), self.H, b"x" * 200)
+        c.put("big", (1, 1), self.H, b"x" * 300)                  # larger than a quarter of the budget: not stored
+        self.assertIsNone(c.get("big", (1, 1)))
+        self.assertIsNotNone(c.get("a", (1, 1)))                   # touch a: b is now the oldest
+        for i in range(4):
+            c.put(f"n{i}", (1, 1), self.H, b"x" * 200)
+        self.assertLessEqual(c.bytes, 1000)
+        self.assertIsNone(c.get("b", (1, 1)))
+        self.assertIsNone(c.get("a", (2, 1)))                      # another file identity: miss
+
+    def test_stored_info_says_cached_and_disabled_cache_stores_nothing(self):
+        c = RelayCache(1000)
+        c.put("a", (1, 1), self.H, b"x")
+        headers, body = c.get("a", (1, 1))
+        self.assertEqual(dict(headers)["X-Frame-Info"], '{"cached": true, "n": 1}')
+        self.assertEqual(self.H[1][1], '{"cached": false, "n": 1}')       # the caller's list is untouched
+        off = RelayCache(0)
+        off.put("a", (1, 1), self.H, b"x")
+        self.assertIsNone(off.get("a", (1, 1)))
+        c.put("bad", (1, 1), [("X-Frame-Info", "not json")], b"x")
+        self.assertIsNone(c.get("bad", (1, 1)))
 
 
 class FakePeer:

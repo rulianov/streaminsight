@@ -18,7 +18,7 @@ from streamscope.app import ApiHandler, IndexCache
 
 from . import __version__
 from .adapters import Files, ProxyService, Proxies, decoder_revision
-from .affinity import HOP_HEADER, SMALL_BODY, Affinity, log_counters
+from .affinity import HOP_HEADER, SMALL_BODY, Affinity, RelayCache, log_counters
 from .config import Config
 from .log import log
 
@@ -26,6 +26,33 @@ SERVED_BY = "media-inspector"
 CACHE_SUBDIRS = ("index", "hdr", "proxy", "frames")      # legacy layout under MI_CACHE_DIR
 RESOLVE_TTL_S = 5.0
 FORWARDED = ("/api/media/frame", "/api/media/index")
+
+
+class FastHeaders:
+    """The subset of email.message.Message the handlers use (`get`, `[]`, `in`, `get_all`), for the hot GET/HEAD requests."""
+    __slots__ = ("_h",)
+
+    def __init__(self, items: dict[str, str]) -> None:
+        self._h = items
+
+    def get(self, name: str, failobj: Any = None) -> Any:
+        return self._h.get(name.lower(), failobj)
+
+    def __getitem__(self, name: str) -> str | None:
+        return self._h.get(name.lower())
+
+    def __contains__(self, name: str) -> bool:
+        return name.lower() in self._h
+
+    def get_all(self, name: str, failobj: Any = None) -> Any:
+        value = self._h.get(name.lower())
+        return failobj if value is None else [value]
+
+    def keys(self) -> list[str]:
+        return list(self._h)
+
+    def items(self) -> list[tuple[str, str]]:
+        return list(self._h.items())
 
 
 def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: Any, cfg: Config,
@@ -39,6 +66,39 @@ def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: 
         indexes = IndexCache()    # per process, LRU 16, as legacy
         server_version = "media-inspector"
         disable_nagle_algorithm = True    # head and body leave in one write; never wait for a delayed ACK on a small tail
+
+        def parse_request(self) -> bool:
+            # Cycle 4 fix: http.server parses every header block with the `email` package (~0.4 ms per request on the
+            # cluster CPUs, twice per relayed request). Plain `GET|HEAD /api/media/... HTTP/1.1` requests with an ordinary
+            # header block take a direct parse; everything else (other methods or paths, HTTP/1.0, Expect, folded or
+            # malformed headers, split packets) goes to the stdlib parser untouched, so error texts stay the legacy ones.
+            line = self.raw_requestline
+            if not (line.startswith((b"GET /api/media/", b"HEAD /api/media/")) and line.endswith(b" HTTP/1.1\r\n")):
+                return super().parse_request()
+            buf = self.rfile.peek(65536)
+            if buf.startswith(b"\r\n"):
+                block, size = b"", 2
+            else:
+                end = buf.find(b"\r\n\r\n")
+                if end < 0:
+                    return super().parse_request()
+                block, size = buf[:end + 2], end + 4
+            words = line.decode("iso-8859-1").split()
+            if len(words) != 3 or words[1].startswith("//") or b"\r\n " in block or b"\r\n\t" in block \
+                    or block.startswith((b" ", b"\t")) or block.lower().count(b"\r\n") > 64 or b"\nexpect:" in b"\n" + block.lower():
+                return super().parse_request()
+            headers: dict[str, str] = {}
+            for raw in block.decode("iso-8859-1").split("\r\n")[:-1] if block else ():
+                name, sep, value = raw.partition(":")
+                if not sep or not name or name != name.strip() or " " in name:
+                    return super().parse_request()
+                headers.setdefault(name.lower(), value.strip())
+            self.rfile.read(size)
+            self.requestline = line.decode("iso-8859-1").rstrip("\r\n")
+            self.command, self.path, self.request_version = words[0], words[1], "HTTP/1.1"
+            self.headers = FastHeaders(headers)
+            self.close_connection = headers.get("connection", "").lower() == "close"
+            return True
 
         def flush_headers(self) -> None:
             # Cycle 4 fix: a response whose body is already in memory goes out with its head in ONE write/segment
@@ -119,6 +179,14 @@ def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: 
                     ms=round((time.time() - started) * 1000, 1))
 
         # ---- affinity
+        def _file_sig(self, value: str | None) -> tuple[int, int] | None:
+            """(size, mtime_ns) of the media file, the identity the owner's frame cache is keyed by; None if unreadable."""
+            try:
+                st = os.stat(self._owner_key(value))
+            except (OSError, ValueError):
+                return None
+            return st.st_size, st.st_mtime_ns
+
         def _owner_key(self, value: str | None) -> str:
             """Resolved path used as the hash key. Successful resolutions are remembered for a few seconds (the realpath
             walk is a measurable part of the hop); a wrong or stale key can only pick another owner, never a wrong answer,
@@ -143,6 +211,19 @@ def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: 
                 return False
             if owner is None:
                 return False
+            cacheable = self.command == "GET" and self.path.startswith("/api/media/frame?")
+            sig = self._file_sig(query.get("path")) if cacheable else None
+            if sig is not None:
+                hit = affinity.relay.get(self.path, sig)
+                if hit is not None:
+                    affinity.counters.add("relay_cache_hit")
+                    self.send_response(200)
+                    for name, value in hit[0]:
+                        self.send_header(name, value)
+                    self._coalesce = hit[1]
+                    self.end_headers()
+                    self.__dict__.pop("_coalesce", None)
+                    return True
             hop = affinity.forward(owner, self.command, self.path)
             if hop is None:
                 affinity.counters.add("affinity_fallback")
@@ -153,6 +234,8 @@ def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: 
                 affinity.counters.add("affinity_fallback")
                 return False
             affinity.counters.add("forwarded")
+            if sig is not None and small and hop.status == 200:
+                affinity.relay.put(self.path, sig, hop.headers, hop.body or b"")
             self.send_response(hop.status)
             for name, value in hop.headers:
                 self.send_header(name, value)
@@ -271,6 +354,7 @@ def build(cfg: Config, store: Any) -> tuple[Files, Proxies, ProxyService, Affini
     proxies = Proxies(cfg.cache_dir, store)
     aff = Affinity(cfg.affinity, cfg.pod_ip, cfg.peers_dns, cfg.http_port, cfg.peers_refresh_s, cfg.hop_connect_s,
                    cfg.hop_timeout_s)
+    aff.relay = RelayCache(cfg.relay_cache_bytes)
     return files, proxies, ProxyService(proxies, store), aff
 
 

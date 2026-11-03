@@ -7,7 +7,9 @@ Never wrong, only cold: cache folders are keyed by file size, mtime and decoder 
 """
 from __future__ import annotations
 
+import collections
 import hashlib
+import json
 import socket
 import threading
 from typing import Any, Callable
@@ -33,7 +35,7 @@ def resolve_peers(dns_name: str) -> list[str]:
 class Counters:
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.values = {"frame_local_hit": 0, "frame_local_miss": 0, "forwarded": 0, "affinity_fallback": 0}
+        self.values = {"frame_local_hit": 0, "frame_local_miss": 0, "forwarded": 0, "affinity_fallback": 0, "relay_cache_hit": 0}
 
     def add(self, name: str, n: int = 1) -> None:
         with self.lock:
@@ -42,6 +44,52 @@ class Counters:
     def snapshot(self) -> dict[str, int]:
         with self.lock:
             return dict(self.values)
+
+
+class RelayCache:
+    """Byte-bounded LRU of frames this replica relayed from their owner, so a repeated frame is answered here without the hop.
+
+    Entries are keyed by the exact request target plus the identity (size, mtime_ns) of the media file, the same identity
+    that keys the owner's on-disk frame cache, so a replaced file never serves an old frame. Memory only: nothing is written
+    to this replica's frame cache, the owner stays the only place frames are decoded and stored. An entry is stored with
+    `cached: true` in X-Frame-Info, which is what the owner would answer for the same request a moment later."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes, self.bytes = max_bytes, 0
+        self._items: collections.OrderedDict[tuple[str, int, int], tuple[list[tuple[str, str]], bytes]] = collections.OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, target: str, sig: tuple[int, int]) -> tuple[list[tuple[str, str]], bytes] | None:
+        if not self.max_bytes:
+            return None
+        with self._lock:
+            item = self._items.get((target, *sig))
+            if item is not None:
+                self._items.move_to_end((target, *sig))
+            return item
+
+    def put(self, target: str, sig: tuple[int, int], headers: list[tuple[str, str]], body: bytes) -> None:
+        if not self.max_bytes or len(body) > self.max_bytes // 4:
+            return
+        replay = []
+        for name, value in headers:
+            if name.lower() == "x-frame-info":
+                try:
+                    value = json.dumps({**json.loads(value), "cached": True})
+                except (ValueError, TypeError):
+                    return
+            replay.append((name, value))
+        replay.append(("X-SI-Relay", "cache"))
+        key = (target, *sig)
+        with self._lock:
+            old = self._items.pop(key, None)
+            if old:
+                self.bytes -= len(old[1])
+            self._items[key] = (replay, body)
+            self.bytes += len(body)
+            while self.bytes > self.max_bytes and self._items:
+                _, (_h, dropped) = self._items.popitem(last=False)
+                self.bytes -= len(dropped)
 
 
 class RelayConn:
@@ -107,6 +155,7 @@ class Affinity:
         self.enabled, self.pod_ip, self.dns_name, self.port = enabled, pod_ip, dns_name, port
         self.refresh_s, self.connect_s, self.read_s, self.resolver = refresh_s, connect_s, read_s, resolver
         self.counters = Counters()
+        self.relay = RelayCache(0)                   # api.build() sizes it from MI_RELAY_CACHE_BYTES
         self._peers: list[str] = []
         self._idle: dict[str, list[RelayConn]] = {}
         self._lock = threading.Lock()

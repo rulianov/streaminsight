@@ -26,6 +26,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(c.cache_dir, "/var/lib/media-inspector/cache")
         self.assertEqual((c.heartbeat_s, c.stale_s, c.max_attempts), (2.0, 90.0, 3))
         self.assertEqual((c.affinity, c.peers_refresh_s, c.hop_connect_s, c.hop_timeout_s), (True, 5.0, 1.0, 1900.0))
+        self.assertEqual(c.relay_cache_bytes, 128 << 20)
         self.assertEqual(c.peers_dns, "media-inspector-peers.streaminsight-ingest.svc.cluster.local")
 
     def test_affinity_flag(self):
@@ -94,6 +95,68 @@ class DecoderRevisionTest(unittest.TestCase):
             self.assertEqual(first["digest"], decoder_revision()["digest"])
         finally:
             logmod.QUIET = True
+
+
+class FastParseTest(unittest.TestCase):
+    """The direct request-head parse for GET|HEAD /api/media/... must behave like the stdlib's on every shape of request."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from .helpers import Replica
+        self.tmp = Path(tempfile.mkdtemp(prefix="mi-fp-")).resolve()
+        (self.tmp / "media").mkdir()
+        self.r = Replica(self.tmp, make_store("memory"), "pod-fp")
+
+    def tearDown(self):
+        self.r.stop()
+
+    def raw(self, data: bytes) -> bytes:
+        import socket
+        sock = socket.create_connection(("127.0.0.1", self.r.port), timeout=5)
+        sock.sendall(data)
+        out = b""
+        try:
+            while chunk := sock.recv(65536):
+                out += chunk
+        except (socket.timeout, TimeoutError):
+            pass
+        sock.close()
+        return out
+
+    def test_plain_request_and_connection_close_and_missing_headers(self):
+        for head in (b"Host: x\r\nConnection: close\r\n", b"Connection: close\r\n", b"Host: x\r\nCONNECTION: Close\r\n"):
+            out = self.raw(b"GET /api/media/info HTTP/1.1\r\n" + head + b"\r\n")        # closes: recv ends without the timeout
+            self.assertTrue(out.startswith(b"HTTP/1.1 400"), out[:40])
+            self.assertIn(b'{"error":"path is required"}', out)
+        out = self.raw(b"HEAD /api/media/info HTTP/1.1\r\nConnection: close\r\n\r\n")
+        self.assertTrue(out.startswith(b"HTTP/1.1 400") and out.endswith(b"\r\n\r\n"), out)
+
+    def test_keepalive_serves_two_requests_on_one_connection(self):
+        req = b"GET /api/media/info HTTP/1.1\r\nHost: x\r\n\r\n"
+        out = self.raw(req + req.replace(b"Host: x", b"Host: x\r\nConnection: close"))
+        self.assertEqual(out.count(b"HTTP/1.1 400"), 2)
+
+    def test_unusual_shapes_fall_back_to_the_stdlib_parser(self):
+        cases = {
+            b"GET /api/media/info HTTP/1.0\r\n\r\n": b"HTTP/1.1 400",                      # old protocol: closes after the answer
+            b"GET /api/media/info HTTP/1.1\r\nHost: x\r\n y\r\nConnection: close\r\n\r\n": b"HTTP/1.1 400",   # folded header
+            b"GET //api/media/info HTTP/1.1\r\nConnection: close\r\n\r\n": b"HTTP/1.1 400",     # // is reduced to / by the stdlib
+            b"GET /api/media/info HTTP/1.1\r\nBad Header: x\r\nConnection: close\r\n\r\n": b"HTTP/1.1 400",
+            b"GET /api/media/info HTTP/9.9\r\n\r\n": b"HTTP/1.1 505",
+        }
+        for data, prefix in cases.items():
+            self.assertTrue(self.raw(data).startswith(prefix), (data, self.raw(data)[:60]))
+
+    def test_expect_100_continue_still_answers_100(self):
+        out = self.raw(b"GET /api/media/info HTTP/1.1\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")
+        self.assertTrue(out.startswith(b"HTTP/1.1 100 Continue"), out[:40])
+
+    def test_headers_object_is_case_insensitive_and_first_value_wins(self):
+        from media_inspector.api import FastHeaders
+        h = FastHeaders({"x-si-hop": "1"})
+        self.assertEqual((h.get("X-SI-Hop"), h["x-si-hop"], h.get("Missing", "d"), "X-Si-Hop" in h), ("1", "1", "d", True))
+        self.assertEqual(h.get_all("X-SI-Hop"), ["1"])
 
 
 if __name__ == "__main__":

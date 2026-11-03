@@ -7,6 +7,13 @@
   with the response head in one write (also for locally served frames: one segment instead of two); the resolved path used
   as the hash key is remembered for 5 s. Unsupported framing (chunked, 1xx) or a truncated body before anything was sent
   falls back to serving locally (`affinity_fallback`). Owner selection, headers, status codes and bodies are unchanged.
+- Plain `GET|HEAD /api/media/... HTTP/1.1` request heads are parsed directly instead of with the `email` package (~0.4 ms per
+  request on the cluster CPUs, twice per relayed request); every other shape of request still goes through the stdlib parser.
+- Relay cache: a replica remembers the frames (`GET /api/media/frame`, 200) it relayed from the owner, in memory, up to
+  `MI_RELAY_CACHE_BYTES` (default 128 MiB, 0 = off), keyed by the exact request target and the media file's (size, mtime_ns),
+  the identity the owner's own frame cache uses. A repeated frame is answered without the hop with `X-Frame-Info.cached = true`
+  and an extra `X-SI-Relay: cache` header (`X-SI-Pod` still names the replica that decoded it). New counter `relay_cache_hit`.
+  Nothing is written to the non-owner's frame cache; the owner stays the only place frames are decoded.
 
 ## 1.0.1
 - Fix (cycle 4 tester): a request with `Expect: 100-continue` (curl sends it for bodies > 1 MiB) crashed the handler thread
