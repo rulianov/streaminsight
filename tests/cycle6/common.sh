@@ -94,8 +94,10 @@ trap cleanup EXIT
 
 # ---- SQL / NATS (credentials stay in the pod) -----------------------------------------------------------------------
 db_sql() { # $1 = SQL, $2.. = params. Tab-separated rows. Database `analysis`, schema from DB_SCHEMA (default public)
-  local args="null"; [[ $# -gt 1 ]] && args=$(printf '%s\n' "${@:2}" | jq -R . | jq -sc .)
-  KI exec -i deploy/ts-analysis-api -- env "SQL=$1" "ARGS=$args" "SCH=${DB_SCHEMA:-public}" python - <<'PY'
+  local args="null" i out rc tries=1; [[ $# -gt 1 ]] && args=$(printf '%s\n' "${@:2}" | jq -R . | jq -sc .)
+  [[ "$1" == SELECT* ]] && tries=4        # reads are retried when the exec stream dies (writes are not: they may have been executed)
+  for ((i=0; i<tries; i++)); do
+    out=$(KI exec -i deploy/ts-analysis-api -- env "SQL=$1" "ARGS=$args" "SCH=${DB_SCHEMA:-public}" python - 2>"$PFDIR/db_sql.err" <<'PY'
 import json, os, psycopg
 with psycopg.connect(os.environ["TA_DB_URL"], autocommit=True) as c:
     c.execute("SET search_path TO " + os.environ["SCH"])
@@ -104,8 +106,23 @@ with psycopg.connect(os.environ["TA_DB_URL"], autocommit=True) as c:
         for row in cur.fetchall():
             print("\t".join(str(v) for v in row))
 PY
+    ); rc=$?
+    (( rc == 0 )) && { [[ -n "$out" ]] && printf '%s\n' "$out"; return 0; }
+    sleep 1
+  done
+  cat "$PFDIR/db_sql.err" >&2; return $rc
 }
-nats_tool() { KI exec -i deploy/ts-analysis-api -- python - "$@" < "$CDIR/nats_tool.py"; }
+# (kubectl exec streams over the workstation link now and then die with "websocket: close 1006"; the read-only commands are retried)
+nats_tool() {
+  local i out rc
+  for i in 1 2 3 4; do
+    out=$(KI exec -i deploy/ts-analysis-api -- python - "$@" < "$CDIR/nats_tool.py" 2>"$PFDIR/nats_tool.err"); rc=$?
+    if (( rc == 0 )); then printf '%s\n' "$out" | sed '/^$/d'; return 0; fi
+    [[ "$1" == publish-dup || "$1" == purge ]] && break
+    sleep 2
+  done
+  cat "$PFDIR/nats_tool.err" >&2; return $rc
+}
 status_row() { db_sql "SELECT status FROM analyses WHERE id=%s" "$1"; }
 attempts_of() { db_sql "SELECT attempts FROM analyses WHERE id=%s" "$1"; }
 worker_of() { db_sql "SELECT coalesce(worker,'') FROM analyses WHERE id=%s" "$1"; }

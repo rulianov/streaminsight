@@ -107,7 +107,7 @@ r=($(req 18407 POST /api/analyze "{\"path\":\"$S1\"}")); nid=$(jq -r .analysis_i
 scr_pod ta6-worker-n worker ""
 wait_for=0; for ((i=0; i<120; i++)); do [[ "$(scr_sql "SELECT status FROM analyses WHERE id=$nid")" == complete ]] && break; sleep 1; done
 [[ "$(scr_sql "SELECT status FROM analyses WHERE id=$nid")" == complete ]] && ok "(3) the analysis completes while NATS is unreachable" || bad "(3) analysis not complete"
-sleep 25
+sleep 40
 cnt=$(scr_sql "SELECT count(*) FROM outbox"); mxa=$(scr_sql "SELECT coalesce(max(attempts),0) FROM outbox")
 [[ "$cnt" == 5 && "$mxa" -ge 2 ]] && ok "(3) outbox accumulates: 5 rows (4 scte35 + 1 done), $mxa failed attempts so far" || bad "(3) outbox rows $cnt attempts $mxa"
 KI logs ta6-api-nats 2>/dev/null | grep 'outbox.publish_failed' > "$W/pf.log"; bo=$(jq -r .backoff_s "$W/pf.log" 2>/dev/null | tr '\n' ' ')
@@ -119,7 +119,7 @@ t0=$(tm); KI label pod ta6-api-nats ta6-block-nats- >/dev/null; rec=""
 for ((i=0; i<150; i++)); do [[ "$(scr_sql "SELECT count(*) FROM outbox")" == 0 ]] && { rec=$(tm); break; }; sleep 0.5; done
 [[ -n "$rec" ]] && ok "(3) NATS reachable again: the outbox drained $(awk -v a=$t0 -v b=$rec 'BEGIN{printf "%.1f", b-a}') s later (backoff cap 30 s), same process" || bad "(3) outbox not drained in 75 s ($(scr_sql "SELECT count(*) FROM outbox") rows)"
 KI logs ta6-api-nats 2>/dev/null | grep -q '"event": "outbox.published", "count": 5' && ok "(3) log: outbox.published count 5" || echo "NOTE: published in more than one batch: $(KI logs ta6-api-nats 2>/dev/null | grep outbox.published | tr '\n' ' ' | cut -c1-200)"
-nats_tool dump 'si.v1.>' > "$W/dump.jsonl"; curl -s "http://127.0.0.1:18407/api/analysis/$nid" > "$W/detail"
+nats_tool dump 'si.v1.>' --from-seq $((seq0+1)) --analysis "$nid" > "$W/dump.jsonl"; curl -s "http://127.0.0.1:18407/api/analysis/$nid" > "$W/detail"
 out=$(python3 -I "$CDIR/events_check.py" "$W/dump.jsonl" "$nid" "$W/detail"); rc=$?; echo "  $out"
 (( rc == 0 )) && ok "(3) after the recovery the stream holds exactly the 4 scte35.event + 1 analysis.done of analysis $nid, equal to the report, one message per Nats-Msg-Id" || bad "(3) stream content after recovery"
 n_after=$(nats_tool info | jq .messages); [[ $((n_after - n_before)) == 5 ]] && ok "(3) the stream gained exactly 5 messages (no duplicates)" || bad "(3) stream messages $n_before -> $n_after"

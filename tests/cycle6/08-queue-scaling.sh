@@ -85,7 +85,7 @@ kill $SAMPLER_PID $TOP_PID 2>/dev/null; SAMPLER_PID=""
 mx=$(awk '{if($2>m)m=$2} END{print m+0}' "$SAMP2"); mj=$(awk '{if($3>m)m=$3} END{print m+0}' "$SAMP2")
 echo "  max concurrent worker pods $mx, max active Jobs $mj (maxReplicaCount 4)"
 (( mx >= 2 && mx <= 4 && mj <= 4 )) && ok "(d) never more than 4 workers at once (peak $mx pods, $mj active Jobs)" || bad "(d) peak workers $mx / jobs $mj"
-read -r _ pm pc < <(sample_peaks "$W/top.d" | grep '^ALL'); echo "RESOURCES burst-of-10: peak memory per worker ${pm} MiB, peak cpu per worker ${pc} cores"
+[[ -s "$W/top.d" ]] && { read -r _ pm pc < <(sample_peaks "$W/top.d" | grep '^ALL'); echo "RESOURCES burst-of-10: peak memory per worker ${pm} MiB, peak cpu per worker ${pc} cores"; } || echo "  (burst workers live 3-5 s: no cgroup sample was taken; 12-resources-hpa.sh measures the per-job peaks)"
 wait_idle 120 && ok "(d) workers back to 0 after the burst" || bad "(d) workers still present"
 # same burst against the monolith: no queue-full there either (3 POSTs, analysed in its own threads)
 lok=0; for f in $BURST; do c=$(curl -s -o "$W/l.body" -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "{\"path\":\"$f\"}" "$L/api/analyze"); li=$(jq -r '.analysis_id // empty' "$W/l.body"); [[ "$c" == 202 && -n "$li" ]] && { track L "$li"; lok=$((lok+1)); }; done

@@ -20,6 +20,9 @@ cmp_case() { # label method path [body|@file] [expect-benign]
   tr -d '\r' < "$W/L.hdr" > "$W/L.h"; tr -d '\r' < "$W/P.hdr" > "$W/P.h"
   echo "${sl#* } ${sp#* }" >> "$TIMES"
   local cl=${sl%% *} cp=${sp%% *} hl hp
+  if [[ ( "$cl" == 000 || "$cp" == 000 ) && "$cl" != "$cp" && -z "${RETRIED:-}" && "${5:-}" != benign ]]; then   # one side without any answer: a port-forward blip is far more likely than a service difference; heal and repeat once
+    echo "  (retrying '$lbl' once: L $cl, P $cp; restarting the port-forwards)"; RETRIED=1; legacy_pf_start; p_pf_start; sleep 2; cmp_case "$@"; local rc=$?; RETRIED=""; return $rc
+  fi
   if [[ "$cl" == 000 && "$cp" == 000 ]]; then ok "$lbl: both drop the connection (no response; same on L and P)"; return 0; fi
   if [[ "$cl" != "$cp" ]]; then
     if [[ "${5:-}" == benign && ( "$cl" == 000 || "$cp" == 000 ) ]]; then echo "NOTE: $lbl: benign difference: L status $cl body '$(head -c 80 "$W/L.body")' vs P status $cp body '$(head -c 80 "$W/P.body")'"; ok "$lbl: documented benign difference (L $cl, P $cp)"; return; fi
@@ -62,7 +65,7 @@ done
 for p in "/api/analysis/" "/api/analysis/x" "/api/analysis/5/foo" "/api/analysis/999999999" "/api/analysis/0" "/api/analysis/-1" "/api/analysis/1.5" "/api/analysis/17" "/api/analysis/17/" "/api/analysis/1000000000000000000000" "/api/analysis/999999999/psi.xml" "/api/analysis/999999999/psi.bin" "/api/analysis/x/psi.xml" "/api/analysis//psi.xml" \
          "/api/analysis/17/psi.xml" "/api/analysis/17/psi.xml?mode=generic" "/api/analysis/17/psi.bin" "/api/analysis/17/psi.xml?index=999" "/api/analysis/17/psi.bin?index=0" "/api/analysis/17/psi.xml?pid=0x1FFF" "/api/analysis/17/psi.xml?pid=zz" "/api/analysis/17/psi.bin?pid=0&table_id=0" "/api/analysis/17/psi.bin?pid=0&table_id=zz" "/api/analysis/17/psi.xml?index=-1" "/api/analysis/17/psi.xml?index=x" "/api/analysis/17/psi.xml?mode=bogus"; do
   # an id too large for SQLite: the monolith's handler dies on OverflowError (not in its except list) and drops the connection; P answers 404 not found
-  case "$p" in /api/analysis/1000000000000000000000) cmp_case "GET $p" GET "$p" benign;; *) cmp_case "GET $p" GET "$p";; esac
+  case "$p" in /api/analysis/1000000000000000000000) cmp_case "GET $p" GET "$p" "" benign;; *) cmp_case "GET $p" GET "$p";; esac
 done
 cmp_case "GET /api/analyze" GET /api/analyze
 cmp_case "GET /api/analysis" GET /api/analysis

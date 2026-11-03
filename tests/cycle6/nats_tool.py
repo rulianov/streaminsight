@@ -3,7 +3,7 @@
   kubectl exec -i deploy/ts-analysis-api -- python - <cmd> [args] < nats_tool.py
 Commands (all read-only except `publish-dup` and `purge`):
   info                      stream EVENTS config and state as one JSON line
-  dump <subject-filter>     every stored message matching the filter as JSON lines {seq, subject, headers, data}
+  dump <subject-filter> [--from-seq N] [--analysis ID]   stored messages matching the filter (from stream sequence N on, only those of analysis ID) as JSON lines {seq, subject, headers, data}
   last-seq                  last sequence number of the stream
   publish-dup <subject> <msg-id> <payload-file-or-text>   re-publish one message with Nats-Msg-Id (dedupe test); prints the PubAck
   purge                     purge ALL messages of EVENTS (99-cleanup.sh with PURGE_EVENTS=1 only: the stream holds nothing but test messages until cycle 8)
@@ -14,7 +14,7 @@ import os
 import sys
 
 import nats
-from nats.js.api import ConsumerConfig
+from nats.js.api import ConsumerConfig, DeliverPolicy
 
 
 async def main() -> int:
@@ -32,13 +32,21 @@ async def main() -> int:
         elif cmd == "last-seq":
             print((await js.stream_info("EVENTS")).state.last_seq)
         elif cmd == "dump":
-            sub = await js.pull_subscribe(args[0], stream="EVENTS", config=ConsumerConfig(inactive_threshold=30))
+            from_seq = int(args[args.index("--from-seq") + 1]) if "--from-seq" in args else 0
+            only = int(args[args.index("--analysis") + 1]) if "--analysis" in args else None
+            cfg = ConsumerConfig(inactive_threshold=30)
+            if from_seq:
+                cfg = ConsumerConfig(inactive_threshold=30, deliver_policy=DeliverPolicy.BY_START_SEQUENCE, opt_start_seq=from_seq)
+            sub = await js.pull_subscribe(args[0], stream="EVENTS", config=cfg)
             while True:
                 try:
                     msgs = await sub.fetch(500, timeout=2)
                 except nats.errors.TimeoutError:
                     break
                 for m in msgs:
+                    if only is not None and json.loads(m.data).get("data", {}).get("analysis_id") != only:
+                        await m.ack()
+                        continue
                     print(json.dumps({"seq": m.metadata.sequence.stream, "subject": m.subject,
                                       "headers": dict(m.headers or {}), "data": m.data.decode()}))
                     await m.ack()

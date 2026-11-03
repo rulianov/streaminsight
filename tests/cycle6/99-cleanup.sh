@@ -16,11 +16,11 @@ db_sql "DELETE FROM analyses WHERE path LIKE '%/si6-%' RETURNING id" > "$TRACK_F
 for p in $(echo "$mf" | awk '{print $2}'); do db_sql "DELETE FROM analyses WHERE path=%s" "$p" >/dev/null 2>&1; done
 db_sql "DELETE FROM outbox WHERE payload LIKE '%si6-%'" >/dev/null 2>&1
 # legacy analyses of the test files (finished ones; scope=analysis, ids this suite caused)
-ids=$(curl -s "$L/api/analyses?limit=5000" | jq -r --arg caps "$(echo "$mf" | awk '{print $2}' | tr '\n' '|')" '.[]|select((.path|test("/si6-")) or ($caps|contains(.path+"|")))|.id')
+ids=$(curl -s "$L/api/analyses?limit=5000" | jq -r --arg caps "$(echo "$mf" | awk '{print $2}' | tr '\n' '|')" '.[]|. as $r|select(($r.path|test("/si6-")) or ($caps|contains($r.path+"|")))|.id')
 for i in $ids; do curl -s -o /dev/null -X DELETE -H 'Content-Type: application/json' -d "{\"confirmation\":\"DELETE\",\"scope\":\"analysis\",\"analysis_id\":$i}" "$L/api/database"; done; echo "  removed legacy analyses: $(echo $ids | tr '\n' ' ')"
 # legacy scte35 rows written by legacy's analyses of the test files
 names=$(echo "$mf" | awk '{print $2}' | xargs -n1 basename 2>/dev/null | sed 's/^/file:/' | tr '\n' ' ')
-KI exec deploy/legacy-core -c legacy-core -- python - $names <<'PY' 2>&1 | sed 's/^/  /'
+KI exec -i deploy/legacy-core -c legacy-core -- python - $names <<'PY' 2>&1 | sed 's/^/  /'
 import sqlite3, sys
 c = sqlite3.connect("/var/lib/streamscope/streamscope.db", timeout=30)
 n = c.execute("DELETE FROM scte35 WHERE stream_id LIKE 'file:si6-%'").rowcount

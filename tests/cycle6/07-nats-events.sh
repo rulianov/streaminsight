@@ -11,7 +11,7 @@ W=$(mktemp -d); trap 'rm -rf "$W"; cleanup' EXIT
 SCHEMAS="$ROOT/services/ts-analysis/api/events"
 drain() { local i; for ((i=0; i<40; i++)); do [[ "$(db_sql "SELECT count(*) FROM outbox")" == 0 ]] && return 0; sleep 1; done; return 1; }
 check_one() { # label analysis-id
-  nats_tool dump 'si.v1.>' > "$W/dump.jsonl"
+  nats_tool dump 'si.v1.>' --from-seq $((seq0+1)) --analysis "$2" > "$W/dump.jsonl"
   curl -s "$P/api/analysis/$2" > "$W/detail.$2"
   out=$(python3 -I "$CDIR/events_check.py" "$W/dump.jsonl" "$2" "$W/detail.$2"); rc=$?; echo "  $out" | head -6
   (( rc == 0 )) && ok "$1: event count, data.event equality (order, timestamp), source_id, Nats-Msg-Id, envelope id, analysis.done" || bad "$1: event check failed"
@@ -21,20 +21,20 @@ si0=$(nats_tool info); m0=$(echo "$si0" | jq .messages); seq0=$(echo "$si0" | jq
 s1=$(analyze P "$S1"); wait_analysis P "$s1" && ok "S1 analysis $s1 complete" || bad "S1 not complete"; tdone=$(date +%s)
 drain && ok "outbox drained (all rows published and deleted)" || bad "outbox not drained: $(db_sql "SELECT count(*), max(attempts) FROM outbox")"
 check_one "S1" "$s1"
-nats_tool dump 'si.v1.scte35.event' | jq -c 'select((.data|fromjson|.data.analysis_id)=='$s1')|.data|fromjson' > "$W/s1.events"
+nats_tool dump 'si.v1.scte35.event' --from-seq $((seq0+1)) --analysis "$s1" | jq -c '.data|fromjson' > "$W/s1.events"
 python3 -I "$CDIR/schema_check.py" "$SCHEMAS/scte35.event.schema.json" < "$W/s1.events" | tee "$W/sc1" | head -3; grep -q ' 0 violations' "$W/sc1" && ok "S1 scte35.event envelopes match scte35.event.schema.json" || bad "S1 envelope schema violations"
-nats_tool dump 'si.v1.analysis.done' | jq -c 'select((.data|fromjson|.data.analysis_id)=='$s1')|.data|fromjson' > "$W/s1.done"
+nats_tool dump 'si.v1.analysis.done' --from-seq $((seq0+1)) --analysis "$s1" | jq -c '.data|fromjson' > "$W/s1.done"
 python3 -I "$CDIR/schema_check.py" "$SCHEMAS/analysis.done.schema.json" < "$W/s1.done" | tee "$W/sc2" | head -3; grep -q '^1 documents, 0 violations' "$W/sc2" && ok "S1 analysis.done matches analysis.done.schema.json" || bad "S1 done schema"
 echo "  sample event: $(head -1 "$W/s1.events" | jq -c '{schema,v,id,ts,source_id,producer,data:{origin:.data.origin,analysis_id:.data.analysis_id,command:.data.event.command,crc_ok:.data.event.crc_ok}}')"
 [[ "$(jq -s -c '[.[].data.event.crc_ok]|map(select(.==false))|length' "$W/s1.events")" == 1 ]] && ok "the bad-CRC event is published too (crc_ok false, unchanged)" || bad "bad CRC event missing"
 # ---- deduplication (inside the 2 minute window) ----
 elapsed=$(( $(date +%s) - tdone )); echo "  seconds since S1's events were published: $elapsed (duplicate window 120 s)"
 before=$(nats_tool info | jq .messages)
-msg=$(nats_tool dump 'si.v1.scte35.event' | jq -c 'select((.data|fromjson|.data.analysis_id)=='$s1')' | head -1); mid=$(echo "$msg" | jq -r '.headers["Nats-Msg-Id"]'); payload=$(echo "$msg" | jq -r .data)
+msg=$(nats_tool dump 'si.v1.scte35.event' --from-seq $((seq0+1)) --analysis "$s1" | head -1); mid=$(echo "$msg" | jq -r '.headers["Nats-Msg-Id"]'); payload=$(echo "$msg" | jq -r .data)
 ack=$(nats_tool publish-dup si.v1.scte35.event "$mid" "$payload"); echo "  direct re-publish of $mid: $ack"
 after=$(nats_tool info | jq .messages)
 (( elapsed < 100 )) && [[ "$(echo "$ack" | jq .duplicate)" == true && "$before" == "$after" ]] && ok "direct re-publish with the same Nats-Msg-Id is a duplicate: PubAck duplicate=true, stream messages unchanged ($before)" || bad "dedupe: ack $ack, messages $before -> $after, elapsed $elapsed s"
-msg2=$(nats_tool dump 'si.v1.scte35.event' | jq -c 'select((.data|fromjson|.data.analysis_id)=='$s1')' | sed -n 2p); mid2=$(echo "$msg2" | jq -r '.headers["Nats-Msg-Id"]')
+msg2=$(nats_tool dump 'si.v1.scte35.event' --from-seq $((seq0+1)) --analysis "$s1" | sed -n 2p); mid2=$(echo "$msg2" | jq -r '.headers["Nats-Msg-Id"]')
 db_sql "INSERT INTO outbox (subject, msg_id, payload) VALUES ('si.v1.scte35.event', %s, %s)" "$mid2" "$(echo "$msg2" | jq -r .data)" >/dev/null
 drain && ok "re-inserted outbox row ($mid2) was published by the API and deleted" || bad "re-inserted row not drained"
 after2=$(nats_tool info | jq .messages); elapsed=$(( $(date +%s) - tdone ))
@@ -59,9 +59,9 @@ doc=$(analysis_doc P "$f"); [[ "$(echo "$doc" | jq -c '[.status,.result]')" == '
 lst=$(list_row "$f" P); [[ "$(echo "$lst" | jq -c '[.status,(.error|length>0),has("progress")]')" == '["failed",true,false]' ]] && ok "failed row in the list: status failed, error set, no progress key" || bad "failed list row: $lst"
 check_one "failed analysis" "$f"
 a=$(curl -s "$P/api/analysis/$f/psi.xml"); b=$(curl -s "$L/api/analysis/999999999/psi.xml"); [[ "$a" == "$b" && "$a" == *"no PSI/SI sections stored"* ]] && ok "PSI of a failed service analysis: legacy text ($a)" || bad "PSI of failed: $a"
-nats_tool dump 'si.v1.analysis.done' | jq -c 'select((.data|fromjson|.data.analysis_id)=='$f')|.data|fromjson' | python3 -I "$CDIR/schema_check.py" "$SCHEMAS/analysis.done.schema.json" | head -2
+nats_tool dump 'si.v1.analysis.done' --from-seq $((seq0+1)) --analysis "$f" | jq -c '.data|fromjson' | python3 -I "$CDIR/schema_check.py" "$SCHEMAS/analysis.done.schema.json" | head -2
 # ---- totals ----
-nats_tool dump 'si.v1.>' > "$W/all.jsonl"
+nats_tool dump 'si.v1.>' --from-seq $((seq0+1)) > "$W/all.jsonl"
 # (messages from before this run are excluded: the deployer's scratch message ts-analysis/1000000/done and this suite's own first manual run reused id 1000000 hours apart, outside the duplicate window)
 jq -c --argjson s "$seq0" 'select(.seq>$s)' "$W/all.jsonl" > "$W/new.jsonl"
 dups=$(jq -r '.headers["Nats-Msg-Id"]' "$W/new.jsonl" | sort | uniq -d | wc -l | tr -d ' '); [[ "$dups" == 0 ]] && ok "no Nats-Msg-Id appears twice among the $(wc -l < "$W/new.jsonl" | tr -d ' ') messages of this run" || bad "$dups duplicated message ids"

@@ -95,7 +95,7 @@ if [[ "${SKIP_CRASH_LOOP:-0}" == 1 ]]; then echo "SKIP: (d) crash loop"; else
   [[ "$(attempts_of "$k")" == 3 ]] && ok "(d) attempts = 3" || bad "(d) attempts $(attempts_of "$k")"
   [[ "$(echo "$doc" | jq -c '[.result,(.status)]')" == '[null,"failed"]' ]] && ok "(d) failed detail has result null" || bad "(d) detail $(echo "$doc" | jq -c '[.result]')"
   a=$(curl -s "$P/api/analysis/$k/psi.bin"); [[ "$a" == *"no PSI/SI sections stored"* ]] && ok "(d) PSI of the failed analysis: legacy text" || bad "(d) PSI: $a"
-  sleep 6; nats_tool dump 'si.v1.analysis.done' | jq -c 'select((.data|fromjson|.data.analysis_id)=='$k')|.data|fromjson|.data' > "$W/d.done"
+  sleep 6; nats_tool dump 'si.v1.analysis.done' --from-seq $((seq0+1)) --analysis "$k" | jq -c '.data|fromjson|.data' > "$W/d.done"
   [[ "$(jq -c '[.status,.error]' "$W/d.done")" == '["failed","Service restarted before analysis completed"]' ]] && ok "(d) analysis.done(failed) published for the reaped job" || bad "(d) done event: $(cat "$W/d.done")"
   wait_idle 120 >/dev/null; KI get pods -l app.kubernetes.io/component=worker,app.kubernetes.io/name=ts-analysis -o name | xargs -r kubectl --kubeconfig="$KUBECONFIG" -n "$ING_NS" delete --ignore-not-found --wait=false >/dev/null 2>&1
 fi
