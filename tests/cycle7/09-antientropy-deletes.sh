@@ -27,7 +27,9 @@ d0=$(M alarms_sync_deleted_total); out=$(sc_ctl "delete_stream?stream_id=Zed"); 
 sleep 45; sc_ctl "rate?n=0" >/dev/null; sleep 3
 cmpP "D2 delete_stream_history(Zed): P mirrors the delete" 90
 d1=$(M alarms_sync_deleted_total); python3 -c "import sys; sys.exit(0 if $d1-$d0 >= $n0 else 1)" && ok "D2 sync_deleted_total grew by $(python3 -c "print(int($d1-$d0))") (>= $n0 Zed rows)" || bad "D2 sync_deleted_total $d0 -> $d1 (< $n0)"
-[[ "$(drv d_tool.py http "http://si7s-api/api/alarms/facets" | jq '[.streams[]|select(.stream_id=="Zed")]|length')" == 0 ]] && ok "D2 facets of the service no longer list Zed" || bad "D2 Zed still in facets"
+# (the writer keeps inserting Zed rows after the delete, so compare with the stand-in instead of expecting no Zed)
+w=$(drv d_tool.py http http://si7s-bridge/status | jq .window_start_ts); fl=$(drv d_tool.py http "http://si7s-legacy/api/alarms/facets?since=$w" | jq -c '[.streams[]|select(.stream_id=="Zed")|.count]'); fp=$(drv d_tool.py http "http://si7s-api/api/alarms/facets?since=$w" | jq -c '[.streams[]|select(.stream_id=="Zed")|.count]')
+[[ "$fl" == "$fp" ]] && ok "D2 facets: Zed count after the delete equal on both sides ($fp)" || bad "D2 Zed facets differ: legacy $fl service $fp"
 # ---- D3 clean_database(all): ids restart, VACUUM
 sc_ctl "rate?n=2" >/dev/null; sleep 15; r0=$(BM bridge_tail_resets_total); out=$(sc_ctl "clean_all"); echo "  D3: $(echo "$out" | jq -c '{max_id,rows,error}')"
 sleep 30; sc_ctl "rate?n=0" >/dev/null; sleep 3; scr_wait_caught 40 >/dev/null
@@ -78,8 +80,14 @@ check(healed, f"anti-entropy restored the 3 removed rows and removed the phantom
 check(dt <= 150, "repair within 2.5 periods")
 check(metric("alarms_sync_upserted_total") - u0 >= 3 and metric("alarms_sync_deleted_total") - d0 >= 1, f"sync_upserted_total +{metric('alarms_sync_upserted_total') - u0:.0f}, sync_deleted_total +{metric('alarms_sync_deleted_total') - d0:.0f}")
 check(c.execute("SELECT count(*) FROM alarms").fetchone()[0] >= n0, "row count back to its previous value or higher")
-time.sleep(70)
-check(jget(P, "/v1/alarms/stats")[1]["mismatched_blocks"] in (0, 0.0), "antientropy_mismatched_blocks back to 0")
+t1 = time.time()
+mb = None
+while time.time() - t1 < 150:                       # the gauge shows the repairs of the PREVIOUS round: 0 again within two more periods
+    mb = jget(P, "/v1/alarms/stats")[1]["mismatched_blocks"]
+    if mb in (0, 0.0):
+        break
+    time.sleep(5)
+check(mb in (0, 0.0), f"antientropy_mismatched_blocks back to 0 {time.time() - t1:.0f} s after the repair (within 2 periods)", str(mb))
 finish()
 PY
 KS exec -i si7-drv -- sh -c 'cat > /work/d5.py' < "${TMPDIR:-/tmp}/d5.py"

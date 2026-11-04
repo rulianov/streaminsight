@@ -28,7 +28,7 @@ KS patch cm cycle7-soak-results --type merge -p "{\"data\":{\"faults-06-$(date +
 KI logs deploy/legacy-bridge --tail=50 2>/dev/null | grep -c 'bridge.start\|resum' | sed 's/^/  start/resume lines in the current log: /'
 # counts after the restarts: the full window
 sleep 12; wait_lag 60 >/dev/null; b=$(bstatus); wst=$(echo "$b" | jq .window_start_ts); U=$(python3 -c "import time;print(time.time()-10)"); S=$(python3 -c "print($wst+1)")
-sqll s_dump.py "$S" "$U" | drv_checks d_counts.py "$S" "$U" "after restarts [window start, now-10s]"
+counts_check "$S" "$U" "after restarts [window start, now-10s]"
 # ---- SCRATCH: crash after the PubAcks
 echo "  --- scratch: BRIDGE_TEST_EXIT_AFTER_PUBLISH"
 scr_up >/dev/null 2>&1 && ok "scratch pipeline up" || { bad "scratch pipeline"; finish; exit 1; }

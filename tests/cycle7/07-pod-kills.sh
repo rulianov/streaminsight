@@ -28,5 +28,5 @@ for how in term kill9; do
 done
 [[ "$(KS get pdb alarm-service-api -o jsonpath='{.status.currentHealthy}')" -ge 1 ]] && ok "PDB alarm-service-api healthy >= minAvailable" || bad "PDB"
 wait_lag 60 >/dev/null; b=$(bstatus); wst=$(echo "$b" | jq .window_start_ts); sleep 11; U=$(python3 -c "import time;print(time.time()-10)"); S=$(python3 -c "print($wst+1)")
-sqll s_dump.py "$S" "$U" | drv_checks d_counts.py "$S" "$U" "after the pod kills"
+counts_check "$S" "$U" "after the pod kills"
 finish

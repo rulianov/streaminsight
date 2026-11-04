@@ -11,9 +11,9 @@ U=$(python3 -c "import time;print(time.time()-10)")
 age=$(python3 -c "print(int($U-$wst))")
 for w in 7200 3600 900 60; do
   S=$(python3 -c "print(max($wst+1, $U-$w))")
-  sqll s_dump.py "$S" "$U" | drv_checks d_counts.py "$S" "$U" "${w}s"
+  counts_check "$S" "$U" "${w}s"
 done
 S=$(python3 -c "print($wst+1)")
-sqll s_dump.py "$S" "$U" | drv_checks d_counts.py "$S" "$U" "full(${age}s)"
+counts_check "$S" "$U" "full(${age}s)"
 if [[ $age -ge $GATE_A_MIN_S ]]; then ok "Gate A window length ${age} s >= ${GATE_A_MIN_S} s"; else echo "  INCOMPLETE: bridge window is only ${age} s old (< ${GATE_A_MIN_S} s); rerun this script after the 2 h mark"; bad "Gate A not yet over >= 2 h (${age} s)"; fi
 finish

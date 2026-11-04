@@ -14,7 +14,7 @@ echo "$recs" | jq -e '[.[]|.recv_minus_ts.max // 0]|max < 3' >/dev/null && ok "s
 echo "  fault log keys: $(echo "$cm" | jq -r '.data|keys|map(select(startswith("faults")))|join(" ")')"
 if python3 -c "import sys; sys.exit(0 if $age >= 24.0 else 1)"; then
   sleep 12; U=$(python3 -c "import time;print(time.time()-10)"); S=$(python3 -c "print($wst+60)")
-  sqll s_dump.py "$S" "$U" | drv_checks d_counts.py "$S" "$U" "SOAK final window"
+  counts_check "$S" "$U" "SOAK final window"
   drv_checks d_parity.py --windows full,2h,1h,15m,1m
   for h in $(seq 0 23); do s=$(python3 -c "print($wst+60+$h*3600)"); e=$(python3 -c "print(min($U, $wst+60+($h+1)*3600-0.001))"); sqll s_dump.py "$s" "$e" | drv d_counts.py "$s" "$e" "hour$h" | grep -q 'FAIL' && bad "hour $h differs" || true; done
   ok "24 hourly sub-windows compared (any differing hour reported above)"

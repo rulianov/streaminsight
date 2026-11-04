@@ -104,6 +104,18 @@ bg_out() { retry KS exec si7-drv -- sh -c "cat /work/$1.out"; }
 bg_tally() { local out; out=$(bg_out "$1"); printf '%s\n' "$out" | sed 's/^/  /' | grep -v '^  PASS:\|^  FAIL:'
   PASS=$((PASS + $(printf '%s\n' "$out" | grep -c '^PASS:'))); FAIL=$((FAIL + $(printf '%s\n' "$out" | grep -c '^FAIL:'))); printf '%s\n' "$out" | grep '^PASS:\|^FAIL:'; }
 
+counts_check() { # S U label : SQL-L dump -> d_counts (retried: the exec stream over the workstation link sometimes truncates)
+  local f i out; f=$(mktemp)
+  for i in 1 2 3 4; do
+    sqll s_dump.py "$1" "$2" > "$f" 2>/dev/null && jq -e . "$f" >/dev/null 2>&1 || { sleep 2; continue; }
+    out=$(K -n "$STG_NS" exec -i si7-drv -- python /work/d_counts.py "$1" "$2" "$3" < "$f" 2>&1); printf '%s\n' "$out" | grep -q -- '-- d_counts.py' && break
+    sleep 2
+  done
+  rm -f "$f"
+  PASS=$((PASS + $(printf '%s\n' "$out" | grep -c '^PASS:'))); FAIL=$((FAIL + $(printf '%s\n' "$out" | grep -c '^FAIL:')))
+  printf '%s\n' "$out" | grep '^PASS:\|^FAIL:\|only'
+  printf '%s\n' "$out" | grep -q -- '-- d_counts.py' || bad "$3: d_counts did not run"
+}
 bstatus() { retry drv d_tool.py bstatus; }                 # bridge /status JSON
 pstats() { retry drv d_tool.py pstats; }                   # P /v1/alarms/stats JSON
 wait_lag() { # wait until the bridge cursor is current and the service lag < 2 s  (timeout $1 s)

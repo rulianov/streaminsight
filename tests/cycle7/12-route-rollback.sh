@@ -46,7 +46,7 @@ bg_wait loop3 $((LOOP_S + 60)); bg_tally loop3
 wait_lag 60 && ok "ingest current after the rolling update" || bad "ingest lag after the roll"
 revR=$(rev_of "$STG_NS" "$AL_REL")
 # ---- R4 helm rollback under load
-bg_start loop4 d_load.py --target G --seconds "$LOOP_S" --rps 5 --path-set ui --label helm-rollback --expect-served-by alarm-service
+bg_start loop4 d_load.py --target G --seconds "$LOOP_S" --rps 5 --path-set ui --label helm-rollback   # revision 1 has route.enabled=false: the rollback also turns the route off, so no X-Served-By expectation
 sleep 10; t0=$(now); HELM rollback "$AL_REL" "$rev0" -n "$STG_NS" --wait --timeout 180s >/dev/null && ok "helm rollback alarm-service to revision $rev0 took $(python3 -c "print(round($(now)-$t0))") s" || bad "helm rollback failed"
 KS rollout status deploy/alarm-service-api --timeout=120s >/dev/null 2>&1
 bg_wait loop4 $((LOOP_S + 60)); bg_tally loop4
@@ -59,7 +59,7 @@ HELM rollback "$LB_REL" "$lb0" -n "$ING_NS" --wait --timeout 180s >/dev/null && 
 d=$(now); wait_lag 60 && ok "after the Recreate rollback the bridge is current $(python3 -c "print(round($(now)-$d,1))") s after helm returned (publish gap < 15 s expected: rollout $(python3 -c "print(round($d-$t0,1))") s)" || bad "bridge not current after rollback"
 [[ "$(bstatus | jq .window_start_ts)" == "$wst" ]] && ok "window_start_ts unchanged by the rollback (state in KV)" || bad "window_start_ts changed"
 sleep 15; b=$(bstatus); wst=$(echo "$b" | jq .window_start_ts); U=$(python3 -c "import time;print(time.time()-10)"); S=$(python3 -c "print($wst+1)")
-sqll s_dump.py "$S" "$U" | drv_checks d_counts.py "$S" "$U" "after rollbacks"
+counts_check "$S" "$U" "after rollbacks"
 # ---- R6
 sv=$(drv d_tool.py http http://alarm-service-api.streaminsight-staging.svc/v1/alarms/stats >/dev/null; K -n "$STG_NS" exec si7-drv -- python -c "
 import os, psycopg
