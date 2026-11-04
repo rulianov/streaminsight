@@ -1,0 +1,19 @@
+# Changelog
+
+## 1.0.0
+- First extraction (migration cycle 11) of the input configuration of the monolith (baseline `1eab3b9`, v0.14.0): `POST /api/streams`,
+  `POST /api/streams/{id}/enabled`, `DELETE /api/streams/{id}`, `GET /api/inputs/export`, `POST /api/inputs/import`, `POST /api/inputs/apply`.
+  The handler subclasses the unmodified `ApiHandler`; the validation and import logic is the monolith's own `MonitorManager.validate_stream /
+  save_stream / import_streams / set_enabled / delete_stream` running unbound on a registry-owned state (`RegistryManager`).
+- `LiveSource` CRs (`streaminsight.io/v1alpha1`) in `streaminsight-ingest` hold the inputs; a passphrase lives only in a labelled Secret named like
+  the CR. Name derivation `ls-<slug>-<h10>`; `spec.sourceId` holds the exact id.
+- **Mirror mode** (default, this cycle): every mutation is forwarded verbatim to legacy-core, which stays authoritative; the **follower**
+  (`python -m source_registry follower`, one pod, `Recreate`, mounts `legacy-core-data` read-only) mirrors legacy's `config.json` into CRs and
+  Secrets (server-side apply, mass-delete guard, Lease heartbeat). A **shadow** run of the same unmodified methods is compared with legacy's
+  answer (`registry_shadow_mismatch_total`).
+- **Primary mode** (`REG_MODE=primary`, scratch namespaces until cycle 13): the CRs are the store; writer Lease, journal Secret for multi-object
+  changes, revision from CR resourceVersions (no passphrase hash).
+- Additive `/v1/sources` API (list, get, put, enabled, delete, export, import, apply, mirror state) and the history-delete fan-out
+  `DELETE /v1/sources/{id}/history` (legacy-core first, then every `REG_HISTORY_OWNERS` entry).
+- Documented deviations from the monolith: D1-D3b (inputs the CRD cannot hold are refused with a clear text), D5 (the placeholder of a saved
+  passphrase is a per-process random token), see `docs/cycle11-implementation-notes.md`.

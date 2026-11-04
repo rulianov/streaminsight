@@ -1,0 +1,2 @@
+# G5 stores the production input export here (internal addresses): never committed. 99-cleanup.sh deletes it.
+.local/

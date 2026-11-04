@@ -1,0 +1,76 @@
+{{- if .Values.follower.enabled }}
+# The follower lives in streaminsight-ingest: the PVC legacy-core-data is namespace-scoped, and the CRs / Secrets are there too.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: source-registry-follower
+  namespace: {{ .Values.ingestNamespace }}
+  labels: {{- include "sr.labels" . | nindent 4 }}
+    app.kubernetes.io/component: follower
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate              # singleton (the Lease also refuses a second holder)
+  selector:
+    matchLabels: {{- include "sr.follower.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "sr.labels" . | nindent 8 }}
+        app.kubernetes.io/component: follower
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: source-registry-follower
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.follower.terminationGracePeriodSeconds }}
+      securityContext:
+        # config.json is root:root 0600 (legacy-core's own file): uid 0 reads it through the owner bit with every capability dropped
+        # (no CAP_DAC_OVERRIDE) and a READ-ONLY mount. Design 0 / risk 2.
+        runAsUser: {{ .Values.follower.runAsUser }}
+        runAsGroup: {{ .Values.follower.runAsUser }}
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: source-registry-follower
+          image: "{{ include "sr.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["follower"]
+          ports:
+            - { name: http, containerPort: {{ .Values.follower.httpPort }}, protocol: TCP }
+          env:
+            {{- include "sr.env" . | nindent 12 }}
+            - { name: REG_HTTP_PORT, value: {{ .Values.follower.httpPort | quote }} }
+            - { name: FOL_CONFIG_PATH, value: {{ .Values.follower.legacy.configPath | quote }} }
+            - { name: FOL_POLL_S, value: {{ .Values.follower.pollSeconds | quote }} }
+            - { name: FOL_RESYNC_S, value: {{ .Values.follower.resyncSeconds | quote }} }
+            - { name: FOL_WRITE_CONCURRENCY, value: {{ .Values.follower.writeConcurrency | quote }} }
+            - { name: FOL_MASS_DELETE_RATIO, value: {{ .Values.follower.massDeleteRatio | quote }} }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+            {{- if .Values.follower.appArmorUnconfined }}
+            appArmorProfile: { type: Unconfined }
+            {{- end }}
+          livenessProbe:        # a pass (or an unchanged-file check) completed within 60 s
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          readinessProbe:       # informational: nothing routes to this pod
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources: {{- toYaml .Values.follower.resources | nindent 12 }}
+          volumeMounts:
+            - { name: legacy-data, mountPath: {{ .Values.follower.legacy.mountPath }}, readOnly: {{ .Values.follower.legacy.readOnly }} }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: legacy-data
+          persistentVolumeClaim: { claimName: {{ .Values.follower.legacy.claimName }}, readOnly: {{ .Values.follower.legacy.readOnly }} }
+        - name: tmp
+          emptyDir: { sizeLimit: {{ .Values.follower.tmpSize }} }
+{{- end }}

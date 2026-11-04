@@ -1,0 +1,113 @@
+openapi: 3.0.3
+info:
+  title: source-registry
+  version: 1.0.0
+  description: >
+    Input configuration of the monolith (legacy paths: same JSON bytes, status codes and error texts, docs/cycle11-source-registry.md section 1) plus
+    the additive /v1/sources API (additive-only rules of plan 4.4). Every response carries X-Served-By: source-registry and X-SI-Pod; in mirror
+    mode mutations also carry X-SI-Mirror: synced | pending (the CRs show legacy's new state / not yet) and reads of /v1/sources carry
+    synced | stale. There is no authentication (plan 12.1). A passphrase is never returned: `passphrase_set` tells whether one is saved; sending
+    `passphrase` (or ?passphrase= / ?secret= in an SRT/RIST URL) sets it, leaving it out keeps it, sending "" clears it.
+paths:
+  /api/streams:
+    post:
+      summary: Create or update one input (fields left out keep their saved values); 201 with the input as legacy shows it
+      requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/InputSettings"}}}}
+      responses:
+        "201": {description: "enabled input: the worker state (status, metrics ...), else the public settings with status disabled"}
+        "400": {description: "{error}: legacy's validation texts, or a documented deviation text (D1-D3b: id longer than 253 characters, <key> must be a whole number, <key> must be a finite number, interface must be text)"}
+        "503": {description: "legacy-core is unavailable; try again (mirror mode, nothing changed) / input registry is unavailable; try again"}
+  /api/streams/{id}/enabled:
+    post:
+      summary: Enable or disable an input; `enabled` is bool() of anything (legacy). ASCII ids only (legacy regex), others get legacy's 404 JSON
+      parameters: [{name: id, in: path, required: true, schema: {type: string, pattern: "^[A-Za-z0-9_-]+$"}}]
+      requestBody: {content: {application/json: {schema: {type: object, properties: {enabled: {}}}}}}
+      responses: {"200": {description: input state}, "400": {description: "unknown input"}}
+  /api/streams/{id}:
+    delete:
+      summary: Delete an input. The id is the raw last path element INCLUDING a query string, not URL-decoded (legacy quirk, kept)
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: '{"deleted": true|false}; an unknown id is false, not an error'}}
+  /api/inputs/export:
+    get:
+      summary: Spreadsheet of all inputs (passphrases are never exported); HEAD too
+      parameters: [{name: format, in: query, schema: {type: string, enum: [xls, xlsx], default: xls}}]
+      responses:
+        "200": {description: "attachment streaminsight-inputs.<format>"}
+        "400": {description: export format must be xls or xlsx}
+  /api/inputs/import:
+    post:
+      summary: Preview a spreadsheet (nothing is changed)
+      requestBody: {content: {application/octet-stream: {schema: {type: string, format: binary}}}}
+      responses:
+        "200": {description: "{revision, changes:[{row, action, config}], errors:[{row, message}], applied:false, rows}"}
+        "400": {description: "choose an Excel file no larger than 2 MiB | header, formula and row errors"}
+  /api/inputs/apply:
+    post:
+      summary: Apply a previewed spreadsheet (rows and revision from the preview, confirmation IMPORT)
+      requestBody: {content: {application/json: {schema: {type: object, required: [rows, confirmation, revision]}}}}
+      responses:
+        "200": {description: applied}
+        "400": {description: "the full result when rows have errors | provide a nonempty list of input rows | confirm the input import | input settings changed; preview the spreadsheet again"}
+  /v1/sources:
+    get:
+      summary: All sources in card order
+      responses: {"200": {description: '{"sources":[{...public settings, passphrase_set, engine, resource_version}]}'}}
+  /v1/sources/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string}, description: URL-decoded here (unlike the legacy DELETE)}]
+    get:
+      responses: {"200": {description: one source}, "404": {description: '{"error":"unknown input"}'}}
+    put:
+      summary: Same as POST /api/streams; the id comes from the path
+      responses: {"201": {description: as POST /api/streams}, "400": {description: id in the body must match the path | validation}}
+    delete:
+      summary: Same as DELETE /api/streams/{id} (mirror mode: ASCII ids only, legacy cannot delete others)
+      responses: {"200": {description: '{"deleted": bool}'}}
+  /v1/sources/{id}/enabled:
+    put:
+      requestBody: {content: {application/json: {schema: {type: object, required: [enabled], properties: {enabled: {type: boolean}}}}}}
+      responses: {"201": {description: input state}, "400": {description: enabled must be true or false}, "404": {description: unknown input}}
+  /v1/sources/-/export: {get: {summary: As /api/inputs/export, always from the registry's cache, responses: {"200": {description: workbook}}}}
+  /v1/sources/-/import: {post: {summary: As /api/inputs/import, responses: {"200": {description: preview}}}}
+  /v1/sources/-/apply:
+    post:
+      summary: As /api/inputs/apply; a stale revision is 409 here (400 on the legacy path)
+      responses: {"200": {description: applied}, "400": {description: rows have errors}, "409": {description: input settings changed; preview the spreadsheet again}}
+  /v1/sources/-/mirror:
+    get:
+      summary: Follower state (ids and reasons only, never values)
+      responses: {"200": {description: '{"mode","heartbeat_age_s","last_sync","sources","secrets","errors":[{"id","reason"}],"blocked_deletes","informer_synced"}'}}
+  /v1/sources/{id}/history:
+    delete:
+      summary: History delete fan-out (legacy-core, then every native history owner); not routed from the UI in cycle 11
+      parameters: [{name: reset_counters, in: query, schema: {type: boolean, default: false}}]
+      responses:
+        "200": {description: '{"deleted":{"metrics","pid_metrics","alarms","scte35","srt_metrics"},"counters_reset":bool}'}
+        "400": {description: unknown input}
+        "501": {description: restarting a probe input is not available yet (engine=probe, reset_counters)}
+        "502": {description: "legacy-core is unavailable; nothing was deleted | <owner> is unavailable; history was partly deleted, retry"}
+  /healthz: {get: {responses: {"200": {description: alive}}}}
+  /readyz: {get: {responses: {"200": {description: informer synced}, "503": {description: not synced}}}}
+  /metrics: {get: {responses: {"200": {description: Prometheus text, incl. registry_shadow_mismatch_total and registry_follower_stale}}}}
+components:
+  schemas:
+    InputSettings:
+      type: object
+      description: StreamConfig of the monolith; unknown keys are refused (unknown input setting(s))
+      properties:
+        id: {type: string, maxLength: 253, description: "letters, digits, '-' and '_' (Unicode letters allowed)"}
+        name: {type: string}
+        url: {type: string}
+        interface: {type: string}
+        enabled: {type: boolean}
+        expected_bitrate_bps: {type: integer}
+        bitrate_tolerance_percent: {type: number}
+        capture_seconds: {type: integer, minimum: 10, maximum: 600}
+        df_limit_ms: {type: number}
+        pcr_jitter_limit_ms: {type: number}
+        pcr_accuracy_alarm: {type: boolean}
+        srt_latency_ms: {type: integer}
+        link_mode: {type: string, enum: [caller, listener]}
+        passphrase: {type: string, writeOnly: true}
+        encryption_bits: {type: integer}
+        rist_buffer_ms: {type: integer}

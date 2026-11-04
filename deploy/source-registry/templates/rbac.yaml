@@ -1,0 +1,98 @@
+{{- if .Values.rbac.create }}
+# Design 9. No service has get/list/watch on Secrets (only the primary-mode journal, by name). The Roles live in the namespace of the
+# LiveSources (config.namespace, default streaminsight-ingest); the API's ServiceAccount lives in the release namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: source-registry
+  labels: {{- include "sr.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: source-registry
+  namespace: {{ include "sr.crNamespace" . }}
+  labels: {{- include "sr.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [streaminsight.io]
+    resources: [livesources]
+    verbs: [get, list, watch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [source-registry-follower]
+    verbs: [get]
+{{- if .Values.rbac.write }}
+  - apiGroups: [streaminsight.io]
+    resources: [livesources]
+    verbs: [create, patch, update, delete]
+  # Server-side apply of a Secret that does not exist yet is a create; the ValidatingAdmissionPolicy si-source-secrets-guard limits all
+  # of these to Secrets labelled streaminsight.io/component=source-passphrase (RBAC cannot restrict create by name).
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, patch, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [source-registry-journal]
+    verbs: [get]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [source-registry-writer]
+    verbs: [get, update]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]              # create cannot be restricted by name
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: source-registry
+  namespace: {{ include "sr.crNamespace" . }}
+  labels: {{- include "sr.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: source-registry }
+subjects:
+  - { kind: ServiceAccount, name: source-registry, namespace: {{ .Release.Namespace }} }
+{{- if .Values.follower.enabled }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: source-registry-follower
+  namespace: {{ .Values.ingestNamespace }}
+  labels: {{- include "sr.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: source-registry-follower
+  namespace: {{ include "sr.crNamespace" . }}
+  labels: {{- include "sr.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [streaminsight.io]
+    resources: [livesources]
+    verbs: [get, list, watch, create, patch, update, delete]
+  # create / patch / delete only: the follower can never read a Secret back. The admission policy limits them to the passphrase label.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, patch, delete]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [source-registry-follower]
+    verbs: [get, update]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: source-registry-follower
+  namespace: {{ include "sr.crNamespace" . }}
+  labels: {{- include "sr.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: source-registry-follower }
+subjects:
+  - { kind: ServiceAccount, name: source-registry-follower, namespace: {{ .Values.ingestNamespace }} }
+{{- end }}
+{{- end }}

@@ -1,0 +1,34 @@
+{{- if .Values.route.enabled }}
+# Lives next to Service source-registry-api in streaminsight-staging (the Gateway's namespace: no ReferenceGrant needed).
+# Exact beats PathPrefix, then the longest prefix wins, then a method match; every match below beats legacy-core's PathPrefix /.
+#   /api/streams POST + DELETE here, GET + HEAD in probe-gateway (disjoint by method; OPTIONS/PUT/PATCH stay with legacy-core).
+#   PathPrefix matches whole path elements: /api/streamsX and /v1/sourcesX stay with legacy-core.
+# NOT claimed (other owners): PathPrefix /api, /v1, /api/inputs, /api/capture*, /api/status, /api/database ... (docs/cycle11 section 7.1).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: source-registry
+  labels: {{- include "sr.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        {{- if .Values.route.methodSplit }}
+        - path: { type: PathPrefix, value: /api/streams }
+          method: POST
+        - path: { type: PathPrefix, value: /api/streams }
+          method: DELETE
+        {{- end }}
+        - path: { type: Exact, value: /api/inputs/export }
+        - path: { type: Exact, value: /api/inputs/import }
+        - path: { type: Exact, value: /api/inputs/apply }
+        - path: { type: PathPrefix, value: /v1/sources }
+      backendRefs:
+        - name: source-registry-api
+          port: {{ .Values.api.service.port }}
+{{- end }}

@@ -1,0 +1,89 @@
+# DRAFT of deploy/platform/crds/livesources.streaminsight.io.yaml (cycle 11, docs/cycle11-source-registry.md section 3.1).
+# Installed serially by the main session with `kubectl apply --server-side -f`; NOT part of any Helm chart (Helm never upgrades or deletes
+# CRDs, and deleting a CRD deletes every CR). The schema checks types and structure only, never legacy's business ranges.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: livesources.streaminsight.io
+  annotations: {streaminsight.io/owner-cycle: "11"}
+spec:
+  group: streaminsight.io
+  scope: Namespaced
+  names: {kind: LiveSource, listKind: LiveSourceList, plural: livesources, singular: livesource,
+          shortNames: [lsrc], categories: [streaminsight]}
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources: {status: {}}
+      additionalPrinterColumns:
+        - {name: Source,  type: string,  jsonPath: .spec.sourceId}
+        - {name: Enabled, type: boolean, jsonPath: .spec.enabled}
+        - {name: URL,     type: string,  jsonPath: .spec.url, priority: 1}
+        - {name: Engine,  type: string,  jsonPath: ".metadata.annotations['streaminsight\\.io/engine']"}
+        - {name: Phase,   type: string,  jsonPath: .status.phase}
+        - {name: Age,     type: date,    jsonPath: .metadata.creationTimestamp}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [sourceId, displayName, url, interface, enabled, expectedBitrateBps, captureSeconds, limits, link, position]
+              x-kubernetes-validations:
+                - {rule: "self.sourceId == oldSelf.sourceId", message: "sourceId is immutable"}
+              properties:
+                sourceId:           {type: string, minLength: 1, maxLength: 253}
+                displayName:        {type: string, maxLength: 4096}
+                url:                {type: string, maxLength: 4096}
+                interface:          {type: string, maxLength: 256}
+                enabled:            {type: boolean}
+                expectedBitrateBps: {type: integer, format: int64}
+                captureSeconds:     {type: integer}
+                position:           {type: integer, format: int64, minimum: 0}
+                limits:
+                  type: object
+                  required: [bitrateTolerancePercent, dfMs, pcrJitterMs, pcrAccuracyAlarm]
+                  properties:
+                    bitrateTolerancePercent: {type: number}
+                    dfMs:                    {type: number}
+                    pcrJitterMs:             {type: number}
+                    pcrAccuracyAlarm:        {type: boolean}
+                link:
+                  type: object
+                  required: [mode, latencyMs, encryptionBits, ristBufferMs]
+                  properties:
+                    mode:           {type: string, enum: [caller, listener]}
+                    latencyMs:      {type: integer}
+                    encryptionBits: {type: integer}
+                    ristBufferMs:   {type: integer}
+                    passphraseSecretRef:
+                      type: object
+                      required: [name]
+                      properties: {name: {type: string, maxLength: 253}}
+            status:                       # written ONLY by source-controller (cycle 13), on phase changes
+              type: object
+              properties:
+                phase:              {type: string, enum: [Pending, Running, Restarting, Unschedulable, Disabled]}
+                reason:             {type: string, maxLength: 1024}
+                podName:            {type: string}
+                nodeName:           {type: string}
+                probeClass:         {type: string, enum: [cni, multicast-host, listener-host]}
+                listenAddress:      {type: string}
+                image:              {type: string}
+                observedGeneration: {type: integer, format: int64}
+                conditions:
+                  type: array
+                  maxItems: 16
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  items:
+                    type: object
+                    required: [type, status]
+                    properties:
+                      type: {type: string}
+                      status: {type: string, enum: ["True", "False", "Unknown"]}
+                      reason: {type: string}
+                      message: {type: string, maxLength: 1024}
+                      lastTransitionTime: {type: string, format: date-time}

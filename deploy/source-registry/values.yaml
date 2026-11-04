@@ -1,0 +1,101 @@
+# Cycle 11, design: docs/cycle11-source-registry.md. Install with `-n streaminsight-staging`; the follower, its Role and the Roles of the API
+# live in `ingestNamespace` (streaminsight-ingest) and are templated with explicit namespaces.
+# PREREQUISITE (main session, serial): the LiveSource CRD and the ValidatingAdmissionPolicy si-source-secrets-guard are installed from
+# deploy/platform/ (docs/cycle11-shared-snippets.md). This chart never installs them (Helm does not upgrade or delete CRDs).
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-registry   (required)
+  repository: ""
+  tag: ""                     # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+runAsUser: 10001              # API; the follower runs as 0 (see follower.runAsUser)
+
+podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+
+# Namespace of the LiveSources and the passphrase Secrets (design 0: owner references cannot cross namespaces).
+ingestNamespace: streaminsight-ingest
+
+# --- Application settings (env REG_* / FOL_*) -------------------------------------------------------------------
+config:
+  # mirror: legacy-core stays authoritative, mutations are forwarded and the follower projects its config.json (this cycle, staging).
+  # primary: the CRs are the store (scratch namespaces only until cycle 13; needs rbac.write=true).
+  mode: mirror
+  namespace: ""               # default: ingestNamespace. The scratch gate G5 sets REG_NAMESPACE to si-c11-scratch.
+  legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local
+  mirrorWaitSeconds: 3
+  followerStaleSeconds: 30
+  # JSON list of native-history owners for DELETE /v1/sources/{id}/history, e.g. '[{"name":"alarm-service","url":"http://alarm-service-api.streaminsight-staging.svc"}]'
+  historyOwners: "[]"
+  probeGatewayUrl: http://probe-gateway.streaminsight-staging.svc
+  primaryEngine: probe        # engine annotation of CRs created in primary mode
+
+# --- source-registry-api ---------------------------------------------------------------------------------------------
+api:
+  replicaCount: 2             # only used when autoscaling.enabled=false (otherwise the HPA owns replicas)
+  httpPort: 8080
+  service:
+    port: 80
+  # No child processes: the container runtime's default AppArmor profile is enough. Toggle kept for clusters/profiles that need it.
+  appArmorUnconfined: false
+  resources:
+    requests: { cpu: "100m", memory: 256Mi }
+    limits: { memory: 768Mi }  # cache: about 2 KB per CR, 10 MB at 5,000
+  terminationGracePeriodSeconds: 330   # an in-flight apply may take minutes in legacy
+  preStopSleepSeconds: 5
+  tmpSize: 64Mi
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  cpuAverageUtilization: 150
+
+# --- source-registry-follower (mirror mode) ---------------------------------------------------------------------
+# Singleton (Recreate; the Lease also refuses a second holder). Mounts legacy-core's data PVC READ ONLY: the RWO local-path volume pins it to
+# the legacy node. config.json is root:root 0600, so the follower runs as uid 0 with ALL capabilities dropped (the owner bit is enough).
+follower:
+  enabled: true
+  httpPort: 8080
+  runAsUser: 0
+  appArmorUnconfined: false
+  service:
+    port: 80                  # /status and /metrics for the tester; there is no route
+  legacy:
+    claimName: legacy-core-data
+    mountPath: /legacy
+    configPath: /legacy/config/config.json
+    # NEVER set to false without the user's approval.
+    readOnly: true
+  pollSeconds: 0.5
+  resyncSeconds: 300
+  writeConcurrency: 8
+  massDeleteRatio: 0.5
+  resources:
+    requests: { cpu: "20m", memory: 96Mi }
+    limits: { memory: 256Mi }
+  terminationGracePeriodSeconds: 10
+  tmpSize: 16Mi
+
+# --- RBAC (design 9) ----------------------------------------------------------------------------------------------
+rbac:
+  create: true
+  # Primary mode only (scratch namespaces in this cycle): livesources create/patch/update/delete, Secret create/patch/delete (limited by
+  # the admission policy to the label streaminsight.io/component=source-passphrase), get on the journal Secret, writer Lease.
+  write: false
+
+# --- Gateway route (strangler) ---------------------------------------------------------------------------------------
+# DEFAULT FALSE: deploy, run the gates against the Service, THEN --set route.enabled=true. Lives next to Service source-registry-api in
+# streaminsight-staging (the Gateway's namespace, no ReferenceGrant needed).
+# Rollback: route.enabled=false (legacy-core never stopped being authoritative; the follower keeps the CRs equal).
+route:
+  enabled: false
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []
+  # Method matching is Gateway API "Extended" support (verified on Traefik 3.7.13, cycle 5). Where it is missing set this to false and
+  # probe-gateway's route.methodSplit=false: probe-gateway then claims PathPrefix /api/streams for all methods and hands POST/DELETE to this
+  # service. This chart then only claims the exact input import/export/apply paths and /v1/sources.
+  methodSplit: true

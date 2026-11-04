@@ -1,0 +1,41 @@
+{{- if .Values.route.enabled }}
+# Lives next to Service probe-gateway in streaminsight-staging (the Gateway's namespace: no ReferenceGrant needed).
+# Exact beats PathPrefix, then the longest prefix wins, then a method match; every match below beats legacy-core's PathPrefix /.
+#   /api/streams GET + HEAD here, POST + DELETE in source-registry (disjoint by method; OPTIONS/PUT/PATCH stay with legacy-core).
+#   Exact /api/capture + POST here and + DELETE in media-catalog (cycle 5); GET /api/capture stays with legacy-core;
+#   /api/capture/download and /api/capture/meta stay with media-catalog (different Exact paths).
+# Rule for later cycles: /api/streams/{id}/bitrates|srt|series are reached through this GET prefix (cycle 9 sets config.historyUrl instead of
+# adding a route); no other service may add a GET match under /api/streams.
+# NOT claimed: PathPrefix /api, /v1, /api/capture, /api/status, /api/health, /api/interfaces, /api/database ...
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: probe-gateway
+  labels: {{- include "pg.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        {{- if .Values.route.methodSplit }}
+        - path: { type: PathPrefix, value: /api/streams }
+          method: GET
+        - path: { type: PathPrefix, value: /api/streams }
+          method: HEAD
+        - path: { type: Exact, value: /api/capture }
+          method: POST
+        {{- else }}
+        - path: { type: PathPrefix, value: /api/streams }
+        - path: { type: Exact, value: /api/capture }
+        {{- end }}
+        - path: { type: Exact, value: /api/capture/stop }
+        - path: { type: Exact, value: /api/capture/trigger }
+        - path: { type: PathPrefix, value: /v1/probe }
+      backendRefs:
+        - name: probe-gateway
+          port: {{ .Values.service.port }}
+{{- end }}

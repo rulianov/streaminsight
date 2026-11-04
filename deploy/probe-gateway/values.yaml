@@ -1,0 +1,66 @@
+# Cycle 11, design: docs/cycle11-source-registry.md section 5. Install with `-n streaminsight-staging`; the Role that lets it read LiveSources
+# lives in `ingestNamespace`. PREREQUISITE (main session): the LiveSource CRD (docs/cycle11-shared-snippets.md).
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-gateway   (required)
+  repository: ""
+  tag: ""                     # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+runAsUser: 10001
+
+podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+
+ingestNamespace: streaminsight-ingest
+
+# --- Application settings (env PG_*) ----------------------------------------------------------------------------
+config:
+  namespace: ""               # default: ingestNamespace (scratch gates may point it elsewhere)
+  # fallback.url: engine=legacy sources (all of them in cycle 11) and every request this service does not understand.
+  legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local
+  # history.url: GET /api/streams/{id}/bitrates|srt|series. Empty = legacyUrl. Cycle 9 sets this to metrics-service instead of adding a route.
+  historyUrl: ""
+  # Only for route.methodSplit=false: POST/DELETE /api/streams* are handed to source-registry (one extra in-cluster hop for rare writes).
+  registryUrl: ""
+  natsUrl: nats://nats.streaminsight-data.svc:4222
+  proxyTimeoutSeconds: 75     # capture/record: legacy's RPC timeout is 70 s
+  fastTimeoutSeconds: 10      # thumbnail, pidstats
+  historyTimeoutSeconds: 60
+  thumbnailTtlSeconds: 1      # single-flight cache of engine=probe thumbnails (= THUMBNAIL_INTERVAL_S)
+
+# --- Deployment ----------------------------------------------------------------------------------------------------
+replicaCount: 2               # only used when autoscaling.enabled=false (otherwise the HPA owns replicas)
+httpPort: 8080
+service:
+  port: 80
+# No child processes: the container runtime's default AppArmor profile is enough. Toggle kept for clusters/profiles that need it.
+appArmorUnconfined: false
+resources:
+  requests: { cpu: "100m", memory: 128Mi }
+  limits: { memory: 512Mi }
+terminationGracePeriodSeconds: 90   # in-flight 70 s commands
+preStopSleepSeconds: 5
+tmpSize: 16Mi
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  cpuAverageUtilization: 100
+
+rbac:
+  create: true                # Role + RoleBinding in ingestNamespace: get/list/watch livesources and nothing else
+
+# --- Gateway route (strangler) ---------------------------------------------------------------------------------------
+# DEFAULT FALSE: deploy, run the gates against the Service, THEN --set route.enabled=true. Lives next to Service probe-gateway in
+# streaminsight-staging (the Gateway's namespace, no ReferenceGrant needed). Rollback: route.enabled=false.
+route:
+  enabled: false
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []
+  # true: PathPrefix /api/streams GET + HEAD here, POST + DELETE in source-registry (Extended method matching, verified on Traefik 3.7.13).
+  # false (no method matching): this route claims PathPrefix /api/streams for ALL methods and config.registryUrl must be set.
+  methodSplit: true

@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "probe-gateway"
+version = "1.0.0"
+description = "StreamInsight probe gateway: routes the per-source HTTP commands of the monolith (thumbnail, pidstats, capture, record, trigger) to legacy-core or, per LiveSource, to probe pods over NATS request-reply"
+requires-python = ">=3.11"
+# streamscope 0.14.0 (baseline 1eab3b9) is installed from the build context before this package (ApiHandler is subclassed).
+dependencies = ["nats-py>=2.9,<3", "kubernetes>=31,<38"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

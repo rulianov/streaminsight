@@ -1,0 +1,30 @@
+{{- if .Values.rbac.create }}
+# Design 9: get/list/watch livesources and nothing else (no Secrets, no Leases, no write verbs).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: probe-gateway
+  labels: {{- include "pg.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: probe-gateway
+  namespace: {{ include "pg.crNamespace" . }}
+  labels: {{- include "pg.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [streaminsight.io]
+    resources: [livesources]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: probe-gateway
+  namespace: {{ include "pg.crNamespace" . }}
+  labels: {{- include "pg.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: probe-gateway }
+subjects:
+  - { kind: ServiceAccount, name: probe-gateway, namespace: {{ .Release.Namespace }} }
+{{- end }}
