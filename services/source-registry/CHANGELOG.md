@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.1
+- History fan-out: the POST to every `REG_HISTORY_OWNERS` `/v1/admin/purge` carries `"confirmation":"DELETE"` (owners refuse it without); strict-owner unit test added.
+
 ## 1.0.0
 - First extraction (migration cycle 11) of the input configuration of the monolith (baseline `1eab3b9`, v0.14.0): `POST /api/streams`,
   `POST /api/streams/{id}/enabled`, `DELETE /api/streams/{id}`, `GET /api/inputs/export`, `POST /api/inputs/import`, `POST /api/inputs/apply`.

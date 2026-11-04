@@ -393,6 +393,35 @@ class FanoutTests(unittest.TestCase):
         finally:
             rig.close()
 
+    def test_owner_purge_requires_the_delete_confirmation(self):
+        """alarm-service/ts-analysis owners refuse /v1/admin/purge without "confirmation":"DELETE" (400)."""
+        seen = []
+
+        class Strict(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                seen.append((self.path, body))
+                ok = self.path == "/v1/admin/purge" and body.get("confirmation") == "DELETE"
+                out = json.dumps({"deleted": {"alarms": 2}} if ok else {"error": "confirmation required"}).encode()
+                self.send_response(200 if ok else 400)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *a):
+                pass
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Strict)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        rig = MirrorRig([dict(s) for s in BASE], history_owners=(("alarm-service", f"http://127.0.0.1:{server.server_port}"),))
+        try:
+            status, _, body = call(rig.port, "DELETE", "/v1/sources/a/history?reset_counters=false")
+            self.assertEqual(status, 200, body)
+            self.assertEqual(json.loads(body)["deleted"]["alarms"], 2)
+            self.assertEqual(seen, [("/v1/admin/purge", {"scope": "stream", "stream_id": "a", "confirmation": "DELETE"})])
+        finally:
+            server.shutdown()
+            rig.close()
+
     def test_probe_engine_and_reset_counters(self):
         rig = MirrorRig([dict(s) for s in BASE])
         try:
