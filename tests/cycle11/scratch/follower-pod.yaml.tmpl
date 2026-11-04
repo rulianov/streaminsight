@@ -1,0 +1,24 @@
+# Scratch follower: reads /cfg/config.json (an emptyDir the tester writes with kubectl exec), writes LiveSources/Secrets/Lease in si-c11-scratch.
+apiVersion: v1
+kind: Pod
+metadata: { name: si11-fol, namespace: si-c11-scratch, labels: { app.kubernetes.io/name: si11-scratch, si11-role: follower } }
+spec:
+  serviceAccountName: source-registry-follower
+  restartPolicy: Never
+  enableServiceLinks: false
+  terminationGracePeriodSeconds: 5
+  securityContext: { runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: c
+      image: ${IMAGE}
+      command: ["sh", "-c", "while [ ! -f /cfg/config.json ]; do sleep 0.5; done; exec python -m source_registry follower"]
+      env:
+        - { name: REG_NAMESPACE, value: si-c11-scratch }
+        - { name: REG_VERSION, value: ${VERSION} }
+        - { name: FOL_CONFIG_PATH, value: /cfg/config.json }
+        - { name: FOL_POLL_S, value: "0.5" }
+        - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      resources: { requests: { cpu: 20m, memory: 96Mi }, limits: { memory: 256Mi } }
+      volumeMounts: [ { name: cfg, mountPath: /cfg }, { name: tmp, mountPath: /tmp } ]
+  volumes: [ { name: cfg, emptyDir: {} }, { name: tmp, emptyDir: {} } ]

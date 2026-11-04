@@ -1,0 +1,19 @@
+# Scratch follower (namespace si-c11-scratch): same rules as the chart's follower Role, SA name matches the admission policy prefix.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: source-registry-follower, namespace: si-c11-scratch, labels: { app.kubernetes.io/name: si11-scratch } }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: source-registry-follower, namespace: si-c11-scratch, labels: { app.kubernetes.io/name: si11-scratch } }
+rules:
+  - { apiGroups: [streaminsight.io], resources: [livesources], verbs: [get, list, watch, create, patch, update, delete] }
+  - { apiGroups: [""], resources: [secrets], verbs: [create, patch, delete] }
+  - { apiGroups: [coordination.k8s.io], resources: [leases], resourceNames: [source-registry-follower], verbs: [get, update] }
+  - { apiGroups: [coordination.k8s.io], resources: [leases], verbs: [create] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: source-registry-follower, namespace: si-c11-scratch, labels: { app.kubernetes.io/name: si11-scratch } }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: source-registry-follower }
+subjects: [ { kind: ServiceAccount, name: source-registry-follower, namespace: si-c11-scratch } ]

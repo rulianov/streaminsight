@@ -1,0 +1,29 @@
+# Scratch MIRROR-mode registry pod (failure modes G10): reads the scratch LiveSources, forwards writes to the REAL staging legacy-core.
+apiVersion: v1
+kind: Pod
+metadata: { name: si11-reg-m, namespace: si-c11-scratch, labels: { app.kubernetes.io/name: si11-scratch, si11-role: reg-m } }
+spec:
+  serviceAccountName: source-registry
+  restartPolicy: Always
+  enableServiceLinks: false
+  terminationGracePeriodSeconds: 3
+  securityContext: { runAsUser: 10001, runAsGroup: 10001, runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: c
+      image: ${IMAGE}
+      args: ["api"]
+      env:
+        - { name: REG_MODE, value: mirror }
+        - { name: REG_NAMESPACE, value: si-c11-scratch }
+        - { name: REG_VERSION, value: ${VERSION} }
+        - { name: REG_LEGACY_URL, value: "http://legacy-core.streaminsight-ingest.svc.cluster.local" }
+        - { name: REG_MIRROR_WAIT_S, value: "3" }
+        - { name: REG_FOLLOWER_STALE_S, value: "30" }
+        - { name: REG_HISTORY_OWNERS, value: '${OWNERS}' }
+        - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+      ports: [ { name: http, containerPort: 8080 } ]
+      readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 3, failureThreshold: 2 }
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
+      volumeMounts: [ { name: tmp, mountPath: /tmp } ]
+  volumes: [ { name: tmp, emptyDir: {} } ]
