@@ -868,6 +868,8 @@ Design (as written before the tests): Design in `docs/cycle6-ts-analysis.md`. De
 
 ### Cycle 8: scte35-service
 
+**Status: DESIGNED (2026-11-04), coding next.** Design `docs/cycle8-scte35-service.md`: second bridge release `legacy-bridge-scte35` (legacy-bridge 1.1.0, KV key `scte35`), one subject `si.v1.scte35.event` plus `si.v1.scte35.sync`, database/role `scte35`, byte-identical `/api/scte35` and `/facets` (facet ties `count DESC, x DESC`), route off until gates, soak and the ts-analysis 1.1.0 purge fan-out. Acceptance refined: 20 recorded queries byte-identical to reference model R, and to legacy where only legacy rows match. Closes the cycle 6 gap once the route is on. Open for the user: scte35-only backfill (plan 9.0 says none).
+
 - **Scope**: `scte35` table, list, facets, labels (`store.py:512`). Consumes live (bridge, later probes) and file (ts-analysis) events, which closes the cycle-6 gap.
 - **Acceptance**: 20 recorded filter queries over the staging window return identical results.
 

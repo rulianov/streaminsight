@@ -49,6 +49,11 @@ spec:
         login: true
         passwordSecret:
           name: alarms-db-credentials
+      - name: scte35             # cycle 8; password Secret created by deploy/scte35-service/db-init.sh
+        ensure: present
+        login: true
+        passwordSecret:
+          name: scte35-db-credentials
   postgresql:
     parameters:
       max_wal_size: "1GB"

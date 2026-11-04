@@ -559,6 +559,37 @@ helm upgrade probe-gateway deploy/probe-gateway -n streaminsight-staging --reset
   Set the engine of one test source with `kubectl -n streaminsight-ingest annotate livesource <name> streaminsight.io/engine=probe` (the follower leaves such CRs alone).
 - NATS, legacy-core and the Kubernetes API are never readiness conditions of the gateway; the registry's readiness is the informer being synced.
 
+### 5.9 Cycle 8: scte35-service
+
+**scte35-service** (`streaminsight-staging`: `scte35-service-api` 2..6 pods with HPA and PDB, `scte35-service-ingest` 1 pod) owns PostgreSQL database `scte35` and serves `GET /api/scte35` and
+`GET /api/scte35/facets` (byte-identical JSON to the monolith) plus the additive `/v1/scte35` API. It consumes `si.v1.scte35.>` from `EVENTS`: legacy rows from a second bridge release
+**legacy-bridge-scte35** (`streaminsight-ingest`, image legacy-bridge 1.1.0, read-only SQLite tail of table `scte35`) and file-analysis events from ts-analysis. Legacy window: **no backfill**
+(the scte35 bridge's first start); native events: everything still retained in `EVENTS`. Design: `docs/cycle8-scte35-service.md`.
+
+```bash
+aws ecr create-repository --repository-name streaminsight/scte35-service --image-tag-mutability IMMUTABLE --region us-east-1
+# 1. platform (main session): role `scte35` in deploy/platform/cnpg/cluster.yaml (no NATS change)
+DB=scte35 ROLE=scte35 APP_SECRET=scte35-service-db COMMENT=scte35-service ING_NS=streaminsight-staging deploy/scte35-service/db-init.sh
+# 2. images
+services/scte35-service/prepare-context.sh && deploy/kaniko/build.sh scte35-service build-context/scte35-service 1.0.0-<sha7>
+services/legacy-bridge/prepare-context.sh  && deploy/kaniko/build.sh legacy-bridge  build-context/legacy-bridge  1.1.0-<sha7>
+# 3. service first (route OFF), then the scte35 bridge. Do NOT upgrade the `legacy-bridge` (alarms) release here.
+helm upgrade --install scte35-service deploy/scte35-service -n streaminsight-staging --set route.enabled=false \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/scte35-service --set image.tag=1.0.0-<sha7> --wait
+helm upgrade --install legacy-bridge-scte35 deploy/legacy-bridge -n streaminsight-ingest --set nameOverride=legacy-bridge-scte35 \
+  --set config.tables=scte35 --set config.resyncSubject=si.v1.legacy.bridge.resync.scte35 \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-bridge --set image.tag=1.1.0-<sha7> --wait
+# 4. gate A, 24 h soak, (ts-analysis 1.1.0 purge fan-out), then:
+helm upgrade scte35-service deploy/scte35-service -n streaminsight-staging --reset-then-reuse-values --set route.enabled=true
+```
+
+- Route: Exact `/api/scte35`, PathPrefix `/api/scte35`, PathPrefix `/v1/scte35`. `route.enabled` defaults to false; rollback of traffic is `--set route.enabled=false`.
+- **`config.idBase` (1000000000) must never be lowered after go-live** (native row ids; legacy rowids stay far below).
+- Deletes in legacy (`scope=all|stream`, shutdown prune) are mirrored by anti-entropy within about 2 x 60 s. Native rows are deleted only through `POST /v1/admin/purge` (cycle 11 fan-out,
+  ts-analysis 1.1.0 for `scope=all`). `scope=analysis` deletes no SCTE-35 events, as in the monolith.
+- **DB down**: with `config.legacyFallback` true, GET `/api/scte35*` is answered by legacy-core (`X-SI-Upstream: legacy-core`, `X-SI-Partial: scte35-native`); otherwise 503.
+- Two bridge releases now read legacy's SQLite (`legacy-bridge` for alarms, `legacy-bridge-scte35`); both are read-only, Recreate, one KV key each in `SI_LEGACY_BRIDGE`.
+
 ## 6. Troubleshooting
 
 | Symptom | Check |
