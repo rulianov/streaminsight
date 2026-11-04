@@ -189,7 +189,7 @@ cat_sampler() {
   local out="$1" iv="${2:-2}"
   ( while :; do
       for p in $(KI get pods -l "$SEL_CAT" --field-selector=status.phase=Running -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null); do
-        ( r=$(KI exec "$p" -c media-catalog-api -- sh -c 'echo $(grep -E "^(anon|file_dirty|file) " /sys/fs/cgroup/memory.stat | cut -d" " -f2 | tr "\n" " ") $(grep usage_usec /sys/fs/cgroup/cpu.stat | cut -d" " -f2)' 2>/dev/null); [[ -n "$r" ]] && echo "$(date +%s.%N | cut -c1-14) $p $r" >> "$out" ) &
+        ( r=$(KI exec "$p" -c media-catalog-api -- sh -c 'echo $(grep -E "^(anon|file_dirty|file) " /sys/fs/cgroup/memory.stat | cut -d" " -f2 | tr "\n" " ") $(grep usage_usec /sys/fs/cgroup/cpu.stat | cut -d" " -f2)' 2>/dev/null); [[ -n "$r" ]] && echo "$(perl -MTime::HiRes=time -e 'printf "%.3f", time') $p $r" >> "$out" ) &
       done
       sleep "$iv"
     done ) >/dev/null 2>&1 &
@@ -202,7 +202,7 @@ import collections, sys
 rows = collections.defaultdict(list)
 for line in open(sys.argv[1]).read().splitlines():
     f = line.split()
-    if len(f) == 7: rows[f[1]].append((float(f[0]), int(f[2]), int(f[3]), int(f[4]), int(f[5])))
+    if len(f) == 6: rows[f[1]].append((float(f[0]), int(f[2]), int(f[4]), int(f[3]), int(f[5])))  # memory.stat order: anon file file_dirty; tuple: anon dirty file cpu
 ma = md = mc = 0
 for pod, r in sorted(rows.items()):
     r.sort(); a = max(x[1] for x in r) / 1048576; d = max(x[2] for x in r) / 1048576
