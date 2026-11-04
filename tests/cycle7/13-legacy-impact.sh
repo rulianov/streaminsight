@@ -29,7 +29,7 @@ python3 -c "import sys; sys.exit(0 if $d95 <= max($b95*1.10, $b95+2.0) else 1)" 
 [[ "$bb" == 0 && "$db" == 0 ]] && ok "no failed health requests before / during" || bad "failed health requests: $bb / $db"
 wal=$(sqll s_dump.py version >/dev/null; K -n "$ING_NS" exec si7-sqll -- sh -c 'ls -l /var/lib/streamscope/streamscope.db-wal 2>/dev/null' | awk '{print $5}'); echo "  -wal size now: ${wal:-n/a} bytes"
 KI logs deploy/legacy-bridge --tail=3000 2>/dev/null | grep -ci 'busy\|locked\|cantopen\|ioerr' | { read n; [[ "$n" == 0 ]] && ok "no SQLITE_BUSY / locked / CANTOPEN / IOERR in the bridge log" || bad "$n lock-related lines in the bridge log"; }
-dm=$(ssh -o ConnectTimeout=10 "$NODE_SSH" 'sudo journalctl -k --since "-60min" --no-pager 2>/dev/null | grep "apparmor=\"DENIED\"" | grep -c "comm=\"python\|comm=\"legacy\|sqlite"' 2>/dev/null || echo 0)
+dm=$(ssh -o ConnectTimeout=10 "$NODE_SSH" 'sudo journalctl -k --since "-60min" --no-pager 2>/dev/null | grep "apparmor=\"DENIED\"" | grep -c "comm=\"python\|comm=\"legacy\|sqlite"; true' 2>/dev/null | tail -1)
 [[ "$dm" == 0 ]] && ok "no apparmor DENIED lines for python / legacy / sqlite processes in the kernel log (last 60 min; other DENIED lines are signal denials of the scratch nats-server / sh)" || bad "apparmor DENIED lines from the bridge or legacy: $dm"
 wait_lag 120 && ok "bridge and service caught up after the baseline gap" || bad "not caught up"
 finish

@@ -27,6 +27,17 @@ for how in term kill9; do
   [[ "$(KS get deploy alarm-service-api -o jsonpath='{.status.readyReplicas}')" -ge 2 ]] && ok "api $how: back to >= 2 ready pods" || bad "api $how: not back to 2 ready"
   sleep 5
 done
+# PDB (minAvailable 1) through the Eviction API: with exactly 2 ready API pods the first eviction is allowed, an immediate second one must be refused (429)
+for ((i=0; i<60; i++)); do [[ "$(KS get deploy alarm-service-api -o jsonpath='{.status.readyReplicas}')" == 2 && "$(KS get hpa alarm-service-api -o jsonpath='{.status.currentReplicas}')" == 2 ]] && break; sleep 5; done
+if [[ "$(KS get deploy alarm-service-api -o jsonpath='{.status.readyReplicas}')" == 2 ]]; then
+  evict() { printf '{"apiVersion":"policy/v1","kind":"Eviction","metadata":{"name":"%s","namespace":"%s"}}' "$1" "$STG_NS" | K create --raw "/api/v1/namespaces/$STG_NS/pods/$1/eviction" -f - 2>&1 | tr '\n' ' ' | cut -c1-200; }
+  pa=$(KS get pods -l app.kubernetes.io/name=alarm-service,app.kubernetes.io/component=api -o jsonpath='{.items[0].metadata.name}'); pb=$(KS get pods -l app.kubernetes.io/name=alarm-service,app.kubernetes.io/component=api -o jsonpath='{.items[1].metadata.name}')
+  r1=$(evict "$pa"); r2=$(evict "$pb")
+  echo "  eviction 1: $r1"; echo "  eviction 2: $r2"
+  echo "$r1" | grep -q '"status": *"Success"\|Success' && ok "PDB: first eviction allowed" || bad "PDB: first eviction not allowed ($r1)"
+  echo "$r2" | grep -qi 'disruption budget\|429\|TooManyRequests' && ok "PDB: second eviction refused while only one pod is available" || bad "PDB: second eviction not refused ($r2)"
+  KS rollout status deploy/alarm-service-api --timeout=120s >/dev/null 2>&1
+else echo "  (PDB eviction test skipped: HPA not at 2 replicas)"; fi
 [[ "$(KS get pdb alarm-service-api -o jsonpath='{.status.currentHealthy}')" -ge 1 ]] && ok "PDB alarm-service-api healthy >= minAvailable" || bad "PDB"
 wait_lag 60 >/dev/null; b=$(bstatus); wst=$(echo "$b" | jq .window_start_ts); sleep 11; U=$(python3 -c "import time;print(time.time()-10)"); S=$(python3 -c "print($wst+1)")
 counts_check "$S" "$U" "after the pod kills"
