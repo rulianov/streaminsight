@@ -615,6 +615,37 @@ helm upgrade scte35-service deploy/scte35-service -n streaminsight-staging --res
   (build: `services/ts-analysis/prepare-context.sh && deploy/kaniko/build.sh ts-analysis ... 1.1.0-<sha7>`). Without it "clean all" leaves native SCTE-35 rows (accepted gap until cycle 15).
 - Local checks (no cluster): `tests/cycle8/run-local.sh`.
 
+### 5.10 Cycle 12: probe-worker (one source per pod, shadow mode)
+
+Design `docs/cycle12-probe-worker.md`, notes `docs/cycle12-implementation-notes.md`. Probe pods are created by the test fixture in this cycle (the operator comes in
+cycle 13). legacy-core is not touched. probe-gateway 1.1.0 and media-catalog 1.1.0 are patch releases of earlier services (F-G1 fix, `GET /v1/in-use`, optional `source`).
+
+```sh
+# 1. platform (main session, serial): CRD additive fields, PriorityClass si-probe, KV SOURCE_STATE_SHADOW; then T0
+kubectl apply --server-side -f deploy/platform/crds/livesources.streaminsight.io.yaml
+kubectl apply -f deploy/platform/priorityclasses.yaml
+kubectl -n streaminsight-data delete job nats-streams-bootstrap --ignore-not-found && kubectl apply -f deploy/platform/nats/streams.yaml
+# 2. images (Kaniko, ECR repositories streaminsight/probe-worker, streaminsight/probe-gateway, streaminsight/media-catalog)
+for s in probe-worker probe-gateway media-catalog; do
+  services/$s/prepare-context.sh && deploy/kaniko/build.sh $s build-context/$s "$(cat services/$s/VERSION)-$(git rev-parse --short=7 HEAD)"
+done
+# 3. shared objects: ServiceAccount without token, settings ConfigMap, DaemonSet probe-worker-node (slot directory, image pre-pull)
+helm upgrade --install probe-worker deploy/probe-worker -n streaminsight-ingest \
+  --set image.repository=<account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker --set image.tag=<tag> --set appArmorUnconfined=true
+kubectl -n streaminsight-ingest rollout status ds/probe-worker-node
+# 4. probe-gateway 1.1.0 (route unchanged), media-catalog 1.1.0 and its in-use checker list (values only)
+helm upgrade probe-gateway deploy/probe-gateway -n streaminsight-staging --reuse-values --set image.tag=<1.1.0 tag>
+helm upgrade media-catalog deploy/media-catalog -n streaminsight-ingest --reuse-values --set image.tag=<1.1.0 tag> \
+  --set-json 'config.inUseUrls=["http://ts-analysis-api.streaminsight-ingest.svc.cluster.local","http://probe-gateway.streaminsight-staging.svc.cluster.local"]'
+# 5. probes, in the SH0 order (multicast, one SRT, read-only check of production, other SRT one by one; RIST only after approval)
+python tests/cycle12/fixture/fixture.py apply --image <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker:<tag> \
+  --bitrate-from-legacy http://legacy-core.streaminsight-ingest.svc.cluster.local --only <cr-name>...
+# Rollback: flip engines back, then delete the probe pods (legacy-core is unaffected throughout)
+kubectl -n streaminsight-ingest annotate livesource <cr-name> streaminsight.io/engine=legacy --overwrite   # only CRs the tests flipped (la, SPORTS1-VVC)
+python tests/cycle12/fixture/fixture.py delete      # = kubectl -n streaminsight-ingest delete pod -l streaminsight.io/fixture=cycle12
+# Order matters when rolling probe-gateway back: remove the probe-gateway URL from config.inUseUrls first (1.0.0 answers 404 for /v1/in-use, media-catalog then answers 503)
+```
+
 ## 6. Troubleshooting
 
 | Symptom | Check |

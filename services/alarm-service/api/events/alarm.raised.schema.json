@@ -10,7 +10,7 @@
     "id": {"type": "string"},
     "ts": {"type": "number"},
     "source_id": {"type": "string"},
-    "producer": {"type": "string", "pattern": "^(legacy-bridge|probe)@"},
+    "producer": {"type": "string", "pattern": "^(legacy-bridge|probe-worker)@"},
     "data": {
       "type": "object",
       "required": ["origin", "priority", "code", "message", "pid", "value", "shadow"],

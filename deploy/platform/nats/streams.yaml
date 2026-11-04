@@ -43,3 +43,9 @@ spec:
               fi
               nats $S stream info EVENTS -j | grep -q 'si.v1.alarm.'
               nats $S stream info KV_SI_LEGACY_BRIDGE >/dev/null
+              # Cycle 12: probe state in shadow mode (latest value per CR name). SOURCE_STATE (primary) is added by cycle 10/13.
+              if nats $S kv info SOURCE_STATE_SHADOW >/dev/null 2>&1; then echo "SOURCE_STATE_SHADOW exists"; else
+                nats $S kv add SOURCE_STATE_SHADOW --history 1 --ttl 90s --storage file --replicas 1 \
+                  --max-bucket-size 64MiB --max-value-size 65536
+              fi
+              nats $S stream info KV_SOURCE_STATE_SHADOW >/dev/null

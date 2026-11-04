@@ -1,0 +1,7 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: si-probe}
+value: 100000
+preemptionPolicy: PreemptLowerPriority
+globalDefault: false
+description: "StreamInsight live probe pods (one per source): above batch jobs, below system classes (plan 5.4, 10.3)"

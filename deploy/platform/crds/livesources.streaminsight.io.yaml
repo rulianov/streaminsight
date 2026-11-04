@@ -41,6 +41,8 @@ spec:
                 enabled:            {type: boolean}
                 expectedBitrateBps: {type: integer, format: int64}
                 captureSeconds:     {type: integer}
+                ringBuffer:       {type: string, enum: [memory, disk]}
+                bindGroupAddress: {type: boolean}
                 position:           {type: integer, format: int64, minimum: 0}
                 limits:
                   type: object

@@ -912,6 +912,8 @@ Design (as written before the tests): Design in `docs/cycle6-ts-analysis.md`. De
 
 ### Cycle 12: probe-worker (one source per pod)
 
+**Status: CODED (2026-11-04), local tests pass; cluster deploy/test queued.** Design `docs/cycle12-probe-worker.md`, notes `docs/cycle12-implementation-notes.md`. Plan edits 2-13 from `docs/cycle12-shared-snippets.md` section 6 are still to be applied. probe-gateway 1.1.0 (fixes cycle 11 F-G1) and media-catalog 1.1.0 (`source` in `PUT /v1/files/meta`) ship in this cycle. KV `SOURCE_STATE_SHADOW` TTL is 90 s. Production-source load (a third SRT caller per source, RIST) needs the user's go-ahead before the shadow bring-up.
+
 - **Scope**: `monitor.StreamWorker`, the in-pod supervisor from `receiver.py`, ring buffer (memory and the new `disk` option), recorder, triggers, thumbnails, `si-analysis`. The telemetry sink becomes the NATS publisher; the control pipe becomes the NATS request-reply handler. The pod reads its configuration from a projected `LiveSource` spec (env/volume) and its passphrase from the Secret. Optional `bindGroupAddress` flag (section 8.3).
 - **In this cycle the pods are created by a test fixture** (one plain Pod manifest per source) to isolate probe correctness from the operator.
 - **Placement**: all probe pods run in `streaminsight-ingest` (PSA privileged) with AppArmor Unconfined (section 10.5).
