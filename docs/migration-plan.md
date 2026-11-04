@@ -376,7 +376,7 @@ The limit is not the request because a full receive queue and a thumbnail decode
 
 - `restartPolicy: Always`; kubelet back-off replaces `receiver.py`'s back-off. The in-pod supervisor still raises `RECEIVER_RESTART` and preserves today's alarm semantics.
 - The in-pod supervisor restarts the receiver after 15 s without progress (legacy rule, `receiver.py:325`); the container is restarted by an in-process watchdog (30 s) and an exec heartbeat backstop. There is no readiness probe: no Service selects probe pods.
-- Readiness reports *process healthy*, **not** *stream live*. SRT reconnects (933 per day across 13 inputs in production) must not flip pod conditions, which would cause API writes at scale. Stream liveness goes to KV.
+- Probe pods have no readiness probe (nothing selects them); if one is added later it must report *process healthy*, **not** *stream live*. SRT reconnects (933 per day across 13 inputs in production) must not flip pod conditions, which would cause API writes at scale. Stream liveness goes to KV.
 - On node loss, the operator recreates the pod elsewhere after `node.kubernetes.io/unreachable` (default 300 s toleration, reduced to 30 s for probe pods via `tolerationSeconds`). Listener sources move to another listener node and get a new `listenAddress` (the sender must follow; accepted by the user, no pinning).
 
 ### 5.7 Pod density, thresholds and fallback
@@ -915,7 +915,7 @@ Design (as written before the tests): Design in `docs/cycle6-ts-analysis.md`. De
 
 ### Cycle 12: probe-worker (one source per pod)
 
-**Status: CODED (2026-11-04), local tests pass; cluster deploy/test queued.** Design `docs/cycle12-probe-worker.md`, notes `docs/cycle12-implementation-notes.md`. Plan edits 2-13 from `docs/cycle12-shared-snippets.md` section 6 are still to be applied. probe-gateway 1.1.0 (fixes cycle 11 F-G1) and media-catalog 1.1.0 (`source` in `PUT /v1/files/meta`) ship in this cycle. KV `SOURCE_STATE_SHADOW` TTL is 90 s. Production-source load (a third SRT caller per source, RIST) needs the user's go-ahead before the shadow bring-up.
+**Status: CODED (2026-11-04), local tests pass; cluster deploy/test queued.** Design `docs/cycle12-probe-worker.md`, notes `docs/cycle12-implementation-notes.md`. Plan edits 2-13 from `docs/cycle12-shared-snippets.md` section 6 are applied (edit 12 skipped: the plan has no 9.3 table; in the design doc `docs/cycle12-probe-worker.md` 9.3 the tsn memory request is 515 MiB for UDP by the formula, not 530). probe-gateway 1.1.0 (fixes cycle 11 F-G1) and media-catalog 1.1.0 (`source` in `PUT /v1/files/meta`) ship in this cycle. KV `SOURCE_STATE_SHADOW` TTL is 90 s. Production-source load (a third SRT caller per source, RIST) needs the user's go-ahead before the shadow bring-up.
 
 - **Scope**: `monitor.StreamWorker`, the in-pod supervisor from `receiver.py`, ring buffer (memory and the new `disk` option), recorder, triggers, thumbnails, `si-analysis`. The telemetry sink becomes the NATS publisher; the control pipe becomes the NATS request-reply handler. The pod reads its configuration from a projected `LiveSource` spec (env/volume) and its passphrase from the Secret. Optional `bindGroupAddress` flag (section 8.3).
 - **In this cycle the pods are created by a test fixture** (one plain Pod manifest per source) to isolate probe correctness from the operator.
