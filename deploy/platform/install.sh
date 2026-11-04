@@ -14,6 +14,15 @@ H="helm --kubeconfig $KUBECONFIG"
 echo ">> namespaces"
 $K apply $DRY -f ../namespaces.yaml
 
+echo ">> LiveSource CRD and source-secrets admission policy (cycle 11)"
+if [[ -z "$DRY" ]]; then
+  $K apply --server-side -f crds/livesources.streaminsight.io.yaml
+  $K wait --for condition=established crd/livesources.streaminsight.io --timeout=60s
+  $K apply --server-side -f policies/si-source-secrets-guard.yaml
+else
+  echo "(dry-run) kubectl apply --server-side crds/livesources.streaminsight.io.yaml policies/si-source-secrets-guard.yaml"
+fi
+
 echo ">> Gateway API CRDs (installed and owned by the k3s traefik-crd Helm release; do NOT apply upstream CRDs over them)"
 $K get crd gateways.gateway.networking.k8s.io httproutes.gateway.networking.k8s.io >/dev/null
 

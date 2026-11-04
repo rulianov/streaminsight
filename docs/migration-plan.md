@@ -868,6 +868,8 @@ Design (as written before the tests): Design in `docs/cycle6-ts-analysis.md`. De
 
 ### Cycle 11: source-registry and the `LiveSource` CRD
 
+**Status: CODED (2026-11-03), deploy and cluster test queued.** Design `docs/cycle11-source-registry.md`, notes `docs/cycle11-implementation-notes.md`, plan corrections in `docs/cycle11-shared-snippets.md` section 5 (CRs in `streaminsight-ingest`; legacy-core stays authoritative in mirror mode; probe-gateway is its own service; routes split by method; no database/NATS objects). Dependencies: cycle 0; does not need cycles 7-10. Open: k3s Secrets encryption at rest is off (user decision).
+
 - **Scope**: the CRD (section 5.2); `validate_stream`, `save_stream`, `import_streams`, `set_enabled`, `delete_stream`, export (`app.py:135`), `public_config` (passphrases never returned), history-delete fan-out; Secrets for passphrases; informer cache for reads; the probe-gateway (HTTP -> NATS request-reply) for capture, record, trigger, thumbnail, bitrates, pidstats and srt.
 - **Transition**: until cycle 13 no operator acts on the CRs. The registry also pushes each change to legacy-core through `/api/streams` and `/api/inputs/apply` so legacy keeps running the inputs. The probe-gateway proxies to legacy-core for sources not yet migrated.
 - **Acceptance**: validation messages equal the monolith's (ported `tests/test_inputs.py`, `tests/test_links.py`); an import/export round trip of the production input list is lossless; passphrases never appear in responses, logs, events or CR specs; the UI shows the same `/api/status` config.

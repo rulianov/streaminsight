@@ -491,6 +491,53 @@ helm upgrade alarm-service deploy/alarm-service -n streaminsight-staging --reset
   `config.testExitAfterPublish` is a tester-only fault injection; keep it empty. `legacy.readOnly=false` (read-write mount) is the weaker fallback of design 2.1 and needs the user's approval.
 - NATS and legacy-core are not readiness conditions of any pod.
 
+### 5.8 Cycle 11: source-registry, probe-gateway and the `LiveSource` CRD
+
+Two independently deployable services and one platform change. **source-registry** owns the input configuration (`POST /api/streams`, `/enabled`, `DELETE /api/streams/{id}`, `GET /api/inputs/export`,
+`POST /api/inputs/import|apply`, additive `/v1/sources`): `source-registry-api` (`streaminsight-staging`, 2..4 pods, HPA, PDB) and `source-registry-follower` (`streaminsight-ingest`, 1 pod, `Recreate`,
+PVC `legacy-core-data` mounted `readOnly`, uid 0 with all capabilities dropped). **probe-gateway** (`streaminsight-staging`, 2..6 pods) routes the per-source commands (`GET|HEAD /api/streams/{id}/thumbnail|pidstats|bitrates|srt|series`,
+`POST /api/capture`, `/api/capture/stop`, `POST|DELETE /api/capture/trigger`) to legacy-core, or per source to a probe pod over NATS. **In this cycle legacy-core stays authoritative**: the registry runs in *mirror
+mode* (every mutation is forwarded verbatim to legacy-core, whose answer is returned; the follower mirrors legacy's `config.json` into `LiveSource` CRs and passphrase Secrets), and every source has engine `legacy`, so the
+gateway proxies to legacy-core. Platform: the CRD `livesources.streaminsight.io` and the ValidatingAdmissionPolicy `si-source-secrets-guard` (main session, `deploy/platform/install.sh`). Design: `docs/cycle11-source-registry.md`;
+implementation notes: `docs/cycle11-implementation-notes.md`.
+
+```bash
+aws ecr create-repository --repository-name streaminsight/source-registry --image-tag-mutability IMMUTABLE --region us-east-1
+aws ecr create-repository --repository-name streaminsight/probe-gateway --image-tag-mutability IMMUTABLE --region us-east-1
+# 1. platform (main session, serial): CRD + admission policy, then test T0 (RBAC matrix, policy denials, number types)
+deploy/platform/install.sh
+kubectl get crd livesources.streaminsight.io
+# 2. images
+services/source-registry/prepare-context.sh               # baseline 1eab3b9 streamscope + source_registry -> build-context/source-registry
+deploy/kaniko/build.sh source-registry build-context/source-registry 1.0.0-<sha7>
+services/probe-gateway/prepare-context.sh
+deploy/kaniko/build.sh probe-gateway build-context/probe-gateway 1.0.0-<sha7>
+# 3. source-registry first (route OFF): this creates the follower and the Roles in streaminsight-ingest; the follower's first pass seeds the CRs (13 in staging)
+helm upgrade --install source-registry deploy/source-registry -n streaminsight-staging --set route.enabled=false \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-registry --set image.tag=1.0.0-<sha7> --wait
+kubectl -n streaminsight-ingest get livesources
+# 4. probe-gateway (route OFF)
+helm upgrade --install probe-gateway deploy/probe-gateway -n streaminsight-staging --set route.enabled=false \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-gateway --set image.tag=1.0.0-<sha7> --wait
+# 5. gates G2-G11 against the Services, then switch traffic (both charts) and run G12-G14:
+helm upgrade source-registry deploy/source-registry -n streaminsight-staging --reset-then-reuse-values --set route.enabled=true
+helm upgrade probe-gateway deploy/probe-gateway -n streaminsight-staging --reset-then-reuse-values --set route.enabled=true
+```
+
+- **`route.enabled` defaults to false** in both charts. Rollback of traffic: `--reset-then-reuse-values --set route.enabled=false` (legacy-core never stopped being authoritative and the follower keeps the CRs equal; nothing to repair).
+  Routes: source-registry `PathPrefix /api/streams` + `POST`/`DELETE`, `Exact /api/inputs/export|import|apply`, `PathPrefix /v1/sources`; probe-gateway `PathPrefix /api/streams` + `GET`/`HEAD`, `Exact /api/capture` + `POST`,
+  `Exact /api/capture/stop|trigger`, `PathPrefix /v1/probe`. Where the gateway implementation has no method matching set `route.methodSplit=false` on both charts and `config.registryUrl` on probe-gateway.
+- **The CRs live in `streaminsight-ingest`** (plan 5.2 said `streaminsight`, which does not exist; owner references cannot cross namespaces). Passphrases are Secrets of the same name as the CR, label `streaminsight.io/component=source-passphrase`.
+  No service can read a Secret; the admission policy limits the registry's writes to that label. Secrets are **not encrypted at rest** in k3s today (design open question 1).
+- **Mirror mode and the follower**: the follower reads `/legacy/config/config.json` read-only every 0.5 s and server-side-applies the difference. It refuses mass deletions (more than max(2, half of the CRs), or an empty file): release with
+  `kubectl -n streaminsight-ingest annotate lease source-registry-follower streaminsight.io/allow-delete-count=<exact count>`. `GET /v1/sources/-/mirror` shows heartbeat age, errors and blocked deletes. Scaling the follower to 0 freezes the CRs and
+  makes `GET /api/inputs/export` fall back to legacy-core after `config.followerStaleSeconds` (30).
+- **Primary mode** (`config.mode=primary`, `rbac.write=true`) is for scratch namespaces only until cycle 13 (gate G5: `-n si-c11-scratch --set config.namespace=si-c11-scratch --set follower.enabled=false`).
+- **History delete**: `DELETE /v1/sources/{id}/history` fans out to legacy-core, then to `config.historyOwners` (alarm-service once cycle 7 is live). The UI's route (`DELETE /api/database`, ts-analysis) is not changed in this cycle.
+- **Probe commands**: `si.v1.probe.cmd.<source_id>.<verb>` (core NATS request-reply, `services/probe-gateway/api/probe-cmd.schema.json`). No probe subscribes before cycle 12; with every source on engine `legacy` the gateway never publishes one.
+  Set the engine of one test source with `kubectl -n streaminsight-ingest annotate livesource <name> streaminsight.io/engine=probe` (the follower leaves such CRs alone).
+- NATS, legacy-core and the Kubernetes API are never readiness conditions of the gateway; the registry's readiness is the informer being synced.
+
 ## 6. Troubleshooting
 
 | Symptom | Check |
