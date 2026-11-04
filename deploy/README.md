@@ -589,6 +589,15 @@ helm upgrade scte35-service deploy/scte35-service -n streaminsight-staging --res
   ts-analysis 1.1.0 for `scope=all`). `scope=analysis` deletes no SCTE-35 events, as in the monolith.
 - **DB down**: with `config.legacyFallback` true, GET `/api/scte35*` is answered by legacy-core (`X-SI-Upstream: legacy-core`, `X-SI-Partial: scte35-native`); otherwise 503.
 - Two bridge releases now read legacy's SQLite (`legacy-bridge` for alarms, `legacy-bridge-scte35`); both are read-only, Recreate, one KV key each in `SI_LEGACY_BRIDGE`.
+- Values: `config.ingestStart` (`first` replays the retained `EVENTS` stream on the first start, which closes the cycle 6 gap for file analyses; `new` skips it; ignored once the
+  ingest has a cursor), `config.legacyFallback`, `config.legacyUrl`, `config.antiEntropySeconds`. Chart `deploy/legacy-bridge` 0.2.0 (app 1.1.0) adds `nameOverride`: the alarm release
+  renders the same objects as 0.1.0 (only `app.kubernetes.io/version` and `BRIDGE_VERSION` change); do not `helm upgrade` the alarm release until its soak result is in.
+- **ts-analysis 1.1.0** (chart 0.2.0) adds `config.dbOwners` (`TA_DB_OWNERS`, default `[]`): after legacy answers 200 for `DELETE /api/database` `scope=all` the facade calls
+  `POST <url>/v1/admin/purge` on each owner and adds the count to `deleted.<table>` (502 `<name> is unavailable; records were partly deleted, retry` when an owner fails). Staging, once
+  scte35-service is deployed and before `route.enabled=true`:
+  `helm upgrade ts-analysis deploy/ts-analysis -n streaminsight-ingest --reset-then-reuse-values --set image.tag=1.1.0-<sha7> --set-json 'config.dbOwners=[{"name":"scte35-service","url":"http://scte35-service-api.streaminsight-staging.svc","table":"scte35"}]'`
+  (build: `services/ts-analysis/prepare-context.sh && deploy/kaniko/build.sh ts-analysis ... 1.1.0-<sha7>`). Without it "clean all" leaves native SCTE-35 rows (accepted gap until cycle 15).
+- Local checks (no cluster): `tests/cycle8/run-local.sh`.
 
 ## 6. Troubleshooting
 
