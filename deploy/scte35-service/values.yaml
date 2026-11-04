@@ -1,0 +1,86 @@
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/scte35-service   (required)
+  repository: ""
+  tag: ""                     # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+runAsUser: 10001
+
+podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+
+# --- Database -------------------------------------------------------------------------------------------------
+# Secret created by deploy/scte35-service/db-init.sh (DB=scte35 ROLE=scte35 APP_SECRET=scte35-service-db); never in git / values.
+# Key `uri` holds the full connection URI. Keep secretName equal to APP_SECRET.
+database:
+  secretName: scte35-service-db
+  secretKey: uri
+  schema: public
+  migrate: true               # pre-install/pre-upgrade hook Job: `python -m scte35_service migrate` (idempotent, expand-only)
+
+# --- Application settings (env SC_*) --------------------------------------------------------------------------
+config:
+  idBase: 1000000000          # first native (ts-analysis / probe) row id; legacy rowids stay far below. NEVER lower after go-live.
+  # DB-down fallback: GET /api/scte35* is forwarded to legacy-core while legacyFallback is true (until cycle 16); the answer carries
+  # X-SI-Upstream: legacy-core and X-SI-Partial: scte35-native. An empty legacyUrl disables it entirely.
+  legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local
+  legacyFallback: true
+  natsUrl: nats://nats.streaminsight-data.svc:4222
+  stream: EVENTS
+  subjectFilter: "si.v1.scte35.>"
+  resyncSubject: si.v1.legacy.bridge.resync.scte35      # core request-reply, never in a stream
+  retentionDays: 30           # = `retention_days` of the staging config (/api/status); the tester verifies it
+  # First start only: "first" replays the retained EVENTS stream (the ts-analysis file events published since the cycle 6 tests, which closes
+  # the cycle 6 gap); "new" skips it. Ignored once the ingest has a stored cursor.
+  ingestStart: first
+  antiEntropySeconds: 60      # raise to 300 if the digest scan exceeds 1 s
+  antiEntropyMaxLag: 100      # never compare against a backlog larger than this many messages
+  batchMax: 500
+  batchMs: 50
+
+# --- scte35-service-api -------------------------------------------------------------------------------------------
+api:
+  replicaCount: 2             # only used when autoscaling.enabled=false (otherwise the HPA owns replicas)
+  httpPort: 8080
+  service:
+    port: 80
+  # No child processes: the container runtime's default AppArmor profile is enough. Toggle kept for clusters/profiles that need it.
+  appArmorUnconfined: false
+  resources:
+    requests: { cpu: "200m", memory: 256Mi }
+    limits: { memory: 768Mi }  # a 2,000-row list is about 4.7 MB of JSON; a post-mode scan parses up to 50,000 events
+  terminationGracePeriodSeconds: 30
+  preStopSleepSeconds: 5
+  tmpSize: 64Mi
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  cpuAverageUtilization: 70
+
+# --- scte35-service-ingest ----------------------------------------------------------------------------------------
+# ONE ordered consumer applies events in stream order, so it is NOT autoscaled. RollingUpdate maxSurge 1 / maxUnavailable 0 is safe:
+# two pods during a rollout are serialised by the row lock on ingest_state.
+ingest:
+  replicaCount: 1
+  httpPort: 8080
+  appArmorUnconfined: false
+  resources:
+    requests: { cpu: "50m", memory: 128Mi }
+    limits: { memory: 512Mi }
+  terminationGracePeriodSeconds: 30
+  tmpSize: 64Mi
+
+# --- Gateway route (strangler) ---------------------------------------------------------------------------------------
+# Lives next to Service scte35-service-api in streaminsight-staging (the Gateway's namespace, no ReferenceGrant needed).
+# DEFAULT FALSE: deploy both services, run gate A and the 24 h soak, THEN --set route.enabled=true (design 9.3): the legacy window has
+# no backfill, so enabling at once would show only the events since the scte35 bridge's first start in the default "All time" view.
+# Rollback: route.enabled=false (legacy-core never stopped storing SCTE-35 events; bridge and ingest keep the service current).
+route:
+  enabled: false
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []

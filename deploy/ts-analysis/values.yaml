@@ -36,6 +36,11 @@ config:
   legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local
   # Capture details (`capture` field) come from the owner of /api/files through the gateway's in-cluster Service.
   filesUrl: http://traefik.kube-system.svc.cluster.local/api/files
+  # Cycle 8 (ts-analysis 1.1.0): services that own a copy of legacy history. After legacy answered 200 for DELETE /api/database scope=all the
+  # facade calls POST <url>/v1/admin/purge on each and adds the count to deleted.<table>. Default []: no fan-out (1.0.x behaviour, N-1 safe).
+  # Staging value once scte35-service is deployed (values file or --set-json):
+  #   [{"name": "scte35-service", "url": "http://scte35-service-api.streaminsight-staging.svc", "table": "scte35"}]
+  dbOwners: []
   # Outbox publisher (API pods only). Empty string disables publishing (rows then accumulate in the outbox table).
   natsUrl: nats://nats.streaminsight-data.svc:4222
   retentionDays: 30           # = `retention_days` of the staging config (/api/status); the tester verifies it

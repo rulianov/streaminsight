@@ -6,6 +6,7 @@ import json
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -310,6 +311,123 @@ class DeleteTests(ApiBase):
         self.assertEqual(len(self.store.rows(None, -1)), 1)
 
 
+class OwnerFanoutTests(ApiBase):
+    """Cycle 8 (ts-analysis 1.1.0): TA_DB_OWNERS. After legacy answered 200 for scope=all the facade purges every history owner."""
+    D = lambda self, **kw: {"confirmation": "DELETE", **kw}
+
+    def setUp(self):
+        super().setUp()
+        self.stub.routes[("DELETE", "/api/database")] = (200, {}, b'{"deleted":{"analyses":2,"scte35":5,"alarms":4},"warning":"w"}')
+        self.owner = LegacyStub()
+        self.owner.routes[("POST", "/v1/admin/purge")] = (200, {}, b'{"deleted":{"scte35":7},"note":"only native rows are deleted"}')
+        self.second = LegacyStub()
+        self.second.routes[("POST", "/v1/admin/purge")] = (200, {}, b'{"deleted":{"alarms":3}}')
+        self.restart([{"name": "scte35-service", "url": self.owner.url, "table": "scte35"}])
+
+    def tearDown(self):
+        super().tearDown()
+        for stub in (self.owner, self.second):
+            stub.httpd.shutdown(); stub.httpd.server_close()
+
+    def restart(self, owners, legacy_url=None):
+        self.httpd.shutdown(); self.httpd.server_close()
+        env = {"TA_DB_URL": "x", "TA_LEGACY_URL": legacy_url if legacy_url is not None else self.stub.url,
+               "TA_MEDIA_ROOTS": json.dumps([str(self.tmp / "captures")]), "TA_DB_OWNERS": json.dumps(owners)}
+        self.cfg = Config.from_env(env)
+        self.ctx = make_context(self.cfg, self.store, self.meta)
+        self.httpd, self.port = serve(make_handler(self.ctx))
+
+    def test_config_parsing(self):
+        self.assertEqual(Config.from_env({"TA_DB_URL": "x"}).db_owners, ())
+        self.assertEqual(Config.from_env({"TA_DB_URL": "x", "TA_DB_OWNERS": ""}).db_owners, ())
+        for bad in ('{"name": "x"}', '[{"name": "x"}]', '[{"name": "x", "url": "u", "table": 5}]', "[1]", "nope"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    Config.from_env({"TA_DB_URL": "x", "TA_DB_OWNERS": bad})
+
+    def test_all_adds_the_owner_count_to_the_legacy_count(self):
+        i = self.store.create(str(self.ts)); self.finish(i, {})
+        before = time.time()
+        s, body, _ = self.j("DELETE", "/api/database", self.D(scope="all"))
+        self.assertEqual((s, body), (200, {"deleted": {"analyses": 3, "scte35": 12, "alarms": 4}, "warning": "w"}))
+        [(method, path, raw)] = self.owner.calls
+        sent = json.loads(raw)
+        self.assertEqual((method, path, sent["confirmation"], sent["scope"]), ("POST", "/v1/admin/purge", "DELETE", "all"))
+        self.assertTrue(before - 1 <= sent["before_ts"] <= time.time())
+        self.assertEqual(self.store.rows(None, -1), [])
+
+    def test_owner_is_called_after_legacy_and_the_own_rows(self):
+        order = []
+        real = self.store.delete_all
+        self.store.delete_all = lambda: (order.append(("own", len(self.stub.calls))), real())[1]
+        self.owner.routes[("POST", "/v1/admin/purge")] = (200, {}, b'{"deleted":{"scte35":0}}')
+        self.j("DELETE", "/api/database", self.D(scope="all"))
+        self.assertEqual(order, [("own", 1)])                       # legacy had been called when the own rows went
+        self.assertEqual(len(self.owner.calls), 1)
+
+    def test_two_owners_are_called_in_order(self):
+        self.restart([{"name": "scte35-service", "url": self.owner.url, "table": "scte35"},
+                      {"name": "alarm-service", "url": self.second.url, "table": "alarms"}])
+        s, body, _ = self.j("DELETE", "/api/database", self.D(scope="all"))
+        self.assertEqual(body["deleted"], {"analyses": 2, "scte35": 12, "alarms": 7})
+        self.assertEqual((len(self.owner.calls), len(self.second.calls)), (1, 1))
+
+    def test_a_table_the_legacy_answer_lacks_is_created(self):
+        self.stub.routes[("DELETE", "/api/database")] = (200, {}, b'{"deleted":{"analyses":0}}')
+        self.assertEqual(self.j("DELETE", "/api/database", self.D(scope="all"))[1]["deleted"], {"analyses": 0, "scte35": 7})
+
+    def test_other_scopes_never_call_the_owners(self):
+        i = self.store.create(str(self.ts)); self.finish(i, {})
+        self.req("DELETE", "/api/database", self.D(scope="stream", stream_id="s1"))
+        self.req("DELETE", "/api/database", self.D(scope="analysis", analysis_id=29))
+        self.req("DELETE", "/api/database", self.D(scope="analysis", analysis_id=i))
+        self.assertEqual(self.owner.calls, [])
+
+    def test_owner_is_not_called_when_legacy_refuses_or_own_work_is_active(self):
+        self.stub.routes[("DELETE", "/api/database")] = (400, {}, b'{"error":"wait for running analyses to finish before clearing the database"}')
+        self.assertEqual(self.j("DELETE", "/api/database", self.D(scope="all"))[0], 400)
+        self.store.create(str(self.ts))
+        self.assertEqual(self.j("DELETE", "/api/database", self.D(scope="all"))[0], 400)
+        self.assertEqual(self.owner.calls, [])
+
+    def test_owner_down_gives_502_with_the_partial_counts_and_a_retry_is_safe(self):
+        i = self.store.create(str(self.ts)); self.finish(i, {})
+        self.restart([{"name": "scte35-service", "url": f"http://127.0.0.1:{closed_port()}", "table": "scte35"}])
+        s, body, _ = self.j("DELETE", "/api/database", self.D(scope="all"))
+        self.assertEqual(s, 502)
+        self.assertEqual(body, {"error": "scte35-service is unavailable; records were partly deleted, retry",
+                                "deleted": {"analyses": 3, "scte35": 5, "alarms": 4}})
+        self.assertEqual(self.store.rows(None, -1), [])                         # the own rows are gone; legacy was told
+        self.restart([{"name": "scte35-service", "url": self.owner.url, "table": "scte35"}])
+        self.assertEqual(self.j("DELETE", "/api/database", self.D(scope="all"))[0], 200)
+
+    def test_owner_error_status_or_garbage_gives_502(self):
+        for route in ((500, {}, b'{"error":"x"}'), (200, {}, b"not json"), (200, {}, b"[1]"), (200, {}, b'{"deleted":{"scte35":"x"}}')):
+            with self.subTest(route=route):
+                self.owner.routes[("POST", "/v1/admin/purge")] = route
+                s, body, _ = self.j("DELETE", "/api/database", self.D(scope="all"))
+                self.assertEqual(s, 502)
+                self.assertIn("scte35-service is unavailable", body["error"])
+
+    def test_a_second_owner_failure_reports_what_the_first_deleted(self):
+        self.restart([{"name": "scte35-service", "url": self.owner.url, "table": "scte35"},
+                      {"name": "alarm-service", "url": f"http://127.0.0.1:{closed_port()}", "table": "alarms"}])
+        s, body, _ = self.j("DELETE", "/api/database", self.D(scope="all"))
+        self.assertEqual((s, body["deleted"]["scte35"]), (502, 12))
+        self.assertIn("alarm-service is unavailable", body["error"])
+
+    def test_without_legacy_the_owners_are_still_purged(self):
+        self.restart([{"name": "scte35-service", "url": self.owner.url, "table": "scte35"}], legacy_url="")
+        s, body, _ = self.j("DELETE", "/api/database", self.D(scope="all"))
+        self.assertEqual((s, body), (200, {"deleted": {"analyses": 0, "scte35": 7}}))
+
+    def test_no_owners_configured_changes_nothing(self):
+        self.restart([])
+        s, body, _ = self.j("DELETE", "/api/database", self.D(scope="all"))
+        self.assertEqual((s, body), (200, {"deleted": {"analyses": 2, "scte35": 5, "alarms": 4}, "warning": "w"}))
+        self.assertEqual(self.owner.calls, [])
+
+
 class V1Tests(ApiBase):
     def test_list_stats_and_filters(self):
         a = self.store.create("/x/a.ts"); b = self.store.create("/x/b.ts")
@@ -338,7 +456,7 @@ class V1Tests(ApiBase):
 
 
 for _kind in store_kinds():
-    for _cls in (MergeTests, ForwardTests, SubmitTests, DeleteTests, V1Tests):
+    for _cls in (MergeTests, ForwardTests, SubmitTests, DeleteTests, OwnerFanoutTests, V1Tests):
         globals()[f"{_cls.__name__}_{_kind}"] = type(f"{_cls.__name__}_{_kind}", (_cls, unittest.TestCase), {"kind": _kind})
 del _kind, _cls
 

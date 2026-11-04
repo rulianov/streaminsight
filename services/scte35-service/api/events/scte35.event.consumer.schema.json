@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.scte35.event v1 (consumer view: one subject, three producers)",
+  "description": "Every message on si.v1.scte35.event has this envelope; scte35-service classifies it by data.legacy_id / data.analysis_id and cross-checks `producer`. A message that matches none of the alternatives (both keys, a producer that does not fit its keys, a malformed field) is a poison message: logged, counted in scte35_events_rejected_total and skipped. Tolerant reader: unknown fields are ignored. Bridge shape: services/legacy-bridge/api/events/scte35.event.schema.json. ts-analysis shape: services/ts-analysis/api/events/scte35.event.schema.json. Probe shape: cycle 12 (reserved here, coded and unit-tested now); shadow events are counted and never stored.",
+  "type": "object",
+  "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
+  "properties": {
+    "schema": {"const": "si.scte35.event"},
+    "v": {"const": 1},
+    "id": {"type": "string"},
+    "ts": {"type": "number"},
+    "source_id": {"type": "string"}
+  },
+  "oneOf": [
+    {
+      "title": "legacy-bridge: one legacy-core scte35 row",
+      "properties": {
+        "producer": {"type": "string", "pattern": "^legacy-bridge@"},
+        "data": {
+          "type": "object",
+          "required": ["legacy_id", "event"],
+          "properties": {
+            "origin": {"enum": ["live", "file"]},
+            "legacy_id": {"type": "integer"},
+            "analysis_id": {"type": "null"},
+            "columns": {"type": "object"},
+            "event": {"type": ["object", "null"]},
+            "shadow": {"type": "boolean"}
+          }
+        }
+      }
+    },
+    {
+      "title": "ts-analysis: one event of an analysed file",
+      "properties": {
+        "producer": {"type": "string", "pattern": "^ts-analysis@"},
+        "source_id": {"type": "string", "pattern": "^file:"},
+        "data": {
+          "type": "object",
+          "required": ["origin", "analysis_id", "path", "event"],
+          "properties": {
+            "origin": {"const": "file"},
+            "legacy_id": {"type": "null"},
+            "analysis_id": {"type": "integer"},
+            "path": {"type": "string"},
+            "event": {"type": "object"}
+          }
+        }
+      }
+    },
+    {
+      "title": "probe-worker (cycle 12): one live event",
+      "properties": {
+        "producer": {"type": "string", "pattern": "^probe-worker@"},
+        "data": {
+          "type": "object",
+          "required": ["event"],
+          "properties": {
+            "origin": {"const": "live"},
+            "legacy_id": {"type": "null"},
+            "analysis_id": {"type": "null"},
+            "event": {"type": "object"},
+            "shadow": {"type": "boolean"}
+          }
+        }
+      }
+    }
+  ]
+}

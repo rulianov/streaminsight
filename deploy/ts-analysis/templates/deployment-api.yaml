@@ -39,6 +39,7 @@ spec:
             - { name: TA_HTTP_PORT, value: {{ .Values.api.httpPort | quote }} }
             - { name: TA_LEGACY_URL, value: {{ .Values.config.legacyUrl | quote }} }
             - { name: TA_FILES_URL, value: {{ .Values.config.filesUrl | quote }} }
+            - { name: TA_DB_OWNERS, value: {{ .Values.config.dbOwners | toJson | quote }} }
             - { name: TA_NATS_URL, value: {{ .Values.config.natsUrl | quote }} }
           securityContext: {{- include "ta.containerSecurityContext" (dict "ctx" . "unconfined" .Values.api.appArmorUnconfined) | nindent 12 }}
           readinessProbe:       # the database only: NATS and legacy-core are never readiness conditions

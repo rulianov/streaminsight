@@ -253,7 +253,9 @@ class Bridge:
             self.metrics.inc("tail_resets_total")
             log("bridge.tail_reset", level="warning", cursor_id=self.state.cursor_id, new_cursor_id=plan.state.cursor_id)
         now = self.clock()
-        raised = [envelopes.raised(self.spec, r, self.producer, now) for r in plan.raised if float(r[1]) >= self.state.window_start_ts]
+        in_window = [r for r in plan.raised if float(r[1]) >= self.state.window_start_ts]
+        raised = [envelopes.raised(self.spec, r, self.producer, now) for r in in_window]
+        bad = sum(1 for r in in_window if self.spec.bad_row is not None and self.spec.bad_row(r))
         messages = raised + plan.syncs
         try:
             if messages:
@@ -280,6 +282,8 @@ class Bridge:
         self.published_total += len(raised)
         self.sync_published_total += len(plan.syncs)
         self.metrics.inc("published_total", len(raised))
+        if bad:
+            self.metrics.inc("bad_rows_total", bad)
         self.metrics.inc("sync_published_total", len(plan.syncs))
         if plan.request_id is not None:
             self.last_mismatched = plan.mismatched

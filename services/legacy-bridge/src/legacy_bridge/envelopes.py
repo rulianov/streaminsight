@@ -30,12 +30,11 @@ def dumps(obj: Any) -> bytes:
 
 
 def raised(spec: TableSpec, row: tuple, producer: str, bridged_at: float) -> Message:
-    rid, ts, stream_id, priority, code, message, pid, value, ack = row
+    assert spec.build_data is not None
+    rid, ts, stream_id = row[0], row[1], row[2]          # every bridged table starts with (id, ts, stream_id)
     env = {
         "schema": spec.schema_raised, "v": 1, "id": event_uuid(spec, rid, ts), "ts": ts, "source_id": stream_id,
-        "producer": producer,
-        "data": {"origin": "legacy", "legacy_id": rid, "priority": priority, "code": code, "message": message,
-                 "pid": pid, "value": value, "acknowledged": ack, "shadow": False, "bridged_at": bridged_at},
+        "producer": producer, "data": spec.build_data(row, bridged_at),
     }
     return Message(spec.raised_subject, raised_msg_id(spec, rid, ts), dumps(env))
 

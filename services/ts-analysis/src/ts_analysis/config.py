@@ -29,6 +29,7 @@ class Config:
     media_roots: tuple[str, ...]
     id_base: int
     legacy_url: str
+    db_owners: tuple[dict[str, str], ...]
     files_url: str
     nats_url: str
     http_port: int
@@ -49,6 +50,10 @@ class Config:
         roots = json.loads(e.get("TA_MEDIA_ROOTS") or json.dumps(DEFAULT_MEDIA_ROOTS))
         if not isinstance(roots, list) or not all(isinstance(r, str) for r in roots):
             raise ValueError("TA_MEDIA_ROOTS must be a JSON list of directory paths")
+        owners = json.loads(e.get("TA_DB_OWNERS") or "[]")
+        if not isinstance(owners, list) or not all(
+                isinstance(o, dict) and all(isinstance(o.get(k), str) and o[k] for k in ("name", "url", "table")) for o in owners):
+            raise ValueError('TA_DB_OWNERS must be a JSON list of {"name","url","table"} objects')
         return Config(
             db_url=e.get("TA_DB_URL", ""),
             db_schema=schema,
@@ -56,6 +61,9 @@ class Config:
             id_base=int(e.get("TA_ID_BASE", str(ID_BASE))),
             # An empty value disables merging and forwarding (cycle 16, legacy-core retired); unset means the default.
             legacy_url=e["TA_LEGACY_URL"] if "TA_LEGACY_URL" in e else DEFAULT_LEGACY_URL,
+            # Services that own a copy of legacy history (cycle 8: scte35-service). After legacy answered 200 for scope=all the facade calls
+            # POST <url>/v1/admin/purge on each, so "clean all" also removes their native rows. Default [] = no fan-out (N-1 safe).
+            db_owners=tuple(owners),
             files_url=e["TA_FILES_URL"] if "TA_FILES_URL" in e else DEFAULT_FILES_URL,
             nats_url=e["TA_NATS_URL"] if "TA_NATS_URL" in e else DEFAULT_NATS_URL,
             http_port=int(e.get("TA_HTTP_PORT", "8080")),

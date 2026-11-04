@@ -28,6 +28,15 @@ MAX_BODY = 1 << 20
 SERVED_BY = "ts-analysis"
 IN_USE_REASON = "wait for the running analysis to finish before deleting this capture"
 PRUNE_EVERY_S = 3600
+OWNER_TIMEOUT_S = 10.0
+
+
+class OwnerUnavailable(Exception):
+    """A history owner (TA_DB_OWNERS) did not purge. Carries the partial result for the 502 body."""
+
+    def __init__(self, name: str, partial: dict[str, Any]) -> None:
+        super().__init__(name)
+        self.name, self.partial = name, partial
 
 
 @dataclass
@@ -38,6 +47,7 @@ class Context:
     meta: MetaCache
     legacy: LegacyClient | None
     id_base: int
+    owners: tuple[tuple[str, str, LegacyClient], ...] = ()      # (name, table, client) of the history owners to purge on scope=all
 
 
 def make_context(cfg: Config, store: Any, meta: MetaCache | None = None) -> Context:
@@ -45,7 +55,8 @@ def make_context(cfg: Config, store: Any, meta: MetaCache | None = None) -> Cont
     files = Files(cfg.media_roots, None)
     adapter = StoreAdapter(store, meta)
     files.store = adapter
-    return Context(store, files, adapter, meta, LegacyClient(cfg.legacy_url) if cfg.legacy_url else None, cfg.id_base)
+    owners = tuple((o["name"], o["table"], LegacyClient(o["url"])) for o in cfg.db_owners)
+    return Context(store, files, adapter, meta, LegacyClient(cfg.legacy_url) if cfg.legacy_url else None, cfg.id_base, owners)
 
 
 def make_handler(ctx: Context) -> type[ApiHandler]:
@@ -78,6 +89,9 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             except LegacyUnavailable as exc:
                 log("legacy.unavailable", level="warning", error=str(exc)[:200])
                 self._json({"error": "legacy-core unavailable"}, 502)
+            except OwnerUnavailable as exc:
+                self._json({"error": f"{exc.name} is unavailable; records were partly deleted, retry",
+                            "deleted": exc.partial.get("deleted", {})}, 502)
             except psycopg.Error as exc:
                 log("db.error", level="error", error=str(exc).strip()[:300])
                 self._json({"error": "database unavailable"}, 503)
@@ -243,16 +257,34 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             # scope == all: own active rows block; legacy first; own rows only after legacy answered 200
             if ctx.store.active_count():
                 raise ValueError("wait for running analyses to finish before clearing the database")
+            started = time.time()
             if ctx.legacy is None:
-                self._json({"deleted": {"analyses": ctx.store.delete_all()}})
-                return
-            status, headers, body = ctx.legacy.forward("DELETE", self.path, json.dumps(data).encode())
-            if status != 200:
-                self._relay(status, headers, body)
-                return
-            result = json.loads(body)
-            result.setdefault("deleted", {})["analyses"] = result["deleted"].get("analyses", 0) + ctx.store.delete_all()
+                result: dict[str, Any] = {"deleted": {"analyses": ctx.store.delete_all()}}
+            else:
+                status, headers, body = ctx.legacy.forward("DELETE", self.path, json.dumps(data).encode())
+                if status != 200:
+                    self._relay(status, headers, body)
+                    return
+                result = json.loads(body)
+                result.setdefault("deleted", {})["analyses"] = result["deleted"].get("analyses", 0) + ctx.store.delete_all()
+            self._purge_owners(result, started)
             self._json(result)
+
+        def _purge_owners(self, result: dict[str, Any], started: float) -> None:
+            """Cycle 8 (TA_DB_OWNERS): after legacy and the own rows are gone, ask every other history owner to drop its native rows.
+            Only rows older than the request start are purged (before_ts). A failing owner stops the loop with a 502 that names it and
+            reports what was deleted so far; the purge is idempotent, so the retry the message asks for is safe."""
+            body = json.dumps({"confirmation": "DELETE", "scope": "all", "before_ts": started}).encode()
+            for name, table, client in ctx.owners:
+                try:
+                    status, _, payload = client.request("POST", "/v1/admin/purge", body, read_timeout=OWNER_TIMEOUT_S)
+                    if status != 200:
+                        raise LegacyUnavailable(f"{name} answered {status}")
+                    count = int(json.loads(payload).get("deleted", {}).get(table, 0))
+                except (LegacyUnavailable, ValueError, TypeError, AttributeError) as exc:
+                    log("owner.purge_failed", level="error", owner=name, error=str(exc)[:200])
+                    raise OwnerUnavailable(name, result) from exc
+                result.setdefault("deleted", {})[table] = result["deleted"].get(table, 0) + count
 
     return Handler
 

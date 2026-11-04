@@ -4,6 +4,11 @@ image:
   tag: ""                     # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
   pullPolicy: IfNotPresent
 
+# Object names (Deployment, Service, labels, selector). Empty = "legacy-bridge", exactly the objects of chart 0.1.0 (the alarms release; a
+# Deployment selector is immutable, so it must not change). A second release sets it, for example --set nameOverride=legacy-bridge-scte35
+# together with config.tables=scte35 and config.resyncSubject=si.v1.legacy.bridge.resync.scte35. The KV key is the table name.
+nameOverride: ""
+
 # uid 10001 reads the files legacy-core (root, umask 022) writes: world-readable, including -wal and -shm.
 runAsUser: 10001
 
@@ -23,10 +28,10 @@ legacy:
 # --- Application settings (env BRIDGE_*) -----------------------------------------------------------------------------
 config:
   db: /var/lib/streamscope/streamscope.db       # opened as file:<path>?mode=ro, never immutable=1
-  tables: alarms                                 # cycle 8 adds scte35 (same machinery)
+  tables: alarms                                 # exactly ONE table per release: alarms or scte35 (cycle 8: second release legacy-bridge-scte35)
   natsUrl: nats://nats.streaminsight-data.svc:4222
   kvBucket: SI_LEGACY_BRIDGE                     # created by the platform bootstrap (deploy/platform/nats/streams.yaml)
-  resyncSubject: si.v1.legacy.bridge.resync.alarms
+  resyncSubject: si.v1.legacy.bridge.resync.alarms   # scte35 release: si.v1.legacy.bridge.resync.scte35
   pollSeconds: 0.5
   batch: 1000
   maxRowsPerPass: 5000

@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     from .tailer import Bridge
 
     if len(cfg.tables) != 1:
-        print("cycle 7 bridges exactly one table (alarms)", file=sys.stderr)
+        print("a bridge process handles exactly one table (BRIDGE_TABLES=alarms or scte35)", file=sys.stderr)
         return 2
     spec = spec_for(cfg.tables[0])
     io = NatsIO(cfg.nats_url, publish_timeout=cfg.publish_timeout_s)

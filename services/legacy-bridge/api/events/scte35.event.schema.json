@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.scte35.event v1 (legacy-bridge shape)",
+  "description": "One legacy-core scte35 row. Subject si.v1.scte35.event (shared with ts-analysis file events and, from cycle 12, probe events: see scte35-service api/events/scte35.event.consumer.schema.json). legacy-bridge: one message per row, header Nats-Msg-Id = legacy-core/scte35/<id>/<repr(ts)>, id = uuid5(NAMESPACE_URL, that string). `columns` carries command, event_id and pts_time exactly as SQLite returned them; `event` is json.loads(row.data). A row whose data is not JSON has event null and the verbatim text in data_text.",
+  "type": "object",
+  "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
+  "properties": {
+    "schema": {"const": "si.scte35.event"},
+    "v": {"const": 1},
+    "id": {"type": "string"},
+    "ts": {"type": "number"},
+    "source_id": {"type": "string"},
+    "producer": {"type": "string", "pattern": "^legacy-bridge@"},
+    "data": {
+      "type": "object",
+      "required": ["origin", "legacy_id", "columns", "event", "shadow"],
+      "properties": {
+        "origin": {"enum": ["live", "file"]},
+        "legacy_id": {"type": "integer"},
+        "analysis_id": {"type": "null"},
+        "path": {"type": "null"},
+        "columns": {
+          "type": "object",
+          "required": ["command", "event_id", "pts_time"],
+          "properties": {
+            "command": {"type": "string"},
+            "event_id": {"type": ["integer", "null"]},
+            "pts_time": {"type": ["integer", "null"]}
+          }
+        },
+        "event": {"type": ["object", "null"]},
+        "data_text": {"type": "string"},
+        "shadow": {"const": false},
+        "bridged_at": {"type": "number"}
+      }
+    }
+  }
+}

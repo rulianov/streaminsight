@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: legacy-bridge
+  name: {{ include "lb.name" . }}
   labels: {{- include "lb.labels" . | nindent 4 }}
 spec:
   selector: {{- include "lb.selector" . | nindent 4 }}

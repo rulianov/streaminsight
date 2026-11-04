@@ -12,7 +12,7 @@ from legacy_bridge.envelopes import Message
 from legacy_bridge.metrics import Metrics
 from legacy_bridge.resync import ResyncQueue
 from legacy_bridge.state import MemoryState
-from legacy_bridge.tables import ALARMS
+from legacy_bridge.tables import ALARMS, TableSpec
 from legacy_bridge.tailer import Bridge
 
 DDL = """
@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS alarms (
     pid INTEGER, value REAL, acknowledged INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS alarms_stream_ts ON alarms(stream_id, ts);
+CREATE TABLE IF NOT EXISTS scte35 (
+    id INTEGER PRIMARY KEY, ts REAL NOT NULL, stream_id TEXT NOT NULL,
+    command TEXT NOT NULL, event_id INTEGER, pts_time INTEGER, data TEXT NOT NULL
+);
 """
 
 
@@ -43,8 +47,22 @@ class LegacyDb:
         self.db.commit()
         return cur.lastrowid
 
-    def delete(self, where: str, *params: Any) -> None:
-        self.db.execute(f"DELETE FROM alarms WHERE {where}", params)
+    def scte35(self, stream_id="S1", event=None, ts=None, command=None, event_id=None, pts_time=None, data=None) -> int:
+        """Like Store.scte35: command/event_id/pts_time come from the event unless given; data = json.dumps(event)."""
+        ts = ts if ts is not None else self.now
+        event = event if event is not None else {"timestamp": ts, "command": "time_signal", "pid": 1010, "summary": {"event_id": 7, "pts_time": 90000}}
+        self.now = max(self.now, ts) + 0.001
+        summary = event.get("summary", {})
+        cur = self.db.execute("INSERT INTO scte35(ts,stream_id,command,event_id,pts_time,data) VALUES(?,?,?,?,?,?)",
+                              (ts, stream_id, command or event.get("command", "unknown"),
+                               event_id if event_id is not None else summary.get("event_id"),
+                               pts_time if pts_time is not None else summary.get("pts_time"),
+                               data if data is not None else json.dumps(event)))
+        self.db.commit()
+        return cur.lastrowid
+
+    def delete(self, where: str, *params: Any, table: str = "alarms") -> None:
+        self.db.execute(f"DELETE FROM {table} WHERE {where}", params)
         self.db.commit()
 
     def rows(self) -> list[tuple]:
@@ -92,7 +110,7 @@ def make_cfg(db: Path, **env: str) -> Config:
 
 
 def make_bridge(legacy: LegacyDb, clock: Clock | None = None, states: MemoryState | None = None, pub: FakePublisher | None = None,
-                exits: list | None = None, **env: str):
+                exits: list | None = None, spec: TableSpec = ALARMS, **env: str):
     clock = clock or Clock(legacy.now)
     states, pub = states or MemoryState(), pub or FakePublisher()
     exits = exits if exits is not None else []
@@ -101,7 +119,7 @@ def make_bridge(legacy: LegacyDb, clock: Clock | None = None, states: MemoryStat
         exits.append(code)
         raise SystemExit(code)
 
-    bridge = Bridge(make_cfg(legacy.path, **env), ALARMS, pub, states, ResyncQueue(), Metrics("bridge_"), clock, exit_fn)
+    bridge = Bridge(make_cfg(legacy.path, **env), spec, pub, states, ResyncQueue(), Metrics("bridge_"), clock, exit_fn)
     return bridge, pub, states, clock
 
 

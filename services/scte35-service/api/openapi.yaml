@@ -1,0 +1,96 @@
+openapi: 3.0.3
+info:
+  title: scte35-service
+  version: 1.0.0
+  description: >
+    Legacy paths of the monolith (same JSON bytes, status codes and error texts; docs/cycle8-scte35-service.md section 1) plus the additive /v1 API.
+    Every response carries X-Served-By: scte35-service; answers forwarded to legacy-core while the database is down (SC_LEGACY_FALLBACK=true,
+    GET /api/scte35* only) also carry X-SI-Upstream: legacy-core and X-SI-Partial: scte35-native (the answer lacks the native rows and covers the
+    whole legacy history instead of the bridge window). There is no authentication (plan 12.1).
+    Rows: key order id, ts, stream_id, command, event_id, pts_time, data (data is the parsed event object). Legacy rows keep legacy-core's rowid
+    (window: since the scte35 bridge's first start, no backfill); native rows (ts-analysis file events, later probe events) have ids from 1,000,000,000.
+    Parity quirks kept on purpose (legacy behaviour, section 1.3): pid=abc is a 400 only if a candidate row exists; with a post filter (pid, immediate,
+    out_of_network, segmentation, crc_bad) limit <= 0 returns ONE row and only the newest 50,000 candidates are looked at; immediate/out_of_network values
+    other than 0 and 1 filter nothing but switch the post mode on; until defaults to now+60; facets ignore every query parameter, count streams and
+    commands over all rows and pids/segmentation types over the newest 5,000 events.
+paths:
+  /api/scte35:
+    get:
+      summary: "Filtered SCTE-35 events, newest first (ties: lower id first)"
+      parameters:
+        - {name: since, in: query, schema: {type: number}, description: "default 0"}
+        - {name: until, in: query, schema: {type: number}, description: "default now + 60"}
+        - {name: stream_id, in: query, schema: {type: string}, description: "exact, byte-wise"}
+        - {name: command, in: query, schema: {type: string}, description: "exact, byte-wise"}
+        - {name: event_id, in: query, schema: {type: integer}, description: "a value beyond 64 bits drops the connection (legacy OverflowError)"}
+        - {name: pid, in: query, schema: {type: string}, description: "compared as int(pid) with event.pid, in Python (post filter)"}
+        - {name: immediate, in: query, schema: {type: string}, description: "1 | 0 compare bool(detail.splice_immediate); other non-empty values only switch the post mode on"}
+        - {name: out_of_network, in: query, schema: {type: string}, description: "1 | 0 compare bool(detail.out_of_network)"}
+        - {name: segmentation, in: query, schema: {type: string}, description: "case-insensitive substring of any segmentation label (\"0x34 Provider Placement Opportunity Start\")"}
+        - {name: q, in: query, schema: {type: string}, description: "ASCII case-insensitive substring of the stored event JSON text (LIKE with %, _ and \\ escaped); a NUL ends the pattern"}
+        - {name: crc_bad, in: query, schema: {type: string}, description: "1 keeps events with crc_ok false"}
+        - {name: limit, in: query, schema: {type: integer, default: 2000, maximum: 10000}, description: "negative means no limit (without post filters)"}
+      responses:
+        "200": {description: array of rows}
+        "400": {description: "{error}: invalid literal for int()/float ... (legacy texts)"}
+        "503": {description: database unavailable (and legacy fallback off or legacy unreachable)}
+  /api/scte35/facets:
+    get:
+      summary: "{streams:[{stream_id,count}], commands:[{command,count}], pids:[{pid,count}], segmentation_types:[{label,count}]}"
+      description: All rows, every query parameter ignored. Equal counts are ordered by the name descending (SQLite behaviour, pinned by tests).
+      responses: {"200": {description: ok}, "503": {description: database unavailable}}
+  /v1/scte35/events:
+    get:
+      summary: Events with strict validation, keyset paging and origin/kind/analysis_id filters
+      description: >
+        Filters are pushed into SQL on the derived columns (no 50,000-candidate cap): since, until (finite numbers), stream_id, command, event_id,
+        pid, immediate=0|1, out_of_network=0|1, segmentation, q, crc_bad=0|1, origin=legacy|analysis|probe, kind=live|file, analysis_id.
+        limit 1..10000 (default 500); before = the opaque `next` of the previous page, order (ts desc, id asc).
+        Rows whose pid is not a plain integer or whose descriptors are odd have no derived columns and never match pid/segmentation here.
+      responses:
+        "200": {description: "{items:[row + origin, kind, analysis_id], next: cursor|null}"}
+        "400": {description: bad parameter}
+        "503": {description: database unavailable (never falls back)}
+  /v1/scte35/events/{id}:
+    get:
+      summary: One row
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      responses: {"200": {description: row + origin, kind, analysis_id}, "400": {description: bad id}, "404": {description: not found}}
+  /v1/scte35/facets:
+    get:
+      summary: Legacy facets shape over a time window
+      parameters:
+        - {name: since, in: query, schema: {type: number}}
+        - {name: until, in: query, schema: {type: number}}
+      responses: {"200": {description: ok}, "400": {description: bad parameter}}
+  /v1/scte35/stats:
+    get:
+      summary: Ingest and data status
+      responses:
+        "200":
+          description: "{rows, legacy_rows, native_rows, window_start_ts, last_seq, stream_last_seq, ingest_lag_s, ingest_lag_messages, ingest_status_stale, last_antientropy_at, mismatched_blocks, native_gap_messages}"
+  /v1/admin/resync:
+    post:
+      summary: Ask the ingest for an anti-entropy round within 5 s
+      responses: {"202": {description: "{requested: true}"}}
+  /v1/admin/purge:
+    post:
+      summary: Delete NATIVE rows (the owner contract of the history fan-out; legacy rows mirror legacy-core and come back through anti-entropy)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirmation, scope]
+              properties:
+                confirmation: {type: string, enum: [DELETE]}
+                scope: {type: string, enum: [all, stream, analysis]}
+                stream_id: {type: string, description: required for scope=stream}
+                analysis_id: {type: integer, description: required for scope=analysis}
+                before_ts: {type: number, description: only rows with ts < before_ts}
+      responses:
+        "200": {description: '{"deleted":{"scte35":n},"note":"..."} (idempotent)'}
+        "400": {description: bad body}
+  /healthz: {get: {summary: liveness, responses: {"200": {description: '{"status":"ok"}'}}}}
+  /readyz: {get: {summary: the database answers, responses: {"200": {description: ready}, "503": {description: not ready}}}}
+  /metrics: {get: {summary: Prometheus text, responses: {"200": {description: ok}}}}

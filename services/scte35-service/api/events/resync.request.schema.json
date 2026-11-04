@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.legacy.bridge.resync.scte35 request v1",
+  "description": "Core NATS request on si.v1.legacy.bridge.resync.scte35 (request-reply, never in a stream). Sent by scte35-service every SC_ANTI_ENTROPY_S. Reply: {accepted: true, window_start_ts} or {accepted: false, error}.",
+  "type": "object",
+  "required": ["request_id", "floor_ts", "upto_id", "applied_seq", "digest"],
+  "properties": {
+    "request_id": {"type": "string"},
+    "floor_ts": {"type": "number"},
+    "upto_id": {"type": "integer"},
+    "applied_seq": {"type": "integer"},
+    "digest": {"type": "object", "description": "block (id / 1024) -> [count, sum(trunc(ts * 1e6))]"}
+  }
+}

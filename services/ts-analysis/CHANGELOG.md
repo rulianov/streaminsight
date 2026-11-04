@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+- Migration cycle 8: `TA_DB_OWNERS` (JSON list of `{"name","url","table"}`, default `[]`). After legacy-core answered 200 for `DELETE /api/database` with
+  `scope=all` (and after the service's own `DELETE FROM analyses`) the facade calls `POST <url>/v1/admin/purge` with
+  `{"confirmation":"DELETE","scope":"all","before_ts":<request start>}` on every owner (10 s timeout) and adds the owner's count to `deleted.<table>`.
+  Closes the "clean all leaves native SCTE-35 rows" gap of scte35-service. An owner failure answers 502
+  `{"error":"<name> is unavailable; records were partly deleted, retry","deleted":{...}}`; the purge is idempotent. With the default `[]` the
+  facade behaves exactly as 1.0.1.
+
 ## 1.0.1
 - Fix (cycle 6 tester): `HEAD` on a forwarded id (`/api/analysis/<legacy id>[/psi.xml|psi.bin]`) answered `Content-Length: 0`; the monolith sends the
   size of the body it would send. The forward now relays the advertised `Content-Length` for HEAD (unit test `test_head_below_base_relays_the_advertised_length`).

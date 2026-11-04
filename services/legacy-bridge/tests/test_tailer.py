@@ -315,10 +315,12 @@ class ConfigAndSpecs(unittest.TestCase):
         with self.assertRaises(ValueError):
             Config.from_env({"BRIDGE_BLOCK": "512"})
 
-    def test_only_alarms_is_bridged_in_cycle_7(self):
+    def test_alarms_and_scte35_are_bridged_since_cycle_8(self):
         self.assertIs(spec_for("alarms"), ALARMS)
-        with self.assertRaises(ValueError):
-            spec_for("scte35")
+        self.assertEqual(spec_for("scte35").name, "scte35")
+        for other in ("metrics", "analyses", "scte"):
+            with self.assertRaises(ValueError):
+                spec_for(other)
 
 
 if __name__ == "__main__":

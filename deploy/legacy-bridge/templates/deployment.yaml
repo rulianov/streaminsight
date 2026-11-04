@@ -1,7 +1,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: legacy-bridge
+  name: {{ include "lb.name" . }}
   labels: {{- include "lb.labels" . | nindent 4 }}
 spec:
   replicas: 1
@@ -25,7 +25,7 @@ spec:
         runAsGroup: {{ .Values.runAsUser }}
         seccompProfile: { type: RuntimeDefault }
       containers:
-        - name: legacy-bridge
+        - name: {{ include "lb.name" . }}
           image: "{{ include "lb.image" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:

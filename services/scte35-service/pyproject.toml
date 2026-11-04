@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scte35-service"
+version = "1.0.0"
+description = "StreamInsight SCTE-35 service: GET /api/scte35 and /api/scte35/facets of the monolith on PostgreSQL (byte-identical JSON), fed by legacy-bridge and ts-analysis events from NATS JetStream, plus the additive /v1/scte35 API"
+requires-python = ">=3.11"
+# streamscope 0.14.0 (baseline 1eab3b9) is installed from the build context before this package (ApiHandler is subclassed).
+dependencies = ["psycopg[binary]>=3.2,<4", "nats-py>=2.9,<3"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

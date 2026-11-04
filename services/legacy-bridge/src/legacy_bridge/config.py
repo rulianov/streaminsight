@@ -48,12 +48,13 @@ class Config:
         block = int(e.get("BRIDGE_BLOCK", "1024"))
         if block != 1024:
             raise ValueError("BRIDGE_BLOCK must equal 1024: alarm-service digests are computed per 1,024 ids")
+        kv_key = tables[0] if len(tables) == 1 else "alarms"      # the KV key is the table name (one table per process)
         return Config(
             db=e.get("BRIDGE_DB", "/var/lib/streamscope/streamscope.db"),
             tables=tables,
             nats_url=e.get("BRIDGE_NATS_URL", DEFAULT_NATS_URL),
             kv_bucket=e.get("BRIDGE_KV_BUCKET", "SI_LEGACY_BRIDGE"),
-            kv_key="alarms",
+            kv_key=kv_key,
             poll_s=float(e.get("BRIDGE_POLL_S", "0.5")),
             batch=int(e.get("BRIDGE_BATCH", "1000")),
             max_rows_per_pass=int(e.get("BRIDGE_MAX_ROWS_PER_PASS", "5000")),
@@ -62,7 +63,7 @@ class Config:
             http_port=int(e.get("BRIDGE_HTTP_PORT", "8080")),
             version=e.get("BRIDGE_VERSION") or _version(),
             test_exit_after_publish=e.get("BRIDGE_TEST_EXIT_AFTER_PUBLISH", "") not in ("", "0"),
-            resync_subject=e.get("BRIDGE_RESYNC_SUBJECT", "si.v1.legacy.bridge.resync.alarms"),
+            resync_subject=e.get("BRIDGE_RESYNC_SUBJECT") or f"si.v1.legacy.bridge.resync.{kv_key}",
             publish_timeout_s=float(e.get("BRIDGE_PUBLISH_TIMEOUT_S", "5")),
             busy_timeout_ms=int(e.get("BRIDGE_BUSY_TIMEOUT_MS", "2000")),
             tail_reset_margin_s=float(e.get("BRIDGE_TAIL_RESET_MARGIN_S", "5")),
