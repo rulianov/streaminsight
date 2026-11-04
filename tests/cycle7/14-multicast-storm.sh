@@ -19,8 +19,9 @@ PY
 KI exec -i si7-sqll -- sh -c 'cat > /work/s_rate.py' < "${TMPDIR:-/tmp}/s_rate.py"
 r=$(sqllr s_rate.py); echo "$r" | jq -c '.' | cut -c1-900
 st=$(drv d_tool.py http http://legacy-core.streaminsight-ingest.svc/api/status)
-echo "$st" | jq -r '[.streams[]? // .inputs[]? | select((.id // .stream_id) as $i | ["sports1","hbo","tsn","SPORTS2","euronews","la"] | index($i)) | "\(.id // .stream_id): bitrate_bps=\(.bitrate_bps) state=\(.state // .status)"] | .[]' 2>/dev/null | sed 's/^/  input /'
-echo "$st" | jq 'keys' -c | sed 's/^/  /status keys: /'
+echo "$st" | jq -r '[.streams[] | select(.id as $i | ["sports1","hbo","tsn","SPORTS2","euronews","la"] | index($i)) | "\(.id): status=\(.status) bitrate_bps=\(.metrics.bitrate_bps // 0 | floor) packets=\(.metrics.packets // 0)"] | .[]' | sed 's/^/  input /'
+nz=$(echo "$st" | jq '[.streams[] | select(.id as $i | ["sports1","hbo","tsn","SPORTS2","euronews","la"] | index($i)) | select((.metrics.bitrate_bps // 0) > 0)] | length')
+[[ "$nz" == 6 ]] && ok "all 6 staging multicast inputs receive (bitrate_bps > 0)" || bad "only $nz of 6 multicast inputs receive"
 n1=$(echo "$r" | jq '.last_1h[1] // 0'); t1=$(echo "$r" | jq '.last_1h[0]')
 echo "  last hour: $t1 alarms, $n1 NO_SIGNAL (storm rate was ~2,150/h overall, ~358/h per input)"
 python3 -c "import sys; sys.exit(0 if $n1 < 300 else 1)" && ok "NO_SIGNAL storm over: $n1 NO_SIGNAL alarms in the last hour (storm: ~2,150)" || bad "NO_SIGNAL still frequent: $n1 in the last hour"
