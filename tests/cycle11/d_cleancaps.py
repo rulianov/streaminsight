@@ -7,7 +7,7 @@ since = float(sys.argv[1])
 files = req(MC, "GET", "/api/files").json()["files"]
 n = 0
 for f in files:
-    if f["root"].endswith("/captures") and f["mtime"] >= since and re.search(r"-\d{8}-\d{6}-(buffer|rec-[^/]*)\.ts$", f["name"]) and f["size"] < 5_000_000:
+    if f["root"].endswith("/captures") and f["mtime"] >= since and re.search(r"-\d{8}-\d{6}-(buffer|rec-[^/]*)\.ts$", f["name"]):
         r = req(MC, "DELETE", "/api/capture", {"path": f["path"]}); n += 1
         info(f"  deleted {f['name']}: {r.status}")
 left = [f["name"] for f in req(MC, "GET", "/api/files").json()["files"] if f["mtime"] >= since and f["root"].endswith("/captures")]

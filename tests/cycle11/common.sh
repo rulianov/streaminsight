@@ -80,11 +80,15 @@ routes_off() { sr_set --set route.enabled=false && pg_set --set route.enabled=fa
 routes_state() { KS get httproute source-registry probe-gateway -o name 2>/dev/null | tr '\n' ' '; }
 
 # ---- legacy input list helpers (workstation side; values never printed) ------------------------------------------------------------
-# Hash of the stream list stored in legacy's config.json (read through the follower pod, which mounts the PVC read-only).
+# "<raw sha256> <effective sha256> <count>" of the stream list stored in legacy's config.json (read through the follower pod, which mounts the PVC read-only).
+# raw = the stored dicts as written; effective = every dict passed through StreamConfig defaults (what the export shows).
 config_hash() { KI exec deploy/source-registry-follower -- python -c "
 import json,hashlib
-d=json.load(open('/legacy/config/config.json'))
-print(hashlib.sha256(json.dumps(d['streams'],sort_keys=True).encode()).hexdigest(), len(d['streams']))" 2>/dev/null; }
+from dataclasses import asdict
+from streamscope.monitor import StreamConfig
+d=json.load(open('/legacy/config/config.json'))['streams']
+h=lambda x: hashlib.sha256(json.dumps(x,sort_keys=True).encode()).hexdigest()
+print(h(d), h([asdict(StreamConfig(**s)) for s in d]), len(d))" 2>/dev/null; }
 
 # ---- resource sampler (workstation, background): kubectl top every 10 s into \$TOPLOG ------------------------------------------------
 TOPLOG="${TOPLOG:-/private/tmp/claude-501/si11-top.log}"

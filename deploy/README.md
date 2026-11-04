@@ -530,12 +530,12 @@ deploy/platform/install.sh
 kubectl get crd livesources.streaminsight.io
 # 2. images
 services/source-registry/prepare-context.sh               # baseline 1eab3b9 streamscope + source_registry -> build-context/source-registry
-deploy/kaniko/build.sh source-registry build-context/source-registry 1.0.0-<sha7>
+deploy/kaniko/build.sh source-registry build-context/source-registry 1.0.2-<sha7>
 services/probe-gateway/prepare-context.sh
 deploy/kaniko/build.sh probe-gateway build-context/probe-gateway 1.0.0-<sha7>
 # 3. source-registry first (route OFF): this creates the follower and the Roles in streaminsight-ingest; the follower's first pass seeds the CRs (13 in staging)
 helm upgrade --install source-registry deploy/source-registry -n streaminsight-staging --set route.enabled=false \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-registry --set image.tag=1.0.0-<sha7> --wait
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-registry --set image.tag=1.0.2-<sha7> --wait
 kubectl -n streaminsight-ingest get livesources
 # 4. probe-gateway (route OFF)
 helm upgrade --install probe-gateway deploy/probe-gateway -n streaminsight-staging --set route.enabled=false \
@@ -558,6 +558,22 @@ helm upgrade probe-gateway deploy/probe-gateway -n streaminsight-staging --reset
 - **Probe commands**: `si.v1.probe.cmd.<source_id>.<verb>` (core NATS request-reply, `services/probe-gateway/api/probe-cmd.schema.json`). No probe subscribes before cycle 12; with every source on engine `legacy` the gateway never publishes one.
   Set the engine of one test source with `kubectl -n streaminsight-ingest annotate livesource <name> streaminsight.io/engine=probe` (the follower leaves such CRs alone).
 - NATS, legacy-core and the Kubernetes API are never readiness conditions of the gateway; the registry's readiness is the informer being synced.
+
+- **Tested 2026-11-04 (`tests/cycle11/`, `run-all.sh`; results in `docs/migration-plan.md` cycle 11)**: deployed source-registry `1.0.2-d3772f8` (chart appVersion 1.0.2) and probe-gateway `1.0.0-1578c09`, routes **OFF**. **1.0.2 is required**:
+  1.0.0/1.0.1 counted no follower writes and logged no `follower.synced` on the seed pass (the kubernetes client returns `None` for the 201 of an apply-create), and would have created a passphrase Secret
+  without its owner uid. After a seed, `follower_writes_total` > 0 and `follower.synced` appear; a follower restart over existing CRs writes no CR (it re-applies the passphrase Secrets once, a no-op).
+- **Enabling the routes** (both charts, `--reset-then-reuse-values`) was verified per method and path through the gateway (`X-Served-By`), with the other route owners unchanged and the follower mirroring edits made with routes off.
+  The registry's `X-SI-Mirror: synced|pending|stale` header tells whether the CR projection of a write is current. Rolling update, rollout restart and `helm rollback` of both services under a 6 rps loop: 0 non-2xx.
+- **Operational notes found by the tests**
+  - legacy-core runs with `hostNetwork` (its endpoint is `<node IP>:8080`, the same IP as the API server's `:6443`). A NetworkPolicy that must block one of them has to match the port (`tests/cycle11/11-failure-modes.sh`).
+  - **Mass-delete guard release** (`kubectl annotate lease ... allow-delete-count=<n>`): the follower consults the annotation only when it runs a pass, i.e. at the next change of `config.json` or at the 300 s resync. An unconsumed annotation stays on the Lease.
+  - With the follower stopped, the registry answers writes with `X-SI-Mirror: pending` and, 30 s after the last heartbeat, serves exports from legacy-core (`/v1/sources` is marked `stale`).
+  - legacy-core's `POST /api/inputs/apply` rewrites **every** row of the workbook (also `unchanged` ones) in its full 16-key form: never apply an export of the real inputs for testing. The registry forwards it unchanged in mirror mode.
+  - `DELETE /v1/sources/{id}/history` was exercised against staging legacy-core only for a disabled scratch input (no rows) and against a stub owner; alarm-service is not live as an owner yet.
+  - Known differences, reported to the coder: non-text `name`/`url`/`id` and array bodies get 503 from the registry (legacy drops the connection); a recording input in an import preview counts one shadow mismatch;
+    a blackholed NATS gives 400 `receiver command timed out` after about 13 s instead of 503.
+  - HPA (staging): api 2 -> 4 at 200 rps of xlsx exports, gateway 2 -> 5 at 300 rps, back to 2 after about 5 minutes; per-pod peaks api 1.17 cores / 94 Mi, gateway 0.89 cores / 76 Mi, follower 15 m / 58 Mi.
+- Cluster tests: `tests/cycle11/run-all.sh` (needs `KUBECONFIG`, `jq`, `helm`, `curl`, ssh to the node; the production export for 09 is read with GET only and kept in the git-ignored `tests/cycle11/.local/`); local checks: `tests/cycle11/run-local.sh`.
 
 ### 5.9 Cycle 8: scte35-service
 

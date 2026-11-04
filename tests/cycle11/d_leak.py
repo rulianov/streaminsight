@@ -3,6 +3,7 @@ Every response (status line, headers, body; xlsx entries unzipped) is appended t
 import io, json, sys, time, zipfile
 sys.path.insert(0, "/work")
 from lib11 import *
+from streamscope import spreadsheets
 phase = sys.argv[1]; C1, C2, C3, C4, C5, C6 = sys.argv[2:8]
 XL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 OUT = open("/work/leak-resp.bin", "ab")
@@ -42,9 +43,14 @@ if phase == "ops1":
     call("HEAD export", "HEAD", "/api/inputs/export?format=xlsx")
     ids = [r_["id"] for r_ in rows_of(xlsx.body)]
     check("exports list lk1..lk4 (no passphrase column; rows read back)", all(f"si11-lk{i}" in ids for i in (1, 2, 3, 4)))
-    pv = call("import preview of the xlsx export", "POST", "/api/inputs/import", xlsx.body, ctype=XL)
+    # SAFETY: legacy's import-apply rewrites EVERY row of the workbook (also 'unchanged' ones) with the full 16-key dict, which would normalise the stored form of the 13
+    # real inputs. The apply therefore carries only the si11-lk rows (the full export is previewed only, which never writes).
+    mine = [r_ for r_ in rows_of(xlsx.body) if str(r_["id"]).startswith("si11-lk")]
+    call("import preview of the FULL xlsx export (non-mutating)", "POST", "/api/inputs/import", xlsx.body, ctype=XL)
+    sheet = spreadsheets.write_inputs(mine, "xlsx")
+    pv = call("import preview of the si11-lk rows", "POST", "/api/inputs/import", sheet, ctype=XL)
     j = pv.json(); check("preview: all unchanged, no errors", {c["action"] for c in j["changes"]} == {"unchanged"} and not j["errors"], str({c["action"] for c in j["changes"]}))
-    ap = call("apply of the export", "POST", "/api/inputs/apply", {"rows": j["rows"], "revision": j["revision"], "confirmation": "IMPORT"}, timeout=120)
+    ap = call("apply of the si11-lk rows", "POST", "/api/inputs/apply", {"rows": j["rows"], "revision": j["revision"], "confirmation": "IMPORT"}, timeout=120)
     check("apply: applied", ap.status == 200 and ap.json()["applied"], f"{ap.status} {ap.text()[:100]}")
     call("preview of the xls export", "POST", "/api/inputs/import", xls.body, ctype=XL)
     call("delete history via fan-out (lk1)", "DELETE", "/v1/sources/si11-lk1/history")

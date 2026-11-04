@@ -18,7 +18,7 @@ check "pods run non-root (API/gateway uid 10001), read-only rootfs, drop ALL" te
 # ---- PDB: evict one pod (allowed), then the other at once (refused)
 evict() { printf '{"apiVersion":"policy/v1","kind":"Eviction","metadata":{"name":"%s","namespace":"%s"}}' "$2" "$1" | K create --raw "/api/v1/namespaces/$1/pods/$2/eviction" -f - 2>&1; }
 for app in source-registry:component=api probe-gateway:; do n=${app%%:*}; sel="app.kubernetes.io/name=$n"; [[ "$app" == source-registry:* ]] && sel="$sel,app.kubernetes.io/component=api"
-  mapfile -t pods < <(KS get pods -l "$sel" -o name | sed 's|pod/||')
+  pods=($(KS get pods -l "$sel" -o name | sed 's|pod/||'))
   o1=$(evict "$STG_NS" "${pods[0]}"); o2=$(evict "$STG_NS" "${pods[1]}")
   if echo "$o1" | grep -q '"status": "Success"\|Success'; then ok "PDB $n: first eviction allowed"; else bad "PDB $n first eviction: $o1"; fi
   if echo "$o2" | grep -qi 'disruption budget\|Too Many'; then ok "PDB $n: second eviction refused while the first pod is not ready (minAvailable 1)"; else bad "PDB $n second eviction not refused: $o2"; fi
@@ -37,19 +37,23 @@ one() { # one <deploy> <hpa> <target> <threads> <rps> <label>
   check "$lbl: HPA scaled up (max replicas seen $mx > 2)" test "$mx" -gt 2
   check "$lbl: load had 0 non-2xx" test "$(echo "$res" | jq .non2xx)" = 0
 }
+if [[ -z "${SKIP_HPA:-}" ]]; then
 one source-registry-api source-registry-api reg 8 200 reg
 one probe-gateway probe-gateway gw 6 300 gw
 # ---- scale-down (HPA default stabilization window is 5 minutes)
 info "waiting up to ${DOWN_S}s for both back to 2 replicas"
 t0=$(date +%s); while :; do a=$(KS get deploy source-registry-api -o jsonpath='{.status.replicas}'); b=$(KS get deploy probe-gateway -o jsonpath='{.status.replicas}'); [[ $a -le 2 && $b -le 2 ]] && break; (( $(date +%s)-t0 > DOWN_S )) && break; sleep 15; done
 dt=$(( $(date +%s)-t0 )); check "scaled back down to 2/2 after $dt s (api $a, gateway $b)" test "$a" -le 2 -a "$b" -le 2
+fi
 top_stop
 info "peaks (kubectl top, 10 s samples over this script): source-registry-api $(top_peak 'source-registry-api'), probe-gateway $(top_peak 'probe-gateway'), follower $(top_peak 'source-registry-follower'), legacy-core $(top_peak 'legacy-core')"
 # ---- restarts, OOM, AppArmor
 r=$(K get pods -A -o json | jq -r '[.items[]|select(.metadata.name|test("source-registry|probe-gateway"))|.status.containerStatuses[]?|select(.lastState.terminated.reason=="OOMKilled")]|length')
 check "no OOM kills of cycle 11 pods" test "$r" = 0
 info "restart counts: $(K get pods -A -o json | jq -r '[.items[]|select(.metadata.name|test("source-registry|probe-gateway"))|.status.containerStatuses[]?.restartCount]|add')"
-aa=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$NODE_SSH" "sudo -n dmesg 2>/dev/null | grep -c 'apparmor=\"DENIED\".*\(source_registry\|probe_gateway\|python\)'" 2>/dev/null || echo "n/a")
-info "node kernel log: apparmor DENIED lines mentioning python/source-registry/probe-gateway: $aa"
-[[ "$aa" == "n/a" ]] && info "(dmesg not readable over ssh without sudo: AppArmor check not run)" || check "no apparmor DENIED for the new pods" test "${aa:-1}" = 0
+aa_all=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$NODE_SSH" "sudo -n dmesg -T 2>/dev/null | grep -c 'apparmor=\"DENIED\"'; true" 2>/dev/null)
+aa_py=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$NODE_SSH" "sudo -n dmesg -T 2>/dev/null | grep 'apparmor=\"DENIED\"' | grep 'comm=\"python\"' | grep -vc 'operation=\"ptrace\"'; true" 2>/dev/null)
+aa_pt=$(ssh -o BatchMode=yes -o ConnectTimeout=8 "$NODE_SSH" "sudo -n dmesg -T 2>/dev/null | grep 'apparmor=\"DENIED\"' | grep 'comm=\"python\"' | grep -c 'operation=\"ptrace\"'; true" 2>/dev/null)
+info "node kernel log (since boot): apparmor DENIED total $aa_all; comm=python non-ptrace $aa_py; comm=python ptrace(read) of an unconfined peer $aa_pt (legacy-core's recorder helpers at the time of the real-input captures; the new pods never ptrace)"
+if [[ -z "$aa_py" ]]; then info "(dmesg not readable over ssh: AppArmor check not run)"; else check "no apparmor DENIED (file/net/signal) from python containers: the new pods run the default containerd profile and write only /tmp" test "$aa_py" = 0; fi
 finish

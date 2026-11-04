@@ -78,6 +78,6 @@ KI delete secret si11-t0-labelled --ignore-not-found >/dev/null 2>&1
 retry drv d_snapshot.py save /work/before.json | tail -1
 KS exec si11-drv -- cat /work/before.json > "$LOCAL/before-rows.json" 2>/dev/null
 h=$(config_hash); echo "$h" > "$LOCAL/before-hash.txt"
-[[ "${h##* }" == 13 ]] && ok "snapshot: 13 inputs, config stream-list hash recorded (${h:0:12}...)" || bad "snapshot input count: $h"
+[[ "${h##* }" == 13 ]] && ok "snapshot: 13 inputs, raw and effective hashes of config.json's stream list recorded (${h:0:12}...)" || bad "snapshot input count: $h"
 n=$(KI get livesources --no-headers | wc -l); check "13 LiveSource CRs" test "$n" -eq 13
 finish
