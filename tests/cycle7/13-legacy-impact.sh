@@ -3,6 +3,7 @@
 # The bridge is scaled to 0 for the baseline (a short publish gap, repaired by catch-up); legacy-core itself is not touched. Also: -wal size, no SQLITE_BUSY lines in the bridge log.
 source "$(dirname "$0")/common.sh"
 tools_up || { bad tools; finish; exit 1; }
+fault_begin bridge-scaled-to-0
 SEC="${IMPACT_S:-240}"
 cat > "${TMPDIR:-/tmp}/d_health.py" <<'PY'
 import sys, time

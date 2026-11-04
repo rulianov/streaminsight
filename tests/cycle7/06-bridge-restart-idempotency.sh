@@ -6,6 +6,7 @@
 #  must equal legacy afterwards; a second bridge on the same KV bucket gets a revision conflict and exits 1.
 source "$(dirname "$0")/common.sh"; source "$CDIR/scratch.sh"
 tools_up || { bad tools; finish; exit 1; }
+fault_begin bridge-restarts
 tally() { while read -r l; do case "$l" in PASS*) ok "${l#PASS: }";; FAIL*) bad "${l#FAIL: }";; *) echo "  $l";; esac; done; }
 NATS=nats://nats.streaminsight-data.svc:4222
 wait_lag 90 || bad "not caught up at start"

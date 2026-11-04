@@ -134,3 +134,9 @@ top_stop() { [[ -n "${TOP_PID:-}" ]] && kill "$TOP_PID" 2>/dev/null; TOP_PID=; }
 top_peak() { # top_peak <pod-regex> -> "cpu_m mem_Mi" peaks over the log
   awk -v re="$1" '$0 ~ re { c=$3; m=$4; sub(/m/,"",c); sub(/Mi/,"",m); if (c+0>pc) pc=c+0; if (m+0>pm) pm=m+0 } END{print pc+0 "m", pm+0 "Mi"}' "$TOPLOG"; }
 tools_ok() { KS get pod si7-drv >/dev/null 2>&1 && KI get pod si7-sqll >/dev/null 2>&1; }
+
+# ---- fault log for the 24 h soak: every script that injects faults on the REAL pipeline records its window in ConfigMap cycle7-soak-results (fault-<name>-<start epoch>) ----
+FAULT_NAME=""; FAULT_T0=""
+fault_begin() { FAULT_NAME="$1"; FAULT_T0=$(date +%s); }
+fault_end() { [[ -n "$FAULT_NAME" ]] && KS patch cm cycle7-soak-results --type merge -p "{\"data\":{\"fault-$FAULT_NAME-$FAULT_T0\":\"$(date -u -r "$FAULT_T0" +%FT%TZ) .. $(date -u +%FT%TZ)\"}}" >/dev/null 2>&1; FAULT_NAME=""; return 0; }
+finish() { fault_end; echo "-- $(basename "$0"): $PASS passed, $FAIL failed"; [[ $FAIL -eq 0 ]]; }

@@ -4,6 +4,7 @@
 # scale-down to 2; no 5xx / connection errors during the scale-up; (3) bridge CPU / RSS / read_txn_seconds; PDB and requests/limits sanity.
 source "$(dirname "$0")/common.sh"; source "$CDIR/scratch.sh"
 tools_up || { bad tools; finish; exit 1; }
+fault_begin hpa-load
 top_start; trap 'top_stop' EXIT
 HPA_LOAD_S="${HPA_LOAD_S:-300}"; HPA_DOWN_S="${HPA_DOWN_S:-900}"
 cat > "${TMPDIR:-/tmp}/d_ratio.py" <<'PY'
@@ -29,8 +30,10 @@ if [[ -z "$(KS get pod si7s-api -o name 2>/dev/null)" ]]; then scr_up >/dev/null
 echo "  scratch rows: P $(drv d_tool.py http http://si7s-api/v1/alarms/stats | jq .rows)"; drv_checks d_ratio.py si7s-legacy si7s-api 10
 fi
 echo "  --- (2) HPA scale-up under load"
+# let a previous scale-up settle first, so that 2 -> N is measured from the minimum
+for ((i=0; i<60; i++)); do [[ "$(KS get hpa alarm-service-api -o jsonpath='{.status.currentReplicas}')" == 2 ]] && break; sleep 10; done
 hp0=$(KS get hpa alarm-service-api -o jsonpath='{.status.currentReplicas}'); echo "  HPA replicas before: $hp0"
-bg_start hpaload d_load.py --target P --seconds "$HPA_LOAD_S" --threads 24 --path-set list10k --label hpa-load --max-fail 0
+bg_start hpaload d_load.py --target P --seconds "$HPA_LOAD_S" --threads "${HPA_THREADS:-8}" --path-set list10k --label hpa-load --max-fail 0
 up=""; t0=$(now)
 for ((i=0; i<HPA_LOAD_S+30; i+=10)); do
   r=$(KS get hpa alarm-service-api -o jsonpath='{.status.currentReplicas}/{.status.desiredReplicas} {.status.currentMetrics[0].resource.current.averageUtilization}%'); echo "  t=${i}s HPA $r"

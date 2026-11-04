@@ -11,7 +11,7 @@ echo "  window age ${age} h; hourly records: $n ($pass pass, $skipped skipped be
 echo "$recs" | jq -r '.[]|"  \(.hour_end|todate) rows L/P \(.rows_L // "-")/\(.rows_P // "-") equal=\(.counts_equal // "-") idts=\(.idts_equal // "-") dups=\(.dups_natural_key // "-") recv-ts p99/max \(.recv_minus_ts.p99 // "-")/\(.recv_minus_ts.max // "-") ae_mismatch=\(.service.mismatched_blocks // "-") lag=\(.service.ingest_lag_s // "-") resets=\(.bridge.tail_resets_total) events_bytes=\(.events_stream.bytes // "-") pass=\(.pass)"'
 fails=$(echo "$recs" | jq '[.[]|select(.pass==false)]|length'); [[ "$fails" == 0 ]] && ok "no failing hourly record ($n records)" || bad "$fails failing hourly records"
 echo "$recs" | jq -e '[.[]|.recv_minus_ts.max // 0]|max < 3' >/dev/null && ok "server-side received_at - ts max < 3 s in every recorded hour" || echo "  NOTE: some hour had received_at - ts max >= 3 s (compare with the fault log: bridge restarts / outages)"
-echo "  fault log keys: $(echo "$cm" | jq -r '.data|keys|map(select(startswith("faults")))|join(" ")')"
+echo "  fault log (windows in which the tests injected faults on the real pipeline; a row with received_at - ts >= 3 s inside one is expected):"; echo "$cm" | jq -r '.data|to_entries[]|select(.key|startswith("fault"))|"    \(.key): \(.value)"' | sort
 if python3 -c "import sys; sys.exit(0 if $age >= 24.0 else 1)"; then
   sleep 12; U=$(python3 -c "import time;print(time.time()-10)"); S=$(python3 -c "print($wst+60)")
   counts_check "$S" "$U" "SOAK final window"

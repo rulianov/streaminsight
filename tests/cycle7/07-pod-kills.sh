@@ -3,6 +3,7 @@
 # Counts must stay equal to legacy (SQL-L) afterwards; API: graceful delete = 0 non-2xx; a crash may drop in-flight requests (reported, bound API_CRASH_MAX_FAIL, default 3).
 source "$(dirname "$0")/common.sh"
 tools_up || { bad tools; finish; exit 1; }
+fault_begin pod-kills
 wait_lag 90 || bad "not caught up at start"
 NATS=nats://nats.streaminsight-data.svc:4222
 st0=$(pstats); ls0=$(echo "$st0" | jq .last_seq)

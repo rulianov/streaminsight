@@ -6,6 +6,7 @@
 # (60 s) must restore / remove them with no change to legacy-core.
 source "$(dirname "$0")/common.sh"; source "$CDIR/scratch.sh"
 tools_up || { bad tools; finish; exit 1; }
+fault_begin antientropy-injection
 if [[ -z "$(KS get pod si7s-api -o name 2>/dev/null)" ]] || ! scr_fresh_if_big 30000; then scr_up >/dev/null 2>&1 && ok "scratch pipeline (re)created" || { bad "scratch pipeline"; finish; exit 1; }; fi
 tally() { while read -r l; do case "$l" in PASS*) ok "${l#PASS: }";; FAIL*) bad "${l#FAIL: }";; *) echo "  $l";; esac; done; }
 cmpP() { drv d_cmp.py --wait "${2:-90}" --label "$1" --dup-check | grep '^PASS\|^FAIL\|only' | sed 's/^  //' | tally; }

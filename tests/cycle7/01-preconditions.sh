@@ -25,7 +25,8 @@ rda=$(KS get deploy alarm-service-ingest -o jsonpath='{.spec.template.spec.conta
 ro=$(KI get deploy legacy-bridge -o jsonpath='{.spec.template.spec.volumes[?(@.name=="legacy-data")].persistentVolumeClaim.readOnly}')
 mro=$(KI get deploy legacy-bridge -o jsonpath='{.spec.template.spec.containers[0].volumeMounts[?(@.name=="legacy-data")].readOnly}')
 [[ "$ro" == true && "$mro" == true ]] && ok "bridge mounts legacy-core-data readOnly (volume and mount)" || bad "bridge PVC not readOnly ($ro/$mro)"
-[[ "$(KI get deploy legacy-core -o jsonpath='{.spec.template.spec.containers[0].volumeMounts[*].readOnly}')" != *true* || true ]] && ok "legacy-core deployment untouched (not modified by this suite)"
+lc=$(KI get pod -l app.kubernetes.io/name=legacy-core -o jsonpath='{.items[0].status.containerStatuses[0].restartCount} {.items[0].status.startTime}'); echo "  legacy-core pod: restartCount/startTime $lc"
+[[ "${lc%% *}" == 0 ]] && ok "legacy-core has not restarted (this suite never restarts it; started ${lc#* })" || bad "legacy-core restartCount ${lc%% *}"
 for p in $(KS get pods -l app.kubernetes.io/name=alarm-service -o name) ; do KS logs $p --tail=2000 2>&1; done > "${TMPDIR:-/tmp}/si7-al.log"
 KI logs deploy/legacy-bridge --tail=2000 > "${TMPDIR:-/tmp}/si7-lb.log" 2>&1
 bl=$(grep -ci '"level": *"\(error\|critical\)"\|Traceback' "${TMPDIR:-/tmp}/si7-al.log" "${TMPDIR:-/tmp}/si7-lb.log" | awk -F: '{s+=$2} END{print s+0}')

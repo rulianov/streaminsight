@@ -7,6 +7,7 @@
 # Loops run in the cluster (si7-drv) against the node address of the gateway.
 source "$(dirname "$0")/common.sh"
 tools_up || { bad tools; finish; exit 1; }
+fault_begin route-rollbacks
 LAT_G_S="${LAT_G_S:-600}"; LOOP_S="${LOOP_S:-100}"
 restore() { al_set --set route.enabled=false >/dev/null 2>&1; }
 trap restore EXIT INT TERM
