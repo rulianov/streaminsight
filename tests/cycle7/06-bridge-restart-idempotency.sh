@@ -40,12 +40,12 @@ rs=$(scr_restarts si7s-bridge); echo "  crash loop: bridge restartCount=$rs, exi
 [[ "$rs" -ge 2 && "$(KS get pod si7s-bridge -o jsonpath='{.status.containerStatuses[0].lastState.terminated.exitCode}')" == 137 ]] && ok "bridge crashed $rs times with exit 137 after the PubAcks (cursor not written)" || bad "no crash loop (restarts $rs)"
 sc_ctl "rate?n=0" >/dev/null; sleep 2
 m=$(scr_raised_msgs); n=$(sc_ctl status | jq .rows); echo "  stream raised messages=$m, legacy rows in scratch=$n (rows before the bridge window are not published)"
-dist=$(drv d_nats.py nats://si7s-nats:4222 dump 1 'si.v1.alarm.raised' | jq -r '.hdr["Nats-Msg-Id"]' | sort | uniq -d | wc -l)
+dist=$(drv d_nats.py nats://si7s-nats:4222 dump 1 'si.v1.alarm.raised' | jq -r '.hdr["Nats-Msg-Id"]' | sort | uniq -d | wc -l | tr -d ' ')
 [[ "$dist" == 0 ]] && ok "no duplicate Nats-Msg-Id in the stream after $rs crash + republish cycles (deduplicated by JetStream)" || bad "$dist duplicated Nats-Msg-Id values in the stream"
 # remove the fault: normal bridge; the cursor advances, P == legacy, stream still without duplicates
 scr_components >/dev/null 2>&1; scr_wait_caught 60 >/dev/null || bad "bridge did not recover"
 drv d_cmp.py --wait 60 --label "after the crash loop ended" --dup-check | grep '^PASS\|^FAIL\|only' | sed 's/^  //' | tally
-dist=$(drv d_nats.py nats://si7s-nats:4222 dump 1 'si.v1.alarm.raised' | jq -r '.hdr["Nats-Msg-Id"]' | sort | uniq -d | wc -l)
+dist=$(drv d_nats.py nats://si7s-nats:4222 dump 1 'si.v1.alarm.raised' | jq -r '.hdr["Nats-Msg-Id"]' | sort | uniq -d | wc -l | tr -d ' ')
 [[ "$dist" == 0 ]] && ok "still no duplicate Nats-Msg-Id after recovery" || bad "$dist duplicated Nats-Msg-Id after recovery"
 m=$(scr_raised_msgs); n=$(drv d_tool.py http http://si7s-api/v1/alarms/stats | jq .legacy_rows); [[ "$m" == "$n" ]] && ok "stream raised messages ($m) == rows in P ($n)" || bad "stream $m vs P $n"
 # ---- SCRATCH: second bridge on the same KV bucket

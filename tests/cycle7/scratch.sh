@@ -9,23 +9,32 @@
 # SAME process. The shared PostgreSQL, the shared NATS and legacy-core are never touched.
 SCR_SCHEMA=alscratch
 scr_img() { al_image; }
-scr_policies() {
-  local nats_ip nats_svc pg_ips ex kind
-  nats_svc=$(KS get svc si7s-nats -o jsonpath='{.spec.clusterIP}'); nats_ip=$(KS get pod si7s-nats -o jsonpath='{.status.podIP}')
-  pg_ips="$(K -n "$DATA_NS" get svc si-pg-rw -o jsonpath='{.spec.clusterIP}') $(K -n "$DATA_NS" get svc si-pg-r -o jsonpath='{.spec.clusterIP}') $(K -n "$DATA_NS" get svc si-pg-ro -o jsonpath='{.spec.clusterIP}') $(K -n "$DATA_NS" get pods -l cnpg.io/cluster=si-pg -o jsonpath='{range .items[*]}{.status.podIP}{" "}{end}')"
-  for kind in nats pg; do
-    if [[ $kind == nats ]]; then ex="$nats_svc/32 $nats_ip/32"; else ex=$(for i in $pg_ips; do echo -n "$i/32 "; done); fi
-    cat <<YAML | KS apply -f - >/dev/null
+scr_policies() { # NATS: label-based (no IPs, so a restarted NATS pod with a new IP stays blocked): egress allowed to everything except the scratch NATS pod / the data namespace
+  cat <<YAML | KS apply -f - >/dev/null
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: si7-block-$kind, labels: { app.kubernetes.io/name: $SCR } }
+metadata: { name: si7-block-nats, labels: { app.kubernetes.io/name: $SCR } }
 spec:
-  podSelector: { matchLabels: { si7-block-$kind: "true" } }
+  podSelector: { matchLabels: { si7-block-nats: "true" } }
+  policyTypes: [Egress]
+  egress:
+    - to: [ { podSelector: { matchExpressions: [ { key: si7-role, operator: NotIn, values: [si7s-nats] } ] } } ]
+    - to: [ { namespaceSelector: { matchExpressions: [ { key: kubernetes.io/metadata.name, operator: NotIn, values: [$STG_NS] } ] } } ]
+YAML
+  # PostgreSQL (stable IPs): ipBlock except the service and pod addresses, as in cycle 6
+  local pg_ips ex i
+  pg_ips="$(K -n "$DATA_NS" get svc si-pg-rw -o jsonpath='{.spec.clusterIP}') $(K -n "$DATA_NS" get svc si-pg-r -o jsonpath='{.spec.clusterIP}') $(K -n "$DATA_NS" get svc si-pg-ro -o jsonpath='{.spec.clusterIP}') $(K -n "$DATA_NS" get pods -l cnpg.io/cluster=si-pg -o jsonpath='{range .items[*]}{.status.podIP}{" "}{end}')"
+  ex=$(for i in $pg_ips; do echo -n "$i/32 "; done)
+  cat <<YAML | KS apply -f - >/dev/null
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: si7-block-pg, labels: { app.kubernetes.io/name: $SCR } }
+spec:
+  podSelector: { matchLabels: { si7-block-pg: "true" } }
   policyTypes: [Egress]
   egress:
     - to: [ { ipBlock: { cidr: 0.0.0.0/0, except: [ $(echo $ex | sed 's/ /, /g') ] } } ]
 YAML
-  done
 }
 # scr_pod <name> <image> <uid> <extra spec fragments...> : generic pod; env/args/mounts given as YAML via variables SP_ARGS SP_ENV SP_MOUNTS SP_VOLUMES SP_LABELS
 scr_pod() {
@@ -50,6 +59,7 @@ spec:
 ${SP_ENV:-}
       securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
       resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 768Mi } }
+      ${SP_PROBES:-}
       volumeMounts: [ ${SP_MOUNTS:-} ]
   volumes: [ ${SP_VOLUMES:-} ]
 YAML
@@ -136,7 +146,7 @@ sc_ctl() { retry drv d_tool.py http "http://si7s-legacy:80/ctl/$1"; }
 # NetworkPolicies do not cut ESTABLISHED connections, so an outage = label (new connections refused) + drop the existing ones:
 #   nats: restart the SCRATCH nats-server container (JetStream state survives in the emptyDir); pg: pg_terminate_backend for the pod's client address.
 scr_cut() { # <pod> nats|pg
-  KS label pod "$1" "si7-block-$2=true" --overwrite >/dev/null
+  KS label pod "$1" "si7-block-$2=true" --overwrite >/dev/null; sleep 5
   if [[ $2 == nats ]]; then scr_nats_restart >/dev/null 2>&1
   else
     local ip; ip=$(KS get pod "$1" -o jsonpath='{.status.podIP}')

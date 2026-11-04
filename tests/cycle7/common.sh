@@ -120,5 +120,5 @@ TOPLOG="${TOPLOG:-/private/tmp/claude-501/si7-top.log}"
 top_start() { mkdir -p "$(dirname "$TOPLOG")"; ( while :; do { date +%s; K top pods -A --no-headers 2>/dev/null | grep -E 'alarm-service|legacy-bridge|legacy-core|si7-'; } >> "$TOPLOG"; sleep 10; done ) >/dev/null 2>&1 & TOP_PID=$!; }
 top_stop() { [[ -n "${TOP_PID:-}" ]] && kill "$TOP_PID" 2>/dev/null; TOP_PID=; }
 top_peak() { # top_peak <pod-regex> -> "cpu_m mem_Mi" peaks over the log
-  awk -v re="$1" '$0 ~ re { c=$4; m=$5; sub(/m/,"",c); sub(/Mi/,"",m); if (c+0>pc) pc=c+0; if (m+0>pm) pm=m+0 } END{print pc+0 "m", pm+0 "Mi"}' "$TOPLOG"; }
+  awk -v re="$1" '$0 ~ re { c=$3; m=$4; sub(/m/,"",c); sub(/Mi/,"",m); if (c+0>pc) pc=c+0; if (m+0>pm) pm=m+0 } END{print pc+0 "m", pm+0 "Mi"}' "$TOPLOG"; }
 tools_ok() { KS get pod si7-drv >/dev/null 2>&1 && KI get pod si7-sqll >/dev/null 2>&1; }
