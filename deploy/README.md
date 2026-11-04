@@ -424,7 +424,7 @@ ts-analysis (`--set legacy.claimName=si-media`), which the loop above lists only
 pq-service 15, ts-analysis 23, media-catalog 1. The in-use checker was set through the chart (`--set 'config.inUseUrls={http://ts-analysis-api.streaminsight-ingest.svc.cluster.local}'`),
 not by patching the Deployment. The reader pods mount `si-media` read-only, so test files must be created from the legacy-core pod (or through the catalog).
 
-**Tested 2026-11-03 (cluster tester, `tests/cycle5/run-all.sh`).** Image **`1.0.2-5a14a99`** (helm revision 7 of `media-catalog` after the test toggles; `1.0.0-33b4bc6` OOM-killed
+**Tested 2026-11-03 (cluster tester, `tests/cycle5/run-all.sh`).** Image **`1.0.2-5a14a99`** (helm revision 9 of `media-catalog` after the test toggles; `1.0.0-33b4bc6` OOM-killed
 the container on any upload over about 1 GiB). Redeploy with `helm upgrade media-catalog deploy/media-catalog -n streaminsight-ingest --reset-then-reuse-values --set image.tag=1.0.2-5a14a99`.
 - **Writes to NFS are bounded by the service, not the kernel.** Pages written to NFS stay dirty until a COMMIT and are charged to the container's memory cgroup (kernel cgroup writeback does not cover NFS); a client
   writes faster than the share commits, so at the 1 GiB limit the kernel killed the container (exit 137, anon RSS only 40 MiB, 800 MiB `file_dirty`). 1.0.2 starts an asynchronous fsync + cache drop every 128 MiB (double-buffered, so

@@ -10,12 +10,12 @@ KI exec "$TOOLS" -- touch /tmp/rps.stop >/dev/null 2>&1
 ids=$(KI exec deploy/ts-analysis-api -- python -c "
 import os, psycopg
 with psycopg.connect(os.environ['TA_DB_URL'], autocommit=True) as c:
-    r = c.execute(\"DELETE FROM analyses WHERE path LIKE '%/si5-%' OR path LIKE '%/hallmark-%-rec-90s.ts' OR path LIKE '%/hallmark-%-buffer.ts' RETURNING id\").fetchall()
+    r = c.execute(\"DELETE FROM analyses WHERE path LIKE '%/si5-%' OR path LIKE '%/hallmark-%-rec-90s.ts' OR path LIKE '%/hallmark-%-buffer.ts' OR path LIKE '%/uploads/capture.ts' RETURNING id\").fetchall()
     print(len(r))" 2>/dev/null); echo "  removed ts-analysis rows of test files: ${ids:-?}"
 lids=$(LX python -c "
 import urllib.request, json
 rows = json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/analyses?limit=5000'))
-print(' '.join(str(r['id']) for r in rows if '/si5-' in r['path'] or ('hallmark-' in r['path'] and ('-rec-90s' in r['path'] or '-buffer' in r['path']))))" 2>/dev/null)
+print(' '.join(str(r['id']) for r in rows if '/si5-' in r['path'] or r['path'].endswith('/uploads/capture.ts') or ('hallmark-' in r['path'] and ('-rec-90s' in r['path'] or '-buffer' in r['path']))))" 2>/dev/null)
 for i in $lids; do LX python -c "
 import urllib.request, json, sys
 rq = urllib.request.Request('http://127.0.0.1:8080/api/database', data=json.dumps({'confirmation': 'DELETE', 'scope': 'analysis', 'analysis_id': int(sys.argv[1])}).encode(), method='DELETE', headers={'Content-Type': 'application/json'})
