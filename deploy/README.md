@@ -446,6 +446,51 @@ the container on any upload over about 1 GiB). Redeploy with `helm upgrade media
   (3) `helm upgrade legacy-core deploy/legacy-core -n streaminsight-ingest --reset-then-reuse-values --set media.claimName=` (empty = off; Recreate again, no recording active).
   Files that stay hidden under the overlays in `legacy-core-data` take root-disk space; today that is nothing.
 
+### 5.7 Cycle 7: legacy-bridge and alarm-service
+
+Two independently deployable services. **legacy-bridge** (`streaminsight-ingest`, Deployment, `Recreate`, no database, no route) tails legacy-core's SQLite read-only (separate pod on the
+legacy-core node, PVC `legacy-core-data` mounted `readOnly`, `file:...?mode=ro`, a fresh connection per pass, never `immutable=1`) and publishes `si.v1.alarm.raised` to `EVENTS`.
+**alarm-service** (`streaminsight-staging`: `alarm-service-api` 2..6 pods with HPA and PDB, `alarm-service-ingest` 1 pod) owns PostgreSQL database `alarms` and serves `GET /api/alarms/list|summary|timeline|facets`,
+`GET /api/alarms` (byte-identical JSON to the monolith) plus the additive `/v1/alarms` API (ack, report). Window: **no backfill**; the bridge's `window_start_ts` (first start) is the oldest alarm the service
+holds. Design: `docs/cycle7-bridge-alarms.md`; implementation notes: `docs/cycle7-implementation-notes.md`.
+
+```bash
+aws ecr create-repository --repository-name streaminsight/alarm-service --image-tag-mutability IMMUTABLE --region us-east-1
+aws ecr create-repository --repository-name streaminsight/legacy-bridge --image-tag-mutability IMMUTABLE --region us-east-1
+# 1. platform (main session): role `alarms` in deploy/platform/cnpg/cluster.yaml; EVENTS subject si.v1.alarm.> + max_bytes 768MiB and KV bucket SI_LEGACY_BRIDGE in deploy/platform/nats/streams.yaml.
+deploy/platform/install.sh                                # or only the nats-streams-bootstrap Job
+kubectl -n streaminsight-data run nats-check --rm -i --restart=Never --image=natsio/nats-box:0.20.0 -- nats --server nats://nats:4222 stream info EVENTS -j   # si.v1.alarm.>, max_bytes 805306368
+# 2. database: role + Database CR in si-pg, Secret alarm-service-db in streaminsight-staging (no password is printed)
+DB=alarms ROLE=alarms APP_SECRET=alarm-service-db COMMENT=alarm-service ING_NS=streaminsight-staging deploy/alarm-service/db-init.sh
+# 3. spike T0 (docs/cycle7-implementation-notes.md section 5): read-only WAL access on the live legacy database. STOP if it fails.
+# 4. images
+services/alarm-service/prepare-context.sh                 # baseline 1eab3b9 streamscope + alarm_service -> build-context/alarm-service
+deploy/kaniko/build.sh alarm-service build-context/alarm-service 1.0.0-<sha7>
+services/legacy-bridge/prepare-context.sh                 # no baseline needed -> build-context/legacy-bridge
+deploy/kaniko/build.sh legacy-bridge build-context/legacy-bridge 1.0.0-<sha7>
+# 5. alarm-service first (route OFF), then the bridge (this sets window_start_ts)
+helm upgrade --install alarm-service deploy/alarm-service -n streaminsight-staging --set route.enabled=false \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/alarm-service --set image.tag=1.0.0-<sha7> --wait
+helm upgrade --install legacy-bridge deploy/legacy-bridge -n streaminsight-ingest \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-bridge --set image.tag=1.0.0-<sha7> --wait
+# 6. gate A, then the 24 h soak; only after the soak passes switch traffic:
+helm upgrade alarm-service deploy/alarm-service -n streaminsight-staging --reset-then-reuse-values --set route.enabled=true
+```
+
+- A pre-install/pre-upgrade hook Job runs `python -m alarm_service migrate` (idempotent, expand-only). `db-init.sh` must run first. Keep `APP_SECRET` equal to `database.secretName`
+  (default `alarm-service-db`). `ING_NS` must be `streaminsight-staging` (the script default).
+- **`route.enabled` defaults to false.** Enable it only after the 24 h soak: without a backfill the Alarms tab would show an empty history for older ranges. Rollback of traffic:
+  `--reset-then-reuse-values --set route.enabled=false` (legacy-core never stopped storing alarms; the bridge and ingest keep the service current for the next enable). Route:
+  Exact `/api/alarms`, PathPrefix `/api/alarms`, PathPrefix `/v1/alarms`.
+- **`config.idBase` (1000000000) must never be lowered after go-live** (native/probe alarm ids; legacy rowids stay far below).
+- **Ack and report**: the monolith has neither an alarm ack nor an alarm spreadsheet (only the UI's client-side CSV). `/v1/alarms/ack|unack` and `/v1/alarms/report` are additive, service-only and
+  not used by the UI. `acknowledged` in `/api/alarms*` is the service's value (0 until `/v1` is used).
+- **Deletes in legacy** (`DELETE /api/database` scopes `all`/`stream`, shutdown prune) are mirrored by anti-entropy within about 2 x `config.antiEntropySeconds` (60 s). `POST /v1/admin/resync` runs a round immediately. The gauge `alarms_antientropy_mismatched_blocks` (ingest `/metrics`) counts repaired sync messages and is 0 in steady state.
+- **DB down**: while `config.legacyFallback` is true the API forwards `GET /api/alarms*` to legacy-core (`X-SI-Upstream: legacy-core`); otherwise 503 `database unavailable`.
+- **Bridge safety**: it never writes to the SQLite file (read-only mount and `mode=ro`), holds no lock between passes and exits 1 on a KV revision conflict (second bridge).
+  `config.testExitAfterPublish` is a tester-only fault injection; keep it empty. `legacy.readOnly=false` (read-write mount) is the weaker fallback of design 2.1 and needs the user's approval.
+- NATS and legacy-core are not readiness conditions of any pod.
+
 ## 6. Troubleshooting
 
 | Symptom | Check |

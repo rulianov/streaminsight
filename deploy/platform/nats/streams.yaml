@@ -1,4 +1,4 @@
-# JetStream streams: TELEMETRY 2 h / 2 GiB (cycle 0) and EVENTS 7 d / 256 MiB (cycle 6), plan 6.4. Other streams are
+# JetStream streams: TELEMETRY 2 h / 2 GiB (cycle 0) and EVENTS 7 d / 768 MiB (cycle 6, raised in cycle 7), plan 6.4. Other streams are
 # created by the service that owns them. Applied by install.sh (idempotent: 'stream add' is skipped if present).
 apiVersion: batch/v1
 kind: Job
@@ -28,8 +28,18 @@ spec:
               # Never add request-reply subjects (si.v1.probe.cmd.>): the stream would answer them with a PubAck.
               if nats $S stream info EVENTS >/dev/null 2>&1; then echo "EVENTS exists"; else
                 cat > /tmp/events.json <<'EOF'
-              {"name":"EVENTS","subjects":["si.v1.scte35.>","si.v1.analysis.>"],"retention":"limits","storage":"file","discard":"old","max_age":604800000000000,"max_bytes":268435456,"max_msgs":-1,"max_msg_size":-1,"max_msgs_per_subject":-1,"max_consumers":-1,"num_replicas":1,"duplicate_window":120000000000}
+              {"name":"EVENTS","subjects":["si.v1.scte35.>","si.v1.analysis.>","si.v1.alarm.>"],"retention":"limits","storage":"file","discard":"old","max_age":604800000000000,"max_bytes":805306368,"max_msgs":-1,"max_msg_size":-1,"max_msgs_per_subject":-1,"max_consumers":-1,"num_replicas":1,"duplicate_window":120000000000}
               EOF
                 nats $S stream add EVENTS --config /tmp/events.json
               fi
               nats $S stream info EVENTS -j | grep -q 'si.v1.scte35.'
+              # Cycle 7: alarms. Idempotent: only edits when the subject is missing.
+              if ! nats $S stream info EVENTS -j | grep -q 'si.v1.alarm.'; then
+                nats $S stream edit EVENTS --subjects "si.v1.scte35.>,si.v1.analysis.>,si.v1.alarm.>" --max-bytes 768MiB --force
+              fi
+              # Cycle 7: legacy-bridge state (one key, CAS-updated).
+              if nats $S kv info SI_LEGACY_BRIDGE >/dev/null 2>&1; then echo "SI_LEGACY_BRIDGE exists"; else
+                nats $S kv add SI_LEGACY_BRIDGE --history 1 --storage file --replicas 1 --max-bucket-size 16MiB
+              fi
+              nats $S stream info EVENTS -j | grep -q 'si.v1.alarm.'
+              nats $S stream info KV_SI_LEGACY_BRIDGE >/dev/null

@@ -846,6 +846,8 @@ Design (as written before the tests): Design in `docs/cycle6-ts-analysis.md`. De
 
 ### Cycle 7: legacy-bridge + alarm-service
 
+**Status: CODED (2026-11-03), deploy and cluster test next.** Design `docs/cycle7-bridge-alarms.md`, notes `docs/cycle7-implementation-notes.md`. Decisions: separate read-only bridge pod (SQLite `mode=ro`, rowid tail with ts guard, anti-entropy `si.v1.alarm.sync`); database/role `alarms`; EVENTS gets `si.v1.alarm.>` and 768 MiB; KV `SI_LEGACY_BRIDGE`; alarm-service route disabled until the 24 h soak passes. Correction: the monolith has no alarm ack and no xls/xlsx alarm report; both are additive `/v1` features (P2). Spike T0 (read-only WAL access on the live PVC) runs first on the cluster; if it fails, stop and ask (read-write mount needs user approval). Monolith finding: `GET /api/alarms/timeline?buckets=0` crashes with ZeroDivisionError (inherited unchanged).
+
 - **Scope**: bridge (section 9.0). alarm-service: list, summary, timeline, facets, xls/xlsx report (`app.py:501`, `store.alarm_*`, `spreadsheets.py`), ack. **No backfill.**
 - **Acceptance**: over a 24 h staging window, counts per (stream, code, priority) equal legacy-core's SQLite for the same window; live alarms appear within 3 s; facets and timeline JSON identical for that window; bridge restarts cause no duplicates (idempotent upsert).
 

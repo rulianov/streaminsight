@@ -44,6 +44,11 @@ spec:
         login: true
         passwordSecret:
           name: catalog-db-credentials
+      - name: alarms             # cycle 7; password Secret created by deploy/alarm-service/db-init.sh
+        ensure: present
+        login: true
+        passwordSecret:
+          name: alarms-db-credentials
   postgresql:
     parameters:
       max_wal_size: "1GB"
