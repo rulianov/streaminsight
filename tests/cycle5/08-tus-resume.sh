@@ -84,7 +84,6 @@ import json, sys
 a, b = json.loads(sys.argv[1]), json.loads(sys.argv[2])
 sys.exit(0 if all(a[k] == b[k] for k in ("rtp_loss", "cc", "sync")) else 1)
 PY
-  LX sh -c "grep -c 'disk too slow' /proc/1/fd/1 2>/dev/null" >/dev/null 2>&1
   n=$(KI logs deploy/legacy-core -c legacy-core --since=40m 2>/dev/null | grep -ci "disk too slow"); [[ "$n" == 0 ]] && ok "legacy-core log: no 'disk too slow'" || bad "legacy-core logged 'disk too slow' $n times"
 fi
 echo "$path" > /tmp/si5-tus-path.txt
