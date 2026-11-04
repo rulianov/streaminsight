@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.alarm.raised v1",
+  "description": "One alarm raised. Subject si.v1.alarm.raised. legacy-bridge: one message per legacy-core alarms row, header Nats-Msg-Id = legacy-core/alarms/<id>/<repr(ts)>, id = uuid5(NAMESPACE_URL, that string). Probes (cycle 12) use the same schema without legacy_id and with their own UUID as id.",
+  "type": "object",
+  "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
+  "properties": {
+    "schema": {"const": "si.alarm.raised"},
+    "v": {"const": 1},
+    "id": {"type": "string"},
+    "ts": {"type": "number"},
+    "source_id": {"type": "string"},
+    "producer": {"type": "string", "pattern": "^(legacy-bridge|probe)@"},
+    "data": {
+      "type": "object",
+      "required": ["origin", "priority", "code", "message", "pid", "value", "shadow"],
+      "properties": {
+        "origin": {"enum": ["legacy", "probe"]},
+        "legacy_id": {"type": "integer"},
+        "priority": {"type": "integer"},
+        "code": {"type": "string"},
+        "message": {"type": "string"},
+        "pid": {"type": ["integer", "null"]},
+        "value": {"type": ["number", "null"]},
+        "acknowledged": {"type": "integer"},
+        "shadow": {"type": "boolean"},
+        "bridged_at": {"type": "number"}
+      }
+    }
+  }
+}

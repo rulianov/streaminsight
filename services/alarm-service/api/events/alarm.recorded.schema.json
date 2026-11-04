@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.alarm.recorded v1",
+  "description": "An alarm was stored (inserted or replaced) by alarm-service. Subject si.v1.alarm.recorded, header Nats-Msg-Id = alarm-service/alarms/<id>/<repr(ts)>/recorded. Off by default (AL_PUBLISH_RECORDED=false) until cycle 10.",
+  "type": "object",
+  "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
+  "properties": {
+    "schema": {"const": "si.alarm.recorded"},
+    "v": {"const": 1},
+    "id": {"type": "string"},
+    "ts": {"type": "number"},
+    "source_id": {"type": "string"},
+    "producer": {"type": "string", "pattern": "^alarm-service@"},
+    "data": {
+      "type": "object",
+      "required": ["alarm_id", "origin", "priority", "code", "message", "pid", "value"],
+      "properties": {
+        "alarm_id": {"type": "integer"},
+        "origin": {"enum": ["legacy", "probe"]},
+        "priority": {"type": "integer"},
+        "code": {"type": "string"},
+        "message": {"type": "string"},
+        "pid": {"type": ["integer", "null"]},
+        "value": {"type": ["number", "null"]}
+      }
+    }
+  }
+}

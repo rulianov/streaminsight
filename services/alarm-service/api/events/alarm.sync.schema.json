@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.alarm.sync v1",
+  "description": "Anti-entropy answer for one id block (or a merged run of empty blocks). Subject si.v1.alarm.sync, header Nats-Msg-Id = legacy-core/alarms/sync/<request_id>/<from_id>. After applying it, the consumer's legacy rows with from_id <= id <= min(to_id, upto_id) and ts >= floor_ts are exactly `rows`.",
+  "type": "object",
+  "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
+  "properties": {
+    "schema": {"const": "si.alarm.sync"},
+    "v": {"const": 1},
+    "id": {"type": "string"},
+    "ts": {"type": "number"},
+    "source_id": {"const": "legacy-core"},
+    "producer": {"type": "string", "pattern": "^legacy-bridge@"},
+    "data": {
+      "type": "object",
+      "required": ["origin", "request_id", "window_start_ts", "floor_ts", "upto_id", "from_id", "to_id", "rows"],
+      "properties": {
+        "origin": {"const": "legacy"},
+        "request_id": {"type": "string"},
+        "window_start_ts": {"type": "number"},
+        "floor_ts": {"type": "number"},
+        "upto_id": {"type": "integer"},
+        "from_id": {"type": "integer"},
+        "to_id": {"type": "integer"},
+        "rows": {
+          "type": "array",
+          "description": "[id, ts, stream_id, priority, code, message, pid, value, acknowledged]",
+          "items": {"type": "array", "minItems": 9}
+        }
+      }
+    }
+  }
+}

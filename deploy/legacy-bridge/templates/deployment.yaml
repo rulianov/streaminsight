@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: legacy-bridge
+  labels: {{- include "lb.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate              # singleton tailer (design 7)
+  selector:
+    matchLabels: {{- include "lb.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "lb.labels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.runAsUser }}
+        runAsGroup: {{ .Values.runAsUser }}
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: legacy-bridge
+          image: "{{ include "lb.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - { name: http, containerPort: {{ .Values.httpPort }}, protocol: TCP }
+          env:
+            - { name: BRIDGE_DB, value: {{ .Values.config.db | quote }} }
+            - { name: BRIDGE_TABLES, value: {{ .Values.config.tables | quote }} }
+            - { name: BRIDGE_NATS_URL, value: {{ .Values.config.natsUrl | quote }} }
+            - { name: BRIDGE_KV_BUCKET, value: {{ .Values.config.kvBucket | quote }} }
+            - { name: BRIDGE_RESYNC_SUBJECT, value: {{ .Values.config.resyncSubject | quote }} }
+            - { name: BRIDGE_POLL_S, value: {{ .Values.config.pollSeconds | quote }} }
+            - { name: BRIDGE_BATCH, value: {{ .Values.config.batch | quote }} }
+            - { name: BRIDGE_MAX_ROWS_PER_PASS, value: {{ .Values.config.maxRowsPerPass | quote }} }
+            - { name: BRIDGE_START, value: "latest" }
+            - { name: BRIDGE_VERSION, value: {{ .Chart.AppVersion | quote }} }
+            - { name: BRIDGE_HTTP_PORT, value: {{ .Values.httpPort | quote }} }
+            {{- if .Values.config.testExitAfterPublish }}
+            - { name: BRIDGE_TEST_EXIT_AFTER_PUBLISH, value: {{ .Values.config.testExitAfterPublish | quote }} }
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+            {{- if .Values.appArmorUnconfined }}
+            appArmorProfile: { type: Unconfined }
+            {{- end }}
+          livenessProbe:        # the loop made progress within 30 s (a failed pass still counts)
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          readinessProbe:       # informational: the last pass succeeded within 30 s; nothing routes to this pod
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: legacy-data, mountPath: {{ .Values.legacy.mountPath }}, readOnly: {{ .Values.legacy.readOnly }} }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: legacy-data
+          persistentVolumeClaim: { claimName: {{ .Values.legacy.claimName }}, readOnly: {{ .Values.legacy.readOnly }} }
+        - name: tmp
+          emptyDir: { sizeLimit: {{ .Values.tmpSize }} }

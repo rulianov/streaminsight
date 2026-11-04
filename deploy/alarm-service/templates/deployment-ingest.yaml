@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alarm-service-ingest
+  labels: {{- include "al.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ingest
+spec:
+  replicas: {{ .Values.ingest.replicaCount }}      # one ordered consumer; scale to 0 only for the failure drill (design 8.7)
+  strategy:
+    type: RollingUpdate           # two pods during a rollout are serialised by FOR UPDATE on ingest_state (design 3.3)
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels: {{- include "al.ingest.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "al.labels" . | nindent 8 }}
+        app.kubernetes.io/component: ingest
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.ingest.terminationGracePeriodSeconds }}
+      securityContext: {{- include "al.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: alarm-service-ingest
+          image: "{{ include "al.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["ingest"]
+          ports:
+            - { name: http, containerPort: {{ .Values.ingest.httpPort }}, protocol: TCP }
+          env:
+            {{- include "al.env" . | nindent 12 }}
+            - { name: AL_HTTP_PORT, value: {{ .Values.ingest.httpPort | quote }} }
+            - { name: AL_ANTI_ENTROPY_S, value: {{ .Values.config.antiEntropySeconds | quote }} }
+            - { name: AL_ANTI_ENTROPY_MAX_LAG, value: {{ .Values.config.antiEntropyMaxLag | quote }} }
+            - { name: AL_BATCH_MAX, value: {{ .Values.config.batchMax | quote }} }
+            - { name: AL_BATCH_MS, value: {{ .Values.config.batchMs | quote }} }
+          securityContext: {{- include "al.containerSecurityContext" (dict "ctx" . "unconfined" .Values.ingest.appArmorUnconfined) | nindent 12 }}
+          readinessProbe:       # database reachable and the ordered consumer subscribed
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 3
+          livenessProbe:        # the loop made progress within 30 s
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources: {{- toYaml .Values.ingest.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: {{ .Values.ingest.tmpSize }} }

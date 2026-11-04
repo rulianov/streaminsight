@@ -1,0 +1,48 @@
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-bridge   (required)
+  repository: ""
+  tag: ""                     # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+# uid 10001 reads the files legacy-core (root, umask 022) writes: world-readable, including -wal and -shm.
+runAsUser: 10001
+
+podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+
+# --- legacy-core's data volume (read only) ---------------------------------------------------------------------------
+# RWO local-path PV: its node affinity places this pod on the legacy-core node, so both processes share one kernel and one inode
+# (WAL readers must be on the same host). After cycle 5 "Step A" the SQLite file stays on this PVC (only media moves to NFS), so this
+# value does not change then.
+legacy:
+  claimName: legacy-core-data
+  mountPath: /var/lib/streamscope
+  # NEVER set to false without the user's approval: that is the weaker fallback of design 2.1 (read-write mount, uid 0, still
+  # mode=ro) for the case that spike T0 shows read-only -shm problems.
+  readOnly: true
+
+# --- Application settings (env BRIDGE_*) -----------------------------------------------------------------------------
+config:
+  db: /var/lib/streamscope/streamscope.db       # opened as file:<path>?mode=ro, never immutable=1
+  tables: alarms                                 # cycle 8 adds scte35 (same machinery)
+  natsUrl: nats://nats.streaminsight-data.svc:4222
+  kvBucket: SI_LEGACY_BRIDGE                     # created by the platform bootstrap (deploy/platform/nats/streams.yaml)
+  resyncSubject: si.v1.legacy.bridge.resync.alarms
+  pollSeconds: 0.5
+  batch: 1000
+  maxRowsPerPass: 5000
+  # Fault injection for the tester ONLY (design 8.6): exit 137 after the PubAcks, before the cursor is written. Keep empty in releases.
+  testExitAfterPublish: ""
+
+# --- Deployment ------------------------------------------------------------------------------------------------------
+# Singleton: strategy Recreate (a second instance would only duplicate publishes, which are deduplicated, and its KV CAS conflict
+# exits it anyway). No HPA: one tailer per legacy database is inherent.
+httpPort: 8080
+service:
+  port: 80                    # /status and /metrics for the tester; there is no route
+# Default AppArmor: the bridge starts no child process and writes nothing. Toggle kept for clusters/profiles that need it.
+appArmorUnconfined: false
+resources:
+  requests: { cpu: "50m", memory: 128Mi }
+  limits: { memory: 512Mi }   # a resync reads at most one 1,024-id block at a time
+terminationGracePeriodSeconds: 10   # SIGTERM finishes the current pass
+tmpSize: 16Mi
