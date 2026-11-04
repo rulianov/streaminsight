@@ -2,6 +2,7 @@
 # 6.0 Preconditions after Step A: mounts, modes, pods, readiness, config, pip freeze equality.
 source "$(dirname "$0")/common.sh"
 tools_start; W=$(mktemp -d)
+LX sh -c "test -e $CAPS/.si5-start || touch $CAPS/.si5-start"   # cleanup removes hallmark-*/si5-* captures newer than this marker
 # pods
 pods=$(cat_pods | tr '\n' ' '); [[ $(echo $pods | wc -w) -ge 2 ]] && ok "media-catalog-api pods running: $pods" || bad "fewer than 2 catalog pods"
 bad_ones=$(live_pods_ready | awk '$1!="true"||$2!=0' | wc -l | tr -d ' '); [[ $bad_ones == 0 ]] && ok "all catalog pods ready, 0 restarts" || bad "$bad_ones pods not ready or restarted"
