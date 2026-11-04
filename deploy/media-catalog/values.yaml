@@ -57,7 +57,7 @@ api:
   # cpu MUST be a quoted STRING (same SSA lesson as the ScaledJobs of cycles 3-4).
   resources:
     requests: { cpu: "200m", memory: 256Mi }
-    limits: { memory: 1Gi }   # no CPU limit; the server streams in 1 MiB buffers, so memory does not grow with upload size
+    limits: { memory: 1Gi }   # no CPU limit; RSS stays ~60 MiB, but NFS pages written by an upload are charged to the cgroup until committed: the service fsyncs every 128 MiB (writeback.py, 1.0.2); without that 1Gi OOM-kills at ~1 GiB
   terminationGracePeriodSeconds: 300   # CAT_DRAIN_S (280) + margin: running uploads finish after SIGTERM
   drainSeconds: 280
   preStopSleepSeconds: 5      # let the gateway drop the endpoint before the pod stops accepting

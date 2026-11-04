@@ -419,10 +419,24 @@ tests/cycle5/run-all.sh
 - cpu in `api.resources` is a quoted string (same SSA lesson as the ScaledJobs). Use `--reset-then-reuse-values` (not `--reuse-values`) so chart default changes are picked up.
 - Test files created by the tests (`si-test-*`) are removed by `tests/cycle5/99-cleanup.sh`; uploads cannot be deleted through the API.
 
-**Deployed 2026-11-03** (no deploy/ fixes were needed): image `1.0.0-33b4bc6` (`sha256:e75ccd54a00febe792e5aed1e188807266051aa30a979d0eb62cf7c4fe42d3be`); Step A also switched
+**Deployed 2026-11-03** (no deploy/ fixes were needed; superseded by the tested image below): image `1.0.0-33b4bc6` (`sha256:e75ccd54a00febe792e5aed1e188807266051aa30a979d0eb62cf7c4fe42d3be`); Step A also switched
 ts-analysis (`--set legacy.claimName=si-media`), which the loop above lists only for the three older readers; helm revisions legacy-core 3, media-inspector 51, media-batch 13,
 pq-service 15, ts-analysis 23, media-catalog 1. The in-use checker was set through the chart (`--set 'config.inUseUrls={http://ts-analysis-api.streaminsight-ingest.svc.cluster.local}'`),
 not by patching the Deployment. The reader pods mount `si-media` read-only, so test files must be created from the legacy-core pod (or through the catalog).
+
+**Tested 2026-11-03 (cluster tester, `tests/cycle5/run-all.sh`).** Image **`1.0.2-5a14a99`** (helm revision 7 of `media-catalog` after the test toggles; `1.0.0-33b4bc6` OOM-killed
+the container on any upload over about 1 GiB). Redeploy with `helm upgrade media-catalog deploy/media-catalog -n streaminsight-ingest --reset-then-reuse-values --set image.tag=1.0.2-5a14a99`.
+- **Writes to NFS are bounded by the service, not the kernel.** Pages written to NFS stay dirty until a COMMIT and are charged to the container's memory cgroup (kernel cgroup writeback does not cover NFS); a client
+  writes faster than the share commits, so at the 1 GiB limit the kernel killed the container (exit 137, anon RSS only 40 MiB, 800 MiB `file_dirty`). 1.0.2 starts an asynchronous fsync + cache drop every 128 MiB (double-buffered, so
+  the client is held back to NFS speed; `src/media_catalog/writeback.py`). Measured on this share, one stream, 1 GiB: window 16 MiB 5.8 MiB/s, 64 MiB 16.9, 128 MiB 24.8, 256 MiB 24.1. Do not lower the window and do not lower the 1Gi limit.
+- **Throughput.** The NFS server (192.0.2.38) commits about 20-25 MB/s per stream (a plain 512 MiB write plus one fsync is 40-48 MiB/s, a 10 GiB upload averaged 10 MB/s including two pod kills). The 1 Gb/s NIC is not the limit.
+  Recording while uploading is unaffected (90 s Hallmark recording during the 10 GiB upload: 225,009,680 bytes, identical to the baseline recording, no loss, no `disk too slow`), so `config.uploadWriteMBps` stays 0.
+- **NFS metadata is slow**: creating a file costs about 1.3 s sequentially (0.4 s with 32 threads) and a metadata storm (2000 files created, plus listing them) stalled every probe on the node for minutes (all services' readiness probes timed out, three catalog pods were liveness-killed). Do not create thousands of files in `captures/` on the shared export.
+  `GET /api/files` with 2000 files takes 1.7-8 s on both services (it stats every file and two pcap siblings); the importer's 15 s read timeout to legacy-core then fails (`import.failed`), which only delays titles.
+- **Gateway behaviour worth knowing**: Traefik does not relay an early answer to a request whose announced `Content-Length` was not sent (header-only oversize `POST /api/upload` hangs until the client sends data; straight to the Service the 400 is immediate). A client that sends the body gets the 400.
+- Catalog `capture_meta` rows of files deleted directly in legacy-core are not removed (harmless, the list only shows existing files; cycle 12 events will clean them). A symlink in `captures/` that points into `legacy-core-data` (for example to `config/config.json`) is listed by legacy-core but dangles in the catalog and the other readers, which do not mount that volume.
+- **Tester**: `tests/cycle5/run-all.sh` (01-13 and 99-cleanup; `ONLY="03 06"`, `FROM=08`, `SKIP_BASELINE=1`, `SIZE_GIB`, `KILL1_GIB`, `KILL2_GIB`, `LOAD_S`, `THREADS`, `SKIP_HPA_DOWN=1`, `KEEP_MEDIA=1`). Runs from an in-cluster tools pod, uses scratch pods on the schema `catscratch`
+  for outages, never takes down the shared PostgreSQL/legacy-core. 08 is the 10 GiB gate (about 20 min; the SIGKILL needs `sudo crictl` on the node).
 
 **Rollback.**
 - Traffic: `helm upgrade media-catalog deploy/media-catalog -n streaminsight-ingest --reset-then-reuse-values --set route.enabled=false`. legacy-core then serves the same files on the same NFS paths;
