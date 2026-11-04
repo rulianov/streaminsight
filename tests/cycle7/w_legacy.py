@@ -70,6 +70,9 @@ class H(ApiHandler):
                 out["result"] = store.delete_stream_history(q["stream_id"])
             elif op == "clean_all":
                 out["result"] = store.clean_database()
+            elif op == "idts":                      # (id, ts) of every row with ts >= since (compact; used by d_cmp.py)
+                with store.lock:
+                    out["idts"] = store.db.execute("SELECT id, ts FROM alarms WHERE ts >= ? ORDER BY id", (float(q.get("since", 0)),)).fetchall()
             elif op == "ties":
                 state["ties"] = q.get("on", "1") == "1"
             elif op == "burst":

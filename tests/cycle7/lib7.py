@@ -52,8 +52,8 @@ def http_req(target, path, method="GET", body=None, headers=None, timeout=60):
         return 0, {}, repr(exc).encode(), time.time() - t0
 
 
-def jget(target, path, **kw):
-    s, h, b, t = http_req(target, path, **kw)
+def jget(target, path, method="GET", body=None, **kw):
+    s, h, b, t = http_req(target, path, method, body, **kw)
     try:
         return s, json.loads(b)
     except Exception:                            # noqa: BLE001

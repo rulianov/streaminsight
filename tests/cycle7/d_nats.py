@@ -56,6 +56,9 @@ async def main():
                 if filt and not _match(filt, m.subject):
                     continue
                 print(json.dumps({"seq": m.seq, "subject": m.subject, "hdr": dict(m.headers or {}), "data": json.loads(m.data)}))
+        elif cmd == "purge_to":
+            await js.purge_stream("EVENTS", seq=int(args[0]))
+            print("purged below", args[0])
         elif cmd == "req":
             r = await nc.request(args[0], args[1].encode(), timeout=5)
             print(r.data.decode())

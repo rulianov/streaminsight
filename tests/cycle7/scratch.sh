@@ -83,10 +83,14 @@ kind: PersistentVolumeClaim
 metadata: { name: si7s-data, labels: { app.kubernetes.io/name: $SCR } }
 spec: { accessModes: [ReadWriteOnce], storageClassName: local-path, resources: { requests: { storage: 1Gi } } }
 YAML
-  # scratch NATS
-  SP_ARGS='args: ["-js", "-sd", "/data", "-m", "8222"]' SP_MOUNTS='{ name: d, mountPath: /data }' SP_VOLUMES='{ name: d, emptyDir: {} }' SVC_PORT=4222 \
-    scr_pod si7s-nats nats:2.15.2-alpine 10001 4222
-  scr_wait si7s-nats || return 1
+  # scratch NATS (store on a PVC so that the server pod can be deleted = restarted without losing its streams)
+  cat <<YAML | KS apply -f - >/dev/null
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: si7s-natsdata, labels: { app.kubernetes.io/name: $SCR } }
+spec: { accessModes: [ReadWriteOnce], storageClassName: local-path, resources: { requests: { storage: 1Gi } } }
+YAML
+  scr_nats_pod || return 1
   scr_policies
   drv d_nats.py nats://si7s-nats:4222 setup | grep -q ok || return 1
   # migrate the scratch schema
@@ -99,6 +103,12 @@ YAML
   scr_wait si7s-legacy || return 1
   scr_components
 }
+scr_nats_pod() {
+  SP_ARGS='args: ["-js", "-sd", "/data", "-m", "8222"]' SP_MOUNTS='{ name: d, mountPath: /data }' SP_VOLUMES='{ name: d, persistentVolumeClaim: { claimName: si7s-natsdata } }' SVC_PORT=4222 \
+    scr_pod si7s-nats nats:2.15.2-alpine 0 4222
+  scr_wait si7s-nats
+}
+scr_nats_restart() { KS delete pod si7s-nats --wait=true >/dev/null 2>&1; scr_nats_pod && scr_policies; }
 scr_components() { # bridge, ingest, api (idempotent re-creation)
   SP_ARGS='args: []' SP_MOUNTS='{ name: d, mountPath: /data, readOnly: true }, { name: t, mountPath: /tmp }' \
     SP_VOLUMES='{ name: d, persistentVolumeClaim: { claimName: si7s-data, readOnly: true } }, { name: t, emptyDir: {} }' \
@@ -121,3 +131,24 @@ with psycopg.connect(os.environ['AL_DB_URL'], autocommit=True) as c: c.execute('
 }
 SC() { echo "$1"; }
 sc_ctl() { retry drv d_tool.py http "http://si7s-legacy:80/ctl/$1"; }
+
+# ---- outage helpers ---------------------------------------------------------------------------------------------------------------
+# NetworkPolicies do not cut ESTABLISHED connections, so an outage = label (new connections refused) + drop the existing ones:
+#   nats: restart the SCRATCH nats-server container (JetStream state survives in the emptyDir); pg: pg_terminate_backend for the pod's client address.
+scr_cut() { # <pod> nats|pg
+  KS label pod "$1" "si7-block-$2=true" --overwrite >/dev/null
+  if [[ $2 == nats ]]; then scr_nats_restart >/dev/null 2>&1
+  else
+    local ip; ip=$(KS get pod "$1" -o jsonpath='{.status.podIP}')
+    KS exec -i si7-drv -- python -c "
+import os, psycopg
+with psycopg.connect(os.environ['AL_DB_URL'], autocommit=True) as c:
+    print('terminated', c.execute(\"select count(*) from (select pg_terminate_backend(pid) from pg_stat_activity where client_addr = %s and pid <> pg_backend_pid()) x\", ('$ip',)).fetchone()[0])" 2>&1
+  fi
+}
+scr_restore() { KS label pod "$1" "si7-block-$2-" >/dev/null 2>&1; }
+scr_restarts() { KS get pod "$1" -o jsonpath='{.status.containerStatuses[0].restartCount}'; }
+scr_caught() { drv d_tool.py caughtup si7s-bridge si7s-api >/dev/null 2>&1; }
+scr_wait_caught() { local t="${1:-60}" i; for ((i=0; i<t; i+=2)); do scr_caught && { echo "$i"; return 0; }; sleep 2; done; return 1; }
+scr_fresh_if_big() { local n; n=$(drv d_tool.py http http://si7s-api/v1/alarms/stats 2>/dev/null | jq -r .rows 2>/dev/null); [[ -z "$n" || "$n" -gt "${1:-15000}" ]] && return 1 || return 0; }
+scr_raised_msgs() { drv d_nats.py nats://si7s-nats:4222 subjects 'si.v1.alarm.>' | jq -r '."si.v1.alarm.raised" // 0'; }

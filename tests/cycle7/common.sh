@@ -99,7 +99,7 @@ drv_checks() {
 }
 # background in-cluster job: bg_start <name> <script args...> ; bg_wait <name> <seconds> ; output in /work/<name>.out
 bg_start() { local n="$1"; shift; KS exec si7-drv -- sh -c "rm -f /work/$n.out /work/$n.done; (python /work/$* > /work/$n.out 2>&1; echo \$? > /work/$n.done) >/dev/null 2>&1 &"; }
-bg_wait() { local n="$1" t="$2" i; for ((i=0; i<t; i+=5)); do [[ -n "$(retry KS exec si7-drv -- sh -c "cat /work/$n.done 2>/dev/null")" ]] && return 0; sleep 5; done; return 1; }
+bg_wait() { local n="$1" t="$2" i; for ((i=0; i<t; i+=5)); do [[ -n "$(KS exec si7-drv -- sh -c "cat /work/$n.done 2>/dev/null" 2>/dev/null)" ]] && return 0; sleep 5; done; return 1; }
 bg_out() { retry KS exec si7-drv -- sh -c "cat /work/$1.out"; }
 bg_tally() { local out; out=$(bg_out "$1"); printf '%s\n' "$out" | sed 's/^/  /' | grep -v '^  PASS:\|^  FAIL:'
   PASS=$((PASS + $(printf '%s\n' "$out" | grep -c '^PASS:'))); FAIL=$((FAIL + $(printf '%s\n' "$out" | grep -c '^FAIL:'))); printf '%s\n' "$out" | grep '^PASS:\|^FAIL:'; }

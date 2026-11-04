@@ -85,15 +85,19 @@ if not args.real:
     # bulk ack with a filter and `until`: a newer alarm of the same (stream, code) stays unacked
     sid, code = items[len(items) // 2]["stream_id"], items[len(items) // 2]["code"]
     cut = items[len(items) // 2]["ts"] + 0.0005
-    expect = [x for x in items if x["stream_id"] == sid and x["code"] == code and x["ts"] <= cut]
-    newer = [x for x in items if x["stream_id"] == sid and x["code"] == code and x["ts"] > cut]
+    pc = pg()
+    pc.execute(f"SET search_path TO {args.schema}")
+    q1 = "SELECT count(*) FROM alarms WHERE stream_id=%s AND code=%s AND ts >= %s AND ts <= %s"
+    n_expect = pc.execute(q1, (sid, code, wst, cut)).fetchone()[0]
+    n_newer = pc.execute("SELECT count(*) FROM alarms WHERE stream_id=%s AND code=%s AND ts > %s", (sid, code, cut)).fetchone()[0]
     s, r = jget(P, "/v1/alarms/ack", "POST", {"filter": {"stream_id": sid, "code": code, "since": wst}, "until": cut, "by": "si7-test"})
-    check(s == 200 and r == {"acknowledged": len(expect)}, f"bulk ack (stream+code, until) acknowledged {len(expect)}", f"{s} {r}")
-    now_ack = {x["id"] for x in jget(P, f"/v1/alarms?{base}&acknowledged=1&limit=10000")[1]["items"]}
-    check(now_ack == {x["id"] for x in expect}, "exactly the rows up to `until` are acknowledged")
-    check(not newer or not (now_ack & {x["id"] for x in newer}), f"{len(newer)} newer alarms of the same (stream, code) are NOT acknowledged")
+    check(s == 200 and r == {"acknowledged": n_expect}, f"bulk ack (stream+code, until) acknowledged {n_expect}", f"{s} {r}")
+    n_acked = pc.execute("SELECT count(*) FROM alarms WHERE acknowledged=1").fetchone()[0]
+    n_acked_late = pc.execute("SELECT count(*) FROM alarms WHERE acknowledged=1 AND (ts > %s OR stream_id <> %s OR code <> %s)", (cut, sid, code)).fetchone()[0]
+    check(n_acked == n_expect and n_acked_late == 0, "exactly the rows of that (stream, code) up to `until` are acknowledged (checked in the database)", f"{n_acked} {n_acked_late}")
+    check(n_newer > 0, f"{n_newer} newer alarms of the same (stream, code) are NOT acknowledged" if n_acked_late == 0 else "newer alarms were acknowledged")
     s, r = jget(P, "/v1/alarms/unack", "POST", {"filter": {"stream_id": sid, "code": code, "since": wst}, "until": cut})
-    check(r == {"unacknowledged": len(expect)}, "bulk unack restores them")
+    check(r == {"unacknowledged": n_expect} and pc.execute("SELECT count(*) FROM alarms WHERE acknowledged=1").fetchone()[0] == 0, "bulk unack restores them", str(r))
     # the acked event reached the stream
     if args.nats:
         import nats
