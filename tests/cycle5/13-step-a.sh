@@ -28,7 +28,7 @@ n=$(node "sudo -n find $loc/captures $loc/uploads $loc/pq -type f ! -path '*/.th
 [[ "$n" == 0 ]] && ok "legacy-core-data (local-path) holds no media files: nothing hidden under the overlays" || bad "$n media files on the local volume"
 echo "  legacy-core-data usage: $(node "sudo -n du -sh $loc 2>/dev/null | cut -f1") (SQLite, config, cache)"
 # thumbnails (the .thumbnail-slots emptyDir): a stream thumbnail is produced by legacy-core
-c=$(curl -s -o /tmp/si5-th.bin -w '%{http_code} %{size_download} %{content_type}' --max-time 60 "$GATEWAY_URL/api/streams/hallmark/thumbnail"); echo "  thumbnail: $c"
+for i in $(seq 20); do c=$(curl -s -o /tmp/si5-th.bin -w '%{http_code} %{size_download} %{content_type}' --max-time 60 "$GATEWAY_URL/api/streams/hallmark/thumbnail"); [[ "$c" == 200* ]] && break; sleep 3; done; echo "  thumbnail (202 while it is being generated): $c after $((i*3-3)) s"
 [[ "$c" == 200* ]] && ok "legacy-core serves a stream thumbnail with the nested mounts ($c)" || bad "thumbnail: $c"
 rm -f /tmp/si5-th.bin
 n=$(LX sh -c "ls -A $CAPS/.thumbnail-slots | wc -l" | tr -d ' '); echo "  thumbnail slot files: $n"
