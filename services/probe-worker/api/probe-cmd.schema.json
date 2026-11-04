@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://streaminsight.io/schemas/probe-cmd/v1",
+  "title": "Probe command contract (core NATS request-reply, never JetStream)",
+  "description": "Subject si.v1.probe.cmd.<source_id>.<verb>. Only the probe pod holding the `active` flag of the source subscribes (plain subscription, no queue group). Request headers: Si-Request-Id, Si-Timeout-Ms. A JSON reply is {ok:true,result}|{ok:false,status,error}; a binary reply (thumbnail) carries Si-Content-Type, Si-Status and Si-Header-<Name> headers (copied to HTTP headers) and the bytes as payload. NATS max_payload (1 MB default) bounds a thumbnail; larger answers {ok:false,status:500,error:'thumbnail too large'}. No message carries a passphrase.",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "required": ["v", "args"],
+      "properties": {"v": {"const": 1}, "args": {"type": "object"}},
+      "additionalProperties": false
+    },
+    "reply": {
+      "oneOf": [
+        {"type": "object", "required": ["ok", "result"], "properties": {"ok": {"const": true}, "result": {}}, "additionalProperties": false},
+        {"type": "object", "required": ["ok", "status", "error"],
+         "properties": {"ok": {"const": false}, "status": {"type": "integer", "minimum": 400, "maximum": 599}, "error": {"type": "string"}},
+         "additionalProperties": false}
+      ]
+    },
+    "verbs": {
+      "thumbnail": {"args": {}, "timeout_s": 5, "reply": "binary image/jpeg with Si-Header-X-Thumbnail-Age/-Program/-PID, or JSON profile {eligible, reason?, ...}"},
+      "pidstats": {"args": {"seconds": {"type": "integer", "minimum": 10, "maximum": 3600}}, "timeout_s": 10},
+      "capture": {"args": {"meta": {"type": ["object", "null"]}, "analyze": {"type": "boolean"}}, "timeout_s": 70, "result": {"path": "string", "analysis_id": ["integer", "null"]}},
+      "record_start": {"args": {"duration_s": {"type": ["number", "null"]}, "include_buffer": {"type": "boolean"}, "analyze": {"type": "boolean"}, "meta": {"type": ["object", "null"]}}, "timeout_s": 70},
+      "record_stop": {"args": {}, "timeout_s": 70},
+      "trigger_arm": {"args": {"spec": {"type": "object", "description": "the whole POST /api/capture/trigger body, including stream_id"}}, "timeout_s": 10},
+      "trigger_disarm": {"args": {}, "timeout_s": 10, "result": "the value legacy puts under {\"trigger\": ...}"},
+      "bitrate_history": {"args": {"seconds": {"type": "integer"}}, "timeout_s": 10, "note": "internal /v1/probe only"},
+      "srt_report": {"args": {}, "timeout_s": 10, "note": "internal /v1/probe only"},
+      "clear_history": {"args": {}, "timeout_s": 10, "result": {"deleted": "object of per-table counts"}},
+      "in_use": {"args": {"path": {"type": "string"}}, "timeout_s": 2},
+      "state": {"args": {}, "timeout_s": 2}
+    },
+    "error_mapping": {
+      "no responders (server status 503)": "HTTP 400 receiver is starting or restarting; retry shortly",
+      "timeout": "HTTP 400 receiver command timed out",
+      "NATS unreachable": "HTTP 503 probe command bus is unavailable; try again",
+      "CR enabled=false": "thumbnail 200 {eligible:false,reason:'Input is disabled'}; pidstats 400 input is not running; capture/record/stop/trigger 400 stream is not running"
+    }
+  }
+}

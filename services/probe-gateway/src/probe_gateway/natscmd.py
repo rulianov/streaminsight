@@ -99,7 +99,18 @@ def call(bus: Bus, source_id: str, verb: str, args: dict[str, Any] | None = None
 
 
 class NatsBus:
-    """nats-py behind a synchronous call: the HTTP handlers are threads."""
+    """nats-py behind a synchronous call: the HTTP handlers are threads.
+
+    1.1.0 (finding F-G1, docs/cycle12-probe-worker.md section 7): a client that is not connected (closed, reconnecting, nothing reachable
+    yet) answers BusUnavailable at once instead of buffering the request until its timeout, and a request that timed out is followed by
+    one PING/PONG round trip (`flush(1 s)`): if that fails the bus is down (503), otherwise the probe is slow (400 timeout).
+    The connection is made, and retried every second, in the background (nats-py raises when the server is unreachable at start), and `ping_interval=10` / `max_outstanding_pings=2` mark a
+    blackholed connection stale within about 30 s (nats-py defaults: 120 s / 2).
+    """
+
+    PING_INTERVAL_S = 10
+    MAX_OUTSTANDING_PINGS = 2
+    FLUSH_TIMEOUT_S = 1.0
 
     def __init__(self, url: str, connector: Any = None) -> None:
         self.url = url
@@ -107,38 +118,78 @@ class NatsBus:
         self._loop = asyncio.new_event_loop()
         self._nc: Any = None
         self._lock: asyncio.Lock | None = None
+        self._connecting = False
         self._thread = threading.Thread(target=self._loop.run_forever, name="nats-loop", daemon=True)
         self._thread.start()
+        if connector is None:
+            self._loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._background_connect()))
 
-    async def _connect(self) -> Any:
-        if self._nc is not None and getattr(self._nc, "is_connected", True):
-            return self._nc
-        if self._lock is None:
-            self._lock = asyncio.Lock()
-        async with self._lock:
-            if self._nc is None or not getattr(self._nc, "is_connected", True):
-                if self._connector is not None:
-                    self._nc = await self._connector()
-                else:
-                    import nats
-                    self._nc = await nats.connect(self.url, connect_timeout=2, max_reconnect_attempts=-1, reconnect_time_wait=1,
-                                                  name="probe-gateway")
-            return self._nc
+    @classmethod
+    def connect_options(cls) -> dict[str, Any]:
+        return {"connect_timeout": 2, "max_reconnect_attempts": -1, "reconnect_time_wait": 1,
+                "ping_interval": cls.PING_INTERVAL_S, "max_outstanding_pings": cls.MAX_OUTSTANDING_PINGS, "name": "probe-gateway"}
+
+    async def _background_connect(self) -> None:
+        if self._connecting:
+            return
+        self._connecting = True
+        try:
+            import nats
+            while self._nc is None:
+                try:
+                    self._nc = await nats.connect(self.url, **self.connect_options())
+                except Exception:                                                # noqa: BLE001  (unreachable: keep trying, requests get 503)
+                    self._nc = None
+                    await asyncio.sleep(1.0)
+        finally:
+            self._connecting = False
+
+    async def _client(self) -> Any:
+        """The connected client, or BusUnavailable without waiting."""
+        if self._connector is not None:                                          # tests: a prepared connection
+            if self._nc is None or getattr(self._nc, "is_closed", False):
+                if self._lock is None:
+                    self._lock = asyncio.Lock()
+                async with self._lock:
+                    if self._nc is None or getattr(self._nc, "is_closed", False):
+                        self._nc = await self._connector()
+        nc = self._nc
+        if nc is None or getattr(nc, "is_closed", False):
+            if self._connector is None:
+                self._nc = None                                                  # a closed client is replaced by a fresh connection
+                asyncio.ensure_future(self._background_connect())
+            raise BusUnavailable()
+        if not getattr(nc, "is_connected", True):                                # reconnecting: nats-py would buffer the publish
+            raise BusUnavailable()
+        return nc
 
     async def _request(self, subj: str, payload: bytes, headers: dict[str, str], timeout: float) -> Reply:
         import nats.errors as errors
+        nc = await self._client()
         try:
-            nc = await self._connect()
             msg = await nc.request(subj, payload, timeout=timeout, headers=headers)
         except errors.NoRespondersError as exc:
             raise NoResponders() from exc
         except (errors.TimeoutError, asyncio.TimeoutError) as exc:
+            if not await self._alive(nc):
+                raise BusUnavailable() from exc
             raise BusTimeout() from exc
         except errors.MaxPayloadError as exc:
             raise BusUnavailable() from exc
         except (errors.Error, OSError) as exc:                                   # connection closed, no servers, auth ...
             raise BusUnavailable() from exc
         return Reply(dict(msg.headers or {}), bytes(msg.data))
+
+    async def _alive(self, nc: Any) -> bool:
+        """One PING/PONG round trip after a timeout: a dead (blackholed) connection cannot answer it."""
+        flush = getattr(nc, "flush", None)
+        if flush is None:
+            return True
+        try:
+            await flush(timeout=self.FLUSH_TIMEOUT_S)
+        except Exception:                                                        # noqa: BLE001  (timeout, closed, reset)
+            return False
+        return bool(getattr(nc, "is_connected", True))
 
     def request(self, subj: str, payload: bytes, headers: dict[str, str], timeout: float) -> Reply:
         future = asyncio.run_coroutine_threadsafe(self._request(subj, payload, headers, timeout), self._loop)
@@ -153,5 +204,8 @@ class NatsBus:
 
     def close(self) -> None:
         if self._nc is not None:
-            asyncio.run_coroutine_threadsafe(self._nc.close(), self._loop).result(5)
+            try:
+                asyncio.run_coroutine_threadsafe(self._nc.close(), self._loop).result(5)
+            except Exception:                                                    # noqa: BLE001
+                pass
         self._loop.call_soon_threadsafe(self._loop.stop)

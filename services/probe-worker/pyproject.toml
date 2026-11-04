@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "probe-worker"
+version = "1.0.0"
+description = "StreamInsight probe worker: one live source per pod. Runs the unmodified streamscope ProcessWorker/StreamWorker and publishes telemetry, alarms and SCTE-35 to NATS JetStream; answers probe-gateway commands over NATS request-reply"
+requires-python = ">=3.11"
+# streamscope 0.14.0 (baseline 1eab3b9) is installed from the build context before this package (ProcessWorker, StreamWorker, MonitorManager are reused).
+dependencies = ["nats-py>=2.9,<3", "psutil>=5"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

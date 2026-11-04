@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Probe state (KV value) v1",
+  "description": "Latest state of one source, KV bucket SOURCE_STATE_SHADOW (shadow) or SOURCE_STATE (primary), key = the LiveSource CR NAME (DNS-safe; source ids may be Unicode and KV keys allow only [-/_=.a-zA-Z0-9]). Written every PROBE_STATE_INTERVAL_S (2 s) and at once on a status, recording or trigger change; bucket max-age 30 s, history 1, values at most 64 KiB (above that metrics.pid_packets, metrics.pes_timing and pid_names are dropped and truncated=true). The value is ProcessWorker.state(), exactly one legacy /api/status item (it contains public_config, so NEVER a passphrase: passphrase_set only), plus the probe fields below. A graceful stop writes a final value with status=stopped. Consumers: cycle 13 (make-before-break waits for status == running), cycle 10 (input-down watch, primary bucket), cycle 15 (/api/status composition, primary bucket).",
+  "type": "object",
+  "required": ["id", "status", "pod", "pod_uid", "node", "boot", "cr_name", "shadow", "active", "published_at", "engine_hint"],
+  "properties": {
+    "id": {"type": "string", "description": "the source id"},
+    "status": {"type": "string", "description": "starting | running | restarting | failed | unresponsive | stopped | connecting | reconnecting"},
+    "pod": {"type": "string"},
+    "pod_uid": {"type": "string", "description": "lets a new pod tell its own previous container (boot marker) from a replaced pod"},
+    "node": {"type": "string"},
+    "boot": {"type": "string"},
+    "cr_name": {"type": "string"},
+    "shadow": {"type": "boolean"},
+    "active": {"type": "boolean"},
+    "published_at": {"type": "number"},
+    "engine_hint": {"const": "probe"},
+    "publisher_drops": {"type": "integer"},
+    "probe_meta_failures": {"type": "integer"},
+    "analysis_failures": {"type": "integer"},
+    "truncated": {"const": true},
+    "passphrase_set": {"type": "boolean"},
+    "metrics": {"type": "object"},
+    "recording": {"type": ["object", "null"]},
+    "trigger": {"type": ["object", "null"]},
+    "receiver_restarts": {"type": "integer"},
+    "rcvbuf_bytes": {"type": ["integer", "null"]}
+  },
+  "not": {"required": ["passphrase"]}
+}

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: probe-gateway
-  version: 1.0.0
+  version: 1.1.0
   description: >
     Per-source commands of the monolith (legacy paths: same status codes, JSON bytes and error texts, docs/cycle11-source-registry.md section 1.2)
     routed per LiveSource engine: `legacy` (default; all sources in cycle 11) is relayed verbatim from legacy-core, `probe` is answered over NATS
@@ -40,6 +40,16 @@ paths:
         "404": {description: unknown input | unknown probe command}
         "409": {description: source is run by legacy-core}
         "503": {description: probe command bus is unavailable; try again}
+  /v1/in-use:
+    get:
+      summary: >
+        In-use checker for media-catalog (CAT_INUSE_URLS contract). The owning engine=probe source is found by the file name
+        (<source id>-YYYYmmdd-HHMMSS-...; longest id wins) and asked over NATS (`in_use`, 2 s). Internal, not routed.
+      parameters: [{name: path, in: query, required: true, schema: {type: string}}]
+      responses:
+        "200": {description: '{"in_use": bool, "reason": text}; in_use=false for names no probe source owns and when no probe answers (no responders)'}
+        "400": {description: path is required}
+        "503": {description: probe command bus is unavailable; try again (timeout or bus down)}
   /healthz: {get: {responses: {"200": {description: alive}}}}
   /readyz: {get: {responses: {"200": {description: informer synced}, "503": {description: not synced}}}}
   /metrics: {get: {responses: {"200": {description: Prometheus text}}}}

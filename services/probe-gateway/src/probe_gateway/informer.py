@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Any
 
-from .crmap import cr_name
+from .crmap import cr_name, engine_of
 from .k8s import Gone, Kube
 from .log import log
 
@@ -47,6 +47,12 @@ class SourceCache:
             if obj is not None and (obj.get("spec") or {}).get("sourceId") == source_id:
                 return obj
             return None
+
+    def source_ids(self, engine: str) -> list[str]:
+        """Source ids of the CRs whose engine annotation (default legacy) equals `engine`."""
+        with self._lock:
+            return [str((o.get("spec") or {}).get("sourceId")) for o in self._objects.values()
+                    if engine_of(o) == engine and (o.get("spec") or {}).get("sourceId")]
 
     def __len__(self) -> int:
         with self._lock:

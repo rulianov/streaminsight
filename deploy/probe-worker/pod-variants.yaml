@@ -1,0 +1,27 @@
+# Patches applied by the renderer on top of pod-template.yaml (docs/cycle12-probe-worker.md sections 5, 6.1, 9.2). Placeholders as in the template.
+#
+# multicast-host: `udp://` / `rtp://` with a Class D host. hostNetwork so the pod joins the group on the node's media NIC (bond0);
+#   NO containerPort (with hostNetwork it would become a hostPort and the scheduler's NodePorts filter would refuse a second pod on the same
+#   group port, plan 8.3). `streaminsight.io/if-media` pins the pod to a node that has that NIC.
+multicast-host:
+  podSpec:
+    hostNetwork: true
+    dnsPolicy: ClusterFirstWithHostNet
+    nodeSelector:
+      streaminsight.io/multicast: "true"
+      streaminsight.io/if-media: "@INTERFACE@"
+# disk-ring: spec.ringBuffer == disk. emptyDir size limit = 1.25 x (captureSeconds x Mb/s / 8) + 64 MiB (the kubelet evicts the pod above it).
+disk-ring:
+  volumes:
+    - { name: ring, emptyDir: { sizeLimit: "@RING_SIZE@" } }
+  volumeMounts:
+    - { name: ring, mountPath: /var/lib/si-ring }
+# passphrase: spec.link.passphraseSecretRef. The kubelet reads the Secret by name and projects it into the SAME volume as the spec
+# (mode 0440, group fsGroup 10001). Never an env var. A missing Secret leaves the pod in ContainerCreating (optional: false).
+passphrase:
+  projectedSources:
+    - secret:
+        name: "@SECRET_NAME@"
+        optional: false
+        items:
+          - { key: passphrase, path: passphrase }

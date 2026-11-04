@@ -118,6 +118,7 @@ components:
         title: { type: string }
         reference: { type: string }
         description: { type: string }
+        source: { type: string, maxLength: 8192, description: "optional (1.1.0); empty or absent keeps the stored value" }
 # ---------------------------------------------------------------------------------------------------------------------
 # In-use checker contract (implemented by ts-analysis from cycle 6, by the probe gateway from cycle 12). The catalog calls
 # every URL in CAT_INUSE_URLS before it delegates a delete; a checker that does not answer 200 with this shape gives the

@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: probe-worker-settings
+  labels: {{- include "pw.labels" . | nindent 4 }}
+data:
+  PROBE_NATS_URL: {{ .Values.settings.natsUrl | quote }}
+  PROBE_SHADOW: {{ .Values.settings.shadow | quote }}
+  PROBE_ACTIVE: {{ .Values.settings.active | quote }}
+  PROBE_STATE_INTERVAL_S: {{ .Values.settings.stateIntervalSeconds | quote }}
+  PROBE_RCVBUF_BYTES: {{ int64 .Values.settings.rcvbufBytes | quote }}
+  {{- if .Values.settings.maxCaptureBytes }}
+  PROBE_MAX_CAPTURE_BYTES: {{ int64 .Values.settings.maxCaptureBytes | quote }}
+  {{- end }}
+  PROBE_SRT_RECEIVER: {{ .Values.settings.srtReceiver | quote }}
+  PROBE_CAPTURE_DIR: {{ .Values.settings.captureDir | quote }}
+  PROBE_THUMBNAIL_SLOTS: {{ int .Values.settings.thumbnailSlots | quote }}
+  PROBE_TS_ANALYSIS_URL: {{ .Values.settings.tsAnalysisUrl | quote }}
+  PROBE_CATALOG_URL: {{ .Values.settings.catalogUrl | quote }}
+  PROBE_RING_DIR: {{ .Values.settings.ringDir | quote }}
+  PROBE_SUPERVISOR: "process"

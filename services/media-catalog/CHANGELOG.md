@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+- Additive (cycle 12): `PUT /v1/files/meta` accepts an optional `source` text (the "Live recording of input X" line legacy stores next to a capture,
+  written by probe pods). Absent or empty keeps the stored value, a non-text value or one longer than 8192 characters is a 400.
+  Everything else is unchanged: `POST /api/capture/meta`, the importer, the write-through to legacy-core and the parity tests are untouched.
+- `GET /v1/in-use` of probe-gateway 1.1.0 can be added to `CAT_INUSE_URLS` (values only, no code change).
+
 ## 1.0.2
 - Fix (found by the cycle 5 cluster tester): any upload larger than about 1 GiB OOM-killed the container (exit 137, anon RSS ~40 MiB) because
   the pages written to NFS stay dirty/unstable and are charged to the container's memory cgroup until a COMMIT (kernel cgroup writeback does

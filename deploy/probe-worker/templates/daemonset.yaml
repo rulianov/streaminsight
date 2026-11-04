@@ -1,0 +1,92 @@
+{{- if .Values.nodePrep.enabled }}
+# probe-worker-node (design 9.2): on every node that runs probes it creates the node-local thumbnail slot directory (mode 0777, slot-0..N-1 mode 0666)
+# that all probe pods mount over captures/.thumbnail-slots, and it keeps the probe image pulled (plan 5.5). The probe pods use hostPath
+# `type: Directory` (not DirectoryOrCreate), so a node this DaemonSet has not prepared fails visibly instead of giving a root-owned folder.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: probe-worker-node
+  labels: {{- include "pw.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "pw.nodeLabels" . | nindent 6 }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 1 }
+  template:
+    metadata:
+      labels: {{- include "pw.nodeLabels" . | nindent 8 }}
+      {{- with .Values.nodePrep.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: probe-worker
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      priorityClassName: {{ .Values.priorityClassName }}
+      terminationGracePeriodSeconds: 5
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:      # terms are ORed: a node with any of the labels
+              {{- range .Values.nodePrep.nodeLabels }}
+              - matchExpressions:
+                  - { key: {{ . | quote }}, operator: In, values: ["true"] }
+              {{- end }}
+      securityContext:
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        - name: slots
+          image: "{{ include "pw.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              d=/host/thumbnail-slots
+              install -d -m 0777 "$d"
+              chmod 0777 "$d"
+              i=0
+              while [ "$i" -lt "{{ int .Values.nodePrep.slots }}" ]; do
+                touch "$d/slot-$i"
+                chmod 0666 "$d/slot-$i"
+                i=$((i + 1))
+              done
+              ls -l "$d"
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            # root without DAC_OVERRIDE: it owns what it creates; CHOWN/FOWNER let it fix files a probe pod (uid 10001) created first
+            capabilities: { drop: [ALL], add: [CHOWN, FOWNER] }
+            {{- if .Values.appArmorUnconfined }}
+            appArmorProfile: { type: Unconfined }
+            {{- end }}
+          resources: {{- toYaml .Values.nodePrep.resources | nindent 12 }}
+          volumeMounts:
+            - { name: host, mountPath: /host }
+      containers:
+        - name: node-prep
+          image: "{{ include "pw.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["python", "-m", "probe_worker", "nodeprep", "--sleep"]
+          env:
+            - { name: PROBE_SLOT_DIR, value: /host/thumbnail-slots }
+            - { name: PROBE_THUMBNAIL_SLOTS, value: {{ int .Values.nodePrep.slots | quote }} }
+          securityContext:
+            runAsUser: {{ .Values.runAsUser }}
+            runAsGroup: {{ .Values.runAsUser }}
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+            {{- if .Values.appArmorUnconfined }}
+            appArmorProfile: { type: Unconfined }
+            {{- end }}
+          resources: {{- toYaml .Values.nodePrep.resources | nindent 12 }}
+          volumeMounts:
+            - { name: host, mountPath: /host, readOnly: true }
+      volumes:
+        - name: host
+          hostPath: { path: {{ .Values.nodePrep.hostDir | quote }}, type: DirectoryOrCreate }
+{{- end }}

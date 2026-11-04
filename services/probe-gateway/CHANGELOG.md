@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0
+- Fix F-G1 (cycle 11 gate G7): an unreachable bus now answers **503** `probe command bus is unavailable; try again` quickly, never 400
+  `receiver command timed out`. A client that is not connected (closed, reconnecting, not yet connected) is refused at once (nats-py would
+  buffer the publish until the request timeout); after a request timeout one `flush(1 s)` PING/PONG round trip decides: it fails -> 503, it
+  succeeds -> the probe is slow -> 400 `receiver command timed out`. The connection is made (and retried) in the background with
+  `ping_interval=10`, `max_outstanding_pings=2` (a blackholed connection is marked stale in about 30 s; nats-py default 120 s).
+  `/readyz` still does not depend on NATS. Metric `gateway_nats_total{outcome="bus_down"}` counts both 503 paths.
+- New `GET /v1/in-use?path=` (internal, not routed): the in-use checker of media-catalog for captures a probe pod is writing. The owner is the
+  engine=probe source whose id is followed by `-YYYYmmdd-HHMMSS-` in the file name (longest id wins); no owner or no responders ->
+  `{"in_use": false}`; timeout or bus down -> 503.
+- Additive; N-1 safe (1.0.0 answers 404 for `/v1/in-use`: remove the URL from media-catalog's `CAT_INUSE_URLS` before rolling back).
+
 ## 1.0.0
 - First extraction (migration cycle 11) of the per-source command routes of the monolith (baseline `1eab3b9`, v0.14.0):
   `GET|HEAD /api/streams/{id}/thumbnail|pidstats|bitrates|srt|series`, `POST /api/capture`, `POST /api/capture/stop`,

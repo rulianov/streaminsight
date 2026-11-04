@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.telemetry.pid v1 (probe-worker)",
+  "description": "Per-PID bitrates of one source, once a minute (Store.pid_metrics). Subject si.v1.telemetry.pid.<source_id> (stream TELEMETRY). Header Nats-Msg-Id = probe/<cr-name>/<boot>/p/<seq>, header Si-Shadow.",
+  "type": "object",
+  "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
+  "properties": {
+    "schema": {"const": "si.telemetry.pid"},
+    "v": {"const": 1},
+    "id": {"type": "string"},
+    "ts": {"type": "number"},
+    "source_id": {"type": "string"},
+    "producer": {"type": "string", "pattern": "^probe-worker@"},
+    "data": {
+      "type": "object",
+      "required": ["origin", "shadow", "active", "pod", "node", "boot", "ts", "rates"],
+      "properties": {
+        "origin": {"const": "probe"},
+        "shadow": {"type": "boolean"},
+        "active": {"type": "boolean"},
+        "pod": {"type": "string"},
+        "node": {"type": "string"},
+        "boot": {"type": "string"},
+        "ts": {"type": "number"},
+        "rates": {"type": "object", "description": "{\"<pid>\": <bits per second>}", "additionalProperties": {"type": ["number", "null"]}}
+      }
+    }
+  }
+}

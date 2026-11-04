@@ -1,0 +1,54 @@
+# Cycle 12, design: docs/cycle12-probe-worker.md section 9. Install with `-n streaminsight-ingest` (PSA privileged: hostPath, hostNetwork, root initContainer).
+# PREREQUISITES (main session, docs/cycle12-shared-snippets.md): PriorityClass si-probe, KV SOURCE_STATE_SHADOW, the two optional CRD fields.
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker   (required)
+  repository: ""
+  tag: ""                       # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+runAsUser: 10001
+# k3s runs containers under an AppArmor profile that breaks raw sockets and some syscalls; Unconfined is the value the other services use (plan 10.5)
+appArmorUnconfined: false
+priorityClassName: si-probe
+
+# --- ConfigMap probe-worker-settings (envFrom of every probe pod; design 2.2) ------------------------------------------
+settings:
+  natsUrl: nats://nats.streaminsight-data.svc:4222
+  shadow: true                  # PROBE_SHADOW: legacy-core is still the system of record (every pod in cycle 12)
+  active: true                  # PROBE_ACTIVE: make-before-break flag (cycle 13)
+  stateIntervalSeconds: 2
+  rcvbufBytes: 134217728        # = legacy rcvbuf_bytes (deploy/legacy-core/values.yaml)
+  maxCaptureBytes: ""           # empty = DEFAULT_MAX_RECORD_BYTES (50 GiB) = legacy (no max_capture_bytes in production)
+  srtReceiver: auto             # = legacy srt_receiver
+  captureDir: /var/lib/streamscope/captures
+  thumbnailSlots: 4             # = legacy max(1, min(4, cpu // 4)); must equal nodePrep.slots
+  tsAnalysisUrl: http://ts-analysis-api.streaminsight-ingest.svc
+  catalogUrl: http://media-catalog-api.streaminsight-ingest.svc
+  ringDir: /var/lib/si-ring
+
+# --- DaemonSet probe-worker-node ------------------------------------------------------------------------------------
+nodePrep:
+  enabled: true
+  slots: 4
+  hostDir: /var/lib/streaminsight            # parent on the node; slots live in <hostDir>/thumbnail-slots
+  # nodes that run probes: streaminsight.io/multicast=true OR streaminsight.io/probe=true (design 9.2)
+  nodeLabels:
+    - streaminsight.io/multicast
+    - streaminsight.io/probe
+  resources:
+    requests: { cpu: 1m, memory: 16Mi }
+    limits: { memory: 64Mi }
+  podAnnotations: {}
+
+# --- Pod template parameters (read by tests/cycle12/fixture, reused by the cycle 13 operator) -------------------------
+podTemplate:
+  terminationGracePeriodSeconds: 90
+  # resources: cpu = cpuBaseMilli + cpuPerMbpsMilli x Mb/s ; memory = base + captureSeconds x Mb/s / 8 + tool + supervisor ; limit adds the two headrooms
+  cpuBaseMilli: 30
+  cpuPerMbpsMilli: 7
+  memoryBaseMiB: 100
+  memoryToolMiB: 15             # srt-live-transmit / ristreceiver
+  memorySupervisorMiB: 40       # the in-pod ProcessWorker process (measured in R2)
+  memoryLimitHeadroomMiB: 512   # 256 kernel receive queue + 256 thumbnail decode
+  defaultBitrateMbps: 20
+  slotsHostDir: /var/lib/streaminsight/thumbnail-slots

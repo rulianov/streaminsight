@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.telemetry.sample v1 (probe-worker)",
+  "description": "One 1 Hz sample of one live source. Subject si.v1.telemetry.sample.<source_id> (stream TELEMETRY). Header Nats-Msg-Id = probe/<cr-name>/<boot>/s/<seq>, header Si-Shadow = true|false. `row` is exactly what legacy Store.metric persists (fixed columns + NETWORK_COLUMNS, each sample.get(c, network.get(c))): a metrics writer inserts it unchanged. `srt` is the point Store.srt_metric aggregates per minute (no separate si.v1.telemetry.srt message from probes). Counters are cumulative since receiver start, as legacy stores them. Consumers skip shadow messages and dedupe by (source_id, ts) with `active` (docs/cycle12-probe-worker.md 3.1).",
+  "type": "object",
+  "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
+  "properties": {
+    "schema": {"const": "si.telemetry.sample"},
+    "v": {"const": 1},
+    "id": {"type": "string"},
+    "ts": {"type": "number", "description": "sample.sampled_at"},
+    "source_id": {"type": "string"},
+    "producer": {"type": "string", "pattern": "^probe-worker@"},
+    "data": {
+      "type": "object",
+      "required": ["origin", "shadow", "active", "pod", "node", "boot", "seq", "status", "row", "publisher_drops"],
+      "properties": {
+        "origin": {"const": "probe"},
+        "shadow": {"type": "boolean"},
+        "active": {"type": "boolean"},
+        "pod": {"type": "string"},
+        "node": {"type": "string"},
+        "boot": {"type": "string", "description": "uuid4 per supervisor start"},
+        "producer": {"type": "string"},
+        "seq": {"type": "integer", "minimum": 1},
+        "status": {"type": "string", "description": "running | connecting | reconnecting | failed | stopped | starting | restarting | unresponsive"},
+        "row": {
+          "type": "object",
+          "required": ["ts", "bitrate_bps", "packets", "cc_errors", "tei_errors", "sync_errors", "rtp_loss", "pcr_interval_max_ms",
+                       "iat_jitter_ms", "iat_max_ms", "df_ms", "mlr_pps", "loss_ts_packets", "pcr_oj_ms", "pcr_ac_ns", "pcr_drift_ppm",
+                       "rtp_jitter_ms", "receiver_lag_ms", "sample_interval_s", "socket_drops", "socket_drops_total", "telemetry_drops",
+                       "receiver_cpu_percent", "receiver_rss_bytes"],
+          "properties": {
+            "ts": {"type": "number"},
+            "bitrate_bps": {"type": ["number", "null"]},
+            "packets": {"type": ["integer", "null"]},
+            "cc_errors": {"type": ["integer", "null"]},
+            "tei_errors": {"type": ["integer", "null"]},
+            "sync_errors": {"type": ["integer", "null"]},
+            "rtp_loss": {"type": ["integer", "null"]},
+            "pcr_interval_max_ms": {"type": ["number", "null"]}
+          }
+        },
+        "srt": {"type": ["object", "null"]},
+        "publisher_drops": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

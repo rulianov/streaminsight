@@ -3,4 +3,4 @@ name: probe-gateway
 description: StreamInsight probe gateway (Deployment in streaminsight-staging), strangler step for the per-source command routes (thumbnail, pidstats, capture, record, trigger); routes per LiveSource engine to legacy-core or to probe pods over NATS
 type: application
 version: 0.1.0
-appVersion: "1.0.0"
+appVersion: "1.1.0"

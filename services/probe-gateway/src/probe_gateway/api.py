@@ -39,6 +39,17 @@ DISABLED_THUMBNAIL = {"eligible": False, "reason": "Input is disabled"}
 NOT_RUNNING = "input is not running"
 STREAM_NOT_RUNNING = "stream is not running"
 UPSTREAM_DOWN = "{} is unavailable; try again"
+# Capture files are named <source id>-<YYYYmmdd-HHMMSS>-<kind>.ts (monitor.py: capture, start_recording).
+STAMP = re.compile(r"-\d{8}-\d{6}-")
+
+
+def owner_of(file_name: str, source_ids: list[str]) -> str | None:
+    """The engine=probe source a capture file name belongs to: the longest id that is followed by -YYYYmmdd-HHMMSS- (ids may contain '-')."""
+    best = None
+    for source_id in source_ids:
+        if file_name.startswith(source_id) and STAMP.match(file_name, len(source_id)) and (best is None or len(source_id) > len(best)):
+            best = source_id
+    return best
 
 
 @dataclass
@@ -177,6 +188,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif path == "/metrics":
                 metrics.set("gateway_sources", len(cache))
                 self._send(metrics.render().encode(), "text/plain; version=0.0.4", 200, {"Cache-Control": "no-store"})
+            elif path == "/v1/in-use":
+                self._in_use(query)
             elif path.startswith("/api/streams/") and path.endswith("/thumbnail"):
                 self._thumbnail(path.split("/")[3])
             elif path.startswith("/api/streams/") and path.endswith("/pidstats"):
@@ -185,6 +198,31 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._proxy(ctx.history, cfg.history_timeout_s)
             else:
                 self._proxy(ctx.legacy, cfg.fast_timeout_s)
+
+        def _in_use(self, query: dict[str, str]) -> None:
+            """The in-use checker of media-catalog (contract api/openapi.yaml): is a capture file being written by a probe?"""
+            path = query.get("path") or ""
+            if not path:
+                self._json({"error": "path is required"}, 400)
+                return
+            source_id = owner_of(path.rsplit("/", 1)[-1], cache.source_ids("probe"))
+            if source_id is None:
+                self._json({"in_use": False, "reason": ""})
+                return
+            try:
+                result = self._bus(source_id, "in_use", {"path": path})
+            except NoResponders:
+                self._json({"in_use": False, "reason": ""})                       # no running probe can be writing it
+                return
+            except BusTimeout:
+                metrics.inc("gateway_nats_total", outcome="timeout")
+                self._json({"error": natscmd.BUS_DOWN_TEXT}, 503)                 # media-catalog answers 503 "<host> is unavailable"
+                return
+            if not result.ok:
+                self._json({"error": result.error}, 503 if result.status >= 500 else result.status)
+            else:
+                doc = result.result if isinstance(result.result, dict) else {}
+                self._json({"in_use": bool(doc.get("in_use")), "reason": str(doc.get("reason") or "")})
 
         def _thumbnail(self, source_id: str) -> None:
             engine, obj = self._engine(source_id)

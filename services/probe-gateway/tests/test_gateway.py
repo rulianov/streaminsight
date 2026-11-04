@@ -484,12 +484,20 @@ class NatsBusTests(unittest.TestCase):
     class Conn:
         is_connected = True
 
+        flush_error = None
+        flushed = False
+
         def __init__(self, behaviour):
             self.behaviour, self.seen = behaviour, []
 
         async def request(self, subject, payload, timeout=0.5, headers=None):
             self.seen.append((subject, payload, timeout, headers))
             return await self.behaviour(subject, payload, timeout)
+
+        async def flush(self, timeout=1):
+            if self.flush_error is not None:
+                raise self.flush_error
+            self.flushed = True
 
         async def close(self):
             self.is_connected = False
@@ -522,6 +530,154 @@ class NatsBusTests(unittest.TestCase):
             with self.assertRaises(expected):
                 bus.request("s", b"{}", {}, 1.0)
             bus.close()
+
+
+class BusDownTests(unittest.TestCase):
+    """F-G1 (docs/cycle12-probe-worker.md section 7): 503 when the bus is down, 400 only when the probe is slow."""
+
+    def bus(self, behaviour, **attrs):
+        conn = NatsBusTests.Conn(behaviour)
+        for key, value in attrs.items():
+            setattr(conn, key, value)
+
+        async def connector():
+            return conn
+
+        return NatsBus("nats://unused", connector=connector), conn
+
+    def test_not_connected_is_refused_at_once_without_publishing(self):
+        async def never(*a):
+            raise AssertionError("nats-py would buffer this publish")
+        bus, conn = self.bus(never, is_connected=False)
+        started = time.monotonic()
+        with self.assertRaises(BusUnavailable):
+            bus.request("s", b"{}", {}, 5.0)
+        self.assertLess(time.monotonic() - started, 0.1)
+        self.assertEqual(conn.seen, [])
+        bus.close()
+
+    def test_closed_client_is_refused_at_once(self):
+        async def never(*a):
+            raise AssertionError("no request on a closed client")
+
+        class Closed(NatsBusTests.Conn):
+            is_closed = True
+            is_connected = False
+        conn = Closed(never)
+
+        async def connector():
+            return conn
+        bus = NatsBus("nats://unused", connector=connector)
+        with self.assertRaises(BusUnavailable):
+            bus.request("s", b"{}", {}, 5.0)
+        bus.close()
+
+    def test_timeout_with_a_dead_connection_is_503(self):
+        import nats.errors as errors
+
+        async def silent(*a):
+            raise errors.TimeoutError()
+        bus, conn = self.bus(silent, flush_error=errors.TimeoutError())
+        with self.assertRaises(BusUnavailable):
+            bus.request("s", b"{}", {}, 0.5)
+        bus.close()
+
+    def test_timeout_with_a_live_connection_is_a_slow_probe(self):
+        import nats.errors as errors
+
+        async def silent(*a):
+            raise errors.TimeoutError()
+        bus, conn = self.bus(silent)
+        with self.assertRaises(BusTimeout):
+            bus.request("s", b"{}", {}, 0.5)
+        self.assertTrue(conn.flushed)
+        bus.close()
+
+    def test_no_responders_does_not_flush(self):
+        import nats.errors as errors
+
+        async def none(*a):
+            raise errors.NoRespondersError()
+        bus, conn = self.bus(none)
+        with self.assertRaises(NoResponders):
+            bus.request("s", b"{}", {}, 0.5)
+        self.assertFalse(conn.flushed)
+        bus.close()
+
+    def test_connection_options_detect_a_blackhole_within_about_30_seconds(self):
+        options = NatsBus.connect_options()
+        self.assertEqual((options["ping_interval"], options["max_outstanding_pings"]), (10, 2))
+        self.assertNotIn("retry_on_failed_connect", options)      # not a nats-py option (TypeError)
+        self.assertEqual(options["max_reconnect_attempts"], -1)
+
+    def test_http_answers_through_the_real_adapter(self):
+        import nats.errors as errors
+
+        async def silent(*a):
+            raise errors.TimeoutError()
+        for flush_error, status, text, outcome in ((errors.TimeoutError(), 503, "probe command bus is unavailable; try again", "bus_down"),
+                                                   (None, 400, "receiver command timed out", "timeout")):
+            bus, _ = self.bus(silent, flush_error=flush_error)
+            rig = GatewayRig([], bus=bus, with_legacy=False)
+            rig.probe_source("live")
+            try:
+                s, _, b = call(rig.port, "GET", "/api/streams/live/pidstats")
+                self.assertEqual((s, json.loads(b)), (status, {"error": text}))
+                self.assertEqual(rig.metrics.get("gateway_nats_total", outcome=outcome), 1)
+            finally:
+                rig.close()
+                bus.close()
+
+
+class InUseTests(unittest.TestCase):
+    def test_owner_is_the_longest_id_followed_by_a_stamp(self):
+        from probe_gateway.api import owner_of
+        ids = ["la", "la-2", "a", "SPORTS1-VVC"]
+        self.assertEqual(owner_of("la-20260102-030405-buffer.ts", ids), "la")
+        self.assertEqual(owner_of("la-2-20260102-030405-rec-30s.ts", ids), "la-2")
+        self.assertEqual(owner_of("SPORTS1-VVC-20260102-030405-trigger-alarm.ts", ids), "SPORTS1-VVC")
+        self.assertIsNone(owner_of("la-2-note.ts", ids))
+        self.assertIsNone(owner_of("lab-20260102-030405-buffer.ts", ids))
+        self.assertIsNone(owner_of("upload.ts", ids))
+        self.assertIsNone(owner_of("la-2026-0102-030405-x.ts", ids))
+
+    def rig(self, handler):
+        rig = GatewayRig([], bus=FakeBus(handler), with_legacy=False)
+        rig.probe_source("la")
+        rig.probe_source("la-2")
+        rig.probe_source("legacy-one", engine="legacy")
+        return rig
+
+    def test_in_use_asks_the_owner_over_nats(self):
+        rig = self.rig(lambda *a: json_reply({"in_use": True, "reason": "stop the active recording before deleting it"}))
+        try:
+            path = "/var/lib/streamscope/captures/la-2-20260102-030405-rec-manual.ts"
+            s, _, b = call(rig.port, "GET", "/v1/in-use?path=" + path.replace("/", "%2F"))
+            self.assertEqual((s, json.loads(b)), (200, {"in_use": True, "reason": "stop the active recording before deleting it"}))
+            subject, args, headers, timeout = rig.bus.requests[0]
+            self.assertEqual((subject, args["args"], timeout), ("si.v1.probe.cmd.la-2.in_use", {"path": path}, 2.0))
+            n = len(rig.bus.requests)
+            for name in ("legacy-one-20260102-030405-buffer.ts", "upload.ts", "unknown-20260102-030405-buffer.ts"):
+                s, _, b = call(rig.port, "GET", "/v1/in-use?path=/x/" + name)
+                self.assertEqual((s, json.loads(b)), (200, {"in_use": False, "reason": ""}), name)
+            self.assertEqual(len(rig.bus.requests), n)
+            self.assertEqual(call(rig.port, "GET", "/v1/in-use")[0], 400)
+        finally:
+            rig.close()
+
+    def test_error_mapping(self):
+        path = "/v1/in-use?path=/c/la-20260102-030405-buffer.ts"
+        for exc, status, body in ((NoResponders(), 200, {"in_use": False, "reason": ""}),
+                                  (BusTimeout(), 503, {"error": "probe command bus is unavailable; try again"}),
+                                  (BusUnavailable(), 503, {"error": "probe command bus is unavailable; try again"})):
+            def raiser(*a, _e=exc):
+                raise _e
+            rig = self.rig(raiser)
+            try:
+                s, _, b = call(rig.port, "GET", path)
+                self.assertEqual((s, json.loads(b)), (status, body), type(exc).__name__)
+            finally:
+                rig.close()
 
 
 if __name__ == "__main__":

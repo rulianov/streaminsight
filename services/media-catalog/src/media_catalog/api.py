@@ -29,6 +29,7 @@ from .writeback import SyncedBody
 SERVED_BY = "media-catalog"
 UPLOAD_ID_PATH = re.compile(r"/v1/uploads/([^/]+)")
 READY_DB_TTL_S = 2.0
+MAX_SOURCE_CHARS = 8192          # legacy texts: "Triggered capture (<reason>) of input <name> (<id>)"; names are up to 4096 characters
 
 
 class Fail(Exception):
@@ -263,7 +264,14 @@ def make_handler(app: App) -> type[ApiHandler]:
             path, _ = self._query()
             if path == "/v1/files/meta":
                 data = self._request_json()
-                self._json(catalog.set_capture_meta(data["path"], data))
+                # 1.1.0 (additive, cycle 12): probe pods send the `source` text legacy stores next to a capture
+                # ("Live recording of input X"). Optional; absent or empty keeps the stored value (SET_META_SQL).
+                source = data.get("source")
+                if source is not None and not isinstance(source, str):
+                    raise ValueError("source must be text")
+                if source is not None and len(source) > MAX_SOURCE_CHARS:
+                    raise ValueError(f"source is longer than {MAX_SOURCE_CHARS} characters")
+                self._json(catalog.set_capture_meta(data["path"], data, source=source))
             else:
                 self._json({"error": "not found"}, 404)
 
