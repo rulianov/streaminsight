@@ -109,8 +109,13 @@ class KubeApi:
             raise self._wrap(exc) from None
 
     def apply_livesource(self, ns: str, name: str, body: dict[str, Any], field_manager: str) -> dict[str, Any]:
-        return self._call(self.custom.patch_namespaced_custom_object, GROUP, VERSION, ns, PLURAL, name, body,
-                          field_manager=field_manager, force=True, _content_type=APPLY)
+        result = self._call(self.custom.patch_namespaced_custom_object, GROUP, VERSION, ns, PLURAL, name, body,
+                            field_manager=field_manager, force=True, _content_type=APPLY)
+        if not isinstance(result, dict) or not (result.get("metadata") or {}).get("name"):
+            # kubernetes client 37.0.1 returns None for the 201 of a server-side-apply CREATE of a custom object (found in the cycle 11
+            # cluster test: the seed pass wrote the CRs but counted 0 writes and the cache upsert failed). Read the object back instead.
+            result = self._call(self.custom.get_namespaced_custom_object, GROUP, VERSION, ns, PLURAL, name)
+        return result
 
     def delete_livesource(self, ns: str, name: str) -> None:
         try:

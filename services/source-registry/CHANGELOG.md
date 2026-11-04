@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2
+- Fix (cycle 11 cluster test): with `kubernetes==37.0.1` the server-side-apply CREATE of a `LiveSource` returns `None` (HTTP 201), so the follower's
+  seed pass wrote every CR but then failed in `cache.upsert(None)`: `follower_writes_total` stayed 0, no `follower.synced` log, the owner uid
+  of a passphrase Secret would have been missing. `KubeApi.apply_livesource` now reads the object back when apply returns no object. The
+  follower also logs `follower.write_failed` (id and exception type only) for every failed write. Test: `KubeApiApplyTests`.
+
 ## 1.0.1
 - History fan-out: the POST to every `REG_HISTORY_OWNERS` `/v1/admin/purge` carries `"confirmation":"DELETE"` (owners refuse it without); strict-owner unit test added.
 

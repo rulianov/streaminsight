@@ -232,6 +232,7 @@ class Follower:
                 task[1]()
                 return task[0], None
             except Exception as exc:                                # noqa: BLE001
+                log("follower.write_failed", level="error", id=task[0], error=type(exc).__name__)
                 return task[0], f"write failed: {type(exc).__name__}"
 
         if tasks:
