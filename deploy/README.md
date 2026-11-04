@@ -491,6 +491,27 @@ helm upgrade alarm-service deploy/alarm-service -n streaminsight-staging --reset
   `config.testExitAfterPublish` is a tester-only fault injection; keep it empty. `legacy.readOnly=false` (read-write mount) is the weaker fallback of design 2.1 and needs the user's approval.
 - NATS and legacy-core are not readiness conditions of any pod.
 
+**Cluster test (tester, 2026-11-03/04): `tests/cycle7/`**, `KUBECONFIG=... tests/cycle7/run-all.sh` (numbered scripts, `common.sh`, `99-cleanup.sh`; loops run in the cluster from the tools pods `si7-drv` / `si7-sqll`).
+
+```bash
+tests/cycle7/15-soak-install.sh     # hourly CronJob cycle7-soak -> ConfigMap cycle7-soak-results (install first: the 24 h clock is the bridge window)
+tests/cycle7/04-gate-a-counts.sh    # after >= 2 h (GATE_A_MIN_S): SQL-L vs PostgreSQL vs /api/alarms/summary
+tests/cycle7/16-soak-final.sh       # >= 24 h after the bridge window start: prints "SOAK NOT COMPLETE" before that
+```
+
+- **Scratch pipeline** (`tests/cycle7/scratch.sh`, label `app.kubernetes.io/name=si7-scratch`, `99-cleanup.sh` removes it): own NATS server, a legacy stand-in (baseline `Store` + `ApiHandler` on a scratch SQLite, own PVC), a second bridge, ingest and API on schema `alscratch`.
+  All outage, stream-gap, delete, clean-all, id-reuse and crash tests run there; the shared PostgreSQL / NATS and legacy-core are never taken down. NetworkPolicies do not cut ESTABLISHED connections: an outage is the pod label (new connections refused) plus a dropped connection
+  (`pg_terminate_backend` for the pod address, or delete / recreate the scratch NATS pod, whose store is on a PVC).
+- **Operational notes found by the tests**
+  - Gate A and the matrix are byte-equal. The only known divergence is the order of rows with exactly equal `ts` in `list` with several `stream_ids` (SQLite plan dependent); the staging table holds 0 equal-`ts` rows in 37.7k.
+  - `GET /api/alarms/facets` without `since` (input editor code list) and `p1_last_hour` only cover the service window (no backfill): after the bridge window is older than 1 h `p1_last_hour` is equal; the all-time code list stays narrower until the window reaches 30 days.
+  - A PostgreSQL outage longer than about 90 s (`/healthz` stalls after 30 s, liveness 6 x 10 s) restarts the ingest pod; it resumes from `last_seq`, nothing is lost.
+  - With PostgreSQL blackholed (packets dropped) every `/api/alarms*` request waits the 5 s connect timeout before the legacy fallback answers; refused connections answer at once. `/readyz` takes 5 s in that case.
+  - Two bridges on one KV bucket: a revision conflict ends one of them with exit 1 (normally the second; once the first); with a Deployment (`Recreate`) there is never a second one.
+  - `helm rollback alarm-service` to a revision with `route.enabled=false` also removes the route (rollback of traffic and pods in one step).
+  - The ingest `alarms_antientropy_mismatched_blocks` gauge shows the repairs of the previous round: it returns to 0 within two periods (not one).
+  - A deliberately injected repair shows up in the soak records as `received_at - ts` up to the age of the repaired row (fault windows are in ConfigMap `cycle7-soak-results`, keys `fault-*`).
+
 ### 5.8 Cycle 11: source-registry, probe-gateway and the `LiveSource` CRD
 
 Two independently deployable services and one platform change. **source-registry** owns the input configuration (`POST /api/streams`, `/enabled`, `DELETE /api/streams/{id}`, `GET /api/inputs/export`,
