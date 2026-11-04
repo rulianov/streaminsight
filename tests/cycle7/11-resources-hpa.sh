@@ -21,11 +21,13 @@ for label, path in (("summary?minutes=1440", "/api/alarms/summary?minutes=1440")
 finish()
 PY
 KS exec -i si7-drv -- sh -c 'cat > /work/d_ratio.py' < "${TMPDIR:-/tmp}/d_ratio.py"
+if [[ -z "${SKIP_RATIO:-}" ]]; then
 echo "  --- (1a) real data"; drv_checks d_ratio.py legacy-core.streaminsight-ingest.svc alarm-service-api.streaminsight-staging.svc 30
 echo "  --- (1b) scratch with ~60k rows (PostgreSQL vs baseline SQLite)"
 if [[ -z "$(KS get pod si7s-api -o name 2>/dev/null)" ]]; then scr_up >/dev/null 2>&1 || bad "scratch up"; fi
 (drv d_tool.py http "http://si7s-legacy/ctl/burst?n=60000" >/dev/null 2>&1 &); sleep 90; sc_ctl "rate?n=0" >/dev/null; scr_wait_caught 90 >/dev/null || bad "scratch not caught up after the burst"
 echo "  scratch rows: P $(drv d_tool.py http http://si7s-api/v1/alarms/stats | jq .rows)"; drv_checks d_ratio.py si7s-legacy si7s-api 10
+fi
 echo "  --- (2) HPA scale-up under load"
 hp0=$(KS get hpa alarm-service-api -o jsonpath='{.status.currentReplicas}'); echo "  HPA replicas before: $hp0"
 bg_start hpaload d_load.py --target P --seconds "$HPA_LOAD_S" --threads 24 --path-set list10k --label hpa-load --max-fail 0

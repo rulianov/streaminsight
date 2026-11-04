@@ -18,6 +18,8 @@ ap.add_argument("--max-fail", type=int, default=0)
 ap.add_argument("--label", default="load")
 args = ap.parse_args()
 tgt = {"P": P, "G": G}.get(args.target) or (args.target, 80)
+import socket
+tgt = (socket.gethostbyname(tgt[0]), tgt[1])      # resolve ONCE: a lookup per request (search-domain expansion) overloads CoreDNS at hundreds of rps and fails in bursts
 now = time.time()
 U = "until=%f"
 SETS = {
@@ -46,7 +48,7 @@ def worker(idx, n, per_thread_interval):
         t0 = time.time()
         s, h, b, dt = http_req(tgt, p, timeout=20)
         with lock:
-            res.append((t0, s, dt, h.get("x-served-by", "")))
+            res.append((t0, s, dt, h.get("x-served-by", ""), b[:60] if s == 0 else b""))
         if per_thread_interval:
             nxt += per_thread_interval
             time.sleep(max(0.0, nxt - time.time()))
@@ -76,6 +78,12 @@ if bad_n:
     for r in bad_n:
         tl[int(r[0] - now)] = tl.get(int(r[0] - now), 0) + 1
     print(f"info: [{args.label}] non-2xx per second offset: {dict(sorted(tl.items())[:30])}")
+if bad_n:
+    kinds = {}
+    for r in bad_n:
+        k = (r[1], r[4].decode(errors="replace")[:50])
+        kinds[k] = kinds.get(k, 0) + 1
+    print(f"info: [{args.label}] failure kinds (status, error): {sorted(kinds.items(), key=lambda kv: -kv[1])[:5]}")
 sb = {r[3] for r in res}
 print(f"info: [{args.label}] X-Served-By values: {sorted(sb)}")
 check(len(bad_n) <= args.max_fail, f"[{args.label}] {len(bad_n)} non-2xx of {len(res)} (allowed {args.max_fail})")
