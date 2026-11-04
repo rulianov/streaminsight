@@ -24,7 +24,7 @@ if [[ "${KEEP_MEDIA:-0}" != 1 ]]; then
   cat "$CDIR/cleanup_media.py" | KI exec -i deploy/legacy-core -c legacy-core -- python - "$CAPS" "$UP" /var/lib/streamscope/pq "$MANIFEST" | sed 's/^/  /'
 fi
 # catalog rows and sessions of the tests
-n=$(cat_sql "WITH a AS (DELETE FROM capture_meta WHERE path LIKE '%/si5-%' OR path LIKE '%/hallmark-%-rec-90s.ts' OR path LIKE '%/hallmark-%-buffer.ts' RETURNING 1), b AS (DELETE FROM uploads WHERE filename LIKE 'si5-%' RETURNING 1) SELECT (SELECT count(*) FROM a), (SELECT count(*) FROM b)"); echo "  removed catalog rows / upload sessions: $n"
+n=$(cat_sql "WITH a AS (DELETE FROM capture_meta WHERE path LIKE '%/si5-%' OR path LIKE '%/hallmark-%-rec-90s.ts' OR path LIKE '%/hallmark-%-buffer.ts' OR path LIKE '%/SPORTS1-VVC-%-buffer.ts' OR path LIKE '%/uploads/capture.ts' RETURNING 1), b AS (DELETE FROM uploads WHERE filename LIKE 'si5-%' RETURNING 1) SELECT (SELECT count(*) FROM a), (SELECT count(*) FROM b)"); echo "  removed catalog rows / upload sessions: $n"
 # the legacy SQLite capture_meta rows of removed files are harmless (legacy filters by existing files)
 KI get pods -o name | grep -E 'ct5-' | xargs -r kubectl --kubeconfig="$KUBECONFIG" -n "$ING_NS" delete --ignore-not-found --wait=false >/dev/null 2>&1
 left=$(LX sh -c "ls $CAPS $UP | grep -c si5-" 2>/dev/null | tr -d ' '); [[ "${KEEP_MEDIA:-0}" == 1 || "${left:-0}" == 0 ]] && ok "no si5-* files left in captures/ and uploads/" || bad "$left si5-* files left"

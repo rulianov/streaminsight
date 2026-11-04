@@ -173,7 +173,7 @@ print(json.dumps({'status':x['status'],'error':x['error'],'rtp_loss':m['rtp_loss
 
 # cat_sql <SQL with %s> [params] : tab-separated rows from the catalog database (credentials stay in the pod)
 cat_sql() {
-  local args="[]"; [[ $# -gt 1 ]] && args=$(printf '%s\n' "${@:2}" | jq -R . | jq -sc .)
+  local args="null"; [[ $# -gt 1 ]] && args=$(printf '%s\n' "${@:2}" | jq -R . | jq -sc .)
   KI exec -i deploy/media-catalog-api -c media-catalog-api -- env "SQL=$1" "ARGS=$args" python -c "
 import json, os, psycopg
 with psycopg.connect(os.environ['CAT_DB_URL'], autocommit=True) as c:
