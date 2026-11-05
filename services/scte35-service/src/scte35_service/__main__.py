@@ -17,7 +17,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg = Config.from_env()
     cfg.require_db()
     from .store import PgStore
-    store = PgStore(cfg.db_url, cfg.db_schema, cfg.id_base)
+    store = PgStore(cfg.db_url, cfg.db_schema, cfg.id_base, pool_size=cfg.db_pool, pool_max_idle_s=cfg.pool_max_idle_s,
+                    encode_cache_mb=cfg.encode_cache_mb)
     if role == "migrate":
         log("migrate.done", schema_version=store.migrate(), schema=cfg.db_schema, id_base=cfg.id_base)
         return 0

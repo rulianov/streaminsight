@@ -46,6 +46,9 @@ class Config:
     ingest_start: str            # "first": replay the retained stream on the first start (default); "new": only messages after it
     version: str
     pod_name: str
+    db_pool: int = 4                  # persistent read connections of the API per pod (0 = a fresh connection per request, as 1.0.1)
+    pool_max_idle_s: float = 120.0
+    encode_cache_mb: float = 16.0     # memo of encoded list rows, keyed by the full row (0 = off); cannot go stale, see store.EncodeCache
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -76,6 +79,9 @@ class Config:
             ingest_start=start,
             version=e.get("SC_VERSION") or _version(),
             pod_name=e.get("POD_NAME") or socket.gethostname(),
+            db_pool=int(e.get("SC_DB_POOL", "4")),
+            pool_max_idle_s=float(e.get("SC_DB_POOL_MAX_IDLE_S", "120")),
+            encode_cache_mb=float(e.get("SC_ENCODE_CACHE_MB", "16")),
         )
 
     def require_db(self) -> None:

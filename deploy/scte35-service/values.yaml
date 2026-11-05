@@ -26,6 +26,10 @@ config:
   # still deliver the fallback answer); with it off (false or empty legacyUrl) it is /readyz (database ping, 503 and no endpoint when the DB is down).
   legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local
   legacyFallback: true
+  # API read latency (1.0.2, finding F10): persistent PostgreSQL read connections per API pod (0 = a connection per request) and the size in MB of the
+  # memo of encoded list rows (0 = off). The memo is keyed by the whole row, so it can never serve a deleted or changed row.
+  dbPool: 4
+  encodeCacheMb: 16
   natsUrl: nats://nats.streaminsight-data.svc:4222
   stream: EVENTS
   subjectFilter: "si.v1.scte35.>"

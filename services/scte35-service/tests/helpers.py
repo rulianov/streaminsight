@@ -31,6 +31,7 @@ def make_store(id_base: int = 1_000_000_000) -> PgStore:
 
 
 def _drop(store: PgStore, schema: str) -> None:
+    store.close()                                     # the pooled read connections
     with store._conn() as conn:
         conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
 

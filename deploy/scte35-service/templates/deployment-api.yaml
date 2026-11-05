@@ -39,6 +39,8 @@ spec:
             - { name: SC_HTTP_PORT, value: {{ .Values.api.httpPort | quote }} }
             - { name: SC_LEGACY_URL, value: {{ .Values.config.legacyUrl | quote }} }
             - { name: SC_LEGACY_FALLBACK, value: {{ .Values.config.legacyFallback | quote }} }
+            - { name: SC_DB_POOL, value: {{ .Values.config.dbPool | quote }} }
+            - { name: SC_ENCODE_CACHE_MB, value: {{ .Values.config.encodeCacheMb | quote }} }
           securityContext: {{- include "sc.containerSecurityContext" (dict "ctx" . "unconfined" .Values.api.appArmorUnconfined) | nindent 12 }}
           readinessProbe:       # NATS and legacy-core are never readiness conditions. The database is one only when the pod cannot
                                 # answer without it: with the DB-down fallback on (legacyFallback and a legacyUrl) the pod stays an endpoint

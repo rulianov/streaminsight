@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.2
+- Latency fix for cycle 8 finding F10 (P p95 1.70 x L p95 on identical data; docs/cycle8-fixes.md, section "Latency fix 1.0.2"). Response bytes, status
+  codes and headers are unchanged (parity test over 1,231 request pairs). (1) The read paths of the API (`/api/scte35`, `/api/scte35/facets`, `/v1`
+  events, event, facets) use a small pool of persistent PostgreSQL connections instead of a TCP connect, authentication and `search_path` start-up per
+  request (`SC_DB_POOL`, default 4 idle connections per pod, 0 = old behaviour; idle connections expire after `SC_DB_POOL_MAX_IDLE_S`, default 120; TCP
+  keepalives and `tcp_user_timeout` 10 s). A pooled connection found broken is replaced once and the read repeated; `/readyz`, ingest, anti-entropy,
+  purge, prune and stats keep using a fresh connection per operation, and a database outage still ends in `psycopg.Error` (503 / legacy fallback).
+  (2) `/api/scte35` without post filters builds the body from per-row JSON fragments memoised by the complete row (`SC_ENCODE_CACHE_MB`, default 16,
+  0 = off): the key contains every column, so a delete, purge, replace or re-ingest can never be served stale and no invalidation exists. Post-filter
+  queries and errors take the verbatim loop. (3) Facets no longer transfer `data` of rows whose derived columns are exact. (4) Headers and body leave in
+  one send() with TCP_NODELAY. Chart 0.1.2 passes `SC_DB_POOL` and `SC_ENCODE_CACHE_MB` (`config.dbPool`, `config.encodeCacheMb`).
+
 ## 1.0.1
 - Cycle 8 fixes (docs/cycle8-fixes.md). F1: an `ON CONFLICT (event_uuid)` hit whose stored row differs (data, stream_id, ts, path) is counted in
   `scte35_ingest_conflicting_duplicates_total` and logged as `ingest.conflicting_duplicate` (warning); an identical redelivery stays a silent no-op

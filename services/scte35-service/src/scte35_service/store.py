@@ -2,15 +2,20 @@
 `PgStore` is also the adapter ApiHandler talks to: `scte35_list` and `scte35_facets` reproduce Store.scte35_list / scte35_facets
 byte for byte (design 1.2): the SQL part runs in PostgreSQL, the post-filter loop and the Counter code are the legacy Python.
 
-One short-lived connection per operation (autocommit; explicit transactions where several statements must be atomic).
+Writes (ingest, anti-entropy, purge, prune) use one short-lived connection per operation (autocommit; explicit transactions where several
+statements must be atomic). The read paths of the API (`scte35_list`, `scte35_facets`, `/v1` events and facets) use a small pool of persistent
+connections (1.0.2, finding F10): no TCP connect, authentication or `search_path` start-up per request, and psycopg prepares the statements
+after five uses. A pooled connection that turns out to be broken is replaced once and the read retried; /readyz and every write keep using a
+fresh connection, so database outages are detected exactly as before.
 """
 from __future__ import annotations
 
 import json
 import math
 import re
+import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Iterator
@@ -112,20 +117,136 @@ def _like_pattern(q: Any) -> str:
     return f"%{escaped}%"
 
 
+class EncodeCache:
+    """Memo of the JSON text of one list item, keyed by the COMPLETE database row (id, ts, stream_id, command, event_id, pts_time, data).
+
+    The value is a pure function of the key (`json.dumps(item)` of the legacy item), so an entry can never be stale: a deleted, replaced or
+    re-ingested row has a different key or is simply not returned by the query any more. No invalidation is needed. Bounded in bytes (LRU).
+    """
+
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max(0, int(max_bytes))
+        self.lock = threading.Lock()
+        self.items: OrderedDict[tuple, bytes] = OrderedDict()
+        self.size = 0
+        self.hits = 0
+        self.misses = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.max_bytes > 0
+
+    def get_many(self, keys: list[tuple]) -> list[bytes | None]:
+        with self.lock:
+            out = []
+            for key in keys:
+                value = self.items.get(key)
+                if value is not None:
+                    self.items.move_to_end(key)
+                out.append(value)
+            self.hits += sum(v is not None for v in out)
+            self.misses += sum(v is None for v in out)
+            return out
+
+    def put_many(self, pairs: list[tuple[tuple, bytes]]) -> None:
+        with self.lock:
+            for key, value in pairs:
+                if key in self.items:
+                    continue
+                self.items[key] = value
+                self.size += len(value) + len(key[6])
+            while self.size > self.max_bytes and self.items:
+                key, value = self.items.popitem(last=False)
+                self.size -= len(value) + len(key[6])
+
+
 class PgStore:
-    def __init__(self, url: str, schema: str = "public", id_base: int = 1_000_000_000, connect_timeout: int = 5) -> None:
+    def __init__(self, url: str, schema: str = "public", id_base: int = 1_000_000_000, connect_timeout: int = 5,
+                 pool_size: int = 4, pool_max_idle_s: float = 120.0, encode_cache_mb: float = 16.0) -> None:
         if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", schema):
             raise ValueError(f"invalid schema {schema!r}")
         self.url, self.schema, self.id_base, self.connect_timeout = url, schema, int(id_base), connect_timeout
+        self.pool_size, self.pool_max_idle_s = max(0, int(pool_size)), float(pool_max_idle_s)
+        self._pool: list[tuple[psycopg.Connection, float]] = []
+        self._pool_lock = threading.Lock()
+        self.stats_counters = {"pool_connects": 0, "pool_reuses": 0, "pool_retries": 0}
+        self.encode_cache = EncodeCache(int(encode_cache_mb * 1024 * 1024))
+
+    def _connect(self, persistent: bool = False) -> psycopg.Connection:
+        extra = {}
+        if persistent:
+            # a peer that vanished without a FIN (node loss, firewall) must not hang a request: fail within ~10 s, then the retry reconnects
+            extra = {"keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 5, "keepalives_count": 3, "tcp_user_timeout": 10000}
+        return psycopg.connect(self.url, connect_timeout=self.connect_timeout, autocommit=True,
+                               options=f"-c search_path={self.schema}", **extra)
 
     @contextmanager
     def _conn(self) -> Iterator[psycopg.Connection]:
-        conn = psycopg.connect(self.url, connect_timeout=self.connect_timeout, autocommit=True,
-                               options=f"-c search_path={self.schema}")
+        conn = self._connect()
         try:
             yield conn
         finally:
             conn.close()
+
+    # ------------------------------------------------------------------ pooled reads
+    def _take(self) -> tuple[psycopg.Connection, bool]:
+        """-> (connection, reused). Idle connections older than pool_max_idle_s are dropped (the server or a proxy may have closed them)."""
+        now = time.monotonic()
+        stale: list[psycopg.Connection] = []
+        conn = None
+        with self._pool_lock:
+            while self._pool:
+                candidate, since = self._pool.pop()                  # most recently used first
+                if now - since > self.pool_max_idle_s or candidate.closed or candidate.broken:
+                    stale.append(candidate)
+                    continue
+                conn = candidate
+                break
+        for old in stale:
+            self._discard(old)
+        if conn is not None:
+            self.stats_counters["pool_reuses"] += 1
+            return conn, True
+        self.stats_counters["pool_connects"] += 1
+        return self._connect(persistent=True), False
+
+    @staticmethod
+    def _discard(conn: psycopg.Connection) -> None:
+        try:
+            conn.close()
+        except Exception:                                            # noqa: BLE001
+            pass
+
+    def _give_back(self, conn: psycopg.Connection) -> None:
+        healthy = (not conn.closed and not conn.broken and conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE)
+        if healthy:
+            with self._pool_lock:
+                if len(self._pool) < self.pool_size:
+                    self._pool.append((conn, time.monotonic()))
+                    return
+        self._discard(conn)
+
+    def _read(self, fn: Any) -> Any:
+        """Run fn(conn) on a pooled connection. If a REUSED connection is found broken, replace it once and run fn again (reads only)."""
+        conn, reused = self._take()
+        try:
+            try:
+                return fn(conn)
+            except psycopg.Error:
+                if not (reused and (conn.closed or conn.broken)):
+                    raise
+                self._discard(conn)
+                self.stats_counters["pool_retries"] += 1
+                conn = self._connect(persistent=True)
+                return fn(conn)
+        finally:
+            self._give_back(conn)
+
+    def close(self) -> None:
+        with self._pool_lock:
+            pool, self._pool = self._pool, []
+        for conn, _ in pool:
+            self._discard(conn)
 
     # ------------------------------------------------------------------ schema / health
     def migrate(self) -> int:
@@ -147,6 +268,45 @@ class PgStore:
     # ------------------------------------------------------------------ the legacy read API (ApiHandler branches call these)
     def scte35_list(self, f: dict[str, Any], limit: int = 2000) -> list[dict[str, Any]]:
         """Store.scte35_list (store.py:519-572): the SQL part in PostgreSQL (design 1.2), then the verbatim Python loop."""
+        query = self._list_query(f, limit)
+        if query is None:
+            return []
+        sql, params, _post = query
+        rows = self._read(lambda conn: conn.execute(sql, params).fetchall())
+        return self._post_filter(f, rows, limit)
+
+    def scte35_list_body(self, f: dict[str, Any], limit: int = 2000) -> bytes:
+        """The exact bytes of `json.dumps(scte35_list(f, limit), separators=(",", ":"), default=str).encode()`, built without parsing
+        and re-encoding rows that were encoded before (EncodeCache). Post-filter queries take the verbatim loop."""
+        query = self._list_query(f, limit)
+        if query is None:
+            return b"[]"
+        sql, params, post = query
+        rows = self._read(lambda conn: conn.execute(sql, params).fetchall())
+        if post or not self.encode_cache.enabled:
+            return json.dumps(self._post_filter(f, rows, limit), separators=(",", ":"), default=str).encode()
+        return self._encode_rows(rows[:max(limit, 1)])
+
+    def _encode_rows(self, rows: list[tuple]) -> bytes:
+        """Without post filters the baseline loop keeps every row (it stops after max(limit, 1) of them): item = the row as a dict with
+        `data` parsed. Bad stored JSON raises exactly where the baseline loop raises (json.loads, then event.get)."""
+        cache = self.encode_cache
+        found = cache.get_many(rows)                      # a row tuple is hashable: (id, ts, stream_id, command, event_id, pts_time, data)
+        fresh: list[tuple[tuple, bytes]] = []
+        for i, row in enumerate(rows):
+            if found[i] is None:
+                item = dict(zip(LEGACY_KEYS, row))
+                event = json.loads(item["data"])
+                event.get("detail")                        # the baseline loop calls event.get("detail"): an AttributeError for a non-object
+                item["data"] = event
+                found[i] = json.dumps(item, separators=(",", ":"), default=str).encode()
+                fresh.append((row, found[i]))
+        if fresh:
+            cache.put_many(fresh)
+        return b"[" + b",".join(found) + b"]"
+
+    def _list_query(self, f: dict[str, Any], limit: int) -> tuple[str, tuple, bool] | None:
+        """The checks and the SQL of Store.scte35_list. -> (sql, params, post_mode), or None when the answer is the empty list."""
         since = f.get("since") or 0
         until = f.get("until") or time.time() + 60
         clauses, values = ["ts >= %s", "ts <= %s"], [since, until]
@@ -173,14 +333,12 @@ class PgStore:
             raise RuntimeError("LIKE or GLOB pattern too complex")           # sqlite3.OperationalError in the monolith: not caught either
         # SQLite binds NaN as NULL (nothing compares true); PostgreSQL orders NaN above every number.
         if any(isinstance(v, float) and math.isnan(v) for v in (since, until)):
-            return []
+            return None
         # PostgreSQL text cannot hold NUL; the monolith matches nothing for a NUL-containing string.
         if any(isinstance(v, str) and "\x00" in v for v in values[2:]):
-            return []
-        with self._conn() as conn:
-            rows = conn.execute(f"SELECT {COLUMNS} FROM scte35 WHERE {' AND '.join(clauses)} ORDER BY ts DESC, id ASC LIMIT %s",
-                                (*values, None if n < 0 else n)).fetchall()
-        return self._post_filter(f, rows, limit)
+            return None
+        sql = f"SELECT {COLUMNS} FROM scte35 WHERE {' AND '.join(clauses)} ORDER BY ts DESC, id ASC LIMIT %s"
+        return sql, (*values, None if n < 0 else n), bool(post)
 
     @staticmethod
     def _post_filter(f: dict[str, Any], rows: list[tuple], limit: int) -> list[dict[str, Any]]:
@@ -210,13 +368,18 @@ class PgStore:
         return result
 
     def scte35_facets(self) -> dict[str, Any]:
-        """Store.scte35_facets (store.py:574-596). SQLite orders equal counts by the grouped column DESC (measured, design 1.2)."""
-        with self._conn() as conn:
+        """Store.scte35_facets (store.py:574-596). SQLite orders equal counts by the grouped column DESC (measured, design 1.2).
+        `data` is only needed for rows whose derived columns are not exact; the others are not transferred."""
+        def run(conn: psycopg.Connection) -> tuple[list, list, list]:
             streams = conn.execute("SELECT stream_id, count(*) AS count FROM scte35 GROUP BY stream_id "
                                    "ORDER BY count DESC, stream_id DESC").fetchall()
             commands = conn.execute("SELECT command, count(*) AS count FROM scte35 GROUP BY command "
                                     "ORDER BY count DESC, command DESC").fetchall()
-            recent = conn.execute("SELECT pid, seg_labels, derived_exact, data FROM scte35 ORDER BY ts DESC, id ASC LIMIT 5000").fetchall()
+            recent = conn.execute("SELECT pid, seg_labels, derived_exact, CASE WHEN derived_exact THEN NULL ELSE data END FROM scte35 "
+                                  "ORDER BY ts DESC, id ASC LIMIT 5000").fetchall()
+            return streams, commands, recent
+
+        streams, commands, recent = self._read(run)
         return {"streams": [{"stream_id": r[0], "count": r[1]} for r in streams],
                 "commands": [{"command": r[0], "count": r[1]} for r in commands],
                 **self._pid_label_facets(recent)}
@@ -261,8 +424,7 @@ class PgStore:
             values.extend([after[0], after[0], after[1]])
         sql = (f"SELECT {COLUMNS}, origin, kind, analysis_id FROM scte35 WHERE {' AND '.join(clauses)} "
                "ORDER BY ts DESC, id ASC LIMIT %s")
-        with self._conn() as conn:
-            rows = conn.execute(sql, (*values, limit)).fetchall()
+        rows = self._read(lambda conn: conn.execute(sql, (*values, limit)).fetchall())
         return [self._v1_row(r) for r in rows]
 
     @staticmethod
@@ -273,18 +435,21 @@ class PgStore:
         return item
 
     def v1_event(self, row_id: int) -> dict[str, Any] | None:
-        with self._conn() as conn:
-            row = conn.execute(f"SELECT {COLUMNS}, origin, kind, analysis_id FROM scte35 WHERE id = %s", (row_id,)).fetchone()
+        row = self._read(lambda conn: conn.execute(f"SELECT {COLUMNS}, origin, kind, analysis_id FROM scte35 WHERE id = %s",
+                                                   (row_id,)).fetchone())
         return self._v1_row(row) if row else None
 
     def v1_facets(self, since: float, until: float) -> dict[str, Any]:
-        with self._conn() as conn:
+        def run(conn: psycopg.Connection) -> tuple[list, list, list]:
             streams = conn.execute("SELECT stream_id, count(*) AS count FROM scte35 WHERE ts >= %s AND ts <= %s GROUP BY stream_id "
                                    "ORDER BY count DESC, stream_id DESC", (since, until)).fetchall()
             commands = conn.execute("SELECT command, count(*) AS count FROM scte35 WHERE ts >= %s AND ts <= %s GROUP BY command "
                                     "ORDER BY count DESC, command DESC", (since, until)).fetchall()
-            recent = conn.execute("SELECT pid, seg_labels, derived_exact, data FROM scte35 WHERE ts >= %s AND ts <= %s "
-                                  "ORDER BY ts DESC, id ASC LIMIT 5000", (since, until)).fetchall()
+            recent = conn.execute("SELECT pid, seg_labels, derived_exact, CASE WHEN derived_exact THEN NULL ELSE data END FROM scte35 "
+                                  "WHERE ts >= %s AND ts <= %s ORDER BY ts DESC, id ASC LIMIT 5000", (since, until)).fetchall()
+            return streams, commands, recent
+
+        streams, commands, recent = self._read(run)
         return {"streams": [{"stream_id": r[0], "count": r[1]} for r in streams],
                 "commands": [{"command": r[0], "count": r[1]} for r in commands],
                 **self._pid_label_facets(recent)}

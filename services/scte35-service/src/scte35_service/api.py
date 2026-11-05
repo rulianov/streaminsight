@@ -10,6 +10,7 @@ import base64
 import json
 import math
 import signal
+import socket
 import threading
 import time
 from dataclasses import dataclass
@@ -137,6 +138,33 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
         def log_message(self, fmt: str, *args: object) -> None:
             pass
 
+        def setup(self) -> None:
+            super().setup()
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)        # headers and body leave in one send anyway
+            except OSError:
+                pass
+
+        _pending_body: bytes | None = None
+
+        def _send(self, body: bytes, content_type: str, status: int = 200, headers: dict[str, str] | None = None) -> None:
+            """ApiHandler._send with the same status line, headers and body bytes, but the body goes out in the same send() as the headers
+            (one syscall and one TCP segment train instead of two writes)."""
+            self._pending_body = body if self.command != "HEAD" else None
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for name, value in (headers or {"Cache-Control": "no-store"}).items():
+                self.send_header(name, value)
+            self.end_headers()
+            self._pending_body = None
+
+        def flush_headers(self) -> None:
+            if self._pending_body is not None and hasattr(self, "_headers_buffer"):
+                self._headers_buffer.append(self._pending_body)
+                self._pending_body = None
+            super().flush_headers()
+
         def _request_json(self) -> dict:
             if int(self.headers.get("Content-Length", "0")) > MAX_BODY:
                 self.close_connection = True          # the body is not read; do not reuse the connection
@@ -234,10 +262,11 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                         int(query["event_id"]) if query.get("event_id") else None
                     ),
                 }
-                self._json(
-                    self.manager.store.scte35_list(
+                self._send(
+                    self.manager.store.scte35_list_body(
                         filters, min(int(query.get("limit", 2000)), 10000)
-                    )
+                    ),
+                    "application/json",
                 )
             # ---- additive /v1
             elif path == "/v1/scte35/events":
