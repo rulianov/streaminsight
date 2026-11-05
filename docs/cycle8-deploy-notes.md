@@ -35,3 +35,22 @@ in-cluster GET /api/scte35?limit=2 returned 200 JSON.
 Notes: `deploy/kaniko/build.sh` log streaming ends with "failed to create fsnotify watcher: too many open files" (node inotify limit) and the script then reports
 "timed out waiting for the condition" for the first two builds; the Jobs actually completed (Complete 1/1) and the images are in ECR, so check job status and ECR instead of trusting the script exit.
 Rollback: `helm rollback legacy-bridge-scte35 1 -n streaminsight-ingest`, `helm rollback ts-analysis 24 -n streaminsight-ingest`, `helm rollback scte35-service 3 -n streaminsight-staging`.
+
+## Latency release 1.0.2 (deployer, 2026-11-05)
+
+Image (ECR 123456789012, us-east-1), built with Kaniko from HEAD af4ae8c:
+- streaminsight/scte35-service:1.0.2-af4ae8c @ sha256:65ae103a06c2d99341ed74946ccc7ce93892c35327787e652499da1a69c06b57
+
+Build note: the Kaniko context must be assembled first with `services/scte35-service/prepare-context.sh` (puts `baseline/` into `build-context/scte35-service`, git-ignored).
+The first attempt with `services/scte35-service` as context failed (`lstat /workspace/baseline`, Job kaniko-scte35-service-1-0-2-af4ae8c-153531 Failed, nothing pushed). The second Job (...-153632) completed; the script again printed the fsnotify/"timed out" message, so completion was checked with `kubectl wait` and ECR.
+
+Helm: scte35-service rev 6 -> 7 (chart 0.1.2, app 1.0.2, `--reset-then-reuse-values --wait`, only image.tag set; route OFF; dbPool 4 and encodeCacheMb 16 are chart defaults). Rev 6 was the earlier "Rollback to 4" (1.0.1-33b9201).
+
+Verification:
+- API pods scte35-service-api-76999549d7-{8crmx,lqmfj} 1/1 Running on 1.0.2-af4ae8c, readiness path /healthz; old pods terminated.
+- Ingest scte35-service-ingest-86cc967bc6-l9ccd Running, `ingest.subscribed` from_seq 23298 (stream 1..23359), anti-entropy requested normally, no replay problem.
+- In-cluster GET http://scte35-service-api/api/scte35?limit=2 -> 200 application/json (4917 B); /api/scte35/facets -> 200 application/json (627 B). Both ~23 ms in the pod log (first requests, cold).
+- Pod logs: no errors.
+- PostgreSQL (si-pg-1, read-only pg_stat_activity): role scte35 has 2 connections (both idle); 10 client backends in total vs max_connections 100. Pool bound is 4 idle per API pod.
+
+Rollback: `helm rollback scte35-service 6 -n streaminsight-staging` (1.0.1-33b9201, chart 0.1.1).
