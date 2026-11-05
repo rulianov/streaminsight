@@ -212,6 +212,8 @@ def measured_bitrates(status_url: str) -> dict[str, float]:
     """Read-only GET of the staging legacy `/api/status`: current bitrate per input id."""
     with urllib.request.urlopen(status_url.rstrip("/") + "/api/status", timeout=10) as response:
         items = json.loads(response.read())
+    if isinstance(items, dict):          # the real /api/status answers {"streams": [...]} (found by the cycle 12 cluster test)
+        items = items.get("streams", [])
     return {item["id"]: float((item.get("metrics") or {}).get("bitrate_bps") or 0) for item in items}
 
 
