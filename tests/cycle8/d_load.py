@@ -56,6 +56,33 @@ elif cmd == "timing" and "--r" in sys.argv:        # timing --r <ref-host> <n> :
         _, _, br, _ = http_req(ref, path)
         _, _, bp, _ = http_req(P, path)
         print(f"info: {name}: R p50={pct(tr, .5) * 1000:.1f} p95={pct(tr, .95) * 1000:.1f} ms | P p50={pct(tp, .5) * 1000:.1f} p95={pct(tp, .95) * 1000:.1f} ms | P/R p95 = {pct(tp, .95) / pct(tr, .95):.2f}; payload R={len(br)} B P={len(bp)} B")
+elif cmd == "rounds":        # rounds <rounds> <n> <window_start_ts> : P vs L (and P vs R if --r) over several rounds; Q2 on the SAME window since=wst+1 until=fixed (identical bodies required), Q2 unfiltered, facets
+    rounds, n, wst = int(sys.argv[2]), int(sys.argv[3]), float(sys.argv[4])
+    ref = None
+    if "--r" in sys.argv:
+        h = sys.argv[sys.argv.index("--r") + 1]
+        ref = (h if "." in h else h + ".streaminsight-staging.svc.cluster.local", 80)
+    until = time.time() - 60
+    paths = {"Q2 same window (since=window_start, until fixed)": f"/api/scte35?since={wst + 1}&until={until}&limit=2000", "Q2 limit=2000 (unfiltered)": "/api/scte35?limit=2000", "facets": "/api/scte35/facets"}
+    for name, path in paths.items():
+        tl_all, tp_all, tr_all, ratios, rr = [], [], [], [], []
+        for _r in range(rounds):
+            tl, tp, tr = [], [], []
+            for _ in range(n):
+                tl.append(http_req(L, path)[3]); tp.append(http_req(P, path)[3])
+                if ref:
+                    tr.append(http_req(ref, path)[3])
+            ratios.append(pct(tp, .95) / pct(tl, .95)); tl_all += tl; tp_all += tp
+            if ref:
+                rr.append(pct(tp, .95) / pct(tr, .95)); tr_all += tr
+            print(f"info:   round {_r + 1}: L p95={pct(tl, .95) * 1000:.1f} ms P p95={pct(tp, .95) * 1000:.1f} ms P/L={ratios[-1]:.2f}" + (f" R p95={pct(tr, .95) * 1000:.1f} ms P/R={rr[-1]:.2f}" if ref else ""))
+        s_l, _, bl, _ = http_req(L, path)
+        s_p, _, bp, _ = http_req(P, path)
+        same = (s_l, bl) == (s_p, bp)
+        pooled = pct(tp_all, .95) / pct(tl_all, .95)
+        print(f"info: {name}: pooled L p50={pct(tl_all, .5) * 1000:.1f} p95={pct(tl_all, .95) * 1000:.1f} ms | P p50={pct(tp_all, .5) * 1000:.1f} p95={pct(tp_all, .95) * 1000:.1f} ms | pooled P/L p95={pooled:.2f}, per round {[round(x, 2) for x in ratios]}"
+              + (f" | pooled P/R p95={pct(tp_all, .95) / pct(tr_all, .95):.2f}" if ref else "") + f"; payload L={len(bl)} B P={len(bp)} B; bodies identical={same}")
+        check(pooled <= 1.2, f"{name}: P p95 <= 1.2 x L p95 (pooled ratio {pooled:.2f}, {rounds} rounds x {n}; bodies identical={same})")
 elif cmd == "timing":
     n = int(sys.argv[2])
     now = time.time()

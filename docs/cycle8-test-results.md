@@ -64,3 +64,110 @@ cluster-scoped object was created. Nothing was sent to 192.0.2.159; no write was
 
 - Helm: `scte35-service` rev 3 (content of rev 1, after the rollback test), `legacy-bridge-scte35` rev 1 (fresh install from the saved values after uninstall), `ts-analysis` rev 24, `legacy-bridge` rev 5 and `alarm-service` rev 13 untouched; `route.enabled=false`; legacy-core 0 restarts; no scratch objects, `scscratch` and `tascratch` schemas dropped.
 - Added to the real data (not deleted): analyses 1000000, 1000001, 1000002 of `capture.ts` (0 events each) in ts-analysis; no SCTE-35 rows were added or removed in the real `scte35` database by the tests.
+
+---
+
+# Fix release re-test (scte35-service 1.0.1-33b9201, ts-analysis 1.1.1-33b9201, legacy-bridge-scte35 1.1.1-33b9201)
+
+Run 2026-11-05 09:20 - 10:55 PST (17:20 - 18:55 UTC), staging, default kubeconfig, route OFF, same method as above (scratch pipeline for everything destructive). Scripts in `tests/cycle8/` (new or changed:
+`17-purge-native.sh` + `d_purge.py`, `11b-timing-rounds.sh` + `d_load.py rounds`, F1/F3/F4 hard checks in `06`, `07` (`d_dedupe.py`), `08`, `09`, `15` (`SOAK_RESET=1`), `16`, `d_soak.py`). Nothing was sent to 192.0.2.159, legacy-core was
+not restarted or written, the alarm `legacy-bridge` (rev 5) and `alarm-service` (rev 13) were not touched, the cycle 12 objects were not touched, no backfill.
+
+## Result table
+
+| Gate | Script | Result | Evidence |
+|---|---|---|---|
+| Preconditions (versions 1.0.1 / 1.1.1, route OFF, pods ready, 0 restarts, EVENTS, KV, SQLite, alarm releases untouched) | 01 | PASS 21/21 | script expected bridge version 1.1.0: fixed to 1.1.1 (test script) |
+| Unit tests in the new images (bridge 60, scte35-service 113 incl. 1,231-pair parity, ts-analysis 28 incl. fan-out, `never_reused`, `raises_an_empty`, event key) | 02 | PASS 5/5 | no `test_*` schema left |
+| Parity P = L / P = R on the real pipeline (closed windows, 20 recorded queries x windows, error shapes, methods, 300 random) | 03 | PASS 20/20 | before purge 843 + 789 requests, after purge (237 rows, no native row) 789 (P = L) + 843 (P = R), 0 differences (status, bytes, Content-Type, Cache-Control) |
+| Gate A counts/identity on the real window | 04 | PASS 11/11 | before purge 210 rows, after purge 238 rows equal (counts, (id, ts), sha256(data), columns), window age 12.8 h / 14 h |
+| Bridge restart / idempotency (real + scratch) | 05 | PASS 31/31 | |
+| F1 ingest: conflicting duplicate counted | 07 | PASS | `scte35_ingest_conflicting_duplicates_total` +1 for a different payload under the old key (row kept, warning `ingest.conflicting_duplicate` in the log); +0 for a true redelivery (new Nats-Msg-Id, same payload); +0 for two reused analysis ids with distinct `.<created_ms>` keys, both stored |
+| F1 ts-analysis: ids never reused after emptying the table | 09 | PASS | deployed image on scratch schema `tascratch`: ids 1000006, 1000007, delete_all (2), migrate, next id 1000008. Also unit tests `test_ids_are_never_reused_after_the_table_is_emptied` and `test_migrate_still_raises_an_empty_unused_sequence_to_a_higher_base` pass in the image (02) |
+| F1 real EVENTS: no duplicate Nats-Msg-Id in the new key format | 06 | PASS (vacuous) | 0 messages in the new format yet (`new_format_ids` 0): no cue-bearing clip exists, so the real pipeline did not exercise the new key; the 319 old-format duplicates are history |
+| Ordering / dedupe / id reuse / poison / sync / anti-entropy (scratch) | 07 | PASS 22/22 | one earlier run failed 5 checks (poison counted +0, ingest cursor) because it ran right after the previous run while the scratch ingest was still behind; the rerun passed 22/22 |
+| Outages (scratch): O1 NATS 120 s, O2 PostgreSQL 300 s, O3 API fallback, O4 fallback=false, O5 both down, O6 gap | 08 | PASS (25 of 26 as run, see below) | F3 O1: bridge `lag_s` 129.2 s with `cursor_id 4357 < legacy_max_id 4744` and `last_error` set; F3 O2: stats `ingest_lag_s` 299.9 (`ingest_status_stale` true), gauge `scte35_ingest_lag_seconds` 301.1 s after a 300 s cut. O3 8/8, O5 2/2, O4 5/5, 503 in 0.0 s with both down. O1/O2 converge, P == stand-in |
+| F4 gap counters (scratch O6) | 08 | PASS with a note | `ingest_gap_stream_messages_total` +99 = log `stream_messages` 99 (raw range), stats has `gap_stream_messages` and `native_gap_messages`; `native_gap_messages_total` +0 (estimate 0, see F9). The one FAIL in that run was my script threshold (>= 100, the gap was 99); the threshold is now >= 50, the full 08 was not rerun |
+| F2 readiness with PostgreSQL cut (scratch pod with the chart's probe) | 08b | PASS 5/5 | probe `/healthz`; 25 s into the cut Ready=True, endpoint kept, request through the Service -> 200 with the fallback answer in 0.0 s, direct pod `X-SI-Upstream: legacy-core`; Ready again 12 s after PostgreSQL returned. Deployed API probe is `/healthz` (ingest `/readyz`) |
+| F2 fallback=false still 503 | 08 O4 | PASS | 503 `database unavailable` for list, facets, filtered list |
+| Deletes / purge fan-out (scratch) D1-D4, P1, P2 | 09 | PASS 33/33 | after two test-script fixes (see Findings T1, T2) |
+| `/v1` API contract | 10 | PASS 36/36 | stats now also has `gap_stream_messages` |
+| Security / logs | 12 | PASS 41/41 | |
+| Rolling update / rollback under 5 rps, bridge upgrade/rollback/uninstall+reinstall | 14 | PASS 30/30 | scte35-service rev 5 (upgrade) then rev 6 (rollback to the content of rev 4); legacy-bridge-scte35 reinstalled from the saved values (rev 1 again), `bridge.resume`, window_start_ts unchanged (1793853920.34), tail resets 0 |
+| PURGE of stale native rows | 17 | PASS 6/6 | see below |
+| Timing P p95 <= 1.2 x L (identical data) | 11b | **FAIL** | Q2 identical bodies: P/L 1.70; see below |
+| HPA scale up/down (11) | not re-run | not tested | not on the list of this re-test; the pods briefly went to 3 API replicas after the timing/purge calls |
+
+## Purge (user-approved) of stale native rows in the real `scte35` database
+
+Method: service's own `POST /v1/admin/purge` through the Service, narrowest scope `scope=analysis`, one call per distinct `analysis_id` (86 calls); the service deletes `origin <> 'legacy'` only. Checked before: every row with
+`origin <> legacy` has `id >= 1,000,000,000` and every row with `id < 1,000,000,000` is `origin = legacy` (0 exceptions), so "native" = "id >= idBase" = the ts-analysis `file` analyses. No existing ts-analysis analysis has SCTE-35
+events, so none of these rows belongs to a live analysis. No other table, no database drop, no legacy-core data, no alarms.
+
+| | before | after |
+|---|---|---|
+| total rows | 4,740 | 237 (new live rows arrive; 238-239 a few minutes later) |
+| native rows (origin analysis, kind file, ids 1,000,000,000 - 1,000,004,817) | 4,503 in 94 (stream, analysis id) groups | 0 |
+| legacy-mirrored rows (id < idBase) | 237 (ids 2585 - 2821, sha256 of (id, ts) list 5d283e2481c49e1e) | 237 (same hash) |
+| deleted per call | 4,503 of 4,503 expected (every call equals the counted group sum) | |
+
+Count by (stream_id, analysis_id) before the purge (evidence; analysis ids repeat across files because of F1; 94 groups, 4503 rows):
+
+- `file:hallmark-20261103-171848-trigger-SCTE-35-time-signal.ts` (7 rows): 1000005 (1), 1000006 (1), 1000008 (1), 1000014 (1), 1000016 (1), 1000019 (1), 1000063 (1)
+- `file:hallmark-20261103-204754-trigger-SCTE-35-time-signal.ts` (2 rows): 1000089 (1), 1000092 (1)
+- `file:si6-b1.ts` (12 rows): 1000023 (4), 1000035 (4), 1000066 (4)
+- `file:si6-b10.ts` (12 rows): 1000032 (4), 1000044 (4), 1000075 (4)
+- `file:si6-b2.ts` (15 rows): 1000019 (3), 1000024 (4), 1000036 (4), 1000067 (4)
+- `file:si6-b3.ts` (16 rows): 1000020 (4), 1000025 (4), 1000037 (4), 1000068 (4)
+- `file:si6-b4.ts` (12 rows): 1000026 (4), 1000038 (4), 1000069 (4)
+- `file:si6-b5.ts` (12 rows): 1000027 (4), 1000039 (4), 1000070 (4)
+- `file:si6-b6.ts` (12 rows): 1000028 (4), 1000040 (4), 1000071 (4)
+- `file:si6-b7.ts` (12 rows): 1000029 (4), 1000041 (4), 1000072 (4)
+- `file:si6-b8.ts` (12 rows): 1000030 (4), 1000042 (4), 1000073 (4)
+- `file:si6-b9.ts` (12 rows): 1000031 (4), 1000043 (4), 1000074 (4)
+- `file:si6-prog.ts` (4248 rows): 1000017 (192), 1000022 (48), 1000028 (188), 1000030 (188), 1000031 (188), 1000034 (192), 1000037 (188), 1000040 (188), 1000045 (192), 1000047 (192), 1000048 (192), 1000051 (192), 1000054 (192), 1000057 (192), 1000062 (192), 1000065 (188), 1000076 (192), 1000078 (192), 1000079 (192), 1000082 (192), 1000085 (192), 1000088 (192), 7000005 (192)
+- `file:si6-s1.ts` (103 rows): 1000000 (4), 1000001 (4), 1000009 (4), 1000011 (4), 1000013 (4), 1000015 (4), 1000016 (3), 1000018 (4), 1000021 (4), 1000033 (4), 1000046 (4), 1000050 (4), 1000052 (4), 1000053 (4), 1000055 (4), 1000056 (4), 1000058 (4), 1000061 (4), 1000064 (4), 1000065 (4), 1000083 (4), 1000084 (4), 1000090 (4), 1000093 (4), 1000094 (4), 7000006 (4)
+- `file:si6-s1b.ts` (16 rows): 1000002 (4), 1000003 (4), 1000010 (4), 1000012 (4)
+
+After the purge: P parity with L and R re-run (03: 0 differences, 789 + 843 requests; R holds 238 legacy + 0 native rows), Gate A (04) PASS on 238 rows, `antientropy_mismatched_blocks` 0, ingest lag 0.
+
+## Timing gate after the purge (11b, GET only, 5 rounds x 40 alternating requests, GET from inside the cluster)
+
+| Query | L p95 | P p95 | P/L | P/R (baseline on exactly P's rows) | payload |
+|---|---|---|---|---|---|
+| Q2 `limit=2000&since=window_start&until=fixed` (identical bodies, 237-238 rows) | 26.0 ms | 44.3 ms | **1.70** (rounds 1.64 1.81 1.70 1.73 1.66) | 1.81 | 553,944 B both |
+| Q2 `limit=2000` unfiltered (L: 1,198 rows, P: 238, not identical data) | 127.4 ms | 44.9 ms | 0.35 | 1.88 | L 2,786,162 B, P 553,944 B |
+| facets (L: 1,198 rows, P: 238, not identical data) | 71.5 ms | 29.7 ms | 0.42 | **2.02** on identical data (R p95 14.3 ms) | 634 B / 625 B |
+
+Result: the gate as specified (P p95 <= 1.2 x L with identical data) FAILS: 1.70 for Q2 on the identical window and 2.02 vs R for facets. In absolute terms P adds about 18 ms (Q2, 554 KB) and 15 ms (facets). P is faster than L only where L has to
+serialise more rows (history before `window_start_ts` is deliberately not mirrored: no backfill), which is not equal data. Earlier numbers (Q2 1.45, facets 1.29-1.39 with 4,508 rows) are not comparable: with the native rows gone the
+payload is smaller and the fixed per-request cost of the Service path dominates (F6). Observed during this run, 3 API pods running, CPU 0%.
+
+## Findings (fix release)
+
+| ID | Severity | Finding |
+|---|---|---|
+| F1 | Closed (verified) | ingest counts and keeps a conflicting duplicate; ts-analysis never reuses ids after emptying the table; the `.<created_ms>` key exists in code and unit tests, but the real pipeline has no new-format message yet (no cue-bearing analysis) |
+| F2 | Closed (verified) | fallback reachable through the Service; fallback=false still 503 |
+| F3 | Closed (verified) | bridge `lag_s` and `ingest_lag_s` grow and show the backlog during a NATS cut and a PostgreSQL cut |
+| F4 | Partly closed | raw `ingest_gap_stream_messages_total` is correct (+99 for a 99-message gap) |
+| F9 | Low | the native gap estimate is global (native share of all stored rows, here 9/6,000) and not the share of the lost range: the scratch gap lost 6 native messages, the estimate was 0 (`native_messages_estimate` 0 in the log). It cannot be better than an estimate (evicted messages are unreadable) but it under-counts bursts of native events; consider also logging the native share of the last N seconds, or documenting that 0 does not mean none |
+| F10 | Medium (performance, open) | P/L p95 1.70 (Q2, identical bodies) and P/R 2.0 for facets with 238 rows: the timing gate is not met; per-request overhead of the Service path (about +15-18 ms) dominates now. Decision for the main session / architect (cache, lighter serialisation, or accept with an absolute budget) |
+| F5-F8 | unchanged | |
+| T1 | test script | `09` left a queued analysis in `tascratch` after my F1 step and blocked the next run's `DELETE /api/database` (400 `wait for running analyses`): the F1 step now empties the schema; `09` purges native rows of the scratch API before the facets comparison (rows of 07/08 made D2 facets differ) |
+| T2 | test script | `01` expected bridge 1.1.0, `07` check 3/5 ordering with the 2c step (moved to the end), `02-scratch-up` list call lacked a retry (kubectl websocket 1006), `08` gap threshold |
+
+## Not tested (fix release)
+
+- A real cue-bearing analysis through ts-analysis 1.1.1 (no such clip without writing to legacy-core's volume): the new key format, `created_ms` and the conflict counter on the real pipeline are covered on scratch and in unit tests only.
+- HPA scale up/down (11) and legacy impact (13) were not re-run.
+- Full rerun of `08` after the last threshold fix; 15/16 final evaluation (24 h not elapsed).
+- `X-Served-By` at the Gateway (route OFF).
+
+## Soak restart
+
+- Old window (bridge window start 2026-11-05 04:45:20 UTC): 14 hourly records, 14 pass, saved before the reset; ConfigMap `cycle8-soak-results` was deleted and recreated, and the CronJob `cycle8-soak` re-applied (env `SOAK_WINDOW_START`).
+- New window start (after redeploy, after purge, after all faults): **2026-11-05 18:51:40 UTC = 10:51:40 PST** (epoch 1793904700.67, ConfigMap key `soak_start_ts`, CronJob env `SOAK_WINDOW_START`; `d_soak.py` and `16-soak-final.sh` use max(bridge window start, soak_start_ts)).
+- **Window end: 2026-11-06 18:51:40 UTC = 2026-11-06 10:51:40 PST.** Run `tests/cycle8/16-soak-final.sh` after the :05 job, from 2026-11-06 19:10 UTC = 11:10 PST. A dry run of 16 now shows the new window (age 0.02 h, "SOAK NOT COMPLETE").
+- Do not restart or scale scte35-service, legacy-bridge-scte35 or legacy-core before then (faults would go to the `fault-*` keys only if a script records them).
+- State: scte35-service Helm rev 6 (content of rev 4, 1.0.1), legacy-bridge-scte35 rev 1 (fresh install from the saved values, 1.1.1), ts-analysis rev 25; alarm releases untouched; scratch objects and schemas removed.

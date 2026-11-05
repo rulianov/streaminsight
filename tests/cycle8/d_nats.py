@@ -79,7 +79,10 @@ async def main():
                     prod.setdefault(mid.split("/")[0], Counter())
             dup = {k: v for k, v in seen.items() if v > 1}
             per = Counter(k.split("/")[0] for k in dup)
-            print(json.dumps({"messages_with_id": sum(seen.values()), "duplicated_ids": len(dup), "by_prefix": dict(per), "examples": sorted(dup)[:5]}))
+            import re
+            newfmt = re.compile(r"^ts-analysis/\d+\.\d+/scte35/\d+")
+            print(json.dumps({"messages_with_id": sum(seen.values()), "duplicated_ids": len(dup), "by_prefix": dict(per), "examples": sorted(dup)[:5],
+                              "new_format_ids": sum(1 for k in seen if newfmt.match(k)), "new_format_duplicates": sum(1 for k in dup if newfmt.match(k))}))
         elif cmd == "purge_to":
             await js.purge_stream("EVENTS", seq=int(args[0]))
             print("purged below", args[0])

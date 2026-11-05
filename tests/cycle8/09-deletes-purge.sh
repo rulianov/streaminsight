@@ -11,6 +11,8 @@ cmpP() { drv d_cmp.py --wait "${2:-90}" --label "$1" --dup-check | grep '^PASS\|
 M() { drv d_tool.py metric si8s-ingest:80 "$1"; }
 BM() { drv d_tool.py metric si8s-bridge:80 "$1"; }
 { [[ -z "${ONLY_P2:-}" ]] && KS get pod si8s-api >/dev/null 2>&1; } || scr_up >/dev/null 2>&1 || { bad "scratch pipeline"; finish; exit 1; }
+# native rows left on the scratch service by 07/08 (file:si8-*.ts) would make the facets differ from the legacy stand-in: remove them first (scratch API, native rows only)
+drv d_tool.py http http://si8s-api/v1/admin/purge POST purge-all >/dev/null 2>&1 || true
 sc_ctl "rate?n=2" >/dev/null; sleep 40; scr_wait_caught 60 >/dev/null; cmpP "baseline before the deletes" 30
 if [[ -z "${ONLY_P2:-}" ]]; then
 # D1
@@ -137,6 +139,45 @@ drv d_seed.py 4 file:si8-e.ts 9600005 >/dev/null
 drv_checks p2.py all
 sleep 5; scr_wait_caught 60 >/dev/null; sleep 45
 [[ "$(drv d_tool.py http http://si8s-api/v1/scte35/stats | jq .legacy_rows)" == 0 ]] && ok "legacy rows converge to 0 after the clean-all (bridge reset + anti-entropy)" || bad "legacy rows remain: $(drv d_tool.py http http://si8s-api/v1/scte35/stats | jq -c .)"
+# F1 (ts-analysis 1.1.1): an analysis id is never handed out again after the analyses table was emptied (scratch schema tascratch, the deployed image)
+echo "  --- F1 analysis ids after emptying the table (scratch schema tascratch, deployed ts-analysis image)"
+KI delete pod si8-f1id --ignore-not-found --wait=true >/dev/null 2>&1
+cat <<YAML | KI apply -f - >/dev/null
+apiVersion: v1
+kind: Pod
+metadata: { name: si8-f1id, labels: { app.kubernetes.io/name: $SCR } }
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: { runAsUser: 10001, runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: c
+      image: $(ta_image)
+      workingDir: /opt/ts-analysis
+      command: ["python", "-c"]
+      args:
+        - |
+          import os
+          from ts_analysis.store import PgStore
+          s = PgStore(os.environ["TA_DB_URL"], "tascratch", 1000000)
+          s.migrate()
+          a, b = s.create("/f1/a"), s.create("/f1/b")
+          s.claim("p"); s.claim("p"); s.complete(a, "p", "{}", []); s.complete(b, "p", "{}", [])
+          n = s.delete_all(); s.migrate()
+          c = s.create("/f1/c")
+          print("F1 ids", a, b, "deleted", n, "next after emptying", c)
+          print("F1_RESULT", "PASS" if c > b else "FAIL")
+          while True:                      # leave the scratch schema empty (a queued analysis would block DELETE /api/database of the next run)
+              j = s.claim("p")
+              if not j: break
+              s.complete(j["id"], "p", "{}", [])
+          s.delete_all()
+      env: [ { name: TA_DB_URL, valueFrom: { secretKeyRef: { name: ts-analysis-db, key: uri } } } ]
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+YAML
+for i in $(seq 1 60); do [[ "$(KI get pod si8-f1id -o jsonpath='{.status.phase}' 2>/dev/null)" =~ Succeeded|Failed ]] && break; sleep 2; done
+f1=$(KI logs si8-f1id 2>&1 | tail -4); echo "$f1" | sed 's/^/  /'; KI delete pod si8-f1id --wait=false >/dev/null 2>&1
+grep -q 'F1_RESULT PASS' <<<"$f1" && ok "F1: after emptying the analyses table the next analysis id is above the previous maximum (no reuse)" || bad "F1: analysis id reused after the table was emptied"
 # real service untouched
 [[ "$(pstats | jq .native_rows)" -ge 4000 ]] && ok "the REAL scte35-service still holds its native rows ($(pstats | jq .native_rows))" || bad "real native rows dropped!"
 finish

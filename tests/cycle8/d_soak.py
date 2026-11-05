@@ -30,6 +30,8 @@ for _ in range(30):                       # wait until the service is current
         break
     time.sleep(2)
 wst = b.get("window_start_ts") or s.get("window_start_ts") or 0
+# fix release restart of the soak: the window starts at SOAK_WINDOW_START (epoch, set by 15-soak-install.sh after the redeploy and the purge), never earlier than the bridge window
+wst = max(wst, float(os.environ.get("SOAK_WINDOW_START") or 0))
 start = max(end - 3600, wst)
 rec = {"hour_start": start, "hour_end": end, "recorded_at": time.time(), "window_start_ts": wst}
 if start >= end:

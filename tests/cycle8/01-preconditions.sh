@@ -37,7 +37,7 @@ sc_rd=$(KS get deploy scte35-service-ingest -o json | jq -r '.spec.template.spec
 [[ "$rd" == "$sc_rd" ]] && ok "SC_RETENTION_DAYS ($sc_rd) = legacy /api/status.retention_days ($rd)" || bad "retention $sc_rd vs $rd"
 # bridge and service status
 b=$(bstatus); p=$(pstats)
-jq -e '.last_error==null and .version=="1.1.0"' <<<"$b" >/dev/null && ok "scte35 bridge healthy, version 1.1.0, no last_error" || bad "bridge status $b"
+jq -e '.last_error==null and .version=="1.1.1"' <<<"$b" >/dev/null && ok "scte35 bridge healthy, version 1.1.1, no last_error" || bad "bridge status $b"
 jq -e '.ingest_lag_s<2 and .mismatched_blocks==0 and .native_gap_messages==0' <<<"$p" >/dev/null && ok "service lag < 2 s, 0 mismatched blocks, 0 native gap" || bad "service stats $p"
 ab=$(drv d_tool.py http http://legacy-bridge.streaminsight-ingest.svc.cluster.local/status); echo "  alarm bridge (observed read-only): $(jq -c '{version,window_start_ts,lag_s,tail_resets_total,last_error}' <<<"$ab")"
 jq -e '.version=="1.0.0" and .last_error==null' <<<"$ab" >/dev/null && ok "alarm bridge still 1.0.0, no error" || bad "alarm bridge status"

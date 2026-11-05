@@ -16,5 +16,9 @@ drv_checks d_native.py reports
 # Nats-Msg-Id duplicates inside EVENTS (computed in the cluster). Bridge ids embed (row id, ts): must be unique. ts-analysis ids embed (analysis_id, index): they repeat when ts-analysis reuses an analysis id (FINDING-1).
 d=$(drv d_nats.py nats://nats.streaminsight-data.svc:4222 dupids 'si.v1.scte35.event'); echo "  Nats-Msg-Id duplicates in EVENTS: $d"
 [[ "$(jq '.by_prefix["legacy-core"] // 0' <<<"$d")" == 0 ]] && ok "no duplicated Nats-Msg-Id among the bridge's events" || bad "bridge Nats-Msg-Id duplicated"
-n=$(jq '.by_prefix["ts-analysis"] // 0' <<<"$d"); [[ "$n" == 0 ]] && ok "no duplicated ts-analysis Nats-Msg-Id" || echo "  FINDING-1: $n ts-analysis Nats-Msg-Id values were used by more than one message: analysis ids were reused by ts-analysis (see docs/cycle8-test-results.md)"
+n=$(jq '.by_prefix["ts-analysis"] // 0' <<<"$d")
+# F1: only keys of the OLD format (no .<created_ms>, written before the fix release) may still repeat; keys of the new format must never
+nn=$(jq '.new_format_duplicates // 0' <<<"$d"); nf=$(jq '.new_format_ids // 0' <<<"$d")
+[[ "$nn" == 0 ]] && ok "F1: no duplicated Nats-Msg-Id among the $nf ts-analysis ids of the new format (.<created_ms>)" || bad "F1: $nn duplicated new-format ts-analysis Nats-Msg-Id"
+[[ "$n" == 0 ]] && ok "no duplicated ts-analysis Nats-Msg-Id" || echo "  info: $n historical (old key format, before the fix release) ts-analysis Nats-Msg-Id values were used by more than one message"
 finish

@@ -4,10 +4,14 @@
 # and checks antientropy_mismatched_blocks = 0. Prints "SOAK NOT COMPLETE" while less than 24 h have passed. Needs the scratch reference pod (run 02-scratch-up.sh first, or scr_ref_up here).
 source "$(dirname "$0")/common.sh"; source "$CDIR/scratch.sh"
 tools_up || { bad tools; finish; exit 1; }
-b=$(bstatus); wst=$(echo "$b" | jq .window_start_ts); age=$(python3 -c "import time;print(round((time.time()-$wst)/3600,2))")
+b=$(bstatus); wst=$(echo "$b" | jq .window_start_ts)
+# a reset soak (15-soak-install.sh with SOAK_RESET=1) starts later than the bridge window: the window is the later of the two
+sst=$(KS get cm cycle8-soak-results -o jsonpath='{.data.soak_start_ts}' 2>/dev/null); [[ -n "$sst" ]] && wst=$(python3 -c "print(max($wst, $sst))")
+echo "  soak window start $wst ($(python3 -c "import datetime; print(datetime.datetime.utcfromtimestamp($wst).strftime('%F %T UTC'))")), reset marker: ${sst:-none}"
+age=$(python3 -c "import time;print(round((time.time()-$wst)/3600,2))")
 cm=$(KS get cm cycle8-soak-results -o json)
 recs=$(echo "$cm" | jq -c '[.data|to_entries[]|select(.key|startswith("h-"))|.value|fromjson]|sort_by(.hour_end)')
-n=$(echo "$recs" | jq length); pass=$(echo "$recs" | jq '[.[]|select(.pass==true)]|length'); skipped=$(echo "$recs" | jq '[.[]|select(.skipped!=null)]|length')
+recs=$(echo "$recs" | jq -c --argjson w "$wst" '[.[]|select(.hour_end > $w)]'); n=$(echo "$recs" | jq length); pass=$(echo "$recs" | jq '[.[]|select(.pass==true)]|length'); skipped=$(echo "$recs" | jq '[.[]|select(.skipped!=null)]|length')
 echo "  window age ${age} h; hourly records: $n ($pass pass, $skipped skipped before the window)"
 echo "$recs" | jq -r '.[]|"  \(.hour_end|todate) rows L/P \(.rows_L // "-")/\(.rows_P // "-") native=\(.native_in_hour // "-") counts=\(.counts_equal // "-") idts=\(.idts_equal // "-") data=\(.data_equal // "-") bytes=\(.list_bytes_equal // "-") dups=\(.dups_natural_key // "-") recv-ts p99/max \(.recv_minus_ts.p99 // "-")/\(.recv_minus_ts.max // "-") ae_mismatch=\(.service.mismatched_blocks // "-") lag=\(.service.ingest_lag_s // "-") resets=\(.bridge.tail_resets_total) events_bytes=\(.events_stream.bytes // "-") pass=\(.pass)"'
 fails=$(echo "$recs" | jq '[.[]|select(.pass==false)]|length'); [[ "$fails" == 0 ]] && ok "no failing hourly record ($n records)" || bad "$fails failing hourly records"

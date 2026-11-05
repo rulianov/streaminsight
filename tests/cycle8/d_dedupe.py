@@ -78,19 +78,24 @@ async def main():
     n1 = await count(js)
     ack = await pub(e1, f"ts-analysis/{aid}/scte35/0")
     check(ack.duplicate, f"1. same Nats-Msg-Id again: PubAck duplicate=true, nothing stored (stream was {n1})")
-    # 2. new Nats-Msg-Id, same envelope id
+    # 2. new Nats-Msg-Id, same envelope id (a true redelivery: identical payload)
+    cf0 = metric("scte35_ingest_conflicting_duplicates_total")
     ack = await pub(e1, f"ts-analysis/{aid}/scte35/0/again")
     await asyncio.sleep(1.5)
     check(not ack.duplicate and await count(js) >= n1 + 1, "2. new Nats-Msg-Id is accepted by the stream (dedupe window is JetStream's only)")
     check(c.execute("SELECT count(*) FROM scte35 WHERE analysis_id=%s", (aid,)).fetchone()[0] == 1, "2. rows unchanged: UNIQUE event_uuid makes the consumer idempotent beyond the window")
-    # 2b. FINDING evidence: an analysis id that is REUSED (ts-analysis restarts its ids at the base while its table is empty) yields the same event key -> same uuid5 -> a DIFFERENT event is dropped
+    cf1 = metric("scte35_ingest_conflicting_duplicates_total")
+    check(cf1 - cf0 == 0, f"2. a true redelivery (identical payload) does not count as a conflicting duplicate (+{cf1 - cf0:.0f})")
+    # 2b. F1 (fixed in 1.0.1): the same event key (same uuid5) carrying a DIFFERENT event is still not stored (row kept) but is now COUNTED, with a warning log
     e1b = ta_env(0)
     e1b["data"]["event"] = dict(E, command="splice_null", timestamp=now + 1)
     e1b["ts"] = now + 1
     await pub(e1b, f"ts-analysis/{aid}/scte35/0/reused-id")
     await asyncio.sleep(1.5)
     cmd_now = c.execute("SELECT command FROM scte35 WHERE analysis_id=%s", (aid,)).fetchone()[0]
-    print(f"info: FINDING-1 evidence: a different event published under the same analysis_id/index (id reuse) is {'DROPPED (row still ' + cmd_now + ')' if cmd_now == E['command'] else 'stored (' + cmd_now + ')'}")
+    cf2 = metric("scte35_ingest_conflicting_duplicates_total")
+    check(cmd_now == E["command"], f"2b. conflicting duplicate under the OLD key: stored row kept ({cmd_now})")
+    check(cf2 - cf1 == 1, f"2b. scte35_ingest_conflicting_duplicates_total +1 for the conflicting duplicate (+{cf2 - cf1:.0f})")
     # 3. bridge shape
     lid = 8_000_000
     ts = time.time()
@@ -159,6 +164,19 @@ async def main():
         time.sleep(3)
     check(gone, f"5. phantom legacy rows (ids 8.0M..8.1M) removed by anti-entropy after {time.time() - t0:.0f} s", "")
     check(c.execute("SELECT count(*) FROM scte35 WHERE analysis_id=%s", (aid,)).fetchone()[0] == 1, "5. the native analysis row is not touched by anti-entropy")
+    cf2 = metric("scte35_ingest_conflicting_duplicates_total")
+    # 2c. F1 new key format ts-analysis/<id>.<created_ms>/scte35/<i>: the SAME analysis id reused later (other created_ms) is a different uuid and is stored, nothing dropped
+    def new_key_env(created_ms, command, ts_):
+        e = ta_env(0, uid=str(uuid.uuid5(NS, f"ts-analysis/{aid}.{created_ms}/scte35/0")))
+        e["data"]["event"] = dict(E, command=command, timestamp=ts_); e["ts"] = ts_
+        return e
+    await pub(new_key_env(1111, "splice_insert", now + 2), f"ts-analysis/{aid}.1111/scte35/0")
+    await pub(new_key_env(2222, "time_signal", now + 3), f"ts-analysis/{aid}.2222/scte35/0")
+    await asyncio.sleep(2.0)
+    cmds = sorted(r[0] for r in c.execute("SELECT command FROM scte35 WHERE analysis_id=%s", (aid,)).fetchall())
+    check(len(cmds) == 3, f"2c. two later analyses that reuse analysis id {aid} with distinct created_ms are both stored (3 rows for the id, none dropped)", str(cmds))
+    cf3 = metric("scte35_ingest_conflicting_duplicates_total")
+    check(cf3 - cf2 == 0, f"2c. distinct keys raise no conflict (+{cf3 - cf2:.0f})")
     await nc.close()
 
 asyncio.run(main())
