@@ -101,7 +101,7 @@ class Scte35Chart(unittest.TestCase):
         self.assertEqual(e["SC_DB_URL"], {"secretKeyRef": {"name": "scte35-service-db", "key": "uri"}})
         self.assertEqual((e["SC_ID_BASE"], e["SC_SUBJECT_FILTER"], e["SC_RESYNC_SUBJECT"], e["SC_LEGACY_FALLBACK"], e["SC_RETENTION_DAYS"]),
                          ("1000000000", "si.v1.scte35.>", "si.v1.legacy.bridge.resync.scte35", "true", "30"))
-        self.assertEqual(c["readinessProbe"]["httpGet"]["path"], "/readyz")
+        self.assertEqual(c["readinessProbe"]["httpGet"]["path"], "/healthz")        # legacyFallback true: pod stays an endpoint (F2)
         ctx = d["spec"]["template"]["spec"]["securityContext"]
         self.assertEqual((ctx["runAsNonRoot"], ctx["runAsUser"]), (True, 10001))
         self.assertTrue(c["securityContext"]["readOnlyRootFilesystem"])
@@ -143,6 +143,18 @@ class Scte35Chart(unittest.TestCase):
         self.assertEqual(container(objs["Deployment/scte35-service-ingest"])["securityContext"]["appArmorProfile"], {"type": "Unconfined"})
         e = env(container(objs["Deployment/scte35-service-api"]))
         self.assertEqual((e["SC_LEGACY_FALLBACK"], e["SC_INGEST_START"], e["SC_ID_BASE"], e["SC_LEGACY_URL"]), ("false", "new", "2000000000", ""))
+        self.assertEqual(container(objs["Deployment/scte35-service-api"])["readinessProbe"]["httpGet"]["path"], "/readyz")
+
+    def test_readiness_follows_the_fallback(self):
+        """F2: the DB ping is a readiness condition only when the pod cannot answer without the database."""
+        def path(*sets):
+            objs = self.render(*sets)
+            return container(objs["Deployment/scte35-service-api"])["readinessProbe"]["httpGet"]["path"]
+        self.assertEqual(path(), "/healthz")
+        self.assertEqual(path("--set", "config.legacyFallback=false"), "/readyz")
+        self.assertEqual(path("--set", "config.legacyUrl="), "/readyz")                  # fallback impossible without a URL
+        objs = self.render()
+        self.assertEqual(container(objs["Deployment/scte35-service-ingest"])["readinessProbe"]["httpGet"]["path"], "/readyz")
 
     def test_image_is_required(self):
         with self.assertRaises(AssertionError):
@@ -191,16 +203,16 @@ class BridgeChart(unittest.TestCase):
         old = self.render(self.old).splitlines()
         new = self.render(self.chart).splitlines()
         changed = [l for l in difflib.unified_diff(old, new, lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---")]
-        self.assertTrue(changed, "the app version moved to 1.1.0")
-        self.assertEqual({l[1:].strip().replace("1.1.0", "X").replace("1.0.0", "X") for l in changed if l[0] == "-"} |
-                         {l[1:].strip().replace("1.1.0", "X").replace("1.0.0", "X") for l in changed if l[0] == "+"},
+        self.assertTrue(changed, "the app version moved to 1.1.1")
+        self.assertEqual({l[1:].strip().replace("1.1.1", "X").replace("1.0.0", "X") for l in changed if l[0] == "-"} |
+                         {l[1:].strip().replace("1.1.1", "X").replace("1.0.0", "X") for l in changed if l[0] == "+"},
                          {'app.kubernetes.io/version: "X"', '- { name: BRIDGE_VERSION, value: "X" }'})
         self.assertEqual(len(changed) % 2, 0)
 
     def test_alarm_release_with_values_matches_too(self):
         args = ("--set", "config.pollSeconds=1", "--set", "appArmorUnconfined=true", "--set", "podAnnotations.rollout=1")
         old, new = self.render(self.old, *args), self.render(self.chart, *args)
-        norm = lambda t: t.replace('"1.1.0"', '"X"').replace('"1.0.0"', '"X"')
+        norm = lambda t: t.replace('"1.1.1"', '"X"').replace('"1.0.0"', '"X"')
         self.assertEqual(norm(new), norm(old))
 
     def test_second_release_renders_distinct_objects(self):
@@ -218,7 +230,7 @@ class BridgeChart(unittest.TestCase):
         c = container(d)
         e = env(c)
         self.assertEqual((e["BRIDGE_TABLES"], e["BRIDGE_RESYNC_SUBJECT"], e["BRIDGE_KV_BUCKET"], e["BRIDGE_START"], e["BRIDGE_VERSION"]),
-                         ("scte35", "si.v1.legacy.bridge.resync.scte35", "SI_LEGACY_BRIDGE", "latest", "1.1.0"))
+                         ("scte35", "si.v1.legacy.bridge.resync.scte35", "SI_LEGACY_BRIDGE", "latest", "1.1.1"))
         self.assertEqual(d["spec"]["strategy"]["type"], "Recreate")
         self.assertEqual(d["spec"]["replicas"], 1)
         vols = d["spec"]["template"]["spec"]["volumes"]
@@ -228,9 +240,9 @@ class BridgeChart(unittest.TestCase):
         self.assertEqual(env(container(alarm["Deployment/legacy-bridge"]))["BRIDGE_TABLES"], "alarms")
         self.assertEqual(env(container(alarm["Deployment/legacy-bridge"]))["BRIDGE_RESYNC_SUBJECT"], "si.v1.legacy.bridge.resync.alarms")
 
-    def test_app_version_is_1_1_0(self):
-        self.assertIn('appVersion: "1.1.0"', (self.chart / "Chart.yaml").read_text())
-        self.assertEqual((ROOT / "services" / "legacy-bridge" / "VERSION").read_text().strip(), "1.1.0")
+    def test_app_version_is_1_1_1(self):
+        self.assertIn('appVersion: "1.1.1"', (self.chart / "Chart.yaml").read_text())
+        self.assertEqual((ROOT / "services" / "legacy-bridge" / "VERSION").read_text().strip(), "1.1.1")
 
 
 @needs_helm
@@ -254,7 +266,7 @@ class TsAnalysisChart(unittest.TestCase):
         changed = [l[1:].strip() for l in difflib.unified_diff(old, new, lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---")]
         added = [l for l in changed if "DB_OWNERS" in l]
         self.assertEqual(added, ['- { name: TA_DB_OWNERS, value: "[]" }'])
-        rest = {l.replace("1.1.0", "X").replace("1.0.1", "X") for l in changed if "DB_OWNERS" not in l}
+        rest = {l.replace("1.1.1", "X").replace("1.0.1", "X") for l in changed if "DB_OWNERS" not in l}
         self.assertTrue(all("X" in l and ("version" in l.lower() or "TA_VERSION" in l) for l in rest), rest)
 
     def test_owners_value_reaches_the_api_only(self):

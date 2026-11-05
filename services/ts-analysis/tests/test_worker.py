@@ -59,7 +59,8 @@ class WorkerBase:
         self.assertEqual((row["status"], row["error"]), ("complete", None))
         self.assertEqual(row["result"], json.dumps(result))                                # byte-exact text, order kept
         ids = [m for _, m, _ in self.outbox_payloads()]
-        self.assertEqual(ids, [f"ts-analysis/{i}/scte35/0", f"ts-analysis/{i}/scte35/1", f"ts-analysis/{i}/done"])
+        ms = self.store.claim_created_ms(i)
+        self.assertEqual(ids, [f"ts-analysis/{i}.{ms}/scte35/0", f"ts-analysis/{i}.{ms}/scte35/1", f"ts-analysis/{i}/done"])
 
     def outbox_payloads(self):
         if isinstance(getattr(self.store, "outbox", None), list):

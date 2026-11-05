@@ -242,9 +242,11 @@ class Bridge:
         except sqlite3.Error as exc:
             self.db_down = True
             self._fail("legacy.db_unavailable", exc)
+            self._stall_lag()
             return 0
         except Exception as exc:                  # KV unreachable (NATS down): retry next pass
             self._fail("bridge.state_unavailable", exc)
+            self._stall_lag()
             return 0
         self.db_down = False
         self.metrics.observe("read_txn_seconds", plan.read_seconds)
@@ -262,6 +264,7 @@ class Bridge:
                 self.io.publish(messages)
         except Exception as exc:
             self._fail("bridge.publish_failed", exc)
+            self._stall_lag(plan, in_window)
             if request is not None:
                 self.resyncs.put(request)       # keep it unless a newer one arrived meanwhile
             return 0
@@ -295,6 +298,22 @@ class Bridge:
         self.metrics.set("cursor_id", self.state.cursor_id)
         self.last_ok_at, self.last_error = self.clock(), None
         return len(messages)
+
+    def _stall_lag(self, plan: PassPlan | None = None, unpublished: list[tuple] | None = None) -> None:
+        """Failed pass: lag_s must reflect the backlog instead of the last successful pass (cycle 8 finding F3, it used to stay near 0
+        while nothing could be published). With a read plan: the age of the oldest unpublished row, and legacy_max_id / cursor_id are
+        refreshed so the backlog is visible. Without one (legacy or the KV unreachable): the time since the last successful pass."""
+        now = self.clock()
+        if plan is not None:
+            self.legacy_max_id = plan.legacy_max_id
+            self.metrics.set("legacy_max_id", plan.legacy_max_id)
+            if unpublished:
+                self.lag_s = max(self.lag_s, now - min(float(r[1]) for r in unpublished))
+        else:
+            self.lag_s = max(self.lag_s, now - (self.last_ok_at or self.started_at))
+        if self.state is not None:
+            self.metrics.set("cursor_id", self.state.cursor_id)
+        self.metrics.set("lag_seconds", self.lag_s)
 
     def _fail(self, event: str, exc: BaseException) -> None:
         self.last_error = f"{type(exc).__name__}: {str(exc)[:200]}"

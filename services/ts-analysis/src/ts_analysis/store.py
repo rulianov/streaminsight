@@ -43,7 +43,7 @@ INSERT INTO schema_version VALUES (1) ON CONFLICT DO NOTHING;
 CLAIM_SQL = """
 UPDATE analyses SET status='running', worker=%(pod)s, heartbeat_at=now(), attempts=attempts+1, progress=0.0
 WHERE id = (SELECT id FROM analyses WHERE status='queued' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
-RETURNING id, path
+RETURNING id, path, (extract(epoch from created) * 1000)::bigint
 """
 HEARTBEAT_SQL = """
 UPDATE analyses SET heartbeat_at=now(), progress=%(p)s WHERE id=%(id)s AND worker=%(pod)s AND status='running'
@@ -90,8 +90,10 @@ class PgStore:
 
     # ------------------------------------------------------------------ schema / health
     def migrate(self) -> int:
-        """Idempotent, expand-only, safe to run concurrently. The first ID is the configured base: the identity
-        is restarted only while the table is empty (never lower the base after go-live)."""
+        """Idempotent, expand-only, safe to run concurrently. The first ID is the configured base. An empty table restarts the
+        identity only when its next value is BELOW the base (a fresh sequence, or a raised base before go-live): the sequence is the
+        persistent high-water mark, so ids are never reused after the table was emptied (cycle 8 finding F1; until 1.1.0 an empty table
+        always restarted at the base)."""
         with self._conn() as conn:
             if self.schema != "public":
                 conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{self.schema}"')
@@ -99,7 +101,10 @@ class PgStore:
             try:
                 conn.execute(SCHEMA_SQL.format(base=self.id_base))
                 if conn.execute("SELECT NOT EXISTS (SELECT 1 FROM analyses)").fetchone()[0]:
-                    conn.execute(f"ALTER TABLE analyses ALTER COLUMN id RESTART WITH {self.id_base}")
+                    seq = conn.execute("SELECT pg_get_serial_sequence('analyses', 'id')").fetchone()[0]
+                    last, called = conn.execute(f"SELECT last_value, is_called FROM {seq}").fetchone()
+                    if (last + 1 if called else last) < self.id_base:
+                        conn.execute(f"ALTER TABLE analyses ALTER COLUMN id RESTART WITH {self.id_base}")
             finally:
                 conn.execute("SELECT pg_advisory_unlock(727106)")
             return conn.execute("SELECT max(v) FROM schema_version").fetchone()[0]
@@ -168,7 +173,7 @@ class PgStore:
     def claim(self, pod: str) -> dict[str, Any] | None:
         with self._conn() as conn:
             row = conn.execute(CLAIM_SQL, {"pod": pod}).fetchone()
-        return {"id": row[0], "path": row[1]} if row else None
+        return {"id": row[0], "path": row[1], "created_ms": row[2]} if row else None
 
     def heartbeat(self, analysis_id: int, pod: str, progress: float) -> bool:
         with self._conn() as conn:

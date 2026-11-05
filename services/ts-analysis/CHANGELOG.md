@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+- Cycle 8 fix F1: ids are never reused. `migrate` restarts the identity of an empty table only while its next value is below `TA_ID_BASE` (the sequence
+  is the persistent high-water mark; 1.1.0 restarted at the base whenever the table was empty). The scte35 event key (= Nats-Msg-Id = seed of the
+  envelope id) now carries the creation time of the analyses row: `ts-analysis/<id>.<created_ms>/scte35/<i>`, stable across retries and reaper
+  re-queues, unique even when an id repeats. Rows already stored keep their old-format keys. `claim()` returns `created_ms`. The done event key is unchanged.
+
 ## 1.1.0
 - Migration cycle 8: `TA_DB_OWNERS` (JSON list of `{"name","url","table"}`, default `[]`). After legacy-core answered 200 for `DELETE /api/database` with
   `scope=all` (and after the service's own `DELETE FROM analyses`) the facade calls `POST <url>/v1/admin/purge` with

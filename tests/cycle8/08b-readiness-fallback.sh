@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Does the DB-down fallback (design 0, "DB down") work THROUGH THE SERVICE? The chart's readinessProbe is /readyz (database ping). Scratch API pod with the SAME probe settings as deploy/scte35-service/templates/deployment-api.yaml
+# Does the DB-down fallback (design 0, "DB down") work THROUGH THE SERVICE? The chart's readinessProbe is /healthz when config.legacyFallback is true (cycle 8 fixes F2; it was /readyz, the database ping). Scratch API pod with the SAME probe settings as deploy/scte35-service/templates/deployment-api.yaml
 # (periodSeconds 5, timeoutSeconds 4, failureThreshold 2) and its own Service; PostgreSQL egress cut by NetworkPolicy; then: is the pod still an endpoint, does a request through the Service get the fallback answer?
 source "$(dirname "$0")/common.sh"; source "$CDIR/scratch.sh"
 tools_up || { bad tools; finish; exit 1; }
 KS get pod si8s-api >/dev/null 2>&1 || scr_up >/dev/null 2>&1 || { bad "scratch pipeline"; finish; exit 1; }
-SP_PROBES='readinessProbe: { httpGet: { path: /readyz, port: 8080 }, periodSeconds: 5, timeoutSeconds: 4, failureThreshold: 2 }' \
+SP_PROBES='readinessProbe: { httpGet: { path: /healthz, port: 8080 }, periodSeconds: 5, timeoutSeconds: 4, failureThreshold: 2 }' \
 SP_ARGS='args: ["api"]' SP_ENV="$(scr_env_sc)" SP_MOUNTS='{ name: t, mountPath: /tmp }' SP_VOLUMES='{ name: t, emptyDir: {} }' scr_pod si8s-api2 "$(sc_image)" 10001 8080
 scr_wait si8s-api2 && ok "scratch API pod with the chart's readiness probe is Ready" || { bad "pod not ready"; finish; exit 1; }
 ip=$(KS get pod si8s-api2 -o jsonpath='{.status.podIP}')

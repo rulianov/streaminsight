@@ -27,6 +27,7 @@ from .metrics import Metrics
 
 MAX_BODY = 1 << 20
 SERVED_BY = "scte35-service"
+STATUS_GRACE_S = 10.0           # two ingest status periods
 PARTIAL = "scte35-native"          # X-SI-Partial value of a legacy-core fallback answer
 GET_ERRORS = (KeyError, ValueError, OSError, json.JSONDecodeError, StopIteration)
 V1_ORIGINS = ("legacy", "analysis", "probe")
@@ -282,16 +283,23 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             stats = ctx.store.stats()
             meta = stats.pop("meta")
             status = json.loads(meta.get("ingest_status") or "{}")
-            stale = bool(status) and time.time() - status.get("updated", 0) > 30
+            age = max(0.0, time.time() - status.get("updated", 0)) if status else 0.0
+            stale = bool(status) and age > 30
+            lag_s = status.get("ingest_lag_s")
+            if lag_s is not None and age > STATUS_GRACE_S:
+                # the ingest writes its status every 5 s; while it cannot reach PostgreSQL the stored value is frozen, so the lag
+                # keeps growing with the age of the status (cycle 8 finding F3)
+                lag_s = round(lag_s + age - STATUS_GRACE_S, 3)
             self._json({
                 "rows": stats["rows"], "legacy_rows": stats["legacy_rows"], "native_rows": stats["native_rows"],
                 "window_start_ts": float(meta["window_start_ts"]) if meta.get("window_start_ts") else None,
                 "last_seq": stats["last_seq"], "stream_last_seq": status.get("stream_last_seq"),
-                "ingest_lag_s": status.get("ingest_lag_s"), "ingest_lag_messages": status.get("ingest_lag_messages"),
+                "ingest_lag_s": lag_s, "ingest_lag_messages": status.get("ingest_lag_messages"),
                 "ingest_status_stale": stale,
                 "last_antientropy_at": float(meta["last_antientropy_at"]) if meta.get("last_antientropy_at") else None,
                 "mismatched_blocks": status.get("mismatched_blocks"),
-                "native_gap_messages": status.get("native_gap_messages", 0)})
+                "native_gap_messages": status.get("native_gap_messages", 0),
+                "gap_stream_messages": status.get("gap_stream_messages", 0)})
 
         # ------------------------------------------------------------------ POST
         def do_POST(self) -> None:

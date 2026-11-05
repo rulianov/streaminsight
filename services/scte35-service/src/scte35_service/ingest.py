@@ -43,6 +43,8 @@ class Delivered:
 class StreamInfo:
     first_seq: int
     last_seq: int
+    messages: int = 0           # retained messages of the whole stream (0 = unknown)
+    matching: int = 0           # retained messages on this service's subject filter
 
 
 class Source(Protocol):
@@ -227,6 +229,8 @@ class Ingest:
         self.lag_messages = 0
         self.synced_changed = 0       # sync messages that changed rows since the last request (the repaired mismatches)
         self.native_gap_messages = 0
+        self.gap_stream_messages = 0
+        self.info = StreamInfo(1, 0)
         self._window = (0.0, 0.0)     # (read at, value)
         self.gap_check = False
         self.first_batch = False
@@ -235,6 +239,7 @@ class Ingest:
     def subscribe(self) -> None:
         self.last_seq = self.store.last_seq()
         info = self.source.stream_info()
+        self.info = info
         if self.last_seq > info.last_seq:
             # the stream was recreated: our cursor is ahead of it
             log("ingest.stream_reset", level="warning", last_seq=self.last_seq, stream_last_seq=info.last_seq)
@@ -280,11 +285,15 @@ class Ingest:
                 # messages were evicted by the stream limits while the service was down: legacy rows are repaired by anti-entropy,
                 # native rows inside the gap are lost (design section 5)
                 lost = batch[0].seq - (self.last_seq + 1)
+                native = self.estimate_native_gap(lost)
                 log("ingest.gap", level="warning", expected=self.last_seq + 1, got=batch[0].seq)
-                log("ingest.native_gap", level="warning", from_seq=self.last_seq + 1, to_seq=batch[0].seq - 1, messages=lost)
+                log("ingest.native_gap", level="warning", from_seq=self.last_seq + 1, to_seq=batch[0].seq - 1, stream_messages=lost,
+                    native_messages_estimate=native)
                 self.metrics.inc("ingest_gaps_total")
-                self.metrics.inc("native_gap_messages_total", lost)
-                self.native_gap_messages += lost
+                self.metrics.inc("ingest_gap_stream_messages_total", lost)
+                self.metrics.inc("native_gap_messages_total", native)
+                self.gap_stream_messages += lost
+                self.native_gap_messages += native
                 self.force_resync.set()
         now = self.clock()
         window = self.window_start_ts()
@@ -304,6 +313,16 @@ class Ingest:
         self.last_progress = self.clock()
         self._count(ops, result, now)
         return len(batch)
+
+    def estimate_native_gap(self, lost: int) -> int:
+        """Evicted messages are gone, so their subject and origin cannot be read; `lost` (a sequence range) also covers the other
+        subjects of the stream (alarms, analysis.done) and the legacy-bridge events. Estimate the native (ts-analysis / probe) share:
+        the filter's share of the retained stream, times the native share of the stored rows. Cycle 8 finding F4 (it used to be `lost`)."""
+        info = self.info
+        in_filter = min(1.0, info.matching / info.messages) if info.messages else 1.0
+        stats = self.store.stats()
+        native = stats["native_rows"] / stats["rows"] if stats["rows"] else 1.0
+        return round(lost * in_filter * native)
 
     def _apply(self, ops: list[dict[str, Any]], max_seq: int) -> Any:
         try:
@@ -326,6 +345,10 @@ class Ingest:
         m.inc('rows_total{origin="legacy"}', result.inserted + result.replaced)
         m.inc('rows_total{origin="native"}', result.native_inserted)
         m.inc("rows_noop_total", result.noop)
+        m.inc("ingest_conflicting_duplicates_total", len(result.conflicting))
+        for c in result.conflicting:
+            log("ingest.conflicting_duplicate", level="warning", msg="event dropped: its id is already stored with a different payload",
+                **c)
         m.inc("sync_upserted_total", result.sync_upserted)
         m.inc("sync_deleted_total", result.sync_deleted)
         m.inc("shadow_skipped_total", sum(1 for o in ops if o["op"] == "shadow"))
@@ -380,7 +403,12 @@ class Ingest:
         self.store.set_meta("ingest_status", json.dumps({
             "stream_last_seq": info.last_seq, "ingest_lag_messages": self.lag_messages, "ingest_lag_s": round(lag_s, 3),
             "updated": self.clock(), "mismatched_blocks": self.metrics.gauges.get("antientropy_mismatched_blocks", 0),
-            "native_gap_messages": self.native_gap_messages}))
+            "native_gap_messages": self.native_gap_messages, "gap_stream_messages": self.gap_stream_messages}))
+
+    def _stalled_lag(self) -> None:
+        """The lag gauge must not freeze at its last value while a batch cannot be fetched or applied (cycle 8 finding F3): it is at
+        least the time since the last successful step."""
+        self.metrics.set("ingest_lag_seconds", max(self.metrics.gauges.get("ingest_lag_seconds", 0.0), self.clock() - self.last_progress))
 
     # ------------------------------------------------------------------ loop
     def run_forever(self, stop: threading.Event) -> None:
@@ -391,11 +419,13 @@ class Ingest:
                 self.db_ok, self.backoff = True, 0.0
             except psycopg.Error as exc:
                 self.db_ok = False
+                self._stalled_lag()
                 self.backoff = min(30.0, max(1.0, self.backoff * 2))
                 log("ingest.db_error", level="error", error=str(exc).strip()[:300], backoff_s=self.backoff)
                 self.unsubscribe()                 # resubscribe from the stored last_seq + 1
                 stop.wait(self.backoff)
             except Exception as exc:               # NATS trouble: same recovery
+                self._stalled_lag()
                 self.backoff = min(30.0, max(1.0, self.backoff * 2))
                 log("ingest.error", level="error", error=f"{type(exc).__name__}: {str(exc)[:300]}", backoff_s=self.backoff)
                 self.unsubscribe()

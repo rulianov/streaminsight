@@ -85,7 +85,7 @@ def run_worker(cfg: Config, store: Any, install_signals: bool = True, runner: Ca
     if job is None:
         log("worker.idle", msg="nothing queued")
         return 0
-    analysis_id, path = job["id"], job["path"]
+    analysis_id, path, created_ms = job["id"], job["path"], job.get("created_ms")
     producer = f"ts-analysis@{cfg.version}"
     log("job.claimed", id=analysis_id, path=path, pod=cfg.pod_name)
     state = State()
@@ -112,7 +112,7 @@ def run_worker(cfg: Config, store: Any, install_signals: bool = True, runner: Ca
         if state.stopping.is_set() or state.cancelled:
             raise InterruptedError("stopped")
         # Legacy order: events first (KeyError 'scte35' fails the analysis), then the report.
-        evts = events.success_events(analysis_id, path, result, producer)
+        evts = events.success_events(analysis_id, path, result, producer, created_ms=created_ms)
         result_text = json.dumps(result) if result else None
     except Exception as exc:
         if not (state.stopping.is_set() or state.cancelled):

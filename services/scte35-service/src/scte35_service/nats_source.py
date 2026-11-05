@@ -44,8 +44,8 @@ class NatsSource:
     def stream_info(self) -> StreamInfo:
         async def _info() -> StreamInfo:
             await self._ensure()
-            state = (await self.js.stream_info(self.stream)).state
-            return StreamInfo(state.first_seq, state.last_seq)
+            state = (await self.js.stream_info(self.stream, subjects_filter=self.filter)).state
+            return StreamInfo(state.first_seq, state.last_seq, state.messages, sum((state.subjects or {}).values()))
         return self._run(_info(), self.connect_timeout + 5)
 
     def start(self, from_seq: int) -> None:

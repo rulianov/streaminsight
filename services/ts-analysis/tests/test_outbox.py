@@ -75,6 +75,16 @@ class OutboxBase:
         self.store.complete(i, "p", "{}", events.success_events(i, "/c/a.ts", {"scte35": [SCTE] * n}, "p"))
         return i
 
+    def test_event_key_is_unique_per_analysis_row_and_keeps_the_old_format_without_created(self):
+        """F1: a reused analysis id (different created time) must not reuse the Nats-Msg-Id / envelope id."""
+        a = events.success_events(7, "/c/x.ts", {"scte35": [SCTE]}, "p", created_ms=1000)
+        b = events.success_events(7, "/c/x.ts", {"scte35": [SCTE]}, "p", created_ms=2000)
+        old = events.success_events(7, "/c/x.ts", {"scte35": [SCTE]}, "p")
+        self.assertEqual([a[0][1], b[0][1], old[0][1]], ["ts-analysis/7.1000/scte35/0", "ts-analysis/7.2000/scte35/0", "ts-analysis/7/scte35/0"])
+        self.assertEqual(len({json.loads(e[0][2])["id"] for e in (a, b, old)}), 3)
+        # a retry of the same analysis row (same created time) keeps the key, so redelivery still dedupes
+        self.assertEqual(a[0][1], events.success_events(7, "/c/x.ts", {"scte35": [SCTE]}, "p", finished=9.0, created_ms=1000)[0][1])
+
     def test_publish_drains_in_order_and_dedupes_a_reinserted_row(self):
         pub = FakePublisher()
         thread = OutboxPublisher(self.store, pub)

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: scte35-service
-  version: 1.0.0
+  version: 1.0.1
   description: >
     Legacy paths of the monolith (same JSON bytes, status codes and error texts; docs/cycle8-scte35-service.md section 1) plus the additive /v1 API.
     Every response carries X-Served-By: scte35-service; answers forwarded to legacy-core while the database is down (SC_LEGACY_FALLBACK=true,
@@ -68,7 +68,7 @@ paths:
       summary: Ingest and data status
       responses:
         "200":
-          description: "{rows, legacy_rows, native_rows, window_start_ts, last_seq, stream_last_seq, ingest_lag_s, ingest_lag_messages, ingest_status_stale, last_antientropy_at, mismatched_blocks, native_gap_messages}"
+          description: "{rows, legacy_rows, native_rows, window_start_ts, last_seq, stream_last_seq, ingest_lag_s, ingest_lag_messages, ingest_status_stale, last_antientropy_at, mismatched_blocks, native_gap_messages, gap_stream_messages}; ingest_lag_s grows while the ingest status is stale (the ingest cannot reach PostgreSQL)"
   /v1/admin/resync:
     post:
       summary: Ask the ingest for an anti-entropy round within 5 s

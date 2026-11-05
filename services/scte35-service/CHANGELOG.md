@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1
+- Cycle 8 fixes (docs/cycle8-fixes.md). F1: an `ON CONFLICT (event_uuid)` hit whose stored row differs (data, stream_id, ts, path) is counted in
+  `scte35_ingest_conflicting_duplicates_total` and logged as `ingest.conflicting_duplicate` (warning); an identical redelivery stays a silent no-op
+  (`rows_noop_total`). F3: `/v1/scte35/stats` `ingest_lag_s` grows with the age of a stale ingest status; `scte35_ingest_lag_seconds` no longer freezes
+  while the ingest cannot fetch or apply. F4: `native_gap_messages_total` is now an estimate of the native share of the evicted range (filter share of the
+  retained stream x native share of the stored rows); the raw sequence range is `ingest_gap_stream_messages_total` (stats: `gap_stream_messages`).
+  Chart 0.1.1: the API readinessProbe is `/healthz` while `config.legacyFallback` is true and `legacyUrl` is set (F2), else `/readyz` as before.
+
 ## 1.0.0
 - First extraction (migration cycle 8) of the SCTE-35 read API of the monolith (baseline `1eab3b9`, v0.14.0): `GET /api/scte35` and
   `GET /api/scte35/facets`, same JSON bytes, status codes and error texts (unit test `test_handlers_match_legacy` compares the baseline `ApiHandler` +
