@@ -25,8 +25,8 @@ would: ensure Secret ${APP_SECRET} key uri=postgresql://${ROLE}:<password>@${HOS
 TXT
   exit 0
 fi
-: "${KUBECONFIG:?export KUBECONFIG=<path to k3s kubeconfig> (never print it)}"
-K() { kubectl --kubeconfig="$KUBECONFIG" "$@"; }
+# KUBECONFIG optional: when unset kubectl uses its default (~/.kube/config). Never printed.
+K() { if [[ -n "${KUBECONFIG:-}" ]]; then kubectl --kubeconfig="$KUBECONFIG" "$@"; else kubectl "$@"; fi; }
 TMP="$(mktemp -d)"; chmod 700 "$TMP"; trap 'rm -rf "$TMP"' EXIT
 umask 077
 
