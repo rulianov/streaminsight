@@ -403,8 +403,45 @@ class IngestLoop(unittest.TestCase):
         ing.unsubscribe()
         ing.step()
         self.assertTrue(ing.force_resync.is_set())
-        self.assertEqual(ing.metrics.counters["native_gap_messages_total"], 16)
+        self.assertEqual(ing.metrics.counters["ingest_gap_stream_messages_total"], 16)
+        self.assertEqual(ing.metrics.counters["native_gap_messages_total"], 0)        # no native row stored: nothing to attribute
         self.assertEqual(ing.metrics.counters["ingest_gaps_total"], 1)
+
+    def test_native_gap_counts_only_the_estimated_native_share(self):
+        """F4: the evicted sequence range also holds other subjects and legacy events; the native count is an estimate of the share."""
+        for i in range(2):                                                    # 2 native + 2 legacy rows stored: native share 0.5
+            self.source.add(EV, analysis_event_env(1000007, i, sample_event(self.t + i, self.rng), ts=self.t + i))
+            self.add_legacy(i + 1, i)
+        ing = self.ingest()
+        ing.step()
+        self.source.first_seq, self.source.stream, self.source.cursor = 20, [], 20       # seqs 5..19 gone: 15 sequences
+        self.source.foreign = 12                                              # 12 other-subject messages retained; 3 of the next 4 on our filter
+        for i in range(3, 6):
+            self.add_legacy(i, i)
+        ing.unsubscribe()
+        ing.step()
+        c = ing.metrics.counters
+        self.assertEqual(c["ingest_gap_stream_messages_total"], 15)
+        self.assertEqual(c["native_gap_messages_total"], round(15 * (3 / 15) * 0.5))      # filter share 3/15, native share 2/4
+        self.assertEqual(ing.native_gap_messages, 2)
+        self.assertLess(c["native_gap_messages_total"], c["ingest_gap_stream_messages_total"])
+
+    def test_conflicting_duplicate_is_counted_and_a_redelivery_is_silent(self):
+        """F1: same event id, different payload = a lost event (counted, warned); the same payload again = a plain no-op."""
+        first = analysis_event_env(1000007, 0, sample_event(self.t, self.rng), ts=self.t)
+        other = analysis_event_env(1000007, 0, sample_event(self.t + 5, self.rng), ts=self.t + 5)      # same key, other event
+        self.source.add(EV, first)
+        self.source.add(EV, first)                                            # redelivery
+        ing = self.ingest()
+        ing.step()
+        c = ing.metrics.counters
+        self.assertEqual((c["ingest_conflicting_duplicates_total"], c["rows_noop_total"]), (0, 1))
+        self.source.add(EV, other)
+        ing.step()
+        c = ing.metrics.counters
+        self.assertEqual((c["ingest_conflicting_duplicates_total"], c["rows_noop_total"]), (1, 1))
+        self.assertEqual(self.store.stats()["native_rows"], 1)               # the original stays: nothing is overwritten
+        self.assertIn("t_ingest_conflicting_duplicates_total 1", ing.metrics.render())
 
     def test_fresh_start_on_a_trimmed_stream_is_not_a_gap(self):
         self.source.first_seq = 50
@@ -448,6 +485,24 @@ class IngestLoop(unittest.TestCase):
             t.join()
         self.assertEqual(self.store.stats()["rows"], 20)
         self.assertEqual(self.store.last_seq(), 20)
+
+    def test_lag_gauge_grows_while_the_ingest_cannot_fetch_or_apply(self):
+        """F3: ingest_lag_seconds must not stay at its last value during an outage."""
+        now = [1000.0]
+        ing = Ingest(Cfg.make(), self.store, self.source, Metrics("t_"), clock=lambda: now[0])
+        stop = threading.Event()
+        calls = []
+
+        def failing(*a, **k):
+            calls.append(1)
+            if len(calls) >= 2:
+                stop.set()
+            now[0] += 45
+            raise psycopg.OperationalError("db down")
+        ing.step = failing
+        ing.run_forever(stop)
+        self.assertGreaterEqual(ing.metrics.gauges["ingest_lag_seconds"], 45)
+        self.assertFalse(ing.db_ok)
 
     def test_metrics_render(self):
         self.add_legacy(1)

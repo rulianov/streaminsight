@@ -114,13 +114,15 @@ class FakeSource:
         self.requests: list[tuple[str, dict]] = []
         self.reply: bytes | Exception = json.dumps({"accepted": True, "window_start_ts": 500.0}).encode()
         self.stopped = 0
+        self.foreign = 0           # retained messages of other subjects (alarms, analysis.done) in the same stream
 
     def add(self, subject: str, data: bytes) -> int:
         self.stream.append((subject, data))
         return self.first_seq + len(self.stream) - 1
 
     def stream_info(self) -> StreamInfo:
-        return StreamInfo(self.first_seq, self.first_seq + len(self.stream) - 1 if self.stream else self.first_seq - 1)
+        return StreamInfo(self.first_seq, self.first_seq + len(self.stream) - 1 if self.stream else self.first_seq - 1,
+                          len(self.stream) + self.foreign, len(self.stream))
 
     def start(self, from_seq: int) -> None:
         self.started.append(from_seq)

@@ -14,9 +14,14 @@ class MemoryStore:
         self.rows_: dict[int, dict[str, Any]] = {}
         self.outbox: list[dict[str, Any]] = []
         self.lock = threading.RLock()
-        self.next_id = id_base
+        self.next_id = self.id_base = id_base
+
+    def claim_created_ms(self, i: int) -> int:
+        return self.rows_[i]["created_ms"]
 
     def migrate(self) -> int:
+        if not self.rows_ and self.next_id < self.id_base:       # as PgStore.migrate: the sequence is never lowered
+            self.next_id = self.id_base
         return 1
 
     def ping(self) -> None:
@@ -26,7 +31,8 @@ class MemoryStore:
         i = self.next_id
         self.next_id += 1
         self.rows_[i] = {"id": i, "ts": ts, "path": path, "status": status, "result": None, "error": None,
-                         "progress": None, "worker": None, "heartbeat_at": None, "attempts": 0, **extra}
+                         "progress": None, "worker": None, "heartbeat_at": None, "attempts": 0,
+                         "created_ms": int(time.time() * 1000), **extra}
         return i
 
     def create(self, path: str, ts: float | None = None) -> int:
@@ -94,7 +100,7 @@ class MemoryStore:
                 return None
             r = self.rows_[queued[0]]
             r.update(status="running", worker=pod, heartbeat_at=time.time(), attempts=r["attempts"] + 1, progress=0.0)
-            return {"id": r["id"], "path": r["path"]}
+            return {"id": r["id"], "path": r["path"], "created_ms": r["created_ms"]}
 
     def heartbeat(self, i: int, pod: str, progress: float) -> bool:
         with self.lock:

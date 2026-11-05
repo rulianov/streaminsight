@@ -137,6 +137,36 @@ class RestartSafety(unittest.TestCase):
         self.assertEqual(self.states.load()[0].cursor_id, 1)
         self.assertIsNone(self.bridge.status()["last_error"])
 
+    def test_lag_reflects_the_unpublished_backlog_while_publishing_fails(self):
+        """F3: lag_s was 'now - ts of the last published row' (0 when nothing was published) and stayed ~0 during a NATS outage."""
+        self.legacy.alarm(ts=1000.5)
+        self.legacy.alarm(ts=1001.0)
+        self.pub.fail = ConnectionError("nats down")
+        self.clock.t = 1011.0
+        self.bridge.run_pass()
+        st = self.bridge.status()
+        self.assertEqual((st["cursor_id"], st["legacy_max_id"]), (0, 2))              # behind: the backlog is visible
+        self.assertAlmostEqual(st["lag_s"], 10.5)                                      # age of the oldest unpublished row
+        self.clock.t = 1041.0
+        self.bridge.run_pass()
+        self.assertAlmostEqual(self.bridge.status()["lag_s"], 40.5)                    # keeps growing
+        self.assertIn("bridge_lag_seconds 40.5", self.bridge.metrics.render())
+        self.pub.fail = None
+        self.assertEqual(self.bridge.run_pass(), 2)
+        self.assertAlmostEqual(self.bridge.status()["lag_s"], 40.0)                    # drained: as before (age of the last row)
+        self.clock.t = 1042.0
+        self.bridge.run_pass()
+        self.assertEqual(self.bridge.status()["lag_s"], 0.0)
+
+    def test_lag_grows_when_the_state_store_is_unreachable(self):
+        self.clock.t = 1010.0
+        self.bridge.run_pass()                                    # ok at 1010
+        self.bridge.state = None
+        self.states.load = lambda: (_ for _ in ()).throw(ConnectionError("kv down"))
+        self.clock.t = 1070.0
+        self.bridge.run_pass()
+        self.assertAlmostEqual(self.bridge.status()["lag_s"], 60.0)         # time since the last successful pass
+
     def test_crash_after_publish_before_state_write_republishes_with_the_same_msg_id(self):
         exits: list[int] = []
         legacy = self.legacy

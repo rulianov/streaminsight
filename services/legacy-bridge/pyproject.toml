@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "legacy-bridge"
-version = "1.1.0"
+version = "1.1.1"
 description = "StreamInsight legacy bridge: tails legacy-core's SQLite read-only and publishes si.v1.* events to NATS JetStream (stdlib sqlite3 + nats-py only)"
 requires-python = ">=3.11"
 dependencies = ["nats-py>=2.9,<3"]

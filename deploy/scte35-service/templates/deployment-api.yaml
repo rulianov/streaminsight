@@ -40,8 +40,10 @@ spec:
             - { name: SC_LEGACY_URL, value: {{ .Values.config.legacyUrl | quote }} }
             - { name: SC_LEGACY_FALLBACK, value: {{ .Values.config.legacyFallback | quote }} }
           securityContext: {{- include "sc.containerSecurityContext" (dict "ctx" . "unconfined" .Values.api.appArmorUnconfined) | nindent 12 }}
-          readinessProbe:       # the database only: NATS and legacy-core are never readiness conditions
-            httpGet: { path: /readyz, port: http }
+          readinessProbe:       # NATS and legacy-core are never readiness conditions. The database is one only when the pod cannot
+                                # answer without it: with the DB-down fallback on (legacyFallback and a legacyUrl) the pod stays an endpoint
+                                # so the Service can still deliver the legacy-core answer (cycle 8 finding F2); /v1 then answers 503 itself.
+            httpGet: { path: {{ if and .Values.config.legacyFallback .Values.config.legacyUrl }}/healthz{{ else }}/readyz{{ end }}, port: http }
             periodSeconds: 5
             timeoutSeconds: 4
             failureThreshold: 2

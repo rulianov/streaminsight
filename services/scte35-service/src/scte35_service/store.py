@@ -12,7 +12,7 @@ import re
 import time
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterator
 
 import psycopg
@@ -96,6 +96,7 @@ class ApplyResult:
     replaced: int = 0
     noop: int = 0
     native_inserted: int = 0
+    conflicting: list[dict[str, Any]] = field(default_factory=list)   # native duplicates whose stored row differs (F1)
     sync_upserted: int = 0
     sync_deleted: int = 0
     last_seq: int = 0
@@ -317,7 +318,11 @@ class PgStore:
                 elif kind == "native":
                     got = conn.execute(INSERT_NATIVE_SQL, {**row_params(op["row"], op["derived"]), "seq": op["seq"]}).fetchone()
                     if got is None:
-                        result.noop += 1
+                        conflict = self._native_conflict(conn, op)
+                        if conflict:
+                            result.conflicting.append(conflict)
+                        else:
+                            result.noop += 1
                     else:
                         result.native_inserted += 1
                 elif kind == "sync":
@@ -327,6 +332,17 @@ class PgStore:
                 conn.execute("UPDATE ingest_state SET last_seq=%s, updated=now() WHERE stream=%s", (new_last, key))
             result.last_seq = new_last
         return result
+
+    @staticmethod
+    def _native_conflict(conn: psycopg.Connection, op: dict[str, Any]) -> dict[str, Any] | None:
+        """The insert hit ON CONFLICT (event_uuid). A redelivery carries the same payload: None (silent no-op). A different payload
+        under the same event id is a lost event (two producers reused a key): describe it for the metric and the warning."""
+        row = op["row"]
+        stored = conn.execute("SELECT id, data, stream_id, ts, path FROM scte35 WHERE event_uuid = %s", (row["event_uuid"],)).fetchone()
+        if stored is None or (stored[1], stored[2], stored[3], stored[4]) == (row["data"], row["stream_id"], row["ts"], row["path"]):
+            return None
+        return {"event_uuid": row["event_uuid"], "seq": op["seq"], "stored_id": stored[0], "stream_id": row["stream_id"],
+                "analysis_id": row.get("analysis_id"), "stored_stream_id": stored[2]}
 
     @staticmethod
     def _upsert(conn: psycopg.Connection, row: dict[str, Any], derived: Derived, seq: int) -> str:

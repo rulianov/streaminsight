@@ -61,7 +61,9 @@ class StoreContract:
 
     def test_claim_is_fifo_and_counts_an_attempt(self):
         a = self.s.create("/a"); b = self.s.create("/b")
-        self.assertEqual(self.s.claim("p"), {"id": a, "path": "/a"})
+        first = self.s.claim("p")
+        self.assertEqual((first["id"], first["path"]), (a, "/a"))
+        self.assertEqual(first["created_ms"], self.s.claim_created_ms(a))
         self.assertEqual(self.s.claim("p")["id"], b)
         self.assertIsNone(self.s.claim("p"))
         self.assertEqual((self.s.attempts(a), self.s.status_of(a)), (1, "running"))
@@ -231,6 +233,22 @@ class PgOnly(unittest.TestCase):
         i = self.s.create("/a")
         self.s.migrate()
         self.assertEqual(self.s.create("/b"), i + 1)
+
+    def test_ids_are_never_reused_after_the_table_is_emptied(self):
+        """F1: the identity is the persistent high-water mark; migrate on an empty table must not restart it at the base."""
+        a, b = self.s.create("/a"), self.s.create("/b")
+        self.s.claim("p"); self.s.claim("p")
+        self.s.complete(a, "p", "{}", []); self.s.complete(b, "p", "{}", [])
+        self.assertEqual(self.s.delete_all(), 2)
+        self.s.migrate()
+        self.assertEqual(self.s.create("/c"), b + 1)
+
+    def test_migrate_still_raises_an_empty_unused_sequence_to_a_higher_base(self):
+        i = self.s.create("/a")
+        self.s.claim("p"); self.s.complete(i, "p", "{}", []); self.s.delete_all()
+        self.s.id_base = i + 1000
+        self.s.migrate()
+        self.assertEqual(self.s.create("/x"), i + 1000)
 
     def test_reaper_lock_is_exclusive(self):
         """While another transaction holds the advisory lock, reap does nothing (returns None)."""

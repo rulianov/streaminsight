@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+- Cycle 8 fix F3: `lag_s` (status and `bridge_lag_seconds`) reflects the unpublished backlog. A failed publish keeps the pass's `legacy_max_id`/`cursor_id`
+  visible and sets lag to the age of the oldest unpublished row; an unreachable legacy database or KV makes it the time since the last successful pass.
+  After a successful pass it is the age of the newest published row, as before. Alarm path behaviour is unchanged otherwise.
+
 ## 1.1.0
 - Migration cycle 8: the `scte35` table spec (`BRIDGE_TABLES=scte35`), run as a second Deployment/release `legacy-bridge-scte35`. Publishes `si.v1.scte35.event`
   (`Nats-Msg-Id` `legacy-core/scte35/<id>/<repr(ts)>`, `data.columns` with command/event_id/pts_time as SQLite returned them, `data.event` = the parsed row data,

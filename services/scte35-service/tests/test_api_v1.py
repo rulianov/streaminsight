@@ -130,6 +130,17 @@ class Api(unittest.TestCase):
                           body["stream_last_seq"], body["native_gap_messages"], body["ingest_status_stale"]),
                          (32, 30, 2, 123.5, 32, 40, 3, False))
 
+    def test_stats_lag_grows_while_the_ingest_status_is_stale(self):
+        """F3: the ingest cannot write its status while PostgreSQL is unreachable for it; the reported lag must not stay frozen."""
+        self.store.set_meta("ingest_status", json.dumps({"stream_last_seq": 40, "ingest_lag_messages": 0, "ingest_lag_s": 0.5,
+                                                          "updated": time.time() - 70, "mismatched_blocks": 0}))
+        _, _, body = self.get("/v1/scte35/stats")
+        self.assertTrue(body["ingest_status_stale"])
+        self.assertGreater(body["ingest_lag_s"], 60)
+        self.store.set_meta("ingest_status", json.dumps({"stream_last_seq": 40, "ingest_lag_messages": 0, "ingest_lag_s": 0.5,
+                                                          "updated": time.time() - 2, "mismatched_blocks": 0}))
+        self.assertEqual(self.get("/v1/scte35/stats")[2]["ingest_lag_s"], 0.5)           # fresh status: untouched
+
     def test_admin_resync_sets_the_flag(self):
         status, _, body = http_call(self.port, "POST", "/v1/admin/resync")
         self.assertEqual(status, 202)

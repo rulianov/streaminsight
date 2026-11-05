@@ -46,6 +46,7 @@ def PgTestStore(id_base: int = 1_000_000):
     store.age_heartbeat = lambda i, seconds: _exec(
         store, "UPDATE analyses SET heartbeat_at = heartbeat_at - make_interval(secs => %s) WHERE id=%s", (seconds, i))
     store.attempts = lambda i: _one(store, "SELECT attempts FROM analyses WHERE id=%s", (i,))
+    store.claim_created_ms = lambda i: _one(store, "SELECT (extract(epoch from created) * 1000)::bigint FROM analyses WHERE id=%s", (i,))
     store.status_of = lambda i: _one(store, "SELECT status FROM analyses WHERE id=%s", (i,))
     store.set_row = lambda i, **f: [_exec(store, f"UPDATE analyses SET {k}=%s WHERE id=%s", (v, i)) for k, v in f.items()]
 

@@ -22,6 +22,8 @@ config:
   idBase: 1000000000          # first native (ts-analysis / probe) row id; legacy rowids stay far below. NEVER lower after go-live.
   # DB-down fallback: GET /api/scte35* is forwarded to legacy-core while legacyFallback is true (until cycle 16); the answer carries
   # X-SI-Upstream: legacy-core and X-SI-Partial: scte35-native. An empty legacyUrl disables it entirely.
+  # Readiness follows it: with the fallback on the API readinessProbe is /healthz (pod stays an endpoint while PostgreSQL is down, so the Service can
+  # still deliver the fallback answer); with it off (false or empty legacyUrl) it is /readyz (database ping, 503 and no endpoint when the DB is down).
   legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local
   legacyFallback: true
   natsUrl: nats://nats.streaminsight-data.svc:4222
