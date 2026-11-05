@@ -69,6 +69,15 @@ bad3 = [(i, int(r["end"]), r["streams"][i]["alarm_codes_P"], r["streams"][i]["al
 for b in bad3[:30]:
     print(f"  DIFF {b[0]} hour_end={b[1]} P={b[2]} L={b[3]}")
 verdict("alarm code multisets equal in every (source, hour)", not bad3, f"{len(bad3)} differing cells")
+tol3 = []
+for r in recs:
+    for i in ids:
+        a, b = r["streams"][i]["alarm_codes_P"], r["streams"][i]["alarm_codes_L"]
+        for c in set(a) | set(b):
+            if abs(a.get(c, 0) - b.get(c, 0)) > max(2, 0.05 * max(a.get(c, 0), b.get(c, 0))):
+                tol3.append((i, int(r["end"]), c, a.get(c, 0), b.get(c, 0)))
+print(f"  INFO (not a gate): cells whose code counts differ by more than max(2, 5 %): {len(tol3)}" + ("; " + ", ".join(f"{t[0]}/{t[2]} P={t[3]} L={t[4]}" for t in tol3[:8]) if tol3 else "")
+      + "  [alarms are rate limited to one per 10 s per (code, pid), so a persistent condition can differ by the limiter phase]")
 rr = sum(r["streams"][i]["restart_alarms"]["P"] + r["streams"][i]["restart_alarms"]["L"] for r in recs for i in ids)
 verdict("RECEIVER_RESTART count 0 on both sides", rr == 0, f"{rr}")
 # 4 drops
