@@ -8,6 +8,6 @@ NS="${NAMESPACE:-streaminsight-build}"
 eval "$(aws configure export-credentials --format env)"
 args=(--from-literal=AWS_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" --from-literal=AWS_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY")
 [[ -n "${AWS_SESSION_TOKEN:-}" ]] && args+=(--from-literal=AWS_SESSION_TOKEN="$AWS_SESSION_TOKEN")
-kubectl "${KC[@]}" -n "$NS" create secret generic kaniko-aws "${args[@]}" \
-  --dry-run=client -o yaml | kubectl "${KC[@]}" apply -f - >/dev/null
+kubectl ${KC[@]+"${KC[@]}"} -n "$NS" create secret generic kaniko-aws "${args[@]}" \
+  --dry-run=client -o yaml | kubectl ${KC[@]+"${KC[@]}"} apply -f - >/dev/null
 echo "secret kaniko-aws applied in $NS"
