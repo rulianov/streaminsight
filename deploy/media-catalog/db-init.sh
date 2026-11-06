@@ -3,7 +3,7 @@
 # credentials to the service as Secret `media-catalog-db` (key `uri`, name settable via APP_SECRET) in streaminsight-ingest. Idempotent. Run by the deployer
 # BEFORE `helm upgrade --install media-catalog` (the pre-install migrate hook needs the Secret).
 #
-#   KUBECONFIG=<path> deploy/media-catalog/db-init.sh         # never prints the kubeconfig or any password
+#   [KUBECONFIG=<path>] deploy/media-catalog/db-init.sh         # never prints the kubeconfig or any password
 #
 # Uses the CNPG declarative API (operator 1.30): spec.managed.roles on the Cluster + a Database CR. The role password
 # is random, kept only in two Secrets (catalog-db-credentials in streaminsight-data, media-catalog-db in streaminsight-ingest) and
@@ -25,8 +25,8 @@ would: ensure Secret ${APP_SECRET} key uri=postgresql://${ROLE}:<password>@${HOS
 TXT
   exit 0
 fi
-: "${KUBECONFIG:?export KUBECONFIG=<path to k3s kubeconfig> (never print it)}"
-K() { kubectl --kubeconfig="$KUBECONFIG" "$@"; }
+# KUBECONFIG optional: when unset kubectl uses its default (~/.kube/config). Never printed.
+K() { if [[ -n "${KUBECONFIG:-}" ]]; then kubectl --kubeconfig="$KUBECONFIG" "$@"; else kubectl "$@"; fi; }
 TMP="$(mktemp -d)"; chmod 700 "$TMP"; trap 'rm -rf "$TMP"' EXIT
 umask 077
 
