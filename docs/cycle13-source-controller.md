@@ -356,3 +356,13 @@ bitrate can be stepped; scratch CRs `c13-*`. Real inputs only where stated.
 - ValidatingAdmissionPolicy: https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/
 - Local evidence: `docs/cycle12-test-results.md` (F-T2, F-T3, F-T4, F-T5, F-T6, table 2), `docs/cycle12-probe-worker.md` 9.3-9.4, the main session's
   in-place resize check on this cluster.
+
+### 14.1 Decisions (user, 2026-11-06)
+
+1. Yes: the cycle 13 coder may change probe-worker (1.1.0: cgroup memory fields in the KV state, `set_active` verb) once cycle 12 is done.
+2. Yes: G6b (placeholder pods filling the node's free memory for about 15 minutes) is approved, any window; the tester picks a quiet one and cleans up.
+3. Yes: flipping the real inputs `la` and `SPORTS1-VVC` (and other sources if needed) is approved. Order: after the cycle 12 shadow window, one source at a time, revert on trouble.
+4. Yes: keep shadow pods on all 13 inputs.
+5. Left to the main session. Decision: shrink REQUESTS only (CPU and memory requests) until G5 shows that receiver RSS actually falls after a bitrate drop; limits are not lowered before then. The user requires a cool-down on shrinking so short-lived bitrate variations do not trigger resizes: shrink only after the lower level has held for the whole shrink window (default 30 min, configurable), never within the same window after any grow, and a grow resets the shrink timer. G5 must test a bitrate that dips for less than the window and show NO resize.
+6. Left to the main session. Decision: keep the supervisor in cycle 13 (no behaviour change); the inline-mode decision moves to cycle 14 with the scale benchmark, using the refit memory model.
+7. Accepted if the cap suffices for a pod: 8 GiB per pod covers the model up to about 100 Mb/s at 60 s capture (about 100 + 750 + 55 MiB plus headroom). The operator sets `MemoryCapReached` instead of exceeding it. Relocation stays off on one node.
