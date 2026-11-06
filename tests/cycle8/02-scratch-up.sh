@@ -11,5 +11,5 @@ drv d_tool.py http http://si8s-api/v1/scte35/stats | jq -c .
 n=$(drvr d_tool.py http "http://si8s-legacy/api/scte35?limit=10000" | jq length); m=$(drvr d_tool.py http "http://si8s-api/api/scte35?limit=10000" | jq length)
 echo "  rows legacy stand-in $n, scratch service $m"
 [[ "$m" -gt 10 ]] && ok "rows flow through the scratch pipeline ($m)" || bad "no rows in the scratch service"
-check "scratch schema ($SCR_SCHEMA) is separate from public (real rows untouched)" bash -c "[[ \$(source $CDIR/common.sh; KS exec si8-drv -- python -c \"import os,psycopg;c=psycopg.connect(os.environ['SC_DB_URL']);print(c.execute('select count(*) from public.scte35').fetchone()[0])\") -ge 4000 ]]"
+check "scratch schema ($SCR_SCHEMA) is separate from public (real rows untouched)" bash -c "[[ \$(source $CDIR/common.sh; KS exec si8-drv -- python -c \"import os,psycopg;c=psycopg.connect(os.environ['SC_DB_URL']);print(c.execute('select count(*) from public.scte35').fetchone()[0])\") -ge 100 ]]"
 finish

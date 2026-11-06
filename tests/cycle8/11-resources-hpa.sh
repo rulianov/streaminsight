@@ -20,13 +20,26 @@ run_tabs() { # n seconds
   done
   bg_wait load 60; bg_tally load; MAXR=$maxr
 }
-echo "  --- $TABS tabs for 600 s"
-run_tabs "$TABS" 600
-if [[ $MAXR -lt 3 ]]; then
+pgconn() { K -n "$DATA_NS" exec si-pg-1 -c postgres -- psql -U postgres -Atc "select usename||'='||count(*) from pg_stat_activity where backend_type='client backend' group by usename order by usename" 2>/dev/null | tr '\n' ' '; }
+# CNPG connection sampler (read-only pg_stat_activity, per role) every 30 s during the load: max for role scte35 and in total (max_connections 100)
+( for _i in $(seq 1 24); do echo "$(date +%s) $(pgconn)"; sleep 30; done > "${TMPDIR:-/tmp}/si8-pgconn.$$" ) &
+SAMP=$!
+TSECS="${TSECS:-600}"
+echo "  --- $TABS tabs for $TSECS s  (start $(date -u +%FT%TZ))"
+run_tabs "$TABS" "$TSECS"
+echo "  (load end $(date -u +%FT%TZ))"
+if [[ $MAXR -lt 3 && "${ESC:-1}" == 1 ]]; then
   echo "  HPA stayed at $MAXR after $TABS tabs (CPU target 70% of 200m); one escalation: $BIG tabs for 480 s"
   run_tabs "$BIG" 480
 fi
-[[ $MAXR -ge 3 ]] && ok "HPA scaled up to $MAXR replicas under load" || bad "HPA never scaled above $MAXR under $BIG tabs (CPU too low to reach 70%: see top lines)"
+[[ $MAXR -ge 3 ]] && ok "HPA scaled up to $MAXR replicas under load" || bad "HPA never scaled above $MAXR under the load (tabs $TABS, escalation ${ESC:-1}) (CPU too low to reach 70%: see top lines)"
+kill $SAMP 2>/dev/null; wait $SAMP 2>/dev/null
+echo "  pg connections per role during the run (epoch role=count ...):"; sed 's/^/    /' "${TMPDIR:-/tmp}/si8-pgconn.$$"
+mx=$(grep -o 'scte35=[0-9]*' "${TMPDIR:-/tmp}/si8-pgconn.$$" | cut -d= -f2 | sort -n | tail -1); tot=$(awk '{t=0; for(i=2;i<=NF;i++){split($i,a,"="); t+=a[2]} if(t>m)m=t} END{print m+0}' "${TMPDIR:-/tmp}/si8-pgconn.$$")
+echo "  max scte35 connections $mx, max total client backends $tot"
+[[ -n "$mx" && "$mx" -le 28 ]] && ok "role scte35 connections stay bounded (max $mx <= 28 = 6 API x 4 pool + ingest/misc)" || bad "scte35 connection count $mx"
+[[ "$tot" -le 60 ]] && ok "total client backends stay sane (max $tot of max_connections 100)" || bad "total client backends $tot"
+rm -f "${TMPDIR:-/tmp}/si8-pgconn.$$"
 echo "  --- scale down (wait <= 12 min)"
 t0=$(date +%s); down=0
 for ((i=0; i<72; i++)); do line=$(hpa); [[ ${line%%/*} == 2 && "$(KS get deploy scte35-service-api -o jsonpath='{.status.readyReplicas}')" == 2 ]] && { down=1; break; }; sleep 10; done

@@ -171,3 +171,47 @@ payload is smaller and the fixed per-request cost of the Service path dominates 
 - **Window end: 2026-11-06 18:51:40 UTC = 2026-11-06 10:51:40 PST.** Run `tests/cycle8/16-soak-final.sh` after the :05 job, from 2026-11-06 19:10 UTC = 11:10 PST. A dry run of 16 now shows the new window (age 0.02 h, "SOAK NOT COMPLETE").
 - Do not restart or scale scte35-service, legacy-bridge-scte35 or legacy-core before then (faults would go to the `fault-*` keys only if a script records them).
 - State: scte35-service Helm rev 6 (content of rev 4, 1.0.1), legacy-bridge-scte35 rev 1 (fresh install from the saved values, 1.1.1), ts-analysis rev 25; alarm releases untouched; scratch objects and schemas removed.
+
+# Latency release re-test (scte35-service 1.0.2-af4ae8c, Helm rev 7 content; chart 0.1.2, dbPool 4, encodeCacheMb 16; ts-analysis 1.1.1, legacy-bridge-scte35 1.1.1 unchanged)
+
+Tester run 2026-11-05 23:40 - 2026-11-06 00:57 UTC (15:40 - 16:57 PST), staging, in-cluster, GET only against the real pipeline; destructive/outage tests on the scratch pipeline only (removed afterwards).
+Heavy tests (the only ones that load the node): 11 with 200 tabs 2026-11-06 00:42:19 - 00:49:37 UTC (7 min, about 1 core of API CPU at peak); 11 with 20 tabs 00:31:53 - 00:41:00 UTC (light, 34 m total).
+
+| # | Gate | Script | Result | Evidence |
+|---|---|---|---|---|
+| 1 | Preconditions | 01 | PASS | 21/21 |
+| 2 | Unit tests in the 1.0.2 image | 02-unit | PASS | scte35-service 132 (1 skip: PyYAML), 1,231-pair handler parity on PostgreSQL; ts-analysis 28; no leftover test schemas |
+| 3 | Parity P = L (scratch) and P = R (real data): status, raw bytes, Content-Type, Cache-Control | 03 | PASS | 20/20: 789 + 387 comparisons, 843 + 276 comparisons, 0 differences; POST/DELETE/PUT same status/body as baseline |
+| 4 | Gate A counts/identity | 04 | PASS | 11/11 |
+| 5 | Ordering, dedupe, poison (scratch) | 07 | PASS | 22/22 |
+| 6 | Deletes, purge fan-out (scratch) after the change | 09 | PASS (32) | the 33rd check was a stale threshold of the script (native rows >= 4000; they were purged with approval): replaced by "real service still holds its rows" (325 rows), not re-run |
+| 7 | No stale reads: SQL insert / replace / delete by another connection, 30-row batch, and rows arriving through the scratch pipeline are visible on the VERY NEXT list/facets read (memo + pool) | 09b (new, d_fresh.py) | PASS | 6/6: 15 iterations x 5 reads, 30-row batch, 15 pipeline rows, 0 stale reads; two reads of an unchanged list byte-identical |
+| 8 | Outages (scratch): NATS cut, PostgreSQL cut (pg_terminate_backend of pooled connections), fallback=true answers equal the stand-in with X-SI headers, fallback=false 503, both down 503 in 0.0 s, same process serves from PostgreSQL again | 08 | PASS | 26/26 (13.5 min) |
+| 9 | Readiness / fallback through the Service | 08b | PASS | 5/5 |
+| 10 | /v1 contract | 10 | PASS | 36/36 |
+| 11 | Security and logs | 12 | PASS | 41/41, 0 error lines in the API log (one `antientropy.failed` NoRespondersError warning in ingest while 14 reinstalled the bridge) |
+| 12 | Rollout and rollback under load, 0 failed | 14 | PASS | 30/30: 3 rps and 2 rps for 90 s each, 0 non-2xx, 0 connection errors, max latency 67 ms; bridge upgrade/rollback/reinstall state kept |
+| 13 | Timing gate P p95 <= 1.2 x L p95, identical data (11b, 6 rounds x 40, alternating L, P, R) | 11b | **PASS** | below |
+| 14 | HPA / PDB / connections | 11 | PASS | 20 tabs: 0 errors, CPU 8% (no scale); 200 tabs 420 s: 19,600 requests 0 errors, list p95 21 ms, HPA 2 -> 3 at t+173 s, back to 2 317 s after the load, 0 restarts; role scte35 max 13 connections (3 API pods x 4 pool + ingest), total client backends max 22 of 100 |
+
+## Timing gate (11b, GET, in the cluster, 6 rounds x 40 alternating L, P, R requests, 323 rows in the window)
+
+| Query | L p50 / p95 | P p50 / p95 | P/L p95 (per round) | P/R p95 | payload |
+|---|---|---|---|---|---|
+| Q2 `since=window_start&until=fixed&limit=2000` (identical bodies) | 29.6 / 33.1 ms | 16.1 / 18.3 ms | **0.55** (0.40 0.54 0.57 0.58 0.52 0.70) | 0.57 | 753,276 B both |
+| Q2 `limit=2000` unfiltered (L holds more history: not identical data) | 120.7 / 135.4 ms | 17.1 / 19.7 ms | 0.15 | 0.60 | L 2,988,021 B, P 755,803 B |
+| facets (L 1,3xx rows, P 323: not identical data) | 73.2 / 77.0 ms | 6.6 / 7.7 ms | 0.10 | **0.41** (R p95 about 18.5 ms) | 634 / 627 B |
+
+Before (1.0.1): Q2 1.70, facets 2.02 vs R. F10 is closed. In 11 (idle node) P p95 was 22.8 ms Q2 and 7.8 ms facets vs L 137 / 78 ms. Caveats: the memo makes repeated identical queries cheapest; cold first requests after a restart were not measured (a rollout restart was not allowed).
+The 03 random-combination runs show a few slow outliers (P p95 151 ms in the real-data run, 689 ms in the scratch run, max 797 ms; L p95 28 / 145 ms) caused by the large random queries and the concurrent scratch load, not by the steady-state gate.
+
+HPA note: with 1.0.2 a tab costs about 1.7 millicores instead of about 25 (14x); 20 tabs no longer scale the HPA, about 200 tabs (40 requests/s of 750 KB) are needed to reach 70% of 200 m.
+
+## Script changes in this run
+`02-scratch-up.sh` (public row threshold 4000 -> 100), `09-deletes-purge.sh` (last check), `09b-fresh-reads.sh` + `d_fresh.py` (new), `11-resources-hpa.sh` (TSECS, ESC=0, per-role pg_stat_activity sampler through `kubectl exec si-pg-1` read-only, message fix), `15-soak-install.sh` (release label).
+
+## Soak restarted
+SOAK_RESET=1 15-soak-install.sh at 2026-11-06 00:56:34 UTC (2026-11-05 16:56:34 PST); the window ends 2026-11-07 00:56:34 UTC (2026-11-06 16:56:34 PST). `16-soak-final.sh` dry run shows the new window start, 0 records, "SOAK NOT COMPLETE". The previous soak records were deleted with the reset.
+
+## Not tested
+Cold first-request latency (no restart allowed), 13 legacy impact, 05/06/17/19 (not requested), Gateway path (route OFF), the real DELETE/purge endpoints (never sent).

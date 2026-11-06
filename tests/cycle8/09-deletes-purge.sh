@@ -179,5 +179,5 @@ for i in $(seq 1 60); do [[ "$(KI get pod si8-f1id -o jsonpath='{.status.phase}'
 f1=$(KI logs si8-f1id 2>&1 | tail -4); echo "$f1" | sed 's/^/  /'; KI delete pod si8-f1id --wait=false >/dev/null 2>&1
 grep -q 'F1_RESULT PASS' <<<"$f1" && ok "F1: after emptying the analyses table the next analysis id is above the previous maximum (no reuse)" || bad "F1: analysis id reused after the table was emptied"
 # real service untouched
-[[ "$(pstats | jq .native_rows)" -ge 4000 ]] && ok "the REAL scte35-service still holds its native rows ($(pstats | jq .native_rows))" || bad "real native rows dropped!"
+[[ "$(pstats | jq .rows)" -ge 100 ]] && ok "the REAL scte35-service still holds its rows ($(pstats | jq -c "{rows,legacy_rows,native_rows}"); the stale native rows were purged earlier with approval)" || bad "real rows dropped!"
 finish
