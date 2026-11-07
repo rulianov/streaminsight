@@ -1,0 +1,57 @@
+{{- define "ms.labels" -}}
+app.kubernetes.io/name: metrics-service
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/part-of: streaminsight
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+{{- end -}}
+{{- define "ms.api.selector" -}}
+app.kubernetes.io/name: metrics-service
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: api
+{{- end -}}
+{{- define "ms.writer.selector" -}}
+app.kubernetes.io/name: metrics-service
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: writer
+{{- end -}}
+{{- define "ms.image" -}}
+{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}
+{{- end -}}
+{{/* container securityContext; call with (dict "ctx" . "unconfined" <bool>) */}}
+{{- define "ms.containerSecurityContext" -}}
+runAsNonRoot: true
+runAsUser: {{ .ctx.Values.runAsUser }}
+runAsGroup: {{ .ctx.Values.runAsUser }}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities: { drop: [ALL] }
+{{- if .unconfined }}
+appArmorProfile: { type: Unconfined }
+{{- end }}
+{{- end -}}
+{{- define "ms.podSecurityContext" -}}
+runAsNonRoot: true
+runAsUser: {{ .Values.runAsUser }}
+runAsGroup: {{ .Values.runAsUser }}
+seccompProfile: { type: RuntimeDefault }
+{{- end -}}
+{{/* env shared by every container (API, writer, CronJobs, migrate) */}}
+{{- define "ms.env" -}}
+- name: MS_DB_URL
+  valueFrom:
+    secretKeyRef: { name: {{ .Values.database.secretName }}, key: {{ .Values.database.secretKey }} }
+- { name: MS_DB_SCHEMA, value: {{ .Values.database.schema | quote }} }
+- { name: MS_RAW_RETENTION_HOURS, value: {{ .Values.config.rawRetentionHours | quote }} }
+- { name: MS_RETENTION_DAYS, value: {{ .Values.config.retentionDays | quote }} }
+- { name: MS_VERSION, value: {{ .Chart.AppVersion | quote }} }
+- { name: MS_NATS_URL, value: {{ .Values.config.natsUrl | quote }} }
+- { name: MS_STREAM, value: {{ .Values.config.stream | quote }} }
+- { name: MS_SUBJECT_FILTER, value: {{ .Values.config.subjectFilter | quote }} }
+- { name: MS_RESYNC_SUBJECT, value: {{ .Values.config.resyncSubject | quote }} }
+- { name: MS_INGEST_START, value: {{ .Values.config.ingestStart | quote }} }
+- { name: MS_PARTITIONS_AHEAD_HOURS, value: {{ .Values.config.partitionsAheadHours | quote }} }
+- { name: MS_PARTITIONS_AHEAD_DAYS, value: {{ .Values.config.partitionsAheadDays | quote }} }
+- name: POD_NAME
+  valueFrom:
+    fieldRef: { fieldPath: metadata.name }
+{{- end -}}

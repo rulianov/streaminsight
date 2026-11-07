@@ -1,0 +1,49 @@
+{{- range $name, $job := dict "rollup" .Values.rollup "partitions" .Values.partitions }}
+{{- if $job.enabled }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: metrics-service-{{ $name }}
+  labels: {{- include "ms.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  schedule: {{ $job.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ $job.activeDeadlineSeconds }}
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels: {{- include "ms.labels" $ | nindent 12 }}
+            app.kubernetes.io/component: {{ $name }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext: {{- include "ms.podSecurityContext" $ | nindent 12 }}
+          containers:
+            - name: {{ $name }}
+              image: "{{ include "ms.image" $ }}"
+              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+              args: ["{{ $name }}"]
+              env:
+                {{- include "ms.env" $ | nindent 16 }}
+                {{- if eq $name "rollup" }}
+                - { name: MS_ROLLUP_LAG_S, value: {{ $job.lagSeconds | quote }} }
+                - { name: MS_ROLLUP_BUDGET_S, value: {{ sub (int $job.activeDeadlineSeconds) 40 | quote }} }
+                {{- end }}
+              securityContext: {{- include "ms.containerSecurityContext" (dict "ctx" $ "unconfined" false) | nindent 16 }}
+              resources: {{- toYaml $job.resources | nindent 16 }}
+              volumeMounts:
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: tmp
+              emptyDir: {}
+{{- end }}
+{{- end }}

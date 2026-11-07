@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import os
 import random
-import sqlite3
 import time
 import uuid
 from pathlib import Path
@@ -16,6 +15,7 @@ from metrics_service import log as ms_log
 from metrics_service import schema as S
 from metrics_service.applier import Applier
 from metrics_service.partitions import Partitions
+from metrics_service.spike import load_ops, ops_from_sqlite  # noqa: F401  (re-exported for the tests)
 from metrics_service.store import PgStore
 
 ms_log.QUIET = True
@@ -68,33 +68,5 @@ def make_legacy(path: Path, base: float, seconds: int = 3 * 3600, streams: tuple
     return {"ids": ids, "srt": srt_stream, "base": base, "seconds": seconds}
 
 
-def ops_from_sqlite(path: Path) -> list[dict[str, Any]]:
-    """What legacy-bridge 1.2.0 + the decoder produce for every row (the bridge itself is covered by tests/cycle9/test_bridge_to_service.py)."""
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    ops: list[dict[str, Any]] = []
-    cols = ["ts", "stream_id"] + list(S.ROW_COLUMNS)
-    for r in db.execute(f"SELECT {', '.join(cols)} FROM metrics ORDER BY ts"):
-        d = dict(zip(cols, r))
-        ops.append({"op": "sample", "origin": 1, "source_id": d.pop("stream_id"), "ts": d["ts"], "row": d, "srt": None, "active": True, "boot": ""})
-    groups: dict[tuple[str, float], list[tuple[int, float]]] = {}
-    for ts, sid, pid, rate in db.execute("SELECT ts, stream_id, pid, bitrate FROM pid_metrics ORDER BY ts, rowid"):
-        groups.setdefault((sid, ts), []).append((pid, rate))
-    for (sid, ts), rates in groups.items():
-        ops.append({"op": "pid", "origin": 1, "source_id": sid, "ts": ts, "rates": rates, "active": True})
-    srt_cols = ["ts", "stream_id"] + list(S.SRT_COLUMNS)
-    for r in db.execute(f"SELECT {', '.join(srt_cols)} FROM srt_metrics ORDER BY ts"):
-        d = dict(zip(srt_cols, r))
-        ops.append({"op": "srt", "origin": 1, "source_id": d.pop("stream_id"), "ts": d.pop("ts"), "values": d})
-    db.close()
-    ops.sort(key=lambda o: o["ts"])
-    for i, op in enumerate(ops, 1):
-        op["seq"] = i
-    return ops
-
-
 def load(store: PgStore, ops: list[dict[str, Any]], chunk: int = 1000, clock: Any = time.time) -> Applier:
-    applier = Applier(store, partitions_for(store, clock), clock)
-    for i in range(0, len(ops), chunk):
-        part = ops[i:i + chunk]
-        applier.apply_batch(part, part[-1]["seq"])
-    return applier
+    return load_ops(store, ops, chunk, clock)

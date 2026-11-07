@@ -1,0 +1,69 @@
+openapi: 3.0.3
+info:
+  title: metrics-service
+  version: 1.0.0
+  description: >
+    Legacy paths: same status codes, JSON bytes and error texts as the monolith (docs/cycle9-metrics-service.md section 1). The three /api/streams/{id}/...
+    paths are reached through probe-gateway (config.historyUrl) and by direct Service calls; /api/metrics and /v1/metrics through the gateway route
+    (route.enabled). Responses carry X-Served-By: metrics-service. Windows older than the raw retention are answered from 1-minute rollups with
+    X-SI-Approximate: rollup-1m. While PostgreSQL is down the legacy paths are forwarded to legacy-core (X-SI-Upstream: legacy-core) when the fallback is on,
+    else 503 {"error":"database unavailable"}. No authentication (plan 12.1).
+paths:
+  /api/streams/{id}/series:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: since, in: query, schema: {type: number}}
+        - {name: until, in: query, schema: {type: number}}
+        - {name: seconds, in: query, schema: {type: integer, default: 3600}}
+      responses:
+        "200": {description: '{"bucket_s": int, "rows": [{t, bitrate_bps, iat_jitter_ms, ... pcr_interval_max_ms}]}; bucket_s = max(1, int(window/900))'}
+        "400": {description: 'choose a valid time window of up to 30 days | number parse errors'}
+  /api/streams/{id}/bitrates:
+    get:
+      parameters:
+        - {name: since, in: query, schema: {type: number}}
+        - {name: until, in: query, schema: {type: number}}
+        - {name: seconds, in: query, schema: {type: integer, default: 600}}
+      responses:
+        "200": {description: 'resolution_s, samples, names, other_pids, since, until (+ stored_samples in the live branch); live last hour from the record owner'}
+        "400": {description: window errors}
+  /api/streams/{id}/srt:
+    get:
+      parameters:
+        - {name: since, in: query, schema: {type: number}}
+        - {name: until, in: query, schema: {type: number}}
+        - {name: seconds, in: query, schema: {type: integer, default: 900}}
+      responses:
+        "200": {description: 'the owner''s live report plus history, since, until, resolution_s, window'}
+        "400": {description: 'input is not running | this input is not an SRT or RIST input | window errors'}
+        "503": {description: 'live source is unavailable; try again'}
+  /api/metrics:
+    get:
+      parameters:
+        - {name: stream_id, in: query, schema: {type: string}, description: 'empty = all streams'}
+        - {name: since, in: query, schema: {type: number}}
+        - {name: limit, in: query, schema: {type: integer, default: 500, maximum: 5000}}
+      responses: {"200": {description: 'rows newest first: ts, stream_id, bitrate_bps, ... receiver_rss_bytes'}}
+  /v1/metrics/sources/{id}/series:
+    get:
+      summary: Compact series. Rows are [t, ...fields]; step defaults to max(1, window/900), at most 10,000 steps.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: since, in: query, schema: {type: number}}
+        - {name: until, in: query, schema: {type: number}}
+        - {name: step, in: query, schema: {type: integer, minimum: 1}}
+        - {name: fields, in: query, schema: {type: string}, description: 'comma separated, default all 18 aggregates'}
+      responses: {"200": {description: '{source_id, step_s, fields, rows}'}, "400": {description: bad parameter}, "404": {description: unknown source}}
+  /v1/metrics/stats:
+    get:
+      responses: {"200": {description: '{ingest: {last_seq, stream_last_seq, lag_messages, lag_s, status}, window_start, raw_floor, rollup_watermark, sources, rows_by_table}'}}
+  /v1/admin/purge:
+    post:
+      summary: Delete every tier and origin (owner contract of DELETE /v1/sources/{id}/history and DELETE /api/database).
+      requestBody: {content: {application/json: {schema: {type: object, required: [scope, confirmation], properties: {scope: {enum: [all, stream]}, stream_id: {type: string}, confirmation: {const: DELETE}}}}}}
+      responses: {"200": {description: '{deleted: {samples_1s, samples_1m, pid_1m, srt_1m, rollup_dirty}}'}, "400": {description: validation}}
+  /v1/admin/resync: {post: {summary: Run anti-entropy now, responses: {"202": {description: requested}}}}
+  /healthz: {get: {responses: {"200": {description: alive}}}}
+  /readyz: {get: {responses: {"200": {description: database reachable}, "503": {description: not ready}}}}
+  /metrics: {get: {responses: {"200": {description: Prometheus text}}}}
