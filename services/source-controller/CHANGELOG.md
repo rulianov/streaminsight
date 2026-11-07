@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2
+- Fix (F-7, blocker): `/healthz` and `/readyz` no longer depend on a reconcile having run. New `health.py`: an independent ticker task, the last Lease renewal, per-reconcile in-flight age (a wedged worker thread) and liveness of the long-running tasks (kopf, KV watches, workers); an idle leader stays healthy, a stuck one does not. Responses list the problems.
+- Fix (F-8): `settings.scanning.disabled = True` (no cluster-wide CRD / namespace scanning, which RBAC denies); the watched namespace stays the configured one. No cluster-wide RBAC was added.
+- F-9: the Event body is covered by a validation test; `event.failed` now logs the API's detail text. The invalid field could not be identified without the API's answer: check the next `event.failed detail=...` line.
+- Tests: T0 "KV bitrate follows the rate file" waits for KV `running` first, takes the median of 5 samples (8 %), and prints the generator log; `d_gen.py` logs its achieved rate every 10 s.
+
 ## 1.0.1
 - Fix (cluster test F-1, blocker): `kopf.OperatorRegistry()` has no login handler, so kopf never authenticated and no watch event was delivered. `build_registry` registers `@kopf.on.login` (service account, then kubeconfig).
 - Fix (F-2): a KV value of another shape (legacy bridge entries in `SOURCE_STATE`) raised TypeError and restarted the watch every 2 s; parsing is type-checked and a bad entry is logged and skipped.

@@ -36,5 +36,5 @@ class Recorder:
             self.metrics.inc("si_api_writes_total", resource="events", verb="create")
             return True
         except Exception as exc:                                  # noqa: BLE001
-            log("event.failed", level="warning", reason=reason, error=type(exc).__name__)
+            log("event.failed", level="warning", reason=reason, error=type(exc).__name__, detail=str(exc)[:300])
             return False

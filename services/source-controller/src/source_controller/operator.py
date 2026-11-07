@@ -18,6 +18,7 @@ from . import podview as pv
 from .caches import Caches
 from .config import Config
 from .events import Recorder
+from .health import Health
 from .httpd import serve
 from .ingest import KvIngest
 from .kube import KubeApi
@@ -58,6 +59,7 @@ def build_registry(caches: Caches, queue: WorkQueue, loop: asyncio.AbstractEvent
     @kopf.on.startup(registry=registry)
     def configure(settings: kopf.OperatorSettings, **_: Any) -> None:
         settings.posting.enabled = False                         # we post our own, rate-limited Events
+        settings.scanning.disabled = True                        # no cluster-wide CRD / namespace scanning: RBAC denies it and the namespace is explicit (test F-8)
         settings.watching.server_timeout = 600
         settings.watching.connect_timeout = 10
 
@@ -117,14 +119,14 @@ async def run(cfg: Config) -> int:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     metrics = Metrics()
-    beat = [time.time()]
-    serve(cfg.http_port, metrics, lambda: beat[0])
+    health = Health(max_reconcile_s=max(180.0, 3 * cfg.replace_pending_timeout_s / 10))
+    serve(cfg.http_port, metrics, health.problems)
     kube = KubeApi()
     elector = LeaderElector(kube, cfg.self_namespace, cfg.lease_name, cfg.pod_identity, cfg.lease_duration_s, cfg.lease_renew_s, cfg.lease_retry_s)
     metrics.set("si_leader", 0)
     log("standby", identity=cfg.pod_identity)
     while not stop.is_set() and not await loop.run_in_executor(None, elector.try_acquire_or_renew):
-        beat[0] = time.time()
+        health.tick("loop"), health.tick("lease")
         await asyncio.sleep(cfg.lease_retry_s)
     if stop.is_set():
         return 0
@@ -150,9 +152,15 @@ async def run(cfg: Config) -> int:
     pool = ThreadPoolExecutor(max_workers=cfg.workers, thread_name_prefix="reconcile")
 
     async def handle(key: str) -> float | None:
-        beat[0] = time.time()
         metrics.set("si_reconcile_queue_depth", queue.depth())
-        return await loop.run_in_executor(pool, rec.reconcile, key)
+
+        def run() -> float | None:
+            health.begin(key)
+            try:
+                return rec.reconcile(key)
+            finally:
+                health.end(key)
+        return await loop.run_in_executor(pool, run)
 
     def on_error(key: str, exc: Exception) -> None:
         metrics.inc("si_reconcile_errors_total", kind=type(exc).__name__)
@@ -164,6 +172,12 @@ async def run(cfg: Config) -> int:
             if not await loop.run_in_executor(None, elector.try_acquire_or_renew):
                 log("lease.lost", level="error")
                 os._exit(2)                                       # never act as a second leader
+            health.tick("lease")
+
+    async def ticker() -> None:
+        while not stop.is_set():
+            health.tick("loop")
+            await asyncio.sleep(5.0)
 
     async def housekeeping() -> None:
         while not stop.is_set():
@@ -195,7 +209,7 @@ async def run(cfg: Config) -> int:
                         from .quantity import memory_bytes
                         sizer.observe_metrics(pv.labels(pod)[C.L_CR], pv.uid(pod), memory_bytes(c["usage"]["memory"]))
 
-    tasks = [asyncio.create_task(renew()), asyncio.create_task(housekeeping()), asyncio.create_task(metrics_fallback()),
+    tasks = [asyncio.create_task(ticker()), asyncio.create_task(renew()), asyncio.create_task(housekeeping()), asyncio.create_task(metrics_fallback()),
              asyncio.create_task(nats_hub.connect(stop)),
              asyncio.create_task(nats_hub.watch(KV_SHADOW, ingest.on_entry, stop)), asyncio.create_task(nats_hub.watch(KV_PRIMARY, ingest.on_entry, stop))]
     tasks += [asyncio.create_task(run_worker(queue, handle, stop, on_error)) for _ in range(cfg.workers)]
@@ -203,6 +217,9 @@ async def run(cfg: Config) -> int:
     registry = build_registry(caches, queue, loop, cfg)
     tasks.append(asyncio.create_task(kopf.operator(registry=registry, namespaces=[cfg.namespace], standalone=True, clusterwide=False,
                                                    liveness_endpoint=None, stop_flag=stop)))
+    for task, name in zip(tasks, ["ticker", "renew", "housekeeping", "metrics_fallback", "nats", "kv_shadow", "kv_primary"] + [f"worker{i}" for i in range(cfg.workers)] + ["kopf"]):
+        if name != "nats":                                        # the NATS connect task ends normally once connected
+            health.watch_task(name, task)
     await stop.wait()
     elector.release()
     for task in tasks:
