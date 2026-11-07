@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.1
+- D1 (blocking, found by the cluster test): the dirty-minute INSERT after a `metrics` anti-entropy sync part below the rollup watermark called
+  `generate_series(float8, float8, int)`, which PostgreSQL does not have; the writer retried the same message forever (readyz 503, CrashLoopBackOff, no rows
+  stored). It now iterates over bigint minute numbers and multiplies back to the float8 minute (same minutes, same float8 keys in `rollup_dirty`).
+- Poison messages no longer wedge the writer: a batch that fails with the same non-transient error on the same first sequence `MS_POISON_MAX_ATTEMPTS` (5)
+  times in a row is applied op by op, the op that still fails is parked in the new table `dead_letter` (payload, error, attempts), counted
+  (`dead_letter_total`, `dead_letter_rows`) and the cursor moves past it. Connectivity errors are never counted. `/v1/metrics/stats` shows
+  `ingest.dead_letter {count, last_seq}` and `ingest.status` is `degraded` while dead letters exist (data was lost: anti-entropy re-repairs sync parts, other ops are in the table).
+- D2 (low): a pinned test (integer stored-fill `t` at the stored/live junction, byte equal with the baseline, also through the legacy adapter). Not reproduced locally, see docs/cycle9-implementation.md.
+- Schema: additive `dead_letter` table (`CREATE TABLE IF NOT EXISTS`, applied by the migrate Job; schema_version unchanged).
+
 ## 1.0.0
 - Migration cycle 9: first release. Serves `GET /api/streams/{id}/series`, `/bitrates`, `/srt` and `GET /api/metrics` of the monolith on PostgreSQL
   (database `metrics`), byte-identical JSON, and the additive `/v1/metrics/sources/{id}/series`, `/v1/metrics/stats`, `/v1/admin/{purge,resync}`.

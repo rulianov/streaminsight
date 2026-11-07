@@ -57,6 +57,7 @@ class Config:
     partitions_ahead_days: int = 7
     rollup_lag_s: float = 120.0
     rollup_budget_s: float = 200.0
+    poison_max_attempts: int = 5
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -88,6 +89,7 @@ class Config:
             max_lag_for_antientropy_s=float(e.get("MS_ANTI_ENTROPY_MAX_LAG_S", "5")),
             batch_max=int(e.get("MS_BATCH_MAX", "1000")),
             batch_ms=float(e.get("MS_BATCH_MS", "100")),
+            poison_max_attempts=max(1, int(e.get("MS_POISON_MAX_ATTEMPTS", "5"))),
             ingest_start=start,
             version=e.get("MS_VERSION") or _version(),
             pod_name=e.get("POD_NAME") or socket.gethostname(),

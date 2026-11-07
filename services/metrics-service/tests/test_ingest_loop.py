@@ -141,6 +141,70 @@ class Loop(unittest.TestCase):
         self.assertGreaterEqual(len(src.started_from), 2)                # resubscribed after the failures
         self.assertEqual(self.store.last_seq(), 40)
 
+    def _run_loop(self, ing, rows_wanted, seconds=10):
+        stop = threading.Event()
+        orig_wait = stop.wait
+        stop.wait = lambda t=None: orig_wait(0.01)
+        t = threading.Thread(target=ing.run_forever, args=(stop,))
+        t.start()
+        deadline = time.time() + seconds
+        while time.time() < deadline and len(self.rows()) < rows_wanted:
+            time.sleep(0.05)
+        time.sleep(0.2)
+        stop.set()
+        t.join(5)
+
+    def test_a_message_that_fails_deterministically_is_parked_and_the_writer_advances(self):
+        """D1: a sync part whose SQL PostgreSQL refuses used to wedge the writer (retry forever, readyz 503, crash loop)."""
+        import psycopg
+        msgs = [probe_sample(i, NOW - 100 + i) for i in range(1, 21)]
+        ing, ap = self.ingest(FakeSource(msgs))
+        orig = ap.apply_batch
+        calls = {"n": 0}
+
+        def poisoned(ops, seq):
+            if any(op["seq"] == 7 and op["op"] != "noop" for op in ops):
+                calls["n"] += 1
+                raise psycopg.errors.UndefinedFunction("function generate_series(double precision, double precision, integer) does not exist")
+            return orig(ops, seq)
+        ap.apply_batch = poisoned
+        self._run_loop(ing, 19)
+        self.assertEqual((len(self.rows()), self.store.last_seq()), (19, 20))
+        self.assertGreaterEqual(calls["n"], ing.cfg.poison_max_attempts)
+        with self.store._conn() as c:
+            dl = c.execute("SELECT seq, op, source_id, attempts, error FROM dead_letter").fetchall()
+        self.assertEqual([(d[0], d[1], d[3]) for d in dl], [(7, "sample", ing.cfg.poison_max_attempts)])
+        self.assertIn("UndefinedFunction", dl[0][4])
+        self.assertEqual(ing.metrics.counters["dead_letter_total"], 1)
+        self.assertEqual(self.store.get_meta("ingest_status")["dead_letter"], {"count": 1, "last_seq": 7})
+        self.assertEqual(ing.failures, {})
+
+    def test_a_database_outage_is_never_parked(self):
+        import psycopg
+        msgs = [probe_sample(i, NOW - 100 + i) for i in range(1, 11)]
+        ing, ap = self.ingest(FakeSource(msgs))
+        orig = ap.apply_batch
+        fails = {"n": 3 * ing.cfg.poison_max_attempts}
+
+        def down(ops, seq):
+            if fails["n"]:
+                fails["n"] -= 1
+                raise psycopg.OperationalError("connection refused")
+            return orig(ops, seq)
+        ap.apply_batch = down
+        self._run_loop(ing, 10)
+        self.assertEqual((len(self.rows()), self.store.last_seq()), (10, 10))
+        with self.store._conn() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM dead_letter").fetchone()[0], 0)
+
+    def test_dead_letters_are_published_in_the_ingest_status(self):
+        ing, _ = self.ingest(FakeSource([probe_sample(1, NOW - 10)]))
+        ing.step(0.01)
+        self.store.park({"seq": 1, "op": "sync", "source_id": "A"}, "boom", 5)
+        ing.publish_status()
+        st = self.store.get_meta("ingest_status")
+        self.assertEqual(st["dead_letter"], {"count": 1, "last_seq": 1})
+
     def test_lag_histogram_and_status(self):
         ing, _ = self.ingest(FakeSource([probe_sample(1, time.time() - 0.2), probe_sample(2, time.time() - 0.3)]))
         ing.step(0.01)

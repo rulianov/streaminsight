@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS {SRT_TABLE} (
 CREATE TABLE IF NOT EXISTS ingest_state (name text PRIMARY KEY, last_seq bigint NOT NULL, updated timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS meta (key text PRIMARY KEY, value jsonb NOT NULL);
 CREATE TABLE IF NOT EXISTS rollup_dirty (source_key int NOT NULL, minute float8 NOT NULL, PRIMARY KEY (source_key, minute));
+CREATE TABLE IF NOT EXISTS dead_letter (id bigserial PRIMARY KEY, seq bigint NOT NULL, op text, source_id text, error text NOT NULL, attempts int NOT NULL,
+  payload jsonb, parked_at timestamptz NOT NULL DEFAULT now());
 INSERT INTO schema_version VALUES ({SCHEMA_VERSION}) ON CONFLICT DO NOTHING;
 INSERT INTO ingest_state (name, last_seq) VALUES ('TELEMETRY', 0) ON CONFLICT DO NOTHING;
 """

@@ -382,8 +382,10 @@ class Applier:
         self._flush(conn, stage, res, wm)
         res.sync_rows += len(op["rows"])
         if table == "metrics" and wm is not None and lo < wm:
-            conn.execute("INSERT INTO rollup_dirty (source_key, minute) SELECT %s, m FROM generate_series(floor(%s::float8 / 60) * 60, "
-                         "floor((%s::float8 - 0.000001) / 60) * 60, 60) AS m WHERE m < %s ON CONFLICT DO NOTHING", (key, lo, hi, wm))
+            # generate_series has no float8 form: iterate over integer minute numbers and multiply back (minutes are exact in float8)
+            conn.execute("INSERT INTO rollup_dirty (source_key, minute) SELECT %s, (g.i * 60)::float8 FROM generate_series("
+                         "floor(%s::float8 / 60)::bigint, floor((%s::float8 - 0.000001) / 60)::bigint) AS g(i) "
+                         "WHERE (g.i * 60)::float8 < %s ON CONFLICT DO NOTHING", (key, lo, hi, wm))
 
     # ------------------------------------------------------------------ flush
     def _flush(self, conn: psycopg.Connection, stage: "_Stage", res: ApplyResult, wm: float | None) -> None:

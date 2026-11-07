@@ -201,6 +201,7 @@ class Ingest:
         self.info = StreamInfo(1, 0)
         self.gap_check = False
         self.first_batch = False
+        self.failures: dict[tuple[int, str], int] = {}
 
     # ------------------------------------------------------------------ (re)subscription
     def subscribe(self) -> None:
@@ -257,12 +258,61 @@ class Ingest:
                 continue
             if op is not None:
                 ops.append(op)
-        result = self._apply(ops, batch[-1].seq)
+        result = self._apply_guarded(ops, batch[0].seq, batch[-1].seq)
         applied_at = self.clock()
         self.last_seq = result.last_seq
         self.last_progress = applied_at
         self._count(result, applied_at)
         return len(batch)
+
+    # ------------------------------------------------------------------ poison messages (D1)
+    @staticmethod
+    def _transient(exc: BaseException) -> bool:
+        """Errors that say nothing about the message: connectivity, pool timeouts, deadlocks and serialization failures, shutdowns."""
+        return isinstance(exc, (psycopg.OperationalError, psycopg.InterfaceError, TimeoutError, ConnectionError, OSError)) or \
+            type(exc).__module__.startswith("psycopg_pool")
+
+    def _apply_guarded(self, ops: list[dict[str, Any]], first_seq: int, max_seq: int) -> Any:
+        """_apply, but a batch that fails deterministically (the same non-transient error on the same first sequence) `poison_max_attempts` times
+        in a row is bisected by applying the ops one by one; an op that still fails is parked in `dead_letter` and the cursor moves past it.
+        Transient errors (database down) never count: they always retry, so nothing is parked because of an outage."""
+        try:
+            result = self._apply(ops, max_seq)
+        except Exception as exc:
+            if self._transient(exc):
+                raise
+            key = (first_seq, type(exc).__name__)
+            self.failures = {key: self.failures.get(key, 0) + 1}               # only the current head of line is counted
+            attempts = self.failures[key]
+            if attempts < self.cfg.poison_max_attempts:
+                raise
+            log("ingest.poison_isolating", level="error", first_seq=first_seq, max_seq=max_seq, attempts=attempts, error=str(exc).strip()[:300])
+            result = self._isolate(ops, max_seq, attempts, exc)
+        self.failures = {}
+        return result
+
+    def _isolate(self, ops: list[dict[str, Any]], max_seq: int, attempts: int, first_error: BaseException) -> Any:
+        self.applier.reset()
+        result = None
+        parked = 0
+        for op in ops:
+            try:
+                result = self.applier.apply_batch([op], op["seq"])
+            except Exception as exc:
+                if self._transient(exc):
+                    raise                                                         # nothing is lost: the whole step is retried
+                self.applier.reset()
+                self.store.park(op, f"{type(exc).__name__}: {str(exc).strip()}", attempts)
+                self.metrics.inc("dead_letter_total")
+                parked += 1
+                log("ingest.dead_letter", level="error", seq=op["seq"], op=op.get("op"), source_id=op.get("source_id"), attempts=attempts,
+                    error=f"{type(exc).__name__}: {str(exc).strip()[:300]}")
+                result = self.applier.apply_batch([], op["seq"])
+        if parked:
+            self.publish_status()                                                 # surface the dead letter in /v1/metrics/stats at once
+        else:
+            log("ingest.poison_not_reproduced", level="warning", error=str(first_error).strip()[:200])     # the ops applied one by one
+        return self.applier.apply_batch([], max_seq) if result is None or result.last_seq < max_seq else result
 
     def _apply(self, ops: list[dict[str, Any]], max_seq: int) -> Any:
         try:
@@ -330,7 +380,15 @@ class Ingest:
         self.metrics.set("backlog_seconds", lag_s)
         self.store.set_meta("ingest_status", {"stream_last_seq": info.last_seq, "lag_messages": self.lag_messages, "lag_s": round(lag_s, 3),
                                               "updated": self.clock(), "gap_stream_messages": self.gap_stream_messages,
-                                              "last_applied_ts": self.last_applied_ts or None})
+                                              "last_applied_ts": self.last_applied_ts or None, "dead_letter": self._dead_letter()})
+
+    def _dead_letter(self) -> dict[str, Any]:
+        try:
+            summary = self.store.dead_letter_summary()
+        except Exception:                                                        # table not migrated yet: the log line of the parked op is the record
+            summary = {"count": int(self.metrics.counters.get("dead_letter_total", 0)), "last_seq": None}
+        self.metrics.set("dead_letter_rows", summary["count"])
+        return summary
 
     def _stalled_lag(self) -> None:
         self.metrics.set("backlog_seconds", max(self.metrics.gauges.get("backlog_seconds", 0.0), self.clock() - self.last_progress))

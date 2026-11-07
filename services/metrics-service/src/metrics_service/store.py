@@ -399,6 +399,17 @@ class PgStore:
         return {(r["source_id"], int(r["h"])): (int(r["c"]), int(r["v"])) for r in rows}
 
     # ------------------------------------------------------------------ stats and admin
+    def park(self, op: dict[str, Any], error: str, attempts: int) -> None:
+        """Dead-letter a message the writer could not apply deterministically (own transaction; the caller advances the cursor afterwards)."""
+        with self._conn() as c:
+            c.execute("INSERT INTO dead_letter (seq, op, source_id, error, attempts, payload) VALUES (%s, %s, %s, %s, %s, %s::jsonb)",
+                      (op.get("seq", 0), op.get("op"), op.get("source_id"), error[:500], attempts, json.dumps(op, default=repr)))
+
+    def dead_letter_summary(self) -> dict[str, Any]:
+        with self._conn() as c:
+            n, last = c.execute("SELECT count(*), max(seq) FROM dead_letter").fetchone()
+        return {"count": int(n), "last_seq": int(last) if last is not None else None}
+
     def stats(self) -> dict[str, Any]:
         def run(cur: Any) -> dict[str, Any]:
             counts = {}

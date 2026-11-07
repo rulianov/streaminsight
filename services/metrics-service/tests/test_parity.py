@@ -104,6 +104,27 @@ class Parity(unittest.TestCase):
         finally:
             self.workers.items.clear()
 
+    def test_bitrates_stored_fill_at_the_junction_has_integer_t_like_legacy(self):
+        """D2 (cycle 9 cluster test, 06-receiver-restart): after a receiver restart the live history starts mid-window; the stored fill before it
+        must carry the legacy `CAST(ts/1 AS INTEGER)*1` t (an int, no fraction) and the live samples their millisecond t, byte for byte."""
+        rng = random.Random(9)
+        for k in range(12):
+            until = self.end - 100 - rng.randrange(0, 1500)       # inside the live window (since >= now - 3600)
+            head = until - 20 - rng.random() * 30                           # the restart: live history starts here, fractional like round(t, 3)
+            head = round(head, 3)
+            samples = [{"t": round(head + i * 1.0004, 3), "ts": 1_000_000 + i, "pids": {256: 900_000, 257: 100_000 + i}} for i in range(int(until - head) + 1)]
+            live = {"resolution_s": 1, "samples": samples, "names": {0: "PAT", 256: "Video", 257: "Audio"}, "other_pids": []}
+            self.workers.items["B"] = FakeWorker(live, {0: "PAT", 256: "Video", 257: "Audio"})
+            try:
+                status, body = self.same(f"/api/streams/B/bitrates?since={until - 1800}&until={until}")
+                doc = json.loads(body)
+            finally:
+                self.workers.items.clear()
+            stored = [x for x in doc["samples"] if x.get("stored")]
+            self.assertGreater(len(stored), 100)
+            self.assertTrue(all(isinstance(x["t"], int) for x in stored), k)
+            self.assertIn(b'"t":%d,"ts"' % stored[0]["t"], body)
+
     # ------------------------------------------------------------------ /srt
     def test_srt_without_a_worker_is_the_legacy_error(self):
         status, body = self.same(f"/api/streams/SRT1/srt?since={self.end - 900}&until={self.end}")

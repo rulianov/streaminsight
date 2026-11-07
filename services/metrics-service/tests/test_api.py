@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import random
 import shutil
 import tempfile
 import threading
@@ -106,6 +107,27 @@ class LiveAndV1(unittest.TestCase):
             self.assertEqual(get(self.pair.ref, path), get(self.p, path))
         finally:
             self.workers.items.clear()
+
+    def test_live_junction_after_a_receiver_restart_through_the_adapter_equals_legacy(self):
+        """D2: the live history starts mid-window (restart), the stored fill before it has integer t; P reads the live part from legacy-core over HTTP."""
+        rng = random.Random(5)
+        for k in range(12):
+            now = time.time()
+            until = now - 60 - rng.random() * 600
+            head = round(until - 20 - rng.random() * 30, 3)
+            samples = [{"t": round(head + i * 1.0004, 3), "ts": 1_000_000 + i, "pids": {256: 900_000, 257: 100_000 + i}} for i in range(int(until - head) + 1)]
+            live = {"resolution_s": 1, "samples": samples, "names": {0: "PAT", 256: "Video", 257: "Audio"}, "other_pids": []}
+            self.workers.items["B"] = FakeWorker(live, NAMES)
+            try:
+                for window in (300, 600, 1800):
+                    path = f"/api/streams/B/bitrates?since={until - window}&until={until}"
+                    r, p = get(self.pair.ref, path), get(self.p, path)
+                    self.assertEqual(r[0], 200)
+                    self.assertEqual(r, p, (k, path))
+                    stored = [x for x in json.loads(p[2])["samples"] if x.get("stored")]
+                    self.assertTrue(all(isinstance(x["t"], int) for x in stored))
+            finally:
+                self.workers.items.clear()
 
     def test_stream_without_a_worker_or_disabled_takes_the_stored_branch(self):
         path = f"/api/streams/A/bitrates?since={self.end - 300}&until={self.end}"

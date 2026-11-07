@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # G12 Failures on the scratch pipeline: PG down 60 s and 130 s (writer and bridge keep their cursors), NATS restart, bridge kill -9 x3, writer kill during a batch; at the end 0 loss of legacy rows, 0 duplicates,
-# the backlog drained; anti-entropy repairs injected deletes/phantoms within 2 min (recent) and 1 h (old blocks: forced with POST /v1/admin/resync); DB-down fallback headers on the API.
+# the backlog drained; rows missing in PG below the rollup watermark are repaired without wedging the writer (D1); anti-entropy repairs injected deletes/phantoms within 2 min (recent) and 1 h (old blocks: forced with POST /v1/admin/resync); DB-down fallback headers on the API.
 source "$(dirname "$0")/common.sh"; source "$CDIR/scratch.sh"
 tools_up || { bad tools; finish; exit 1; }
 SCR_RATE=2 scr_up || { bad "scratch up"; finish; exit 1; }
@@ -51,6 +51,21 @@ t0=$(date +%s)
 for i in $(seq 1 12); do sleep 10; n=$(ssql "select count(*) from samples_1s t join sources s using (source_key) where s.source_id='c9-s02' and t.ts < $tdel" | jq -r '.[0][0]'); [[ "$n" == 0 ]] && break; done
 (( $(date +%s) - t0 <= 150 )) && [[ "$n" == 0 ]] && ok "deleted stream history repaired within 2 min ($(( $(date +%s) - t0 )) s)" || bad "delete not repaired (rows left: $n)"
 sleep 20; compare "after anti-entropy repair"
+# 5b. D1 (cycle 9 cluster test): rows MISSING in PG below the rollup watermark. The bridge republishes the block as a `metrics` sync part with lo below the watermark; the writer marks the
+# minutes dirty (generate_series). With 1.0.0 the writer wedged on this message forever (readyz 503, CrashLoopBackOff, no rows). Gate: it stays Ready, catches up, the rows come back, the minutes are in
+# rollup_dirty, and nothing is parked in dead_letter.
+ssql "insert into meta (key, value) values ('rollup_watermark', to_jsonb(extract(epoch from now()) - 60)) on conflict (key) do update set value = excluded.value" >/dev/null 2>&1
+b0=$(ssql "select count(*) from samples_1s t join sources s using (source_key) where s.source_id='c9-s03' and t.ts between extract(epoch from now()) - 1200 and extract(epoch from now()) - 600" | jq -r '.[0][0]')
+ssql "delete from samples_1s t using sources s where s.source_key = t.source_key and s.source_id='c9-s03' and t.origin = 1 and t.ts between extract(epoch from now()) - 1200 and extract(epoch from now()) - 600" >/dev/null 2>&1
+ssql "delete from rollup_dirty" >/dev/null 2>&1
+t0=$(date +%s)
+for i in $(seq 1 18); do sleep 10; n=$(ssql "select count(*) from samples_1s t join sources s using (source_key) where s.source_id='c9-s03' and t.ts between extract(epoch from now()) - 1200 and extract(epoch from now()) - 600" | jq -r '.[0][0]'); (( n >= b0 - 2 )) && break; done
+(( n >= b0 - 2 )) && ok "rows missing below the rollup watermark restored by anti-entropy ($n of $b0 rows, $(( $(date +%s) - t0 )) s)" || bad "rows below the watermark not restored ($n of $b0): writer wedged on the sync part?"
+caught 120 && ok "writer Ready and caught up after a sync part below the rollup watermark" || bad "writer wedged after a sync part below the watermark (D1)"
+KS get pod si9s-writer -o jsonpath='{.status.containerStatuses[0].restartCount}' | grep -qx 0 && ok "writer: 0 restarts" || bad "writer restarted (CrashLoop on the poison sync part?)"
+d=$(ssql "select count(*) from rollup_dirty" | jq -r '.[0][0]'); [[ "${d:-0}" -gt 0 ]] && ok "dirty minutes recorded ($d) for the rollup to recompute" || bad "no rollup_dirty rows after the repair"
+dl=$(ssql "select count(*) from dead_letter" | jq -r '.[0][0]'); [[ "$dl" == 0 ]] && ok "nothing parked in dead_letter" || bad "$dl messages parked in dead_letter"
+sleep 20; compare "after the repair below the watermark"
 # 6. old blocks: POST /v1/admin/resync runs the full-block rotation immediately
 drv d_tool.py http http://si9s-api:80/v1/admin/resync POST >/dev/null; ok "POST /v1/admin/resync accepted"
 # 7. DB-down fallback on the scratch API: block PG for the API pod

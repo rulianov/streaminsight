@@ -60,3 +60,33 @@ Coverage that matters for parity:
 4. The KV cursor value of the bridge grows with the number of streams (item 2 in section 4).
 5. The anti-entropy "all blocks" rotation visits one (table, stream) at most every `max(10 s, 3600 s / pairs)`; at 2,000 sources a full pass takes about 5 hours, not 1.
 6. Compensated summation in SQLite >= 3.43 also affects `Store.srt_history`/`pid_rows` parity (same S1 outcome).
+
+## 7. Release 1.0.1: defects D1 and D2 of the cluster test (docs/cycle9-test-results.md)
+
+**D1 (blocking), cause and fix.** `Applier._sync` marks the minutes of a repaired block dirty when a `metrics` sync part has `lo` below the rollup watermark. The statement used
+`generate_series(float8, float8, 60)`; PostgreSQL only has integer, bigint and numeric forms, so the first such message failed with `UndefinedFunction` on every attempt. Now it
+runs `generate_series(floor(lo/60)::bigint, floor((hi-0.000001)/60)::bigint)` and inserts `(i*60)::float8`: the same minutes (`floor(x/60)*60` for the range `[lo, hi)`), the same
+float8 keys in `rollup_dirty` (`minute` is float8, an integer-valued float8 is exact), no change to the float summation order (the rollup SQL is untouched, `ORDER BY ts` stays).
+All other SQL was reviewed for float/int mismatches: this was the only `generate_series` in the service; `floor(ts / 60) * 60`, `%(b)s::float8` and the `::bigint` casts elsewhere are typed correctly.
+Test: `tests/test_applier.py::test_sync_below_the_rollup_watermark_marks_minutes_dirty_and_rollup_recomputes` (rows missing in PG for rolled-up minutes, repaired by a sync part, `rollup.run` recomputes 20 -> 40 rows per
+minute; a non-aligned `[lo, hi)` too) fails with the exact PostgreSQL error on 1.0.0 and passes now. Cluster gate: `tests/cycle9/09-failures.sh` case 5b.
+
+**Poison messages (writer liveness).** Before: any non-data error (`ProgrammingError`, a bug) was treated like an outage: `ingest.db_error`, resubscribe from the same sequence, forever; liveness killed the pod.
+Now `Ingest._apply_guarded` counts consecutive failures per (first sequence of the batch, exception class); connectivity errors (OperationalError incl. deadlock/serialization, InterfaceError, pool timeouts, OSError) are
+never counted and always retried, so an outage cannot park anything. After `MS_POISON_MAX_ATTEMPTS` (default 5; the backoff makes this about 15 s) the batch is applied op by op; an op that still fails is written to
+`dead_letter` (seq, op, source_id, error, attempts, payload jsonb) in its own transaction, the cursor advances past it in the next batch transaction, the others are applied normally. Chosen over "skip and only log"
+because the payload is kept for replay and counted. Over "stop the writer" because a stopped writer loses every later row (the TELEMETRY window is 2 h).
+Data loss is explicit: `dead_letter_total` / `dead_letter_rows` metrics, a `ingest.dead_letter` error log line with the error, and `/v1/metrics/stats` `ingest.dead_letter {count,last_seq}` with
+`ingest.status = "degraded"` (the scripts that require `status == "ok"`, the soak among them, fail while a dead letter exists). A parked sync part is not a permanent loss: its block still differs, so anti-entropy re-requests it; a parked
+probe sample is lost (the row is in the table payload). After inspection clear with `DELETE FROM dead_letter` (status returns to `ok` within 5 s). If no single op reproduces the failure (it needed the batch context) nothing is parked and the
+ops applied one by one count as progress. Tests: `test_ingest_loop.py` (poison op parked, 19 of 20 rows stored, last_seq 20; a 15-failure outage parks nothing; status carries the dead-letter count). The table is additive in the schema
+(`CREATE TABLE IF NOT EXISTS`, applied by the migrate Job on `helm upgrade`); a writer on an older schema logs the parked op and counts it from the in-process counter.
+
+**D2 (low), analysis.** Legacy builds the stored fill with `Store.bitrate_series(..., 1)`: `CAST(ts/1 AS INTEGER)*1`, an integer `t` with no fraction, and the live samples keep the receiver's `round(t, 3)`;
+`HistoryManager.bitrate_history` is the verbatim baseline method and `PgStore.bitrate_series` returns `floor(ts/1)::bigint * 1` (a Python int), so the stored fill is `int` in both. I could not reproduce a fractional first stored-fill
+`t` in P: two pinned tests (`test_parity.py::test_bitrates_stored_fill_at_the_junction_has_integer_t_like_legacy`, `test_api.py::test_live_junction_after_a_receiver_restart_through_the_adapter_equals_legacy`; live history
+starting mid-window with millisecond `t`, fractional raw `ts`, 12 random junctions x windows 300/600/1800 s, direct worker and through the HTTP legacy adapter) are byte-equal with the baseline and assert `int` stored-fill `t`.
+A fractional `t` at the head of the answer is a LIVE sample (the stand-in's history stores `round(t, 3)`), so the observation is consistent with P holding one live head sample where R has one more stored row in front of it
+(the d_parity check reports a symmetric difference of 1 `t` and the 600 s case differs by one sample in count): a one-row difference of the stored rows at the live/stored junction rather than a type difference. That points at the stand-in
+data or at the ingest of the newest rows at that second (`ts <= start - 0.5`), not at the query code. No service code was changed for D2; to settle it the tester should capture both JSON bodies (first 3 samples) on a repeat of 06 (b)
+and `SELECT ts FROM samples_1s` / `SELECT ts FROM metrics` around that second on both sides.

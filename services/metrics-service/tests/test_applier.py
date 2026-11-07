@@ -176,6 +176,52 @@ class Applying(unittest.TestCase):
         with self.store._conn() as c:
             self.assertEqual(c.execute("SELECT minute FROM rollup_dirty").fetchall(), [(float(int((NOW - 125.5) // 60) * 60),)])
 
+    def test_sync_below_the_rollup_watermark_marks_minutes_dirty_and_rollup_recomputes(self):
+        """D1 (cycle 9 cluster test): the dirty-minute INSERT of a `metrics` sync part with lo below the watermark used generate_series(float8, float8, int),
+        which PostgreSQL does not have; the writer retried the same message forever. Rows are missing in PG below the watermark, the bridge republishes them."""
+        from metrics_service import rollup
+        self.ap.partitions.ensure_ahead(back_hours=2)
+        minute0 = float(int((NOW - 1800) // 60) * 60)
+        row = [1.0, 1, 0, 0, 0, 0, 1.0] + [None] * 16
+        # PG has seconds 0..19 of the minutes m0, m0+60, m0+120 (origin legacy); the rest of the block is "missing in PG"
+        have = [sample(i + 1, "A", minute0 + 60 * m + s, origin=1) for i, (m, s) in enumerate((m, s) for m in range(3) for s in range(20))]
+        self.ap.apply_batch(have, len(have))
+        out = rollup.run(self.store, rollup_lag_s=0.0)
+        self.assertTrue(out["complete"])
+        with self.store._conn() as c:
+            self.assertEqual(c.execute("SELECT array_agg(n ORDER BY minute) FROM samples_1m WHERE minute < %s", (minute0 + 180,)).fetchone()[0], [20, 20, 20])
+        wm = self.store.get_meta("rollup_watermark")
+        self.assertGreater(wm, minute0 + 180)
+        # the repaired block: 40 seconds per minute for three minutes, plus a range edge that is not minute aligned (lo = m0 + 30, hi = m0 + 150.5)
+        seq = len(have) + 1
+        rows = [[minute0 + 60 * m + s] + row for m in range(3) for s in range(40)]
+        sync = {"op": "sync", "seq": seq, "source_id": "A", "origin": 1, "table": "metrics", "from_ts": minute0, "to_ts": minute0 + 180, "part": 1, "parts": 1,
+                "rows": rows, "request_id": "r"}
+        res = self.ap.apply_batch([sync], seq)
+        self.assertEqual((res.sync_rows, res.last_seq), (120, seq))
+        with self.store._conn() as c:
+            dirty = c.execute("SELECT minute FROM rollup_dirty ORDER BY minute").fetchall()
+        self.assertEqual(dirty, [(minute0,), (minute0 + 60,), (minute0 + 120,)])
+        odd = {**sync, "seq": seq + 1, "from_ts": minute0 + 300 + 30.25, "to_ts": minute0 + 300 + 150.5, "rows": []}
+        self.ap.apply_batch([odd], seq + 1)
+        with self.store._conn() as c:
+            dirty = [m for (m,) in c.execute("SELECT minute FROM rollup_dirty ORDER BY minute").fetchall()]
+        self.assertEqual(dirty, [minute0 + 60 * i for i in (0, 1, 2, 5, 6, 7)])          # [lo, hi) touches minutes 5, 6 and 7 (hi - 1e-6 falls in minute 7)
+        out = rollup.run(self.store, rollup_lag_s=0.0)
+        self.assertEqual(out["dirty_recomputed"], 6)
+        with self.store._conn() as c:
+            self.assertEqual(c.execute("SELECT array_agg(n ORDER BY minute) FROM samples_1m WHERE minute < %s", (minute0 + 180,)).fetchone()[0], [40, 40, 40])
+            self.assertEqual(c.execute("SELECT count(*) FROM rollup_dirty").fetchone()[0], 0)
+
+    def test_sync_part_entirely_above_the_watermark_marks_nothing(self):
+        self.store.set_meta("rollup_watermark", NOW - 600)
+        row = [1.0, 1, 0, 0, 0, 0, 1.0] + [None] * 16
+        sync = {"op": "sync", "seq": 1, "source_id": "A", "origin": 1, "table": "metrics", "from_ts": NOW - 300, "to_ts": NOW - 240, "part": 1, "parts": 1,
+                "rows": [[NOW - 290] + row], "request_id": "r"}
+        self.ap.apply_batch([sync], 1)
+        with self.store._conn() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM rollup_dirty").fetchone()[0], 0)
+
     def test_cache_bookkeeping(self):
         self.ap.apply_batch([sample(1, "A", NOW, boot="x"), sample(2, "B", NOW + 1, boot="y")], 2)
         with self.store._conn() as c:

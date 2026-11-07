@@ -238,7 +238,9 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 lag_s = round(lag_s + age - 10.0, 3)            # the writer writes its status every 5 s; a frozen one keeps growing
             self._json({"ingest": {"last_seq": stats["last_seq"], "stream_last_seq": status.get("stream_last_seq"),
                                    "lag_messages": status.get("lag_messages"), "lag_s": lag_s,
-                                   "status": "stale" if status and age > 30 else "ok" if status else "unknown"},
+                                   "status": "stale" if status and age > 30 else "degraded" if status and (status.get("dead_letter") or {}).get("count") else
+                                             "ok" if status else "unknown",
+                                   "dead_letter": status.get("dead_letter") or {"count": 0, "last_seq": None}},
                         "window_start": meta.get("window_start_ts"), "raw_floor": meta.get("raw_floor"),
                         "rollup_watermark": meta.get("rollup_watermark"), "sources": stats["sources"], "rows_by_table": stats["counts"]})
 
