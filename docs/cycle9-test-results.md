@@ -103,3 +103,10 @@ Evidence (scratch, c9-s01, stand-in R = reference, P = metrics-service api):
 - 09 case 5b "rows restored" check compares against a moving 10 min window at 2 rows/s (172 of 97), so it would pass loosely; the stronger evidence is the key-set compare afterwards (equal), rollup_dirty 9 rows and dead_letter 0. A fixed-bound count would be better.
 - Helm history metrics-service: rev 4 (1.0.1), rev 5 (annotation upgrade by gate 11), rev 6 deployed (rollback to 4). No functional change.
 - Scratch objects removed (label si9-scratch, schemas msscratch/msspike absent). Tool pods si9-drv and si9-sqll left in place (do not run 99-cleanup.sh, it deletes them).
+
+## Soak started
+
+- Started 2026-11-07T21:52:33Z (soak_start_ts 1794088353.33) with tests/cycle9/15-soak-install.sh; 24 h reached at 2026-11-08T21:52:33Z.
+- Installed in streaminsight-staging: CronJob cycle9-soak (hourly at :05, concurrency Forbid), ConfigMaps cycle9-soak-scripts and cycle9-soak-results, ServiceAccount/Role/RoleBinding si9-soak (get/patch on that one ConfigMap). Only writes: the results ConfigMap. The job reads PostgreSQL (SELECT only) and the metrics-service/bridge APIs. Tool pods si9-drv and si9-sqll already existed.
+- First ad hoc sample: pass=true, lag 0.0 s, status ok, bridge lag 0.29 s, dead letter 0.
+- Final evaluation after 24 h (do not run 99-cleanup.sh): `cd tests/cycle9 && ./16-soak-final.sh` (needs 23+ hourly records).
