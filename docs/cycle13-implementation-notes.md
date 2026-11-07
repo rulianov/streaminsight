@@ -84,7 +84,7 @@ Writes are merge patches of the difference only (nulls for removed keys); a resy
 |---|---|---|
 | source-controller unit (model, sizer tables, infra, podspec incl. parity with the cycle 12 fixture, reconciler and resize against a fake API + kubelet) | 132 | `services/source-controller/tests` |
 | probe-worker (baseline 130 + 10 new: cgroup, control subject on the real Bus + fake NATS, active file) | 140 | `services/probe-worker/tests` |
-| cycle 13 helpers and charts (generator, G15 evaluator, helm lint/template, RBAC, config parse) | 20 | `tests/cycle13/test_*.py` |
+| cycle 13 helpers and charts (generator, G15 evaluator, helm lint/template, RBAC, config parse) | 16 | `tests/cycle13/test_*.py` |
 
 Run: `tests/cycle13/run-local.sh` (see its header for the venv). The fake kubelet implements apply / defer / infeasible / inprogress / error / unsupported modes; mutation checks (reordered resize steps, promotion without waiting, always-write status,
 skipped activation, no timer reset) each fail at least one test.
