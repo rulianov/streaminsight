@@ -9,6 +9,7 @@ import asyncio
 import os
 import random
 import signal
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -116,13 +117,20 @@ def build_registry(caches: Caches, queue: WorkQueue, loop: asyncio.AbstractEvent
 async def run(cfg: Config) -> int:
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
+    elector_ref: list[LeaderElector] = []
+
+    def on_signal() -> None:
+        stop.set()
+        if elector_ref:                                           # give the Lease back NOW and never renew again (cluster test F-10)
+            threading.Thread(target=elector_ref[0].release, daemon=True).start()
     for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, stop.set)
+        loop.add_signal_handler(sig, on_signal)
     metrics = Metrics()
     health = Health(max_reconcile_s=max(180.0, 3 * cfg.replace_pending_timeout_s / 10))
     serve(cfg.http_port, metrics, health.problems)
     kube = KubeApi()
     elector = LeaderElector(kube, cfg.self_namespace, cfg.lease_name, cfg.pod_identity, cfg.lease_duration_s, cfg.lease_renew_s, cfg.lease_retry_s)
+    elector_ref.append(elector)
     metrics.set("si_leader", 0)
     log("standby", identity=cfg.pod_identity)
     while not stop.is_set() and not await loop.run_in_executor(None, elector.try_acquire_or_renew):
@@ -169,6 +177,8 @@ async def run(cfg: Config) -> int:
     async def renew() -> None:
         while not stop.is_set():
             await asyncio.sleep(cfg.lease_renew_s)
+            if stop.is_set() or elector.stopped:
+                return
             if not await loop.run_in_executor(None, elector.try_acquire_or_renew):
                 log("lease.lost", level="error")
                 os._exit(2)                                       # never act as a second leader
@@ -184,13 +194,20 @@ async def run(cfg: Config) -> int:
             await asyncio.sleep(cfg.resync_s * (1 + random.uniform(-cfg.resync_jitter, cfg.resync_jitter)))
             for name in caches.cr_names():
                 queue.add(name)
+
+    async def census_loop() -> None:
+        """Fleet gauges and ProbeRollout.status every 15 s (they were on the 10 min resync: cluster test F-12, F-13)."""
+        while not stop.is_set():
+            await asyncio.sleep(15.0)
             await loop.run_in_executor(None, rec.census)
             status = rec.rollout_status()
-            if status is not None:
+            current = (caches.rollout or {}).get("status") or {}
+            if status is not None and any(current.get(k) != v for k, v in status.items()):
+                status.setdefault("startedAt", current.get("startedAt") or pv.iso(time.time()))
                 try:
                     await loop.run_in_executor(None, kube.patch_rollout_status, cfg.namespace, C.ROLLOUT_NAME, status)
-                except Exception:                                 # noqa: BLE001
-                    pass
+                except Exception as exc:                          # noqa: BLE001
+                    log("rollout.status_failed", level="warning", error=type(exc).__name__)
 
     async def metrics_fallback() -> None:
         """Working set from metrics.k8s.io while the KV carries none (design 4.3): one namespace list every 15 s."""
@@ -209,7 +226,7 @@ async def run(cfg: Config) -> int:
                         from .quantity import memory_bytes
                         sizer.observe_metrics(pv.labels(pod)[C.L_CR], pv.uid(pod), memory_bytes(c["usage"]["memory"]))
 
-    tasks = [asyncio.create_task(ticker()), asyncio.create_task(renew()), asyncio.create_task(housekeeping()), asyncio.create_task(metrics_fallback()),
+    tasks = [asyncio.create_task(ticker()), asyncio.create_task(renew()), asyncio.create_task(housekeeping()), asyncio.create_task(census_loop()), asyncio.create_task(metrics_fallback()),
              asyncio.create_task(nats_hub.connect(stop)),
              asyncio.create_task(nats_hub.watch(KV_SHADOW, ingest.on_entry, stop)), asyncio.create_task(nats_hub.watch(KV_PRIMARY, ingest.on_entry, stop))]
     tasks += [asyncio.create_task(run_worker(queue, handle, stop, on_error)) for _ in range(cfg.workers)]
@@ -217,7 +234,7 @@ async def run(cfg: Config) -> int:
     registry = build_registry(caches, queue, loop, cfg)
     tasks.append(asyncio.create_task(kopf.operator(registry=registry, namespaces=[cfg.namespace], standalone=True, clusterwide=False,
                                                    liveness_endpoint=None, stop_flag=stop)))
-    for task, name in zip(tasks, ["ticker", "renew", "housekeeping", "metrics_fallback", "nats", "kv_shadow", "kv_primary"] + [f"worker{i}" for i in range(cfg.workers)] + ["kopf"]):
+    for task, name in zip(tasks, ["ticker", "renew", "housekeeping", "census", "metrics_fallback", "nats", "kv_shadow", "kv_primary"] + [f"worker{i}" for i in range(cfg.workers)] + ["kopf"]):
         if name != "nats":                                        # the NATS connect task ends normally once connected
             health.watch_task(name, task)
     await stop.wait()

@@ -71,7 +71,7 @@ class Metrics:
                 lines.append(f"# TYPE {name} {kind}")
 
         def labels_text(labels: tuple[tuple[str, str], ...], extra: str = "") -> str:
-            parts = [f'{k}="{v}"' for k, v in labels] + ([extra] if extra else [])
+            parts = ['%s="%s"' % (k, str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")) for k, v in labels] + ([extra] if extra else [])
             return "{" + ",".join(parts) + "}" if parts else ""
 
         for (name, labels), value in items:

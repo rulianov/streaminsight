@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.3
+- F-9: Event `generateName` is `<cr>-` (the trailing dot made the generated name invalid, 422); the logged API detail is 1500 characters.
+- F-10: on SIGTERM the Lease is released at once (holder cleared, duration 1 s, renew time in the past) from the signal handler, and the elector never renews or re-acquires afterwards; the standby takes over without waiting for the 15 s expiry.
+- F-13: `ConfigValid=False NoMulticastNode` is computed on every reconcile (it was set only on the pass that creates the pod); `si_sources_unschedulable` is exported (series `reason="none"` 0 when nothing is unschedulable); metric label values are escaped.
+- F-12/F-13: fleet gauges and `ProbeRollout.status` are refreshed every 15 s (they were on the 10 min resync); `startedAt` is set when a status is first written.
+- F-14: every status patch is attributed (`si_status_patch_fields_total{field}`, log `status.patched fields=[...]`) so the churning field is visible on the next run. The cause of 1.04 writes per CR per 30 min was NOT identified from code: a unit test shows an idle CR writes nothing over an hour of fake time. Read the counter after the next steady-state run.
+- G12 script: the mid-replacement sampler ignores Terminating (and Failed) pods.
+
 ## 1.0.2
 - Fix (F-7, blocker): `/healthz` and `/readyz` no longer depend on a reconcile having run. New `health.py`: an independent ticker task, the last Lease renewal, per-reconcile in-flight age (a wedged worker thread) and liveness of the long-running tasks (kopf, KV watches, workers); an idle leader stays healthy, a stuck one does not. Responses list the problems.
 - Fix (F-8): `settings.scanning.disabled = True` (no cluster-wide CRD / namespace scanning, which RBAC denies); the watched namespace stays the configured one. No cluster-wide RBAC was added.

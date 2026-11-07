@@ -31,6 +31,7 @@ class LeaderElector:
         self.leader = False
         self.last_renew = 0.0
         self.transitions = 0
+        self.stopped = False                                  # set by release(): never acquire or renew again (SIGTERM)
 
     def _body(self, resource_version: str | None, acquire_time: str, transitions: int) -> dict[str, Any]:
         meta: dict[str, Any] = {"name": self.name, "namespace": self.ns}
@@ -42,6 +43,8 @@ class LeaderElector:
 
     def try_acquire_or_renew(self) -> bool:
         """One attempt. True when this instance holds the Lease afterwards."""
+        if self.stopped:
+            return self._lost()
         now = self.clock()
         try:
             lease = self.kube.get_lease(self.ns, self.name)
@@ -76,16 +79,16 @@ class LeaderElector:
         return False
 
     def release(self) -> None:
-        """Hand the Lease back on a clean shutdown so the standby takes over without waiting for the expiry."""
-        if not self.leader:
-            return
+        """Hand the Lease back at once (SIGTERM) so the standby takes over without waiting for the expiry: holder cleared, duration 1 s, renew time in
+        the past. After this the elector never renews again (cluster test F-10: the old leader kept renewing for 14 s after SIGTERM)."""
+        self.stopped = True
+        was_leader, self.leader = self.leader, False
         try:
             lease = self.kube.get_lease(self.ns, self.name)
             if lease and (lease.get("spec") or {}).get("holderIdentity") == self.identity:
                 body = self._body(lease["metadata"]["resourceVersion"], (lease["spec"].get("acquireTime") or _stamp(self.clock())), self.transitions)
-                body["spec"]["holderIdentity"] = None
-                body["spec"]["renewTime"] = _stamp(0)
+                body["spec"].update(holderIdentity=None, leaseDurationSeconds=1, renewTime=_stamp(0))
                 self.kube.replace_lease(self.ns, self.name, body)
         except KubeError:
             pass
-        self.leader = False
+        del was_leader

@@ -186,6 +186,9 @@ class Reconciler:
         except Refused as exc:
             w.config = (C.C_CONFIG, "False", "Unsupported", str(exc))
         want = enabled and cls is not None and (engine == "probe" or shadow)
+        if cls == C.CLASS_MULTICAST and want and not self.caches.has_label_node("streaminsight.io/if-media", spec.get("interface", "")):
+            # on EVERY pass, not only when the pod is created (cluster test F-13): the condition must stay visible while the pod is Unschedulable
+            w.config = (C.C_CONFIG, "False", "NoMulticastNode", f"no ready node labelled streaminsight.io/if-media={spec.get('interface')} and streaminsight.io/multicast=true")
         image = self.image()
         version = image.rsplit(":", 1)[-1] if ":" in image.rsplit("/", 1)[-1] else "unknown"
         return Ctx(meta["name"], cr, spec, engine, record_req, record, shadow, enabled, cls, want, image, version,
@@ -714,6 +717,9 @@ class Reconciler:
         except NotFound:
             return
         self.metrics.inc("si_api_writes_total", resource="livesources/status", verb="patch")
+        for field_name in patch:                                         # which field churns? (cluster test F-14); names only
+            self.metrics.inc("si_status_patch_fields_total", field=field_name)
+        log("status.patched", cr=ctx.name, fields=sorted(patch))
         merged = dict(prev)
         for k, v in patch.items():
             if v is None:
@@ -839,9 +845,11 @@ class Reconciler:
             if phase == "Pending":
                 pending[cls] = pending.get(cls, 0) + 1
             if phase == "Unschedulable":
-                unsched[status.get("reason", "")[:60]] = unsched.get(status.get("reason", "")[:60], 0) + 1
+                key = (status.get("reason") or "unknown")[:60]
+                unsched[key] = unsched.get(key, 0) + 1
         for name in ("si_sources", "si_sources_pending", "si_sources_unschedulable"):
             self.metrics.clear(name)
+        unsched.setdefault("none", 0)                                  # the series always exists, so an alert rule never sees "absent"
         for (phase, cls), n in counts.items():
             self.metrics.set("si_sources", n, phase=phase, **{"class": cls})
         for cls, n in pending.items():

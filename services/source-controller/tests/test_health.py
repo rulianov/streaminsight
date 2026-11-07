@@ -116,7 +116,10 @@ class EventBodyTests(unittest.TestCase):
         self.assertLessEqual(len(ev["note"]), 1024)
         self.assertIn(ev["type"], ("Normal", "Warning"))
         self.assertEqual(ev["regarding"]["namespace"], ev["metadata"]["namespace"])
-        self.assertTrue(re.match(r"^[a-z0-9]([-a-z0-9.]*[a-z0-9.])?$", ev["metadata"]["generateName"]))
+        gen = ev["metadata"]["generateName"]
+        self.assertFalse(gen.endswith("."), "a trailing dot makes the generated name invalid (F-9, 422)")
+        self.assertTrue(re.match(r"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?-$", gen), gen)
+        self.assertTrue(re.match(r"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$", gen + "x7k2p"))      # prefix + the 5 random characters is a DNS subdomain
         self.assertNotIn("name", ev["metadata"])
 
 

@@ -82,7 +82,7 @@ class KubeApi:
         if status == 409:
             return Conflict(reason)
         if status == 422:
-            return Invalid(str(body)[:300] or reason)
+            return Invalid(str(body)[:1500] or reason)
         return KubeError(status, reason)
 
     def _call(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
