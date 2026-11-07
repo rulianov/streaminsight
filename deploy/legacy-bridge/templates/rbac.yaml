@@ -1,0 +1,30 @@
+{{- if eq .Values.config.tables "status" }}
+# Status mode only: a read-only list of LiveSources (the record=probe skip list). Nothing else: no Secrets, no writes.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "lb.name" . }}
+  labels: {{- include "lb.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "lb.name" . }}
+  namespace: {{ .Values.config.crNamespace | default .Release.Namespace }}
+  labels: {{- include "lb.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [streaminsight.io]
+    resources: [livesources]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "lb.name" . }}
+  namespace: {{ .Values.config.crNamespace | default .Release.Namespace }}
+  labels: {{- include "lb.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ include "lb.name" . }} }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "lb.name" . }}, namespace: {{ .Release.Namespace }} }
+{{- end }}

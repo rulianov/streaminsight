@@ -1,0 +1,159 @@
+"""HTTP API (every replica serves it; it is stateless and reads PostgreSQL and the Secret).
+
+Legacy routes, same shapes, status codes and error texts as the monolith (app.py:133, 365-373): GET /api/notifications, POST /api/notifications,
+POST /api/notifications/test (JSON-only guard: `send settings as application/json`, 400). Additive /v1/notifications/*: status, deliveries,
+deliveries/{id}/retry, inputs. Plus /healthz /readyz /metrics. The handler SUBCLASSES the unmodified streamscope ApiHandler (response framing:
+`_json`, `_send`, `_query`, `_request_json`)."""
+from __future__ import annotations
+
+import json
+import re
+import time
+from http.server import ThreadingHTTPServer
+from typing import Any, Callable
+
+import psycopg
+from streamscope.app import ApiHandler
+
+from .log import log
+from .metrics import Metrics
+from .service import DependencyError, SettingsService
+from .store import PgStore
+
+SERVED_BY = "notification-service"
+MAX_BODY = 1 << 20
+
+
+class Manager:
+    settings = {"access_log": False}
+
+
+class Context:
+    def __init__(self, svc: SettingsService, store: PgStore, metrics: Metrics, health: Callable[[], list[str]], clock: Callable[[], float] = time.time) -> None:
+        self.svc, self.store, self.metrics, self.health, self.clock = svc, store, metrics, health, clock
+
+
+def make_handler(ctx: Context) -> type[ApiHandler]:
+    class Handler(ApiHandler):
+        server_version = "notification-service"
+        manager = Manager()
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            pass
+
+        def send_response(self, code: int, message: str | None = None) -> None:
+            self._status = code
+            super().send_response(code, message)
+
+        def end_headers(self) -> None:
+            self.send_header("X-Served-By", SERVED_BY)
+            super().end_headers()
+
+        def _request_json(self) -> dict:
+            if int(self.headers.get("Content-Length", "0")) > MAX_BODY:
+                self.close_connection = True
+            data = ApiHandler._request_json(self)
+            if not isinstance(data, dict):                         # the monolith drops the connection (AttributeError on a list); a clear 400 is kinder
+                raise ValueError("body must be a JSON object")
+            return data
+
+        def _guard(self, fn: Callable[[], None], caught: tuple[type[BaseException], ...]) -> None:
+            started, self._status = time.time(), 0
+            path = self.path.split("?", 1)[0]
+            try:
+                fn()
+            except caught as exc:
+                self._json({"error": str(exc)}, 400)
+            except DependencyError as exc:
+                self._json({"error": str(exc)}, 503)
+            except psycopg.Error as exc:
+                log("db.error", level="error", error=str(exc).strip()[:200])
+                ctx.metrics.inc("notify_api_db_errors_total")
+                self._json({"error": "database unavailable"}, 503)
+            if path not in ("/healthz", "/readyz", "/metrics"):
+                ctx.metrics.inc("notify_http_requests_total")
+                log("http", method=self.command, path=path, status=self._status, ms=round((time.time() - started) * 1000, 1))
+
+        # ------------------------------------------------------------------ GET
+        def do_GET(self) -> None:
+            self._guard(self._get, (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError))
+
+        do_HEAD = do_GET
+
+        def _get(self) -> None:
+            path, query = self._query()
+            if path == "/healthz":
+                problems = ctx.health()
+                self._json({"status": "ok" if not problems else "stalled", "problems": problems}, 200 if not problems else 503)
+            elif path == "/readyz":
+                try:
+                    ctx.store.ping()
+                except psycopg.Error as exc:
+                    self._json({"status": "unavailable", "error": str(exc).strip()[:200]}, 503)
+                else:
+                    self._json({"status": "ready"})
+            elif path == "/metrics":
+                self._send(ctx.metrics.render().encode(), "text/plain; version=0.0.4")
+            elif path == "/api/notifications":
+                self._json(ctx.svc.public())
+            elif path == "/v1/notifications/status":
+                self._status_doc()
+            elif path == "/v1/notifications/deliveries":
+                state = query.get("state")
+                if state not in (None, "", "queued", "sending", "sent", "failed", "dead"):
+                    raise ValueError("state must be queued, sending, sent, failed or dead")
+                limit = min(int(query.get("limit", 100)), 1000)
+                if limit < 1:
+                    raise ValueError("limit must be positive")
+                items = ctx.store.deliveries(state or None, query.get("channel") or None, int(query["after"]) if query.get("after") else None, limit)
+                self._json({"items": items, "next_after": items[-1]["id"] if len(items) == limit else None})
+            elif path == "/v1/notifications/inputs":
+                self._json({"items": ctx.store.input_rows()})
+            else:
+                self.send_error(404)
+
+        def _status_doc(self) -> None:
+            leader = ctx.store.leader_info()
+            stored = ctx.store.get_status()
+            doc, updated = stored if stored else ({}, 0.0)
+            self._json({"leader": leader["holder"], "epoch": leader["epoch"], "since": leader["since"],
+                        "lag": doc.get("lag", {}), "feeds": doc.get("feeds", {}), "nats": doc.get("nats"),
+                        "outbox": ctx.store.outbox_counts(), "status_age_s": round(ctx.clock() - updated, 1) if updated else None})
+
+        # ------------------------------------------------------------------ POST
+        def do_POST(self) -> None:
+            self._guard(self._post, (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError))
+
+        def _post(self) -> None:
+            path, _ = self._query()
+            if path in ("/api/notifications", "/api/notifications/test"):
+                data = self._request_json()
+                # JSON-only forces a CORS preflight, so other sites cannot change destinations (app.py:367).
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("send settings as application/json")
+                if path.endswith("/test"):
+                    self._json(ctx.svc.test(data.get("channel") or {}))
+                else:
+                    self._json(ctx.svc.save(data.get("settings") or {}, data.get("revision")))
+            elif re.fullmatch(r"/v1/notifications/deliveries/\d+/retry", path):
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("send as application/json")
+                did = int(path.split("/")[4])
+                if not ctx.store.retry_delivery(did):
+                    self._json({"error": "only a dead or failed delivery can be retried"}, 409)
+                else:
+                    ctx.metrics.inc("notify_manual_retries_total")
+                    self._json({"queued": did}, 202)
+            else:
+                self._json({"error": "not found"}, 404)
+
+        def do_DELETE(self) -> None:
+            self._guard(lambda: self._json({"error": "not found"}, 404), (KeyError, TypeError, ValueError, OSError))
+
+    return Handler
+
+
+def serve_http(port: int, ctx: Context) -> ThreadingHTTPServer:
+    httpd = ThreadingHTTPServer(("0.0.0.0", port), make_handler(ctx))
+    httpd.daemon_threads = True
+    return httpd

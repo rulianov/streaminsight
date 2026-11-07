@@ -1,0 +1,46 @@
+{{- if .Values.networkPolicy.enabled }}
+# Egress only (ingress is not restricted: the Gateway, Prometheus and the tester reach the pods as before).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "nt.fullname" . }}
+  labels: {{- include "nt.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "nt.selector" . | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:                                    # DNS
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.dnsNamespace }} } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:                                    # NATS and PostgreSQL
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.dataNamespace }} } }
+      ports:
+        - { protocol: TCP, port: 4222 }
+        - { protocol: TCP, port: 5432 }
+    {{- with .Values.networkPolicy.apiServerCidrs }}
+    - to:                                    # kube-apiserver (Leases, LiveSources, the webhook Secret)
+        {{- range . }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
+      ports:
+        {{- range $.Values.networkPolicy.apiServerPorts }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+    {{- end }}
+    {{- if .Values.networkPolicy.allowInternet }}
+    - to:                                    # webhooks, heartbeat: the internet, NOT the pod and service CIDRs (SSRF guard)
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{ toYaml .Values.networkPolicy.exceptCidrs | nindent 14 }}
+      ports:
+        {{- range .Values.networkPolicy.internetPorts }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+    {{- end }}
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

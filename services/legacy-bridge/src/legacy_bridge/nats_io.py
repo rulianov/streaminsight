@@ -51,6 +51,16 @@ class NatsIO:
     def publish(self, messages: list[Message]) -> None:
         self._run(self._publish(messages), self.publish_timeout + self.connect_timeout + 5)
 
+    # ------------------------------------------------------------------ plain KV put (1.3.0 status mode: latest value per key, no CAS)
+    def kv_put(self, bucket: str, key: str, value: bytes) -> None:
+        async def _put() -> None:
+            await self._ensure()
+            kvs = self.__dict__.setdefault("_kvs", {})
+            if bucket not in kvs:
+                kvs[bucket] = await self.js.key_value(bucket)
+            await kvs[bucket].put(key, value)
+        self._run(_put(), self.publish_timeout + self.connect_timeout + 5)
+
     # ------------------------------------------------------------------ resync subscription (core request-reply)
     def subscribe(self, subject: str, handler: Callable[[bytes], bytes]) -> None:
         async def _sub() -> None:

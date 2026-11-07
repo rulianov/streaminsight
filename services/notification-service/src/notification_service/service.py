@@ -1,0 +1,158 @@
+"""Settings, public view and test sends: the monolith's `Notifier.save`, `public` and `test`, on PostgreSQL (settings without secrets) and the Secret
+(the secrets). Used by every replica's API; none of it needs the leader.
+
+Save ordering (design 5): normalise against the previous settings WITH their secrets -> compare-and-swap check on `revision` -> **Secret first**
+(resourceVersion CAS), then the PostgreSQL row (CAS on `revision`, with the new `secret_rv`). A failure between the two leaves a Secret key that no
+channel refers to or an unchanged row; the next save repairs it (stale keys are removed then)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+import uuid
+from typing import Any, Callable
+
+from .config import Config
+from .engine import Delivery
+from .kube import KubeError
+from .log import log, redact
+from .notify_vendored import (ALARMS, HEALTH, TYPES, DeliveryError, _when, http_request, instance, normalise, normalise_channel, public_channel, render)
+from .secrets import WebhookSecrets, fingerprint, secret_key, secret_value
+from .store import PgStore, SettingsConflict
+
+CONFLICT = "notification settings were changed elsewhere; reload the page"
+
+
+class DependencyError(Exception):
+    """PostgreSQL or the Secret is not reachable: HTTP 503, no detail in the body."""
+
+
+def revision_of(cfg_with_secrets: dict[str, Any]) -> str:
+    """As the monolith computes it from the file it wrote (`json.dumps(cfg, indent=2) + "\\n"`), so an imported legacy file keeps its revision."""
+    return hashlib.sha1((json.dumps(cfg_with_secrets, indent=2) + "\n").encode()).hexdigest()[:12]
+
+
+class SettingsService:
+    def __init__(self, cfg: Config, store: PgStore, secrets: WebhookSecrets, send: Callable[..., str] = http_request,
+                 clock: Callable[[], float] = time.time) -> None:
+        self.cfg, self.store, self.secrets, self.send, self.clock = cfg, store, secrets, send, clock
+
+    # ------------------------------------------------------------------ public view
+    def public(self) -> dict[str, Any]:
+        row = self.store.get_settings()
+        return {
+            "settings": row["cfg"],
+            "revision": row["revision"],
+            "load_error": "",
+            "path": f"postgresql:{self.cfg.db_schema}.settings",
+            "default_instance": self.cfg.default_instance,
+            "catalog": {
+                "alarms": [{"code": c, "priority": p, "label": label} for c, (p, label) in ALARMS.items()],
+                "health": [{"code": c, "label": label} for c, label in HEALTH.items()],
+            },
+            "log": self.store.log_entries(200),
+            "stats": self.store.stats(),
+            "heartbeat": self.store.heartbeat(),
+            "inputs_down": self.store.inputs_down(),
+            "dropped": self.store.counter("dropped"),
+        }
+
+    # ------------------------------------------------------------------ secrets joined to the stored channels
+    def _read_secrets(self) -> tuple[dict[str, str], str]:
+        try:
+            return self.secrets.read()
+        except KubeError as exc:
+            log("secret.read_failed", level="error", status=exc.status)
+            raise DependencyError("webhook secret unavailable") from None
+
+    @staticmethod
+    def _with_secrets(cfg: dict[str, Any], data: dict[str, str]) -> dict[str, Any]:
+        channels = []
+        for c in cfg.get("channels", []):
+            full = {k: v for k, v in c.items() if k not in ("hint", "configured")}
+            key = secret_key(c)
+            if key in data:
+                full["url" if key.endswith(".url") else "bot_token"] = data[key]
+            channels.append(full)
+        return {**cfg, "channels": channels}
+
+    # ------------------------------------------------------------------ save
+    def save(self, data: dict[str, Any], revision: str | None, by: str = "") -> dict[str, Any]:
+        row = self.store.get_settings()
+        if revision is not None and revision != row["revision"]:
+            raise ValueError(CONFLICT)
+        secret_data, _rv = self._read_secrets()
+        previous = self._with_secrets(row["cfg"], secret_data)
+        cfg = normalise(data, previous)
+        return self._store(cfg, secret_data, row, revision_of(cfg), row["revision"], by)
+
+    def _store(self, cfg: dict[str, Any], secret_data: dict[str, str], row: dict[str, Any] | None, new_revision: str, expected: str | None, by: str) -> dict[str, Any]:
+        changes: dict[str, str | None] = {}
+        fingerprints: dict[str, str] = {}
+        wanted: set[str] = set()
+        for channel in cfg["channels"]:
+            key, value = secret_key(channel), secret_value(channel)
+            wanted.add(key)
+            fingerprints[key] = fingerprint(value)
+            if secret_data.get(key) != value:
+                changes[key] = value
+        for key in secret_data:
+            if key not in wanted and key.rsplit(".", 1)[-1] in ("url", "bot_token"):
+                changes[key] = None                                # a removed channel, or one whose type changed
+        try:
+            secret_rv = self.secrets.update(changes) if changes else (row["secret_rv"] if row else None)
+        except KubeError as exc:
+            log("secret.update_failed", level="error", status=exc.status)
+            raise DependencyError("webhook secret unavailable") from None
+        public_cfg = {**cfg, "channels": [public_channel(c) for c in cfg["channels"]]}
+        try:
+            self.store.save_settings(public_cfg, new_revision, expected, secret_rv, fingerprints, by)
+        except SettingsConflict:
+            raise ValueError(CONFLICT) from None
+        return self.public()
+
+    def import_file(self, raw: str, by: str = "import") -> dict[str, Any]:
+        """Cycle 16 / rollout step 6: a legacy `notifications.json` (read from a file the user places). The revision is the file's sha1, as in the monolith."""
+        cfg = normalise(json.loads(raw), {})
+        secret_data, _rv = self._read_secrets()
+        return self._store(cfg, secret_data, None, hashlib.sha1(raw.encode()).hexdigest()[:12], None, by)
+
+    # ------------------------------------------------------------------ test
+    def _redirect(self, url: str) -> str:
+        if self.cfg.test_redirect:
+            from .sender import redirect_url
+            return redirect_url(url, self.cfg.test_redirect)
+        return url
+
+    def test(self, data: dict[str, Any]) -> dict[str, Any]:
+        row = self.store.get_settings()
+        secret_data, _rv = self._read_secrets()
+        previous = self._with_secrets(row["cfg"], secret_data)
+        channel = normalise_channel(data, {c["id"]: c for c in previous["channels"]})
+        cfg = {**row["cfg"], "instance_name": row["cfg"].get("instance_name") or self.cfg.default_instance}
+        now = self.clock()
+        item = {
+            "severity": "ok",
+            "subject": instance(cfg),
+            "title": "Test notification",
+            "text": f"“{channel['name']}” is set up correctly. Alarms that match your rules will look like this.",
+            "meta": [TYPES[channel["type"]], _when(now)],
+            "ts": now,
+            "link": f"{cfg['public_url']}/#notifications" if cfg["public_url"] else "",
+        }
+        url, payload = render(channel, [item], cfg)
+        secret = secret_value(channel)
+        redact(secret)
+        error = ""
+        try:
+            self.send(self._redirect(url), payload)
+        except DeliveryError as exc:
+            error = str(exc).replace(channel.get("bot_token") or "\0", "<token>")
+        view = {k: v for k, v in channel.items() if k not in ("url", "bot_token")}
+        delivery = Delivery(channel_id=channel["id"], channel_name=channel["name"], body=json.dumps(payload), title="Test notification", subject="", count=1,
+                            item_keys=[], snapshot={"channel": view, "cfg": {"public_url": cfg["public_url"], "instance_name": cfg["instance_name"]},
+                                                    "items": [item]}, created_at=now, idem_key=f"test:{uuid.uuid4().hex}")
+        self.store.insert_direct(delivery, "test", "failed" if error else "sent", self.clock(), error or None)
+        if error:
+            raise ValueError(f"{TYPES[channel['type']]} rejected the test: {error}")
+        return {"ok": True}

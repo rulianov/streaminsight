@@ -1,0 +1,69 @@
+{{- include "nt.validate" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "nt.fullname" . }}
+  labels: {{- include "nt.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}      # 1 active (Lease + epoch) + 1 standby; both Ready, both serve the API
+  strategy:
+    type: RollingUpdate                      # the old leader releases the Lease on SIGTERM, the standby takes it in about 2 s
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels: {{- include "nt.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "nt.labels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "nt.fullname" . }}
+      automountServiceAccountToken: true     # Leases, LiveSources and the one Secret (Roles below)
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext: {{- include "nt.podSecurityContext" . | nindent 8 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {{- include "nt.selector" . | nindent 20 }}
+      containers:
+        - name: notification-service
+          image: "{{ include "nt.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["run"]
+          ports:
+            - { name: http, containerPort: {{ .Values.httpPort }}, protocol: TCP }
+          env:
+            {{- include "nt.env" . | nindent 12 }}
+            - { name: NT_HTTP_PORT, value: {{ .Values.httpPort | quote }} }
+          securityContext: {{- include "nt.containerSecurityContext" . | nindent 12 }}
+          readinessProbe:                    # PostgreSQL reachable (the standby is Ready too)
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 3
+          livenessProbe:                     # the tick (leader) or the Lease loop (standby) made progress
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: {{ .Values.tmpSize }} }

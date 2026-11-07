@@ -135,3 +135,33 @@ Note for the README's state table: production notification settings stay on prod
 - `docs/cycle10-*.md`, `services/notification-service/`, `deploy/notification-service/`, `tests/cycle10/` belong to the cycle.
 - `services/legacy-bridge/` and `deploy/legacy-bridge/` (1.3.0: `status` mode, `events` spec, `values-status.yaml`, `values-events.yaml`) are owned
   by cycle 10 for this change. This must be coordinated with cycle 9 if it is still editing the same tree: merge cycle 9's fixes first.
+
+## 8. Added by the coder (2026-11-07), after the implementation: corrections and additions to sections 1-7 (still nothing applied)
+
+Notes: `docs/cycle10-implementation.md`. Charts: `deploy/notification-service` 0.1.0, `deploy/legacy-bridge` 0.4.0 (app 1.3.0).
+
+### 8.1 NATS permissions (section 2 corrected to what the code does)
+- **notification-service user**
+  - `EVENTS`: `$JS.API.STREAM.INFO.EVENTS`, `$JS.API.CONSUMER.CREATE.EVENTS.>`, `$JS.API.CONSUMER.DELETE.EVENTS.>` (two ordered consumers, filters `si.v1.alarm.recorded` and `si.v1.health.event`), plus the delivery inbox `_INBOX.>`.
+  - **Both KV buckets are WATCHED** (not read with `get`): `SOURCE_STATE` all keys, `SI_LEGACY_BRIDGE` key `status`. That needs `$JS.API.CONSUMER.CREATE.KV_SOURCE_STATE.>`, `$JS.API.CONSUMER.CREATE.KV_SI_LEGACY_BRIDGE.>`, `$JS.API.STREAM.INFO.KV_SOURCE_STATE`, `$JS.API.STREAM.INFO.KV_SI_LEGACY_BRIDGE` and subscribe on `$KV.SOURCE_STATE.>`, `$KV.SI_LEGACY_BRIDGE.status`.
+  - No publish rights except the JetStream API subjects above.
+- **legacy-bridge user** (shared by all bridge releases): publish `si.v1.health.event`; KV put on `$KV.SOURCE_STATE.>` and (already held for the cursors) `$KV.SI_LEGACY_BRIDGE.>`. The `status` release does a plain `put` per source (no CAS) every 2 s.
+- **Scratch release** (tests): the tester creates buckets `SOURCE_STATE_C10` and `SI_LEGACY_BRIDGE_C10` (`tests/cycle10/scratch.sh`, `lib10 kv-create`) and needs an admin-ish NATS user for them and for publishing synthetic `si.v1.alarm.recorded` envelopes.
+
+### 8.2 `deploy/README.md` section 5.x (replaces the commands of section 6 where they differ)
+```
+# 4. helm upgrade --install legacy-bridge-events deploy/legacy-bridge -n streaminsight-ingest -f deploy/legacy-bridge/values-events.yaml --set image.repository=<ecr>/streaminsight/legacy-bridge --set image.tag=1.3.0-<sha7>
+#    helm upgrade --install legacy-bridge-status deploy/legacy-bridge -n streaminsight-ingest -f deploy/legacy-bridge/values-status.yaml  (same image flags; creates a SA + a read-only LiveSource Role in streaminsight-ingest, mounts no PVC)
+# 6. helm upgrade --install notification-service deploy/notification-service -n streaminsight-staging --set image.repository=<ecr>/streaminsight/notification-service --set image.tag=1.0.0-<sha7>
+#    chart defaults: 2 replicas, route OFF, NetworkPolicy ON (apiServerCidrs 192.0.2.105/32), timezone UTC (Q5 open), defaultInstance tsanalyzer.
+#    The first install has settings enabled=false (the monolith's DEFAULTS); the Secret si-notify-webhooks is created empty and kept on uninstall.
+# 7. NT_IMAGE=<ecr>/streaminsight/notification-service:1.0.0-<sha7> tests/cycle10/scratch.sh && tests/cycle10/run-all.sh
+```
+The three existing bridge releases (alarms, scte35, metrics) are NOT upgraded to 1.3.0 by this cycle; the chart renders them as before (`tests/cycle9/test_helm.py`, expects the 1.3.0 version labels).
+
+### 8.3 Platform notes
+- The `streaminsight-ingest` Roles (`legacy-bridge-status`: `livesources` get/list; `notification-service-livesources`: get/list/watch) are created by the charts in that namespace: the installing identity needs rights there (same as the source-controller chart).
+- The scratch namespace `si-c10-scratch` is created by `tests/cycle10/scratch.sh` with `pod-security.kubernetes.io/enforce=baseline`; the DB Secret is copied from `streaminsight-staging` (never printed).
+- k3s NetworkPolicy: the chart's egress rule for the API server is the node address (`networkPolicy.apiServerCidrs`), not the `kubernetes` Service address; confirm for this cluster.
+- Plan 5.5: keep "notification egress to the internet except pod/service CIDRs"; the rule is `networkPolicy.exceptCidrs` (10.42.0.0/16, 10.43.0.0/16 on this k3s).
+- Plan 4.2 row 8: the service reads LiveSources (read-only) in addition to what the row lists; add `LiveSource` (read) to the row's inputs.

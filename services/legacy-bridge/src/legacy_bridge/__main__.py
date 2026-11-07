@@ -30,11 +30,15 @@ def main(argv: list[str] | None = None) -> int:
 
     metrics = Metrics("bridge_")
     io = NatsIO(cfg.nats_url, publish_timeout=cfg.publish_timeout_s)
-    if cfg.ts_mode:                         # 1.2.0 (cycle 9): metrics, pid_metrics, srt_metrics in one process
+    on_resync = None
+    if cfg.status_mode:                     # 1.3.0 (cycle 10): legacy /api/status -> KV SOURCE_STATE, no SQLite, no resync
+        from .status import KubeCrs, LegacyStatus, StatusBridge
+        bridge: Any = StatusBridge(cfg, io, LegacyStatus(cfg.status_url, cfg.status_timeout_s), KubeCrs(cfg.cr_namespace), metrics)
+    elif cfg.ts_mode:                         # 1.2.0 (cycle 9): metrics, pid_metrics, srt_metrics in one process
         from .state import TsState
         from .tstail import TsBridge, TsResyncQueue, ts_reply_for
         ts_queue = TsResyncQueue()
-        bridge: Any = TsBridge(cfg, io, {t: KvState(io, cfg.kv_bucket, t, TsState) for t in cfg.tables}, ts_queue, metrics)
+        bridge = TsBridge(cfg, io, {t: KvState(io, cfg.kv_bucket, t, TsState) for t in cfg.tables}, ts_queue, metrics)
         on_resync = lambda raw: ts_reply_for(raw, ts_queue, cfg.tables, bridge.window_start_ts)       # noqa: E731
     else:
         if len(cfg.tables) != 1:
@@ -58,7 +62,8 @@ def main(argv: list[str] | None = None) -> int:
     while not stop.is_set():                    # NATS may not be reachable yet: keep trying, stay alive
         try:
             io.connect()
-            io.subscribe(cfg.resync_subject, on_resync)
+            if on_resync is not None:
+                io.subscribe(cfg.resync_subject, on_resync)
             break
         except Exception as exc:
             log("nats.unavailable", level="warning", error=str(exc)[:200])

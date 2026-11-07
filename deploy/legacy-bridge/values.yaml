@@ -16,11 +16,12 @@ runAsUser: 10001
 
 podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
 
-# --- legacy-core's data volume (read only) ---------------------------------------------------------------------------
+# --- legacy-core's data volume (read only). Mounted by every release EXCEPT `status` (config.tables=status reads no SQLite: set legacy.mount=false there). ---------------------------------------------------------------------------
 # RWO local-path PV: its node affinity places this pod on the legacy-core node, so both processes share one kernel and one inode
 # (WAL readers must be on the same host). After cycle 5 "Step A" the SQLite file stays on this PVC (only media moves to NFS), so this
 # value does not change then.
 legacy:
+  mount: true                 # false for the status release (values-status.yaml)
   claimName: legacy-core-data
   mountPath: /var/lib/streamscope
   # NEVER set to false without the user's approval: that is the weaker fallback of design 2.1 (read-write mount, uid 0, still
@@ -39,6 +40,13 @@ config:
   batch: 1000
   maxRowsPerPass: 5000
   tsStreamLimit: ""                              # ts tables only: rows read per stream and pass (empty = bridge default 2000)
+  # --- cycle 10 (1.3.0) ---------------------------------------------------------------------------------------------
+  # tables: events -> release legacy-bridge-events (values-events.yaml): legacy `events` rows -> si.v1.health.event.
+  # tables: status -> release legacy-bridge-status (values-status.yaml): legacy-core GET /api/status -> KV SOURCE_STATE (+ SI_LEGACY_BRIDGE/status). The keys below are used only then.
+  statusUrl: http://legacy-core.streaminsight-ingest.svc:80/api/status
+  stateBucket: SOURCE_STATE
+  statusPollSeconds: 2
+  crNamespace: ""                                # LiveSource namespace for the record=probe skip list; empty = the release namespace
   # Fault injection for the tester ONLY (design 8.6): exit 137 after the PubAcks, before the cursor is written. Keep empty in releases.
   testExitAfterPublish: ""
 
