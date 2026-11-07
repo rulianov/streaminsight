@@ -54,6 +54,11 @@ spec:
         login: true
         passwordSecret:
           name: scte35-db-credentials
+      - name: metrics            # cycle 9; password Secret created by deploy/metrics-service/db-init.sh
+        ensure: present
+        login: true
+        passwordSecret:
+          name: metrics-db-credentials
   postgresql:
     parameters:
       max_wal_size: "1GB"

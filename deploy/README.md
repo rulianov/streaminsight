@@ -681,3 +681,42 @@ profile="cri-containerd.apparmor.d" comm="executor"`). `deploy/kaniko/build.sh` 
 `appArmorProfile: Unconfined` (env `APPARMOR_UNCONFINED`, default `true`; unset on EKS) and runs in the privileged
 dedicated privileged namespace `streaminsight-build` (`NAMESPACE`, default there). Create the push secret there:
 `deploy/kaniko/create-aws-secret.sh` (defaults to `streaminsight-build`).
+
+### 5.11 Cycle 9: metrics-service` (after 5.10)
+
+````markdown
+### 5.11 Cycle 9: metrics-service
+
+**metrics-service** (`streaminsight-staging`: `metrics-service-api` 2..6 pods with HPA and PDB, `metrics-service-writer` 1 pod, CronJobs `metrics-service-rollup` (*/5) and
+`metrics-service-partitions` (*/15)) owns PostgreSQL database `metrics` (`samples_1s` hourly partitions, raw 8 days; `samples_1m`, `pid_1m`, `srt_1m` daily, 30 days). It serves
+`GET /api/streams/{id}/bitrates|srt|series` (through probe-gateway `config.historyUrl`) and `GET /api/metrics` byte-identically to the monolith, plus `/v1/metrics/*`.
+It consumes TELEMETRY: legacy rows from a third bridge release **legacy-bridge-metrics** (`streaminsight-ingest`, legacy-bridge 1.2.0, `ts`-tail of `metrics`, `pid_metrics`,
+`srt_metrics`) and probe samples (shadow and inactive ones are skipped). **No backfill.** Design: `docs/cycle9-metrics-service.md`.
+
+```bash
+aws ecr create-repository --repository-name streaminsight/metrics-service --image-tag-mutability IMMUTABLE --region us-east-1
+# 1. platform (main session): role `metrics` in deploy/platform/cnpg/cluster.yaml (no NATS change)
+DB=metrics ROLE=metrics APP_SECRET=metrics-service-db COMMENT=metrics-service ING_NS=streaminsight-staging deploy/metrics-service/db-init.sh
+# 2. images
+services/metrics-service/prepare-context.sh && deploy/kaniko/build.sh metrics-service build-context/metrics-service 1.0.0-<sha7>
+services/legacy-bridge/prepare-context.sh  && deploy/kaniko/build.sh legacy-bridge  build-context/legacy-bridge  1.2.0-<sha7>
+# 3. service first (route OFF, historyUrl unchanged), then the metrics bridge. Do NOT upgrade the alarm or scte35 bridge releases here.
+helm upgrade --install metrics-service deploy/metrics-service -n streaminsight-staging --set route.enabled=false \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/metrics-service --set image.tag=1.0.0-<sha7> --wait
+helm upgrade --install legacy-bridge-metrics deploy/legacy-bridge -n streaminsight-ingest --set nameOverride=legacy-bridge-metrics \
+  --set config.tables=metrics\,pid_metrics\,srt_metrics --set config.resyncSubject=si.v1.legacy.bridge.resync.metrics \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-bridge --set image.tag=1.2.0-<sha7> --wait
+# 4. gates, 24 h soak, then (user OK):
+helm upgrade probe-gateway deploy/probe-gateway -n streaminsight-staging --reset-then-reuse-values \
+  --set config.historyUrl=http://metrics-service-api.streaminsight-staging.svc
+helm upgrade metrics-service deploy/metrics-service -n streaminsight-staging --reset-then-reuse-values --set route.enabled=true
+```
+
+- The history paths reach the browser only while the **probe-gateway route** is enabled (cycle 11); `historyUrl` alone affects only traffic through probe-gateway.
+- Rollback: `--set config.historyUrl=""` on probe-gateway and `route.enabled=false`; legacy-core never stopped storing.
+- Responses that used 1-minute rollups (windows older than raw retention) carry `X-SI-Approximate: rollup-1m`.
+- DB down: with `config.legacyFallback` true the legacy paths are answered by legacy-core (`X-SI-Upstream: legacy-core`), else 503.
+- Three bridge releases now read legacy's SQLite read-only (alarms, scte35, metrics), one KV key set each in `SI_LEGACY_BRIDGE`.
+````
+
+In README section 5 "Deployment order", item 9 becomes "metrics-service (with the `legacy-bridge-metrics` release)".
