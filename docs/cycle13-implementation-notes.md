@@ -105,3 +105,11 @@ skipped activation, no timer reset) each fail at least one test.
 2. The cycle 12 fixture pods keep their names: run the handover per source, or delete them all in one maintenance step.
 3. `shadow` pods answer no commands when inactive; during a promotion both briefly answer (new first, then the old is told to stand down), as in the design; `d_responders.py` measures the overlap in G11.
 4. Memory request of the operator pod (384Mi / 1Gi) is a guess until cycle 14.
+
+## 10. Round 2 of the cluster feedback (1.0.2)
+
+- F-7: `health.py` (ticker, Lease renewal, in-flight reconcile age, task liveness). F-8: kopf `scanning.disabled`, no new RBAC. F-9: body test added, the API's detail is now logged; the offending field is not identified.
+- T0 "KV bitrate follows the rate file": analysed from code, not from cluster data. The probe's analyzer counts every TS packet byte including null packets (`analyzer.feed_packet`: `self.bytes += len(packet)`, `monitor`: `bitrate_bps = delta bytes * 8 / elapsed`),
+  so null padding IS counted. `d_gen.py` paced locally at its target within the measurement error (the receiver saw 13.4 Mb/s for a 12 Mb/s target including a one-second socket backlog). The most likely cause is the script: it sampled once 20 s after the step,
+  and "CR Running" only means the pod is Running, not that the receiver had connected and reported `running`. The check now waits for KV `running`, uses the median of 5 samples within 8 %, and prints the generator's own achieved rate (new log line every 10 s) so a
+  generator problem and a probe problem can be told apart on the next run. If it still fails, compare `gen target/achieved` in `kubectl logs deploy/c13-gen-t0` with the KV samples.

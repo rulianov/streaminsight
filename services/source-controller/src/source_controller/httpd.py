@@ -10,7 +10,7 @@ from typing import Callable
 from .metrics import Metrics
 
 
-def serve(port: int, metrics: Metrics, heartbeat: Callable[[], float], max_silence_s: float = 90.0) -> ThreadingHTTPServer:
+def serve(port: int, metrics: Metrics, problems: Callable[[], list[str]]) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -27,8 +27,8 @@ def serve(port: int, metrics: Metrics, heartbeat: Callable[[], float], max_silen
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
             if path in ("/healthz", "/readyz"):
-                alive = time.time() - heartbeat() < max_silence_s
-                self._send(200 if alive else 503, json.dumps({"status": "ok" if alive else "stalled"}).encode())
+                found = problems()
+                self._send(200 if not found else 503, json.dumps({"status": "ok" if not found else "stalled", "problems": found}).encode())
             elif path == "/metrics":
                 self._send(200, metrics.render().encode(), "text/plain; version=0.0.4")
             else:
