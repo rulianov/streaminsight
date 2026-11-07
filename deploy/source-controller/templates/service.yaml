@@ -1,0 +1,24 @@
+{{- if .Values.metrics.service.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: source-controller
+  labels: {{- include "sc.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "sc.selector" . | nindent 4 }}
+  ports:
+    - { name: http, port: {{ .Values.metrics.port }}, targetPort: http, protocol: TCP }
+{{- end }}
+{{- if .Values.metrics.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: source-controller
+  labels: {{- include "sc.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "sc.selector" . | nindent 6 }}
+  endpoints:
+    - { port: http, path: /metrics, interval: 30s }
+{{- end }}

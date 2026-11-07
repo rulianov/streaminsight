@@ -25,6 +25,10 @@ sc_log.QUIET = True
 NS = "streaminsight-ingest"
 IMAGE = "example.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker:1.1.0-abc1234"
 ROOT = Path(__file__).resolve().parents[3]
+import os
+TEMPLATE_DIR = Path(os.environ.get("SC_TEMPLATE_DIR") or (ROOT / "deploy" / "probe-worker"))
+if not (TEMPLATE_DIR / "pod-template.yaml").exists():                        # inside the image: templates/ next to tests/
+    TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "templates"
 T0 = 1_800_000_000.0
 
 
@@ -250,7 +254,7 @@ class Rig:
 
     def __init__(self, cfg: Config | None = None, **cfg_over: Any) -> None:
         self.clock = Clock()
-        self.cfg = (cfg or Config(default_image=IMAGE, template_dir=str(ROOT / "deploy" / "probe-worker"))).with_(**cfg_over)
+        self.cfg = (cfg or Config(default_image=IMAGE, template_dir=str(TEMPLATE_DIR))).with_(**cfg_over)
         self.caches = Caches()
         self.kube = FakeKube(self.caches, self.clock)
         self.sizer = Sizer(self.cfg, self.clock)

@@ -11,13 +11,16 @@ from source_controller.model import Resources
 from source_controller.podspec import PodBuilder, Refused, Templates, classify, pod_name, slot_of, template_hash, with_port
 from source_controller.model import Model
 
-from .fakes import IMAGE, ROOT, livesource
+from .fakes import IMAGE, ROOT, TEMPLATE_DIR, livesource
 
-spec_ = importlib.util.spec_from_file_location("fixture12", ROOT / "tests" / "cycle12" / "fixture" / "fixture.py")
-fixture = importlib.util.module_from_spec(spec_)
-spec_.loader.exec_module(fixture)                                    # type: ignore[union-attr]
+FIXTURE = ROOT / "tests" / "cycle12" / "fixture" / "fixture.py"
+fixture = None
+if FIXTURE.exists():                                                 # not in the image: the parity tests are skipped there
+    spec_ = importlib.util.spec_from_file_location("fixture12", FIXTURE)
+    fixture = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(fixture)                                # type: ignore[union-attr]
 
-BUILDER = PodBuilder(Templates(ROOT / "deploy" / "probe-worker"), Model())
+BUILDER = PodBuilder(Templates(TEMPLATE_DIR), Model())
 RES = Resources(255, 244 * 1024 * 1024, 756 * 1024 * 1024)
 
 
@@ -46,6 +49,7 @@ def neutral(pod, operator):
     return pod
 
 
+@unittest.skipIf(fixture is None, "cycle 12 fixture not in this tree")
 class ParityTests(unittest.TestCase):
     def check(self, cr, **kw):
         ours = neutral(render(cr, **kw), True)

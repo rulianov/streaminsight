@@ -1,0 +1,21 @@
+# Changelog
+
+## 1.0.0
+- First release (migration cycle 13), design `docs/cycle13-source-controller.md`, implementation notes `docs/cycle13-implementation-notes.md`.
+- Reconciles `LiveSource` -> one probe Pod (classes `cni`, `multicast-host`, `listener-host`) from the cycle 12 template and variants, unchanged.
+  kopf is used only to receive watch events (no finalizers, no diff-base annotations, nothing persisted); one level-triggered work queue keyed by CR
+  name, 8 workers, at most one reconcile per CR in flight; informer caches, no GET per reconcile; resync every 10 min with jitter.
+- Lease leader election (`source-controller`, 15 s / 10 s / 2 s), exit at once when the Lease is lost.
+- Sizing model with the cycle 12 refit constants (CPU 75 m + 9 m x Mb/s, memory 75 Mi + 1.06 x ring + 10 Mi x tool, limit +512 Mi), 5 Mb/s buckets with 2 % slack,
+  basis spec / measured / legacy / default, `modelVersion` stamped, a changed model re-sizes every pod in place at the resize rate limit.
+- Proactive in-place resize through `pods/resize` (limit first, then requests; shrink: requests first): triggers model-grow, safety-grow (working set >= 80 %
+  of the limit, from probe-worker 1.1.0 `cgroup` KV fields or metrics.k8s.io), oom (exit 137 or `oom_kill` increment). Intent is written on the pod
+  (annotations) before touching resources, so a crash resumes. Shrink: REQUESTS only (limits only behind `sizing.shrinkLimits`), after the lower level
+  held for the whole window (default 30 min), never within the quiet period after a grow, 1 per 6 h; a dip shorter than the window changes nothing.
+- Deferred / Infeasible / Error handling per design 4.7, memory cap (8 GiB and 50 % of the node), flap pin, fallback to replacement when `pods/resize` is missing.
+- Make-before-break (cni, multicast-host) with `set_active` over `si.v1.probe.ctl.<pod_uid>.set_active` (probe-worker 1.1.0), break-before-make for listener-host
+  with operator-allocated ports (`streaminsight.io/listener=true` nodes, `containerPort`), `ProbeRollout` pacing (5 % `maxUnavailable`, canary, pause).
+- `engine` never restarts a pod; `streaminsight.io/record=probe` (needs `engine=probe`) replaces the pod make-before-break with `PROBE_SHADOW=false`;
+  `streaminsight.io/shadow` (default true) decides whether `engine=legacy` still runs a shadow pod; flip-back grace for shadow-off pods.
+- Status written only when it differs (merge patch): phase, reason, pod/node/class/listenAddress/image, `sizing`, quantized `measured`, `restarts`, conditions
+  Scheduled / Resized / MemoryHeadroom / ConfigValid. Prometheus metrics and rate-limited Events.

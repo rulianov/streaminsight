@@ -1,0 +1,139 @@
+# Cycle 13, design: docs/cycle13-source-controller.md. Install with `-n streaminsight-staging`; the Role, the pods and the LiveSources live in
+# `ingestNamespace`. PREREQUISITES (main session, serial, docs/cycle13-shared-snippets.md): the LiveSource CRD status additions, the ProbeRollout
+# CRD, PriorityClass si-probe, probe-worker 1.1.0 deployed (KV `cgroup` fields, set_active) and the NATS permissions. This chart never installs CRDs.
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-controller   (required)
+  repository: ""
+  tag: ""                       # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+# Default probe image when no ProbeRollout object exists: <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker:<tag> (required).
+# ProbeRollout.spec.image (namespace ingestNamespace, name `default`) overrides it at run time and is paced by the rollout.
+probeImage: ""
+
+ingestNamespace: streaminsight-ingest
+replicaCount: 2                 # one leader, one hot standby (Lease)
+runAsUser: 10001
+appArmorUnconfined: true        # design 7: the k3s value, as for every other workload of the platform
+podAnnotations: {}              # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+nodeSelector: {}
+tolerations: []
+
+nats:
+  url: nats://nats.streaminsight-data.svc:4222
+
+resources:
+  requests: { cpu: "200m", memory: 384Mi }
+  limits: { memory: 1Gi }       # caches: about 2 KB per CR and 10 KB per pod, 60 MB at 5,000 sources; cycle 14 measures it
+terminationGracePeriodSeconds: 20
+tmpSize: 32Mi
+
+# --- ConfigMap source-controller-config (config.json). Every key is optional and has the design default (services/source-controller/src/source_controller/config.py);
+# an unknown key stops the operator at start. Camel case, nested by topic.
+config:
+  model:                         # cycle 12 refit, docs/cycle12-shadow-final.md section 5; bump `version` with any constant: every pod is re-sized in place
+    version: "c13-1"
+    cpuBaseMilli: 75
+    cpuPerMbpsMilli: 9
+    memoryBaseMiB: 75            # includes the supervisor (34.7 MiB) and its resource tracker (13.3 MiB)
+    memoryRingFactor: 1.06
+    memoryToolMiB: 10
+    memorySupervisorMiB: 0
+    memoryLimitHeadroomMiB: 512  # 256 kernel receive queue + 256 thumbnail decode
+    defaultBitrateMbps: 20
+  maxMemoryLimit: 8Gi            # user decision: 8 GiB per pod covers about 100 Mb/s at 60 s capture
+  maxNodeFraction: 0.5
+  shadowDefault: true            # streaminsight.io/shadow absent: engine=legacy sources still run a shadow pod
+  workers: 8
+  resyncS: 600
+  sizing:
+    ewmaTauS: 60
+    growTauS: 5
+    peakWindowS: 600
+    growBand: 1.10
+    growHoldS: 60
+    safetyRatio: 0.80
+    safetySamples: 2
+    safetyHeadroom: 0.60
+    safetyCooldownS: 60
+    oomLimitFactor: 1.5
+    minPodAgeS: 600
+    kvStaleS: 10
+    modelMinIntervalS: 600
+    modelPerHour: 3
+    flapChanges: 3
+    flapPinS: 86400
+    # Shrink (user decision 14.1 #5): REQUESTS only, after the lower level held for the whole window; a grow resets the timer. G5 tests this
+    # with shrinkAfterS: 300 and shrinkQuietAfterGrowS: 300.
+    shrinkEnabled: true
+    shrinkRatio: 0.75
+    shrinkAfterS: 1800
+    shrinkQuietAfterGrowS: 21600
+    shrinkMinIntervalS: 21600
+    shrinkLimits: false          # true only after G5 shows that the receiver RSS really falls after a bitrate drop
+    shrinkRequestFloor: 1.10
+    shrinkLimitWsRatio: 0.70
+  resize:
+    enabled: true
+    errorRetryS: 300
+    errorMax: 3
+    infeasibleHoldS: 1800
+    shrinkInprogressS: 300
+    shrinkErrorHoldS: 21600
+  relocate:
+    enabled: false               # single node; true with >= 2 nodes
+    deferredS: 900
+  replace:
+    readyTimeoutS: 60
+    pendingTimeoutS: 600
+    backoffS: 300
+  flip:
+    backGraceS: 600
+    backMaxWaitS: 3600
+  rate:
+    create: 10
+    createBurst: 20
+    delete: 10
+    deleteBurst: 20
+    resize: 5
+    resizeBurst: 10
+    resizeUrgent: 2
+    status: 20
+    statusBurst: 40
+    events: 5
+  events:
+    perCrS: 600
+  rollout:
+    maxUnavailablePercent: 5
+  listener:
+    portLo: 20000
+    portHi: 29999
+    label: streaminsight.io/listener
+  lease:
+    durationS: 15
+    renewS: 10
+    retryS: 2
+
+rbac:
+  create: true
+
+metrics:
+  port: 8080
+  service: { enabled: true }
+  serviceMonitor: { enabled: false }   # needs the Prometheus Operator CRDs
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# --- templates/vap.yaml: ValidatingAdmissionPolicy limiting the pods this ServiceAccount may create (design 7). OPTIONAL and cluster-scoped: applied
+# by the main session together with the platform policies (it is NOT part of the default install). Pod-create rights imply the power to mount any
+# Secret of the namespace; this policy narrows them to what the probe template can ever contain.
+vap:
+  enabled: false
+  name: si-probe-pod-creator
+  imageRepository: ""            # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker  (required when enabled)
+  secretNamePrefix: "ls-"        # passphrase Secrets are named like their LiveSource (ls-<slug>-<hash>); admission cannot read a Secret's labels
+  probeServiceAccount: probe-worker
+  hostPathAllowed: /var/lib/streaminsight/thumbnail-slots
+  validationActions: [Deny]      # [Warn, Audit] first to see what it would deny

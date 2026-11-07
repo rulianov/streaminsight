@@ -1,0 +1,60 @@
+{{- if .Values.vap.enabled }}
+# PROPOSED ValidatingAdmissionPolicy (design 7), OPTIONAL: pods created by the source-controller ServiceAccount must look like probe pods.
+# Pod-create rights imply the right to mount any Secret of the namespace and to run any image; this policy narrows them. It only matches CREATE:
+# the operator's later writes (annotations, pods/resize) cannot change images or volumes. Cluster-scoped, so it is rendered separately from
+# the Deployment: `helm template ... --set vap.enabled=true -s templates/vap.yaml | kubectl apply --server-side -f -` by the main session.
+# Start with validationActions [Warn, Audit] and read the audit annotations before switching to Deny (cluster test T0 / G1).
+# Secret volume names are matched by prefix (`ls-`): admission cannot look up a Secret's labels, and the registry names passphrase Secrets like the CR.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Values.vap.name }}
+  labels: {{- include "sc.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - { apiGroups: [""], apiVersions: [v1], resources: [pods], operations: [CREATE] }
+  matchConditions:
+    - name: created-by-source-controller
+      expression: {{ printf "request.userInfo.username == 'system:serviceaccount:%s:%s'" .Release.Namespace (include "sc.saName" .) | quote }}
+  variables:
+    - name: image
+      expression: {{ printf "'%s:'" (required "vap.imageRepository is required when vap.enabled" .Values.vap.imageRepository) | quote }}
+    - name: secretPrefix
+      expression: {{ printf "'%s'" .Values.vap.secretNamePrefix | quote }}
+  validations:
+    - expression: "object.spec.containers.size() == 1 && object.spec.containers.all(c, c.image.startsWith(variables.image))"
+      message: "probe pods run exactly one container from the probe-worker repository"
+    - expression: "!has(object.spec.initContainers) || size(object.spec.initContainers) == 0"
+      message: "probe pods have no init containers"
+    - expression: {{ printf "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == '%s'" .Values.vap.probeServiceAccount | quote }}
+      message: "probe pods run as the token-less probe-worker ServiceAccount"
+    - expression: "has(object.spec.automountServiceAccountToken) && object.spec.automountServiceAccountToken == false"
+      message: "probe pods do not mount a ServiceAccount token"
+    - expression: "(!has(object.spec.hostPID) || !object.spec.hostPID) && (!has(object.spec.hostIPC) || !object.spec.hostIPC)"
+      message: "probe pods use neither hostPID nor hostIPC"
+    - expression: >-
+        object.spec.containers.all(c, has(c.securityContext) && has(c.securityContext.capabilities) && has(c.securityContext.capabilities.drop)
+        && 'ALL' in c.securityContext.capabilities.drop && (!has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0)
+        && (!has(c.securityContext.privileged) || !c.securityContext.privileged))
+      message: "probe containers drop ALL capabilities, add none and are not privileged"
+    - expression: >-
+        !has(object.spec.volumes) || object.spec.volumes.all(v,
+        (!has(v.secret))
+        && (!has(v.projected) || v.projected.sources.all(s, !has(s.secret) || s.secret.name.startsWith(variables.secretPrefix)))
+        && (!has(v.hostPath) || v.hostPath.path == '{{ .Values.vap.hostPathAllowed }}'))
+      message: "probe pods mount only Secrets named like a LiveSource (projected into the config volume) and the thumbnail slot directory"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Values.vap.name }}
+  labels: {{- include "sc.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Values.vap.name }}
+  validationActions: {{ .Values.vap.validationActions | toJson }}
+  matchResources:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: {{ .Values.ingestNamespace | quote }} }
+{{- end }}

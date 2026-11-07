@@ -1,0 +1,94 @@
+{{- if .Values.rbac.create }}
+# Design 7. NO access to Secrets of any kind. The kubelet mounts the passphrase Secret into the probe pod; a missing Secret shows as a pod stuck in
+# ContainerCreating (ConfigValid=False SecretMissing). Pod-create rights are narrowed further by templates/vap.yaml.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "sc.saName" . }}
+  labels: {{- include "sc.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: source-controller
+  namespace: {{ .Values.ingestNamespace }}
+  labels: {{- include "sc.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [streaminsight.io]
+    resources: [livesources]
+    verbs: [get, list, watch]                     # never writes spec or annotations
+  - apiGroups: [streaminsight.io]
+    resources: [livesources/status]
+    verbs: [get, patch, update]
+  - apiGroups: [streaminsight.io]
+    resources: [proberollouts]
+    verbs: [get, list, watch]
+  - apiGroups: [streaminsight.io]
+    resources: [proberollouts/status]
+    verbs: [get, patch, update]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, create, delete, patch]
+  - apiGroups: [""]
+    resources: [pods/resize]
+    verbs: [patch]                                # in-place resize (Kubernetes >= 1.33; stable 1.35)
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: source-controller
+  namespace: {{ .Values.ingestNamespace }}
+  labels: {{- include "sc.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: source-controller }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "sc.saName" . }}, namespace: {{ .Release.Namespace }} }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: source-controller-lease
+  labels: {{- include "sc.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [source-controller]
+    verbs: [get, update]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]                               # create cannot be restricted by name
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: source-controller-lease
+  labels: {{- include "sc.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: source-controller-lease }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "sc.saName" . }}, namespace: {{ .Release.Namespace }} }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "source-controller-%s" .Release.Namespace }}
+  labels: {{- include "sc.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]                     # placement checks, allocatable memory for the cap
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [list]                                 # working-set fallback only
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "source-controller-%s" .Release.Namespace }}
+  labels: {{- include "sc.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ printf "source-controller-%s" .Release.Namespace }} }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "sc.saName" . }}, namespace: {{ .Release.Namespace }} }
+{{- end }}
