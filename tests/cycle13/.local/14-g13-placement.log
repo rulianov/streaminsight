@@ -1,0 +1,7 @@
+PASS: multicast CR without a node: Unschedulable
+  reason: 0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector. no new claims to deallocate, preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.
+PASS: the reason names the scheduler's complaint or the missing label
+FAIL: ConfigValid=False NoMulticastNode
+FAIL: si_sources_unschedulable >= 1
+SKIP part 2: no node labelled streaminsight.io/listener=true
+-- 14-g13-placement.sh: 2 passed, 2 failed

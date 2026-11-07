@@ -1,0 +1,15 @@
+PASS: record pod active (PROBE_SHADOW=false)
+PASS: the pod was replaced (new uid)
+PASS: KV SOURCE_STATE has the entry, shadow=False, running
+  requests 448, answered by >1 pod 0, unanswered 0, longest unanswered run 0
+  PASS: no request answered by two pods
+  PASS: no gap longer than 0.4 s
+  -- d_responders.py: 2 passed, 0 failed
+PASS: responder sampler produced a result
+PASS: commands answered by exactly one pod throughout (0 duplicates, at most 1 miss window per cutover)
+== back to legacy record
+PASS: back to a shadow pod
+== record=probe with engine=legacy is invalid
+PASS: ConfigValid=False RecordNeedsEngineProbe
+PASS: no pod change
+-- 12-g11-record-flip.sh: 8 passed, 0 failed

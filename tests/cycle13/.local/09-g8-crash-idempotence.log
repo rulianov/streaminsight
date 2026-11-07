@@ -1,0 +1,21 @@
+== (iii) idle crash
+PASS: (iii) no probe restarts, same pods
+PASS: (iii) pod uid set unchanged
+PASS: (iii) status unchanged
+== (i) crash mid-resize
+PASS: (i) the resize completed after the takeover
+  (i) diag: sizing={"applied":true,"basis":"spec","bitrateBps":45000000,"cpu":"480m","lastResizeReason":"model-grow","lastResizeTime":"2026-11-07T12:14:44Z","memoryLimit":"955Mi","memoryRequest":"443Mi","modelVersion":"c13-1"} restart_sum=0 r0=0
+FAIL: (i) 40 Mb/s model applied once, 0 restarts
+== (ii) crash mid-make-before-break
+PASS: (ii) replacement finished by the new leader
+PASS: (ii) the old pod is gone, exactly one pod active
+== full resync writes nothing
+  before: si_api_writes_total{resource="livesources/status",verb="patch"} 2
+  before: si_api_writes_total{resource="pods",verb="delete"} 1
+  before: si_api_writes_total{resource="pods",verb="patch"} 2
+  after:  si_api_writes_total{resource="livesources/status",verb="patch"} 4
+  after:  si_api_writes_total{resource="pods",verb="delete"} 1
+  after:  si_api_writes_total{resource="pods",verb="patch"} 3
+  si_api_writes_total 5 -> 8 over a resync period
+FAIL: 0 writes in a full resync with nothing changed
+-- 09-g8-crash-idempotence.sh: 6 passed, 2 failed

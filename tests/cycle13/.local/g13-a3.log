@@ -1,0 +1,12 @@
+phase Unschedulable
+{"phase":"Unschedulable","reason":"0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector. no new claims to deallocate, preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.","conditions":[{"lastTransitionTime":"2026-11-07T14:10:36Z","message":"0/1 nodes are available: 1 node(s) didn't match Pod's node affinity/selector. no new claims to deallocate, preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.","reason":"Unschedulable","status":"False","type":"Scheduled"},{"lastTransitionTime":"2026-11-07T14:10:36Z","reason":"Applied","status":"True","type":"Resized"},{"lastTransitionTime":"2026-11-07T14:10:36Z","reason":"Ok","status":"True","type":"MemoryHeadroom"},{"lastTransitionTime":"2026-11-07T14:10:36Z","message":"no ready node labelled streaminsight.io/if-media=bond-none and streaminsight.io/multicast=true","reason":"NoMulticastNode","status":"False","type":"ConfigValid"}]}
+si_sources{class="cni",phase="Running"} 7
+si_sources{class="multicast-host",phase="Running"} 6
+si_sources{class="multicast-host",phase="Unschedulable"} 1
+# TYPE si_sources_unschedulable gauge
+si_sources_unschedulable{reason="0/1 nodes are available: 1 node(s) didn't match Pod's node a"} 1
+si_sources_unschedulable{reason="none"} 0
+---deleting
+# TYPE si_sources_unschedulable gauge
+si_sources_unschedulable{reason="none"} 0
+end

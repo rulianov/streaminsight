@@ -1,0 +1,10 @@
+  c13-g3a {"applied":true,"basis":"default","bitrateBps":20000000,"cpu":"255m","memoryLimit":"756Mi","memoryRequest":"244Mi","modelVersion":"c13-1"}
+PASS: c13-g3a: bitrate 20000000, basis default, cpu 255m
+  c13-g3b {"applied":true,"basis":"spec","bitrateBps":35000000,"cpu":"390m","memoryLimit":"876Mi","memoryRequest":"364Mi","modelVersion":"c13-1"}
+PASS: c13-g3b: bitrate 35000000, basis spec, cpu 390m
+  c13-g3c {"applied":true,"basis":"spec","bitrateBps":20000000,"cpu":"255m","memoryLimit":"756Mi","memoryRequest":"244Mi","modelVersion":"c13-1"}
+PASS: c13-g3c: bitrate 20000000, basis spec, cpu 255m
+PASS: model constants: 20 Mb/s SRT = 244Mi request, 756Mi limit (memory ring 60 s x 20 / 8 = 150 MiB)
+  after replacement {"applied":true,"basis":"default","bitrateBps":25000000,"cpu":"300m","lastResizeReason":"model-grow","lastResizeTime":"2026-11-07T05:52:19Z","memoryLimit":"796Mi","memoryRequest":"284Mi","modelVersion":"c13-1"}
+PASS: replaced pod of a measured source keeps basis measured / inherits the grown bucket
+-- 04-g3-default-sizing.sh: 5 passed, 0 failed

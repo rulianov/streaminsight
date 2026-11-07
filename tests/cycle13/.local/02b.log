@@ -1,0 +1,5 @@
+PASS: every CR has the right number of pods (0 mismatches)
+PASS: no pod without an owner CR
+PASS: 13 real CRs: all Running
+PASS: si_sources{phase=Running} >= 13
+-- 02-g1-one-pod-per-cr.sh: 4 passed, 0 failed

@@ -1,0 +1,15 @@
+  start {"limits":{"memory":"915Mi"},"requests":{"cpu":"435m","memory":"403Mi"}}  anon 376430592 file 4096 
+PASS: Part 1: three dips shorter than the window: spec unchanged
+PASS: Part 1: no resize annotation written
+PASS: Part 1: no resize request counted
+  holding 18 Mb/s for 7 min
+  (timeout waiting for: shrink applied)
+  after {"limits":{"memory":"915Mi"},"requests":{"cpu":"435m","memory":"403Mi"}}
+FAIL: Part 2: requests shrank
+PASS: Part 2: the limit is untouched
+FAIL: Part 2: status.sizing.bitrateBps 20000000
+PASS: Part 2: same uid, 0 restarts
+PASS: no OOM seen
+  RSS/cgroup before: anon 376430592 file 4096 
+  RSS/cgroup after:  anon 381550592 file 4096    (does the receiver anon memory fall after the bitrate drop?)
+-- 06-g5-shrink.sh: 6 passed, 2 failed

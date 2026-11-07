@@ -1,0 +1,4 @@
+== (b) Deferred
+  free (unrequested) memory on tsanalyzer: 25969 Mi; placeholders will take all but 100 Mi
+PASS: placeholders hold the node's free memory
+07-g6-node-full.sh: line 54: before: unbound variable

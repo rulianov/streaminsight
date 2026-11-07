@@ -1,0 +1,26 @@
+  old 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker:1.1.0-e077ac8
+  new 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker:1.1.0-e077ac8-rt
+  rollout took 64 s; at most 2 sources replaced at the same time (limit ceil(5 % of 13) = 1)
+PASS: every pod runs the new image
+FAIL: never more than 5 % (at least one) of the sources mid-replacement
+PASS: ProbeRollout.status complete
+== rollback
+PASS: rollback restored the previous image
+  GAP euronews 1.34 420
+  GAP la 1.32 420
+  GAP tsn 1.23 420
+  GAP hallmark 1.11 425
+  GAP APBIO-vDCM-PATCH-TEST 1.09 423
+  GAP hbo 1.05 421
+  GAP sports1 1.03 421
+  GAP SPORTS1-VVC 1.02 420
+  GAP NEWS1-SRT-DIRECT-MAIN 1.02 422
+  GAP apbio-tsoverhttp 1.02 425
+  GAP SPORTS2 1.01 421
+  GAP RIST-TEST 1.01 423
+  GAP NEWS1-SRT-DIRECT-BACKUP 1.01 422
+  PASS: no source with a telemetry gap above 5 s (13 sources watched)
+  -- d_gaps.py: 1 passed, 0 failed
+PASS: no telemetry gap above 5 s during rollout and rollback
+PASS: shadow restarts of the 13 sources: 0 container restarts
+-- 13-g12-rollout-rollback.sh: 5 passed, 1 failed

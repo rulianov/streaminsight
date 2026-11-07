@@ -885,6 +885,8 @@ Design (as written before the tests): Design in `docs/cycle6-ts-analysis.md`. De
 
 ### Cycle 10: notification-service
 
+**Status: CODED (2026-11-07; branch merged to main; local tests pass: notification-service 108, legacy-bridge 98, tests/cycle9/test_helm 12, tests/cycle10 28); deploy and cluster test queued behind cycle 9 soak.** Design `docs/cycle10-notification-service.md`, notes `docs/cycle10-implementation.md`, proposed shared edits `docs/cycle10-shared-snippets.md` (not yet applied). Includes legacy-bridge 1.3.0 (`events` table spec -> `si.v1.health.event`, new `status` mode -> KV SOURCE_STATE, chart 0.4.0). Open for the user: production timezone (Q5, default UTC, needs tzdata), instance name (Q4), Telegram token into Secret `si-notify-webhooks` (Q7, by the user), EVENTS size (Q9, at G0), HTTPS_PROXY (Q10); confirm `networkPolicy.apiServerCidrs` (default 192.0.2.105/32).
+
 - **Scope**: `notify.py`; input-down watch on KV `SOURCE_STATE` (fed by the bridge from legacy `/api/status` until cycle 12); webhooks in a Secret; Lease leader; digests persisted.
 - **Acceptance**: mock-webhook payloads equal `render` output; ported `tests/test_notifications.py` passes; leader kill gives 0 duplicates and 0 losses across 50 alarms.
 

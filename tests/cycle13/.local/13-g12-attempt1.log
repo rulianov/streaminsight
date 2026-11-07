@@ -1,0 +1,12 @@
+  old 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker:1.1.0-e077ac8
+  new 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker:1.1.0-e077ac8-rt
+  rollout took 71 s; at most 1 sources replaced at the same time (limit ceil(5 % of 13) = 1)
+PASS: every pod runs the new image
+PASS: never more than 5 % (at least one) of the sources mid-replacement
+FAIL: ProbeRollout.status complete
+== rollback
+PASS: rollback restored the previous image
+  
+PASS: no telemetry gap above 5 s during rollout and rollback
+PASS: shadow restarts of the 13 sources: 0 container restarts
+-- 13-g12-rollout-rollback.sh: 5 passed, 1 failed

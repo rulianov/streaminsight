@@ -1,0 +1,18 @@
+== (a) Infeasible
+  (timeout waiting for: Infeasible)
+FAIL: no Infeasible
+PASS: pod unchanged in its requests and receiving (0 restarts)
+== (b) Deferred
+  free (unrequested) memory on tsanalyzer: 15668 Mi; placeholders will take all but 100 Mi
+PASS: placeholders hold the node's free memory
+PASS: limit step applied while the node is full
+  (timeout waiting for: Deferred)
+FAIL: requests not Deferred
+FAIL: si_resize_pending{reason=Deferred} >= 1
+== (c) Unschedulable
+  (timeout waiting for: Unschedulable)
+FAIL: not Unschedulable
+PASS: placeholders removed: applied without operator action
+PASS: new CR Running after the placeholders went
+PASS: the first pod: same uid, 0 restarts
+-- 07-g6-node-full.sh: 6 passed, 4 failed

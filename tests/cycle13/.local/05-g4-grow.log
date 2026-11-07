@@ -1,0 +1,16 @@
+  waiting for the 10 min ring-fill guard
+  before {"limits":{"memory":"756Mi"},"requests":{"cpu":"255m","memory":"244Mi"}}
+KV c13-g4 running probe-c13-g4 46a4c018-7726-418e-a026-320bc948cce3 29cdd741-5662-4b1a-823c-746cd34a8626 15 20047224 True True 221343744 0 -
+  step to 40 Mb/s at 05:34:30
+PASS: status.sizing.bitrateBps 40000000 applied within 90 s (68 s)
+  after  {"limits":{"memory":"915Mi"},"requests":{"cpu":"435m","memory":"403Mi"}}
+PASS: pod spec changed (limit first, then requests)
+PASS: containerStatuses[0].resources equals the spec
+PASS: cgroup memory.max equals the new limit (915Mi)
+PASS: same pod uid, restartCount 0
+  
+PASS: continuity: boot/receiver_pid/uid stable, never 0, packets monotonic, no receiver restart
+PASS: no RECEIVER_RESTART alarm for the source
+PASS: 0 socket drops (kernel counter in the pod netns / publisher_drops)
+PASS: si_pod_resize_total counted limit and request steps
+-- 05-g4-grow.sh: 9 passed, 0 failed

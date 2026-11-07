@@ -1,0 +1,337 @@
+[
+  {
+    "n": "legacy-core",
+    "spec": {
+      "parentRefs": [
+        {
+          "group": "gateway.networking.k8s.io",
+          "kind": "Gateway",
+          "name": "streaminsight",
+          "namespace": "streaminsight-staging"
+        }
+      ],
+      "rules": [
+        {
+          "backendRefs": [
+            {
+              "group": "",
+              "kind": "Service",
+              "name": "legacy-core",
+              "port": 80,
+              "weight": 1
+            }
+          ],
+          "matches": [
+            {
+              "path": {
+                "type": "PathPrefix",
+                "value": "/"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "n": "media-batch",
+    "spec": {
+      "parentRefs": [
+        {
+          "group": "gateway.networking.k8s.io",
+          "kind": "Gateway",
+          "name": "streaminsight",
+          "namespace": "streaminsight-staging"
+        }
+      ],
+      "rules": [
+        {
+          "backendRefs": [
+            {
+              "group": "",
+              "kind": "Service",
+              "name": "media-batch-api",
+              "port": 80,
+              "weight": 1
+            }
+          ],
+          "matches": [
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/media/align"
+              }
+            },
+            {
+              "path": {
+                "type": "PathPrefix",
+                "value": "/api/media/captions"
+              }
+            },
+            {
+              "path": {
+                "type": "PathPrefix",
+                "value": "/api/media/jobs"
+              }
+            },
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/audio"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "n": "media-catalog",
+    "spec": {
+      "parentRefs": [
+        {
+          "group": "gateway.networking.k8s.io",
+          "kind": "Gateway",
+          "name": "streaminsight",
+          "namespace": "streaminsight-staging"
+        }
+      ],
+      "rules": [
+        {
+          "backendRefs": [
+            {
+              "group": "",
+              "kind": "Service",
+              "name": "media-catalog-api",
+              "port": 80,
+              "weight": 1
+            }
+          ],
+          "matches": [
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/files"
+              }
+            },
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/upload"
+              }
+            },
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/capture/download"
+              }
+            },
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/capture/meta"
+              }
+            },
+            {
+              "method": "DELETE",
+              "path": {
+                "type": "Exact",
+                "value": "/api/capture"
+              }
+            },
+            {
+              "path": {
+                "type": "PathPrefix",
+                "value": "/v1/files"
+              }
+            },
+            {
+              "path": {
+                "type": "PathPrefix",
+                "value": "/v1/uploads"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "n": "media-inspector",
+    "spec": {
+      "parentRefs": [
+        {
+          "group": "gateway.networking.k8s.io",
+          "kind": "Gateway",
+          "name": "streaminsight",
+          "namespace": "streaminsight-staging"
+        }
+      ],
+      "rules": [
+        {
+          "backendRefs": [
+            {
+              "group": "",
+              "kind": "Service",
+              "name": "media-inspector-api",
+              "port": 80,
+              "weight": 1
+            }
+          ],
+          "matches": [
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/media/info"
+              }
+            },
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/media/index"
+              }
+            },
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/media/frame"
+              }
+            },
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/media/metrics"
+              }
+            },
+            {
+              "path": {
+                "type": "PathPrefix",
+                "value": "/api/media/proxy"
+              }
+            },
+            {
+              "path": {
+                "type": "PathPrefix",
+                "value": "/media/proxy"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "n": "pq-service",
+    "spec": {
+      "parentRefs": [
+        {
+          "group": "gateway.networking.k8s.io",
+          "kind": "Gateway",
+          "name": "streaminsight",
+          "namespace": "streaminsight-staging"
+        }
+      ],
+      "rules": [
+        {
+          "backendRefs": [
+            {
+              "group": "",
+              "kind": "Service",
+              "name": "pq-api",
+              "port": 80,
+              "weight": 1
+            }
+          ],
+          "matches": [
+            {
+              "path": {
+                "type": "PathPrefix",
+                "value": "/api/pq"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "n": "ts-analysis",
+    "spec": {
+      "parentRefs": [
+        {
+          "group": "gateway.networking.k8s.io",
+          "kind": "Gateway",
+          "name": "streaminsight",
+          "namespace": "streaminsight-staging"
+        }
+      ],
+      "rules": [
+        {
+          "backendRefs": [
+            {
+              "group": "",
+              "kind": "Service",
+              "name": "ts-analysis-api",
+              "port": 80,
+              "weight": 1
+            }
+          ],
+          "matches": [
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/analyze"
+              }
+            },
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/analyses"
+              }
+            },
+            {
+              "path": {
+                "type": "PathPrefix",
+                "value": "/api/analysis"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "n": "ts-analysis-db",
+    "spec": {
+      "parentRefs": [
+        {
+          "group": "gateway.networking.k8s.io",
+          "kind": "Gateway",
+          "name": "streaminsight",
+          "namespace": "streaminsight-staging"
+        }
+      ],
+      "rules": [
+        {
+          "backendRefs": [
+            {
+              "group": "",
+              "kind": "Service",
+              "name": "ts-analysis-api",
+              "port": 80,
+              "weight": 1
+            }
+          ],
+          "matches": [
+            {
+              "path": {
+                "type": "Exact",
+                "value": "/api/database"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+]
