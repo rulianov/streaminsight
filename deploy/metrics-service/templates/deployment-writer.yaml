@@ -1,0 +1,60 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metrics-service-writer
+  labels: {{- include "ms.labels" . | nindent 4 }}
+    app.kubernetes.io/component: writer
+spec:
+  replicas: {{ .Values.writer.replicaCount }}      # one ordered consumer (no HPA, no KEDA: user decision Q4); scale to 0 only for the failure drill
+  strategy:
+    type: RollingUpdate           # two pods during a rollout are serialised by FOR UPDATE on ingest_state (design 2.3)
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels: {{- include "ms.writer.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ms.labels" . | nindent 8 }}
+        app.kubernetes.io/component: writer
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.writer.terminationGracePeriodSeconds }}
+      securityContext: {{- include "ms.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: metrics-service-writer
+          image: "{{ include "ms.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["writer"]
+          ports:
+            - { name: http, containerPort: {{ .Values.writer.httpPort }}, protocol: TCP }
+          env:
+            {{- include "ms.env" . | nindent 12 }}
+            - { name: MS_HTTP_PORT, value: {{ .Values.writer.httpPort | quote }} }
+            - { name: MS_ANTI_ENTROPY_S, value: {{ .Values.config.antiEntropySeconds | quote }} }
+            - { name: MS_ANTI_ENTROPY_ALL_S, value: {{ .Values.config.antiEntropyAllSeconds | quote }} }
+            - { name: MS_ANTI_ENTROPY_MAX_LAG_S, value: {{ .Values.config.antiEntropyMaxLagSeconds | quote }} }
+            - { name: MS_BATCH_MAX, value: {{ .Values.config.batchMax | quote }} }
+            - { name: MS_BATCH_MS, value: {{ .Values.config.batchMs | quote }} }
+          securityContext: {{- include "ms.containerSecurityContext" (dict "ctx" . "unconfined" .Values.writer.appArmorUnconfined) | nindent 12 }}
+          readinessProbe:       # database reachable and the ordered consumer subscribed
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 3
+          livenessProbe:        # the loop made progress within 30 s
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources: {{- toYaml .Values.writer.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: {{ .Values.writer.tmpSize }} }

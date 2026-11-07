@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "metrics-service consumer: si.v1.telemetry.{sample,pid,srt,sync}",
+  "description": "What the writer accepts on the TELEMETRY stream: a oneOf of the producer shapes. Probe shapes: services/probe-worker/api/events/telemetry.{sample,pid}.schema.json (shadow messages and active=false are skipped, `row` is inserted unchanged, `srt` is aggregated like Store.srt_metric). Bridge shapes: services/legacy-bridge/api/events/telemetry.{sample,pid,srt,sync}.schema.json (origin legacy). Tolerant reader: unknown fields are ignored; a malformed message is counted (events_rejected_total) and skipped, never blocking the stream.",
+  "type": "object",
+  "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
+  "properties": {
+    "schema": {"enum": ["si.telemetry.sample", "si.telemetry.pid", "si.telemetry.srt", "si.telemetry.sync"]},
+    "v": {"const": 1},
+    "id": {"type": "string"},
+    "ts": {"type": "number"},
+    "source_id": {"type": "string", "minLength": 1, "description": "the real source id (the subject token is `_` for ids with '.', '*', '>' or whitespace); `legacy-core` on sync messages (the stream is data.stream_id)"},
+    "producer": {"type": "string", "pattern": "^(probe-worker|legacy-bridge)@"},
+    "data": {
+      "type": "object",
+      "required": ["origin"],
+      "properties": {
+        "origin": {"enum": ["probe", "legacy"]},
+        "shadow": {"type": "boolean"},
+        "active": {"type": "boolean", "description": "probe messages: false = this pod is not the source's active probe (skipped)"},
+        "boot": {"type": "string", "description": "probe messages: supervisor start uuid; a sample of another boot within 0.5 s of the last stored ts is dropped (handover overlap)"}
+      }
+    }
+  },
+  "allOf": [
+    {"if": {"properties": {"schema": {"const": "si.telemetry.sync"}}}, "then": {"properties": {"producer": {"pattern": "^legacy-bridge@"}, "data": {"required": ["table", "stream_id", "from_ts", "to_ts", "part", "parts", "rows"]}}}},
+    {"if": {"properties": {"schema": {"const": "si.telemetry.srt"}}}, "then": {"properties": {"producer": {"pattern": "^legacy-bridge@"}, "data": {"required": ["ts", "samples", "rtt_sum", "rtt_n", "buffer_sum", "latency_sum", "rate_sum", "packets_unique", "packets_lost", "packets_dropped", "packets_retransmitted", "packets_belated"]}}}},
+    {"if": {"properties": {"schema": {"const": "si.telemetry.sample"}}}, "then": {"properties": {"data": {"required": ["row"]}}}},
+    {"if": {"properties": {"schema": {"const": "si.telemetry.pid"}}}, "then": {"properties": {"data": {"required": ["ts", "rates"]}}}}
+  ]
+}

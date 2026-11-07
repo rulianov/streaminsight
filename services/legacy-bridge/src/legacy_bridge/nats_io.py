@@ -81,8 +81,8 @@ class NatsIO:
 class KvState:
     """StateStore on a KV bucket created by the platform bootstrap (never created here)."""
 
-    def __init__(self, io: NatsIO, bucket: str, key: str) -> None:
-        self.io, self.bucket, self.key = io, bucket, key
+    def __init__(self, io: NatsIO, bucket: str, key: str, state_cls: Any = State) -> None:
+        self.io, self.bucket, self.key, self.state_cls = io, bucket, key, state_cls
         self.kv: Any = None
 
     async def _kv(self) -> Any:
@@ -100,7 +100,7 @@ class KvState:
                 entry = await kv.get(self.key)
             except (KeyNotFoundError, KeyDeletedError):
                 return None
-            return State.loads(entry.value), entry.revision
+            return self.state_cls.loads(entry.value), entry.revision
         return self.io._run(_load(), 10)
 
     def create(self, state: State) -> int:

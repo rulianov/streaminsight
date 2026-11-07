@@ -5,6 +5,7 @@ import signal
 import sqlite3
 import sys
 import threading
+from typing import Any
 
 from .config import Config
 from .log import log
@@ -27,14 +28,22 @@ def main(argv: list[str] | None = None) -> int:
     from .tables import spec_for
     from .tailer import Bridge
 
-    if len(cfg.tables) != 1:
-        print("a bridge process handles exactly one table (BRIDGE_TABLES=alarms or scte35)", file=sys.stderr)
-        return 2
-    spec = spec_for(cfg.tables[0])
-    io = NatsIO(cfg.nats_url, publish_timeout=cfg.publish_timeout_s)
     metrics = Metrics("bridge_")
-    resyncs = ResyncQueue()
-    bridge = Bridge(cfg, spec, io, KvState(io, cfg.kv_bucket, cfg.kv_key), resyncs, metrics)
+    io = NatsIO(cfg.nats_url, publish_timeout=cfg.publish_timeout_s)
+    if cfg.ts_mode:                         # 1.2.0 (cycle 9): metrics, pid_metrics, srt_metrics in one process
+        from .state import TsState
+        from .tstail import TsBridge, TsResyncQueue, ts_reply_for
+        ts_queue = TsResyncQueue()
+        bridge: Any = TsBridge(cfg, io, {t: KvState(io, cfg.kv_bucket, t, TsState) for t in cfg.tables}, ts_queue, metrics)
+        on_resync = lambda raw: ts_reply_for(raw, ts_queue, cfg.tables, bridge.window_start_ts)       # noqa: E731
+    else:
+        if len(cfg.tables) != 1:
+            print("a bridge process handles exactly one table (BRIDGE_TABLES=alarms or scte35)", file=sys.stderr)
+            return 2
+        spec = spec_for(cfg.tables[0])
+        resyncs = ResyncQueue()
+        bridge = Bridge(cfg, spec, io, KvState(io, cfg.kv_bucket, cfg.kv_key), resyncs, metrics)
+        on_resync = lambda raw: reply_for(raw, resyncs, bridge.state.window_start_ts if bridge.state else 0.0)[0]      # noqa: E731
     bridge.started_at = bridge.clock()
     httpd = bridge_http.serve(bridge, metrics, cfg.http_port)
     stop = threading.Event()
@@ -49,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     while not stop.is_set():                    # NATS may not be reachable yet: keep trying, stay alive
         try:
             io.connect()
-            io.subscribe(cfg.resync_subject, lambda raw: reply_for(raw, resyncs, bridge.state.window_start_ts if bridge.state else 0.0)[0])
+            io.subscribe(cfg.resync_subject, on_resync)
             break
         except Exception as exc:
             log("nats.unavailable", level="warning", error=str(exc)[:200])

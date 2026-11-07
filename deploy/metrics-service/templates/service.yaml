@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: metrics-service-api
+  labels: {{- include "ms.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "ms.api.selector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.api.service.port }}
+      targetPort: http

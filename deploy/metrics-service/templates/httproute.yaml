@@ -1,0 +1,27 @@
+{{- if .Values.route.enabled }}
+# Lives next to Service metrics-service-api in streaminsight-staging (the Gateway's namespace: no ReferenceGrant needed).
+# Exact beats PathPrefix, then the longest prefix wins, so these beat legacy-core's PathPrefix /. Disjoint from every other owner:
+#   /api/metrics is Exact (it must not claim /api/metrics/... or the host-metrics paths of later cycles); /v1/metrics is the additive API
+#   (the series API is /v1/metrics/sources/{id}/series because source-registry owns PathPrefix /v1/sources).
+# /api/streams/{id}/bitrates|srt|series are NOT routed here: they reach this service through probe-gateway's GET /api/streams prefix and its
+# config.historyUrl (cycle 11 rule: no other service may add a GET match under /api/streams). Nobody claims PathPrefix /v1 or /api.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: metrics-service
+  labels: {{- include "ms.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path: { type: Exact, value: /api/metrics }
+        - path: { type: PathPrefix, value: /v1/metrics }
+      backendRefs:
+        - name: metrics-service-api
+          port: {{ .Values.api.service.port }}
+{{- end }}

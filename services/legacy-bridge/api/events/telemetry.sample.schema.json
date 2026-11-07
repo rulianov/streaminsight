@@ -1,0 +1,234 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.telemetry.sample v1 (legacy-bridge 1.2.0)",
+  "description": "One row of legacy's metrics table. Subject si.v1.telemetry.sample.<stream token> (stream TELEMETRY; token `_` when the id contains '.', '*', '>' or whitespace, the real id is source_id). Nats-Msg-Id legacy-core/metrics/<stream>/<repr(ts)>. `row` holds the 24 columns of the table without stream_id, in table order. Same shape family as the probe sample (docs/cycle12-probe-worker.md 3.1) with origin legacy.",
+  "type": "object",
+  "required": [
+    "schema",
+    "v",
+    "id",
+    "ts",
+    "source_id",
+    "producer",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "si.telemetry.sample"
+    },
+    "v": {
+      "const": 1
+    },
+    "id": {
+      "type": "string"
+    },
+    "ts": {
+      "type": "number"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "producer": {
+      "type": "string",
+      "pattern": "^legacy-bridge@"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "origin",
+        "shadow",
+        "active",
+        "row"
+      ],
+      "properties": {
+        "origin": {
+          "const": "legacy"
+        },
+        "shadow": {
+          "const": false
+        },
+        "bridged_at": {
+          "type": "number"
+        },
+        "active": {
+          "const": true
+        },
+        "row": {
+          "type": "object",
+          "required": [
+            "ts",
+            "bitrate_bps",
+            "packets",
+            "cc_errors",
+            "tei_errors",
+            "sync_errors",
+            "rtp_loss",
+            "pcr_interval_max_ms",
+            "iat_jitter_ms",
+            "iat_max_ms",
+            "df_ms",
+            "mlr_pps",
+            "loss_ts_packets",
+            "pcr_oj_ms",
+            "pcr_ac_ns",
+            "pcr_drift_ppm",
+            "rtp_jitter_ms",
+            "receiver_lag_ms",
+            "sample_interval_s",
+            "socket_drops",
+            "socket_drops_total",
+            "telemetry_drops",
+            "receiver_cpu_percent",
+            "receiver_rss_bytes"
+          ],
+          "properties": {
+            "ts": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "bitrate_bps": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "packets": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "cc_errors": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tei_errors": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "sync_errors": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "rtp_loss": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "pcr_interval_max_ms": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "iat_jitter_ms": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "iat_max_ms": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "df_ms": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "mlr_pps": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "loss_ts_packets": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "pcr_oj_ms": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "pcr_ac_ns": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "pcr_drift_ppm": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "rtp_jitter_ms": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "receiver_lag_ms": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "sample_interval_s": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "socket_drops": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "socket_drops_total": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "telemetry_drops": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "receiver_cpu_percent": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "receiver_rss_bytes": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

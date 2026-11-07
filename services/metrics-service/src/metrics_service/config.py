@@ -1,0 +1,107 @@
+"""Environment configuration (MS_*). One image serves the API, the writer, the rollup and partition CronJobs and the migrate Job."""
+from __future__ import annotations
+
+import os
+import re
+import socket
+from dataclasses import dataclass
+
+DEFAULT_LEGACY_URL = "http://legacy-core.streaminsight-ingest.svc.cluster.local"
+DEFAULT_PROBE_URL = "http://probe-gateway.streaminsight-staging.svc"
+DEFAULT_NATS_URL = "nats://nats.streaminsight-data.svc:4222"
+ORIGIN_LEGACY, ORIGIN_PROBE = 1, 2
+
+
+def _version() -> str:
+    try:
+        from importlib.metadata import version
+        return version("metrics-service")
+    except Exception:
+        return "0"
+
+
+def _bool(value: str | None, default: bool) -> bool:
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+@dataclass(frozen=True)
+class Config:
+    db_url: str
+    db_schema: str
+    legacy_url: str
+    probe_url: str
+    legacy_fallback: bool
+    nats_url: str
+    stream: str
+    subject_filter: str
+    resync_subject: str
+    http_port: int
+    raw_retention_hours: int
+    retention_days: int
+    anti_entropy_s: float
+    anti_entropy_all_s: float
+    max_lag_for_antientropy_s: float
+    batch_max: int
+    batch_ms: float
+    ingest_start: str            # "first": replay the retained stream on the first start (default); "new": only messages after it
+    version: str
+    pod_name: str
+    db_pool: int = 4
+    pool_max_idle_s: float = 120.0
+    live_timeout_s: float = 10.0
+    status_cache_s: float = 5.0
+    probe_fresh_s: float = 60.0
+    partitions_ahead_hours: int = 48
+    partitions_ahead_days: int = 7
+    rollup_lag_s: float = 120.0
+    rollup_budget_s: float = 200.0
+
+    @staticmethod
+    def from_env(env: dict[str, str] | None = None) -> "Config":
+        e = os.environ if env is None else env
+        schema = e.get("MS_DB_SCHEMA", "public")
+        if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", schema):
+            raise ValueError(f"invalid MS_DB_SCHEMA {schema!r}")
+        start = e.get("MS_INGEST_START") or "first"
+        if start not in ("first", "new"):
+            raise ValueError("MS_INGEST_START must be first or new")
+        raw_hours = int(e.get("MS_RAW_RETENTION_HOURS", "192"))
+        if raw_hours < 1:
+            raise ValueError("MS_RAW_RETENTION_HOURS must be at least 1")
+        return Config(
+            db_url=e.get("MS_DB_URL", ""),
+            db_schema=schema,
+            legacy_url=e["MS_LEGACY_URL"] if "MS_LEGACY_URL" in e else DEFAULT_LEGACY_URL,
+            probe_url=e["MS_PROBE_URL"] if "MS_PROBE_URL" in e else DEFAULT_PROBE_URL,
+            legacy_fallback=_bool(e.get("MS_LEGACY_FALLBACK"), True),
+            nats_url=e["MS_NATS_URL"] if "MS_NATS_URL" in e else DEFAULT_NATS_URL,
+            stream=e.get("MS_STREAM", "TELEMETRY"),
+            subject_filter=e.get("MS_SUBJECT_FILTER", "si.v1.telemetry.>"),
+            resync_subject=e.get("MS_RESYNC_SUBJECT", "si.v1.legacy.bridge.resync.metrics"),
+            http_port=int(e.get("MS_HTTP_PORT", "8080")),
+            raw_retention_hours=raw_hours,
+            retention_days=int(e.get("MS_RETENTION_DAYS", "30")),
+            anti_entropy_s=float(e.get("MS_ANTI_ENTROPY_S", "60")),
+            anti_entropy_all_s=float(e.get("MS_ANTI_ENTROPY_ALL_S", "3600")),
+            max_lag_for_antientropy_s=float(e.get("MS_ANTI_ENTROPY_MAX_LAG_S", "5")),
+            batch_max=int(e.get("MS_BATCH_MAX", "1000")),
+            batch_ms=float(e.get("MS_BATCH_MS", "100")),
+            ingest_start=start,
+            version=e.get("MS_VERSION") or _version(),
+            pod_name=e.get("POD_NAME") or socket.gethostname(),
+            db_pool=int(e.get("MS_DB_POOL", "4")),
+            pool_max_idle_s=float(e.get("MS_DB_POOL_MAX_IDLE_S", "120")),
+            live_timeout_s=float(e.get("MS_LIVE_TIMEOUT_S", "10")),
+            status_cache_s=float(e.get("MS_STATUS_CACHE_S", "5")),
+            probe_fresh_s=float(e.get("MS_PROBE_FRESH_S", "60")),
+            partitions_ahead_hours=int(e.get("MS_PARTITIONS_AHEAD_HOURS", "48")),
+            partitions_ahead_days=int(e.get("MS_PARTITIONS_AHEAD_DAYS", "7")),
+            rollup_lag_s=float(e.get("MS_ROLLUP_LAG_S", "120")),
+            rollup_budget_s=float(e.get("MS_ROLLUP_BUDGET_S", "200")),
+        )
+
+    def require_db(self) -> None:
+        if not self.db_url:
+            raise SystemExit("MS_DB_URL is not set")

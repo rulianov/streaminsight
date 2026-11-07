@@ -1,0 +1,109 @@
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/metrics-service   (required)
+  repository: ""
+  tag: ""                     # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+runAsUser: 10001
+
+podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+
+# --- Database -------------------------------------------------------------------------------------------------
+# Secret created by deploy/metrics-service/db-init.sh (DB=metrics ROLE=metrics APP_SECRET=metrics-service-db); never in git / values.
+# Key `uri` holds the full connection URI. Keep secretName equal to APP_SECRET.
+database:
+  secretName: metrics-service-db
+  secretKey: uri
+  schema: public              # the scratch pipeline of gate G9 uses another schema in the same database (msscratch)
+  migrate: true               # pre-install/pre-upgrade hook Job: `python -m metrics_service migrate` (idempotent, expand-only)
+
+# --- Application settings (env MS_*) --------------------------------------------------------------------------
+config:
+  # Raw 1 s rows (samples_1s, hourly partitions) are kept this many hours (user decision Q1: 8 days). Windows older than this are answered from the
+  # 1-minute rollups with `X-SI-Approximate: rollup-1m`. At 1,000+ sources lower it to about 6 (plan 6.3). Both values are read by the writer,
+  # the API (tier choice) and the partition CronJob; keep them in one place (this file).
+  rawRetentionHours: 192
+  retentionDays: 30           # samples_1m, pid_1m, srt_1m; = `retention_days` of the staging config (/api/status)
+  # DB-down fallback: the legacy paths are forwarded to legacy-core while legacyFallback is true (until cycle 16); the answer carries
+  # X-SI-Upstream: legacy-core. An empty legacyUrl disables it. Live slices (last hour of /bitrates, live /srt) are also asked from legacy-core.
+  legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local
+  legacyFallback: true
+  # The probe-gateway answers the live slice of probe-owned sources (POST /v1/probe/{id}/bitrate_history|srt_report|state). Empty disables it.
+  probeUrl: http://probe-gateway.streaminsight-staging.svc
+  dbPool: 4
+  natsUrl: nats://nats.streaminsight-data.svc:4222
+  stream: TELEMETRY
+  subjectFilter: "si.v1.telemetry.>"
+  resyncSubject: si.v1.legacy.bridge.resync.metrics     # core request-reply, never in a stream
+  ingestStart: first          # first start only: replay the retained TELEMETRY (probe shadow messages are skipped); "new" skips it
+  antiEntropySeconds: 60      # recent blocks (last 2 h); all blocks once per antiEntropyAllSeconds, one table and stream per request
+  antiEntropyAllSeconds: 3600
+  antiEntropyMaxLagSeconds: 5 # never compare against a backlog older than this
+  batchMax: 1000
+  batchMs: 100
+  partitionsAheadHours: 48
+  partitionsAheadDays: 7
+
+# --- metrics-service-api ------------------------------------------------------------------------------------------
+api:
+  replicaCount: 2             # only used when autoscaling.enabled=false (otherwise the HPA owns replicas)
+  httpPort: 8080
+  service:
+    port: 80
+  appArmorUnconfined: false   # no child processes: the default AppArmor profile is enough
+  resources:
+    requests: { cpu: "200m", memory: 256Mi }
+    limits: { memory: 1Gi }   # a 30-day /series answer is about 0.4 MB of JSON; a 7-day raw /series aggregates 605 k rows in PostgreSQL
+  terminationGracePeriodSeconds: 30
+  preStopSleepSeconds: 5
+  tmpSize: 64Mi
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+
+autoscaling:                  # API only. The writer is NOT autoscaled (user decision Q4: one ordered consumer, no KEDA)
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  cpuAverageUtilization: 70
+
+# --- metrics-service-writer ---------------------------------------------------------------------------------------
+# ONE ordered consumer applies telemetry in stream order. RollingUpdate maxSurge 1 / maxUnavailable 0 is safe: two pods during a rollout are
+# serialised by the row lock on ingest_state. Scaling signal: metrics_writer_lag_seconds (alert at 5 s) and CPU.
+writer:
+  replicaCount: 1
+  httpPort: 8080
+  appArmorUnconfined: false
+  resources:
+    requests: { cpu: "200m", memory: 256Mi }
+    limits: { memory: 1Gi }
+  terminationGracePeriodSeconds: 30
+  tmpSize: 64Mi
+
+# --- CronJobs -----------------------------------------------------------------------------------------------------
+rollup:
+  enabled: true
+  schedule: "*/5 * * * *"
+  activeDeadlineSeconds: 240
+  lagSeconds: 120
+  resources:
+    requests: { cpu: "100m", memory: 128Mi }
+    limits: { memory: 512Mi }
+partitions:
+  enabled: true
+  schedule: "*/15 * * * *"
+  activeDeadlineSeconds: 300
+  resources:
+    requests: { cpu: "50m", memory: 64Mi }
+    limits: { memory: 256Mi }
+
+# --- Gateway route (strangler) ---------------------------------------------------------------------------------------
+# DEFAULT FALSE: the history paths /api/streams/{id}/bitrates|srt|series reach the UI through probe-gateway's route (cycle 11) and its
+# config.historyUrl, NOT through this route. This route claims only Exact /api/metrics and PathPrefix /v1/metrics. Deploy, run the gates and the
+# 24 h soak, THEN --set route.enabled=true and (user OK) probe-gateway --set config.historyUrl=http://metrics-service-api.streaminsight-staging.svc.
+# Rollback: route.enabled=false and historyUrl="" (legacy-core never stopped storing).
+route:
+  enabled: false
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []

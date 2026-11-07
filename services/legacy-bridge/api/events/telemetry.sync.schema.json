@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.telemetry.sync v1 (legacy-bridge 1.2.0)",
+  "description": "Anti-entropy repair of one (table, stream, [from_ts, to_ts)) block. Subject si.v1.telemetry.sync. On part 1 the consumer deletes the origin-legacy rows of that table, stream and range, then inserts `rows` (parts 2..n only insert). Row arrays: metrics = the 24 columns after stream_id in table order; pid_metrics = [ts, pid, bitrate]; srt_metrics = [ts, samples, rtt_sum, rtt_n, rtt_min, rtt_max, buffer_sum, latency_sum, rate_sum, packets_unique, packets_lost, packets_dropped, packets_retransmitted, packets_belated]. Payloads are below 900 KB.",
+  "type": "object",
+  "required": [
+    "schema",
+    "v",
+    "id",
+    "ts",
+    "source_id",
+    "producer",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "si.telemetry.sync"
+    },
+    "v": {
+      "const": 1
+    },
+    "id": {
+      "type": "string"
+    },
+    "ts": {
+      "type": "number"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "producer": {
+      "type": "string",
+      "pattern": "^legacy-bridge@"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "origin",
+        "table",
+        "stream_id",
+        "from_ts",
+        "to_ts",
+        "request_id",
+        "part",
+        "parts",
+        "rows"
+      ],
+      "properties": {
+        "origin": {
+          "const": "legacy"
+        },
+        "table": {
+          "enum": [
+            "metrics",
+            "pid_metrics",
+            "srt_metrics"
+          ]
+        },
+        "stream_id": {
+          "type": "string"
+        },
+        "from_ts": {
+          "type": "number"
+        },
+        "to_ts": {
+          "type": "number"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "part": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "parts": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "window_start_ts": {
+          "type": "number"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "array"
+          }
+        }
+      }
+    }
+  }
+}

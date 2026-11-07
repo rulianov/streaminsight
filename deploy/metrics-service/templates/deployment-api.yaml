@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metrics-service-api
+  labels: {{- include "ms.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.api.replicaCount }}
+  {{- end }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels: {{- include "ms.api.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ms.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.api.terminationGracePeriodSeconds }}
+      securityContext: {{- include "ms.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: metrics-service-api
+          image: "{{ include "ms.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["api"]
+          ports:
+            - { name: http, containerPort: {{ .Values.api.httpPort }}, protocol: TCP }
+          env:
+            {{- include "ms.env" . | nindent 12 }}
+            - { name: MS_HTTP_PORT, value: {{ .Values.api.httpPort | quote }} }
+            - { name: MS_LEGACY_URL, value: {{ .Values.config.legacyUrl | quote }} }
+            - { name: MS_LEGACY_FALLBACK, value: {{ .Values.config.legacyFallback | quote }} }
+            - { name: MS_PROBE_URL, value: {{ .Values.config.probeUrl | quote }} }
+            - { name: MS_DB_POOL, value: {{ .Values.config.dbPool | quote }} }
+          securityContext: {{- include "ms.containerSecurityContext" (dict "ctx" . "unconfined" .Values.api.appArmorUnconfined) | nindent 12 }}
+          readinessProbe:       # NATS, legacy-core and probe-gateway are never readiness conditions. The database is one only when the pod cannot
+                                # answer without it: with the DB-down fallback on the pod stays an endpoint so that the Service can still deliver
+                                # the legacy-core answer; /v1 then answers 503 itself.
+            httpGet: { path: {{ if and .Values.config.legacyFallback .Values.config.legacyUrl }}/healthz{{ else }}/readyz{{ end }}, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          {{- if gt (int .Values.api.preStopSleepSeconds) 0 }}
+          lifecycle:
+            preStop:
+              exec: { command: ["sleep", "{{ .Values.api.preStopSleepSeconds }}"] }
+          {{- end }}
+          resources: {{- toYaml .Values.api.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: {{ .Values.api.tmpSize }} }

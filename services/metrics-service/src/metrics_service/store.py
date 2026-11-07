@@ -1,0 +1,442 @@
+"""PostgreSQL access (psycopg 3). `PgStore` is also the `StoreAdapter` of the copied monitor code: `metric_series`, `bitrate_series`, `pid_rows`,
+`srt_history` and `rows` run the SQL of streamscope/store.py in PostgreSQL and return lists of dicts with the legacy keys, key order and
+Python types (design 1.2). Order-sensitive aggregates (AVG, float SUM) are called with `ORDER BY ts` so the running sum is taken in the
+order SQLite takes it (index order); integer sums are cast to bigint (PostgreSQL returns numeric for sum(int8)).
+
+Reads use a small pool of persistent connections (as scte35-service 1.0.2); writes and DDL use their own connections.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import threading
+import time
+from contextlib import contextmanager
+from typing import Any, Iterator
+
+import psycopg
+from psycopg.rows import dict_row
+
+from . import schema as S
+from .config import ORIGIN_LEGACY
+
+SERIES_KEYS = ("t",) + tuple(c for c, _ in S.SERIES_COLUMNS)
+
+
+def series_exact_sql() -> str:
+    parts = []
+    for col, fn in S.SERIES_COLUMNS:
+        parts.append(f"{fn}({col} ORDER BY ts) AS {col}" if fn in ("avg", "sum") else f"{fn}({col}) AS {col}")
+    return ("SELECT floor(ts / %(b)s::float8)::bigint * %(b)s::bigint AS t, " + ", ".join(parts) +
+            " FROM samples_1s WHERE source_key = %(k)s AND ts >= %(since)s AND ts <= %(until)s GROUP BY 1 ORDER BY 1")
+
+
+def _partial_columns(rollup: bool) -> str:
+    """Partial aggregates of a bucket, same positions for both tiers: n, bsum, bmin, bmax, dsum, dn, max_*..., sum_*..."""
+    if rollup:
+        cols = ["sum(n)", "sum(bitrate_sum)", "min(bitrate_min)", "max(bitrate_max)", "sum(pcr_drift_sum)", "sum(pcr_drift_n)"]
+        cols += [f"max(max_{c})" for c in S.MAX_COLUMNS] + [f"sum(sum_{c})" for c in S.SUM_COLUMNS]
+    else:
+        cols = ["count(*)", "sum(bitrate_bps ORDER BY ts)", "min(bitrate_bps)", "max(bitrate_bps)", "sum(pcr_drift_ppm ORDER BY ts)", "count(pcr_drift_ppm)"]
+        cols += [f"max({c})" for c in S.MAX_COLUMNS] + [f"sum({c})" for c in S.SUM_COLUMNS]
+    return ", ".join(f"{c} AS p{i}" for i, c in enumerate(cols))
+
+
+def partials_sql(rollup: bool) -> str:
+    table, tcol = ("samples_1m", "minute") if rollup else ("samples_1s", "ts")
+    return (f"SELECT floor({tcol} / %(b)s::float8)::bigint * %(b)s::bigint AS t, {_partial_columns(rollup)} FROM {table} "
+            f"WHERE source_key = %(k)s AND {tcol} >= %(lo)s AND {tcol} < %(hi)s GROUP BY 1 ORDER BY 1")
+
+
+N_PARTIAL = 6 + len(S.MAX_COLUMNS) + len(S.SUM_COLUMNS)
+
+
+def merge_partials(a: list | None, b: list) -> list:
+    """Combine two partial-aggregate lists of the same bucket (positions as _partial_columns)."""
+    if a is None:
+        return list(b)
+
+    def add(x: Any, y: Any) -> Any:
+        return y if x is None else x if y is None else x + y
+
+    def pick(fn: Any, x: Any, y: Any) -> Any:
+        return y if x is None else x if y is None else fn(x, y)
+
+    out = [add(a[0], b[0]), add(a[1], b[1]), pick(min, a[2], b[2]), pick(max, a[3], b[3]), add(a[4], b[4]), add(a[5], b[5])]
+    nm = len(S.MAX_COLUMNS)
+    out += [pick(max, a[6 + i], b[6 + i]) for i in range(nm)]
+    out += [add(a[6 + nm + i], b[6 + nm + i]) for i in range(len(S.SUM_COLUMNS))]
+    return out
+
+
+def finalize_series(t: int, p: list) -> dict[str, Any]:
+    """A merged partial into the legacy metric_series row (same keys and order)."""
+    nm = len(S.MAX_COLUMNS)
+    maxes = dict(zip(S.MAX_COLUMNS, p[6:6 + nm]))
+    sums = dict(zip(S.SUM_COLUMNS, p[6 + nm:]))
+    row: dict[str, Any] = {"t": t}
+    for col, fn in S.SERIES_COLUMNS:
+        if col == "bitrate_bps":
+            row[col] = p[1] / p[0] if p[0] else None
+        elif col == "pcr_drift_ppm":
+            row[col] = p[4] / p[5] if p[5] else None
+        elif fn == "max":
+            row[col] = maxes[col]
+        else:
+            row[col] = sums[col]
+    return row
+
+
+class PgStore:
+    def __init__(self, url: str, schema: str = "public", connect_timeout: int = 5, pool_size: int = 4, pool_max_idle_s: float = 120.0,
+                 raw_retention_hours: int = 192, retention_days: int = 30, ahead_hours: int = 48, ahead_days: int = 7) -> None:
+        if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", schema):
+            raise ValueError(f"invalid schema {schema!r}")
+        self.url, self.schema, self.connect_timeout = url, schema, connect_timeout
+        self.pool_size, self.pool_max_idle_s = max(0, int(pool_size)), float(pool_max_idle_s)
+        self.raw_retention_hours, self.retention_days = raw_retention_hours, retention_days
+        self.ahead_hours, self.ahead_days = ahead_hours, ahead_days
+        self._pool: list[tuple[psycopg.Connection, float]] = []
+        self._pool_lock = threading.Lock()
+        self.stats_counters = {"pool_connects": 0, "pool_reuses": 0, "pool_retries": 0}
+        self.tl = threading.local()                    # per request: did an answer use the 1-minute rollups?
+        self._keys: dict[str, int] = {}
+        self._floor_cache = (0.0, 0.0)                 # (read at, raw_floor)
+        self.clock = time.time
+
+    # ------------------------------------------------------------------ connections
+    def _connect(self, persistent: bool = False) -> psycopg.Connection:
+        extra: dict[str, Any] = {}
+        if persistent:
+            extra = {"keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 5, "keepalives_count": 3, "tcp_user_timeout": 10000}
+        return psycopg.connect(self.url, connect_timeout=self.connect_timeout, autocommit=True,
+                               options=f"-c search_path={self.schema}", **extra)
+
+    def connect(self) -> psycopg.Connection:
+        return self._connect(persistent=True)
+
+    @contextmanager
+    def _conn(self) -> Iterator[psycopg.Connection]:
+        conn = self._connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def _take(self) -> tuple[psycopg.Connection, bool]:
+        now = time.monotonic()
+        conn, stale = None, []
+        with self._pool_lock:
+            while self._pool:
+                candidate, since = self._pool.pop()
+                if now - since > self.pool_max_idle_s or candidate.closed or candidate.broken:
+                    stale.append(candidate)
+                    continue
+                conn = candidate
+                break
+        for c in stale:
+            try:
+                c.close()
+            except Exception:
+                pass
+        if conn is not None:
+            self.stats_counters["pool_reuses"] += 1
+            return conn, True
+        self.stats_counters["pool_connects"] += 1
+        return self._connect(persistent=True), False
+
+    def _give(self, conn: psycopg.Connection) -> None:
+        if conn.closed or conn.broken or conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+        with self._pool_lock:
+            if len(self._pool) < self.pool_size:
+                self._pool.append((conn, time.monotonic()))
+                return
+        conn.close()
+
+    def read(self, fn: Any) -> Any:
+        """Run fn(cursor) on a pooled connection with dict rows. A broken pooled connection is replaced once."""
+        if self.pool_size == 0:
+            with self._conn() as c:
+                with c.cursor(row_factory=dict_row) as cur:
+                    return fn(cur)
+        for attempt in (0, 1):
+            conn, reused = self._take()
+            try:
+                with conn.cursor(row_factory=dict_row) as cur:
+                    result = fn(cur)
+            except psycopg.OperationalError:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if reused and attempt == 0:
+                    self.stats_counters["pool_retries"] += 1
+                    continue
+                raise
+            except BaseException:
+                self._give(conn)
+                raise
+            self._give(conn)
+            return result
+        raise psycopg.OperationalError("unreachable")
+
+    def ping(self) -> None:
+        with self._conn() as c:
+            c.execute("SELECT 1")
+
+    def close_pool(self) -> None:
+        with self._pool_lock:
+            pool, self._pool = self._pool, []
+        for c, _ in pool:
+            try:
+                c.close()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------ migrate
+    def migrate(self) -> int:
+        with self._conn() as c:
+            if self.schema != "public":
+                c.execute(f'CREATE SCHEMA IF NOT EXISTS "{self.schema}"')
+            with c.transaction():
+                c.execute(f"SELECT pg_advisory_xact_lock(hashtext('metrics-service-migrate-{self.schema}'))")
+                c.execute(S.SCHEMA_SQL)
+            return int(c.execute("SELECT max(v) FROM schema_version").fetchone()[0])
+
+    def drop_schema(self) -> None:
+        """Tests and the scratch pipeline only."""
+        if self.schema == "public":
+            raise ValueError("refusing to drop public")
+        with self._conn() as c:
+            c.execute(f'DROP SCHEMA IF EXISTS "{self.schema}" CASCADE')
+
+    # ------------------------------------------------------------------ meta
+    def get_meta(self, key: str, default: Any = None) -> Any:
+        with self._conn() as c:
+            row = c.execute("SELECT value FROM meta WHERE key = %s", (key,)).fetchone()
+        return row[0] if row else default
+
+    def set_meta(self, key: str, value: Any) -> None:
+        with self._conn() as c:
+            c.execute("INSERT INTO meta (key, value) VALUES (%s, %s::jsonb) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                      (key, json.dumps(value)))
+
+    def window_starts(self) -> dict[str, float]:
+        return self.get_meta("window_start_ts", {}) or {}
+
+    def set_window_start(self, table: str, ts: float) -> None:
+        with self._conn() as c, c.transaction():
+            row = c.execute("SELECT value FROM meta WHERE key = 'window_start_ts' FOR UPDATE").fetchone()
+            value = dict(row[0]) if row else {}
+            value[table] = ts
+            c.execute("INSERT INTO meta (key, value) VALUES ('window_start_ts', %s::jsonb) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                      (json.dumps(value),))
+
+    def last_seq(self) -> int:
+        with self._conn() as c:
+            return int(c.execute("SELECT last_seq FROM ingest_state WHERE name = 'TELEMETRY'").fetchone()[0])
+
+    def set_last_seq(self, seq: int) -> None:
+        with self._conn() as c:
+            c.execute("UPDATE ingest_state SET last_seq = %s, updated = now() WHERE name = 'TELEMETRY'", (seq,))
+
+    # ------------------------------------------------------------------ sources
+    def source_key(self, source_id: str) -> int | None:
+        key = self._keys.get(source_id)
+        if key is not None:
+            return key
+        row = self.read(lambda cur: cur.execute("SELECT source_key FROM sources WHERE source_id = %s", (source_id,)).fetchone())
+        if row:
+            self._keys[source_id] = row["source_key"]
+            return row["source_key"]
+        return None
+
+    def source_ids(self) -> list[str]:
+        return [r["source_id"] for r in self.read(lambda cur: cur.execute("SELECT source_id FROM sources ORDER BY source_id").fetchall())]
+
+    def record_owner(self, source_id: str) -> tuple[int | None, float | None]:
+        row = self.read(lambda cur: cur.execute("SELECT record_origin, record_ts FROM sources WHERE source_id = %s", (source_id,)).fetchone())
+        return (row["record_origin"], row["record_ts"]) if row else (None, None)
+
+    # ------------------------------------------------------------------ raw floor and tiers
+    def raw_floor(self) -> float:
+        """Lower bound of the oldest raw partition (meta `raw_floor`, written by the partition job); 0 = no limit known. Cached 10 s."""
+        at, value = self._floor_cache
+        now = self.clock()
+        if now - at > 10.0:
+            row = self.read(lambda cur: cur.execute("SELECT value FROM meta WHERE key = 'raw_floor'").fetchone())
+            value = float(row["value"]) if row and row["value"] is not None else 0.0
+            self._floor_cache = (now, value)
+        return value
+
+    def begin_request(self) -> None:
+        self.tl.approx = False
+
+    def used_rollup(self) -> bool:
+        return bool(getattr(self.tl, "approx", False))
+
+    # ------------------------------------------------------------------ StoreAdapter: the queries of streamscope/store.py
+    def metric_series(self, stream_id: str, since: float, bucket: float, until: float | None = None) -> list[dict[str, Any]]:
+        key = self.source_key(stream_id)
+        until = until if until is not None else time.time()
+        if key is None:
+            return []
+        floor_ = self.raw_floor()
+        params = {"b": bucket, "k": key, "since": since, "until": until}
+        if floor_ <= since:
+            return self.read(lambda cur: cur.execute(series_exact_sql(), params).fetchall())
+        merged, upper = self._tiers(key, since, until, bucket, floor_)
+        rows = [finalize_series(t, p) for t, p in sorted(merged.items())]
+        if upper is not None:
+            rows += self.read(lambda cur: cur.execute(series_exact_sql(), {**params, "since": upper}).fetchall())
+        return rows
+
+    def _tiers(self, key: int, since: float, until: float, bucket: float, floor_: float) -> tuple[dict[int, list], float | None]:
+        """The window reaches below the raw floor. Returns (merged partials per bucket from samples_1m and the 1 s rows around the floor,
+        the time from which the exact raw answer applies, None when the window ends below it). Only the bucket that contains the floor is
+        a merge of both tiers; every bucket above it is the exact raw answer. Sets the request's `approximate` flag when rollups were used."""
+        b = int(bucket)
+        t0 = int(floor_ // b) * b                                  # bucket that contains the floor
+        straddle_end = float(t0 + b) if t0 < floor_ else float(floor_)
+        parts: dict[int, list] = {}
+
+        def run(cur: Any) -> None:
+            roll = cur.execute(partials_sql(True), {"b": b, "k": key, "lo": float(int(since // 60) * 60), "hi": min(until, floor_)}).fetchall()
+            for r in roll:
+                parts[r["t"]] = merge_partials(parts.get(r["t"]), [r[f"p{i}"] for i in range(N_PARTIAL)])
+            if roll and straddle_end > floor_ and until >= floor_:
+                raw = cur.execute(partials_sql(False), {"b": b, "k": key, "lo": max(since, floor_), "hi": min(until + 1e-9, straddle_end)}).fetchall()
+                for r in raw:
+                    parts[r["t"]] = merge_partials(parts.get(r["t"]), [r[f"p{i}"] for i in range(N_PARTIAL)])
+        self.read(run)
+        if parts:
+            self.tl.approx = True
+        # when no rollup rows exist the straddle bucket is part of the exact raw answer
+        upper = (straddle_end if parts else max(since, floor_)) if until >= (straddle_end if parts else floor_) else None
+        return parts, upper
+
+    def bitrate_series(self, stream_id: str, since: float, until: float, bucket: int) -> list[dict[str, Any]]:
+        key = self.source_key(stream_id)
+        if key is None:
+            return []
+        sql = ("SELECT floor(ts / %(b)s::float8)::bigint * %(b)s::bigint AS t, avg(bitrate_bps ORDER BY ts) AS avg, min(bitrate_bps) AS min, "
+               "max(bitrate_bps) AS max FROM samples_1s WHERE source_key = %(k)s AND ts >= %(since)s AND ts <= %(until)s GROUP BY 1 ORDER BY 1")
+        params = {"b": bucket, "k": key, "since": since, "until": until}
+        floor_ = self.raw_floor()
+        if floor_ <= since or bucket < 60:
+            return self.read(lambda cur: cur.execute(sql, params).fetchall())
+        merged, upper = self._tiers(key, since, until, bucket, floor_)
+        rows = [{"t": t, "avg": p[1] / p[0] if p[0] else None, "min": p[2], "max": p[3]} for t, p in sorted(merged.items())]
+        if upper is not None:
+            rows += self.read(lambda cur: cur.execute(sql, {**params, "since": upper}).fetchall())
+        return rows
+
+    def pid_rows(self, stream_id: str, since: float, until: float | None = None, bucket: int = 60) -> list[dict[str, Any]]:
+        key = self.source_key(stream_id)
+        if key is None:
+            return []
+        sql = ("SELECT floor(ts / %(b)s::float8)::bigint * %(b)s::bigint AS ts, pid, avg(bitrate ORDER BY ts) AS bitrate FROM pid_1m "
+               "WHERE source_key = %(k)s AND ts >= %(since)s AND ts <= %(until)s GROUP BY 1, pid ORDER BY 1, pid")
+        return self.read(lambda cur: cur.execute(sql, {"b": bucket, "k": key, "since": since, "until": until if until is not None else time.time()}).fetchall())
+
+    def srt_history(self, stream_id: str, since: float, until: float, bucket: int) -> list[dict[str, Any]]:
+        key = self.source_key(stream_id)
+        bucket = max(60, bucket)
+        if key is None:
+            return []
+        sql = ("SELECT floor(ts / %(b)s::float8)::bigint * %(b)s::bigint AS t, sum(samples)::bigint AS seconds, sum(rtt_n)::bigint AS rtt_samples, "
+               "sum(rtt_sum ORDER BY ts) / NULLIF(sum(rtt_n)::bigint, 0) AS rtt_ms, min(rtt_min) AS rtt_min_ms, max(rtt_max) AS rtt_max_ms, "
+               "sum(buffer_sum ORDER BY ts) / NULLIF(sum(samples)::bigint, 0) AS buffer_ms, sum(latency_sum ORDER BY ts) / NULLIF(sum(samples)::bigint, 0) AS latency_ms, "
+               "sum(rate_sum ORDER BY ts) / NULLIF(sum(samples)::bigint, 0) AS rate_mbps, sum(packets_unique)::bigint AS \"packetsUnique\", "
+               "sum(packets_lost)::bigint AS \"packetsLost\", sum(packets_dropped)::bigint AS \"packetsDropped\", "
+               "sum(packets_retransmitted)::bigint AS \"packetsRetransmitted\", sum(packets_belated)::bigint AS \"packetsBelated\" "
+               "FROM srt_1m WHERE source_key = %(k)s AND ts >= %(since)s AND ts <= %(until)s GROUP BY 1 ORDER BY 1")
+        return self.read(lambda cur: cur.execute(sql, {"b": bucket, "k": key, "since": int(since // 60) * 60, "until": until}).fetchall())
+
+    def rows(self, table: str, stream_id: str | None = None, since: float | None = None, limit: int = 500) -> list[dict[str, Any]]:
+        """Store.rows for the metrics table: SELECT * ... ORDER BY ts DESC LIMIT n, rows as dicts in table column order."""
+        if table != "metrics":
+            raise ValueError("invalid table")
+        cols = ", ".join(f"t.{c}" for c in S.ROW_COLUMNS)
+        lim = None if limit < 0 else limit              # SQLite treats a negative LIMIT as no limit
+        if stream_id:
+            key = self.source_key(stream_id)
+            if key is None:
+                return []
+            sql = (f"SELECT t.ts, %(sid)s::text AS stream_id, {cols} FROM samples_1s t WHERE t.source_key = %(k)s "
+                   f"{'AND t.ts >= %(since)s' if since else ''} ORDER BY t.ts DESC LIMIT %(limit)s")
+            return self.read(lambda cur: cur.execute(sql, {"sid": stream_id, "k": key, "since": since, "limit": lim}).fetchall())
+        sql = (f"SELECT x.ts, x.stream_id, {', '.join(f'x.{c}' for c in S.ROW_COLUMNS)} FROM (SELECT s.source_id AS stream_id, l.* FROM sources s "
+               f"CROSS JOIN LATERAL (SELECT t.ts, {cols} FROM samples_1s t WHERE t.source_key = s.source_key "
+               f"{'AND t.ts >= %(since)s' if since else ''} ORDER BY t.ts DESC LIMIT %(limit)s) l) x ORDER BY x.ts DESC LIMIT %(limit)s")
+        return self.read(lambda cur: cur.execute(sql, {"since": since, "limit": lim}).fetchall())
+
+    # ------------------------------------------------------------------ anti-entropy digest (origin legacy only)
+    def digest(self, table: str, floor_ts: float, upto_ts: float, streams: list[str] | None = None) -> dict[tuple[str, int], tuple[int, int]]:
+        """Per (stream, hour): (count, sum) of the same hash the bridge computes in SQLite (legacy_bridge.tstail.digest)."""
+        h = "(trunc(t.ts * 1000000)::bigint %% 1000000007)"
+        where = "t.origin = %(o)s AND t.ts >= %(lo)s AND t.ts < %(hi)s"
+        if streams is not None:
+            where += " AND s.source_id = ANY(%(streams)s)"
+        if table == "metrics":
+            sql = (f"SELECT s.source_id, floor(t.ts / 3600)::bigint AS h, count(DISTINCT t.ts) AS c, sum(DISTINCT {h})::bigint AS v "
+                   f"FROM samples_1s t JOIN sources s USING (source_key) WHERE {where} GROUP BY 1, 2")
+        elif table == "pid_metrics":
+            sql = (f"SELECT source_id, h, count(*) AS c, sum(v)::bigint AS v FROM (SELECT DISTINCT s.source_id, t.ts, t.pid, floor(t.ts / 3600)::bigint AS h, "
+                   f"{h} * 16384 + (t.pid %% 16384) AS v FROM pid_1m t JOIN sources s USING (source_key) WHERE {where}) d GROUP BY 1, 2")
+        elif table == "srt_metrics":
+            sql = (f"SELECT s.source_id, floor(t.ts / 3600)::bigint AS h, count(*) AS c, sum({h} + t.samples)::bigint AS v "
+                   f"FROM srt_1m t JOIN sources s USING (source_key) WHERE {where} GROUP BY 1, 2")
+        else:
+            raise ValueError(f"unknown table {table}")
+        rows = self.read(lambda cur: cur.execute(sql, {"o": ORIGIN_LEGACY, "lo": floor_ts, "hi": upto_ts, "streams": streams}).fetchall())
+        return {(r["source_id"], int(r["h"])): (int(r["c"]), int(r["v"])) for r in rows}
+
+    # ------------------------------------------------------------------ stats and admin
+    def stats(self) -> dict[str, Any]:
+        def run(cur: Any) -> dict[str, Any]:
+            counts = {}
+            for t in (S.RAW_TABLE, S.MINUTE_TABLE, S.PID_TABLE, S.SRT_TABLE):
+                counts[t] = int(cur.execute(f"SELECT COALESCE(sum(GREATEST(reltuples, 0)), 0)::bigint AS n FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid "
+                                            f"WHERE i.inhparent = %s::regclass", (t,)).fetchone()["n"])
+            meta = {r["key"]: r["value"] for r in cur.execute("SELECT key, value FROM meta").fetchall()}
+            seq = cur.execute("SELECT last_seq FROM ingest_state WHERE name = 'TELEMETRY'").fetchone()["last_seq"]
+            n = cur.execute("SELECT count(*) AS n FROM sources").fetchone()["n"]
+            return {"counts": counts, "meta": meta, "last_seq": int(seq), "sources": int(n)}
+        return self.read(run)
+
+    def purge(self, stream_id: str | None) -> dict[str, int]:
+        """Every tier and origin (cycle 11 owner contract with the confirmation field). stream_id None = all."""
+        deleted: dict[str, int] = {}
+        with self._conn() as c:
+            key = None
+            if stream_id is not None:
+                row = c.execute("SELECT source_key FROM sources WHERE source_id = %s", (stream_id,)).fetchone()
+                if not row:
+                    return {t: 0 for t in (S.RAW_TABLE, S.MINUTE_TABLE, S.PID_TABLE, S.SRT_TABLE)}
+                key = row[0]
+            for t in (S.RAW_TABLE, S.MINUTE_TABLE, S.PID_TABLE, S.SRT_TABLE, "rollup_dirty"):
+                if key is None:
+                    deleted[t] = c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] if t == "rollup_dirty" else self._count_all(c, t)
+                    c.execute(f"TRUNCATE {t}")
+                else:
+                    deleted[t] = c.execute(f"DELETE FROM {t} WHERE source_key = %s", (key,)).rowcount
+            if key is None:
+                c.execute("UPDATE sources SET record_origin = NULL, record_ts = NULL, last_boot = NULL")
+            else:
+                c.execute("UPDATE sources SET record_origin = NULL, record_ts = NULL, last_boot = NULL WHERE source_key = %s", (key,))
+        return deleted
+
+    @staticmethod
+    def _count_all(c: psycopg.Connection, table: str) -> int:
+        return c.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+def finite(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
