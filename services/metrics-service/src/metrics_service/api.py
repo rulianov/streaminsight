@@ -1,0 +1,291 @@
+"""metrics-service API: GET /api/streams/{id}/{series,bitrates,srt} and GET /api/metrics of the monolith (app.py:208-253), same JSON bytes,
+status codes and error texts, plus the additive /v1/metrics API (design sections 1 and 4).
+
+The handler SUBCLASSES the unmodified streamscope ApiHandler and copies only the four do_GET branches; the history merge is the verbatim
+MonitorManager code (manager.py) over the PostgreSQL StoreAdapter (store.PgStore) and the live adapters (live.py).
+"""
+from __future__ import annotations
+
+import json
+import math
+import signal
+import socket
+import threading
+import time
+from dataclasses import dataclass
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import psycopg
+from streamscope.app import ApiHandler, history_window
+
+from . import schema as S
+from .config import Config
+from .http_client import HttpClient, Unavailable
+from .live import LiveSources, UpstreamError
+from .log import log
+from .manager import HistoryManager
+from .metrics import Metrics
+
+MAX_BODY = 1 << 20
+SERVED_BY = "metrics-service"
+GET_ERRORS = (KeyError, ValueError, OSError, json.JSONDecodeError, StopIteration)
+MAX_V1_ROWS = 10_000
+
+
+@dataclass
+class Context:
+    store: Any
+    manager: HistoryManager
+    legacy: HttpClient | None
+    fallback: bool
+    metrics: Metrics
+    cfg: Config
+    live: LiveSources
+
+
+def make_context(cfg: Config, store: Any, metrics: Metrics | None = None, live: Any = None) -> Context:
+    metrics = metrics or Metrics("metrics_api_")
+    legacy = HttpClient(cfg.legacy_url) if cfg.legacy_url else None
+    probe = HttpClient(cfg.probe_url) if cfg.probe_url else None
+    live = live or LiveSources(cfg, store, legacy, probe, metrics)
+    return Context(store, HistoryManager(store, live), legacy, cfg.legacy_fallback and legacy is not None, metrics, cfg, live)
+
+
+def _finite(query: dict[str, str], key: str, default: float | None = None) -> float | None:
+    raw = query.get(key)
+    if raw in (None, ""):
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{key} must be a number") from None
+    if not math.isfinite(value):
+        raise ValueError(f"{key} must be finite")
+    return value
+
+
+def make_handler(ctx: Context) -> type[ApiHandler]:
+    class Handler(ApiHandler):
+        server_version = "metrics-service"
+        manager = ctx.manager
+        static_root = Path("/nonexistent-static-root")      # every unknown path ends in the baseline's send_error(404)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            pass
+
+        def setup(self) -> None:
+            super().setup()
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+
+        _pending_body: bytes | None = None
+
+        def _send(self, body: bytes, content_type: str, status: int = 200, headers: dict[str, str] | None = None) -> None:
+            """ApiHandler._send with the same status line, headers and body bytes; the body leaves in the same send() as the headers."""
+            self._pending_body = body if self.command != "HEAD" else None
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            for name, value in (headers or {"Cache-Control": "no-store"}).items():
+                self.send_header(name, value)
+            self.end_headers()
+            self._pending_body = None
+
+        def flush_headers(self) -> None:
+            if self._pending_body is not None and hasattr(self, "_headers_buffer"):
+                self._headers_buffer.append(self._pending_body)
+                self._pending_body = None
+            super().flush_headers()
+
+        def _request_json(self) -> dict:
+            if int(self.headers.get("Content-Length", "0")) > MAX_BODY:
+                self.close_connection = True
+            data = ApiHandler._request_json(self)
+            if not isinstance(data, dict):
+                raise ValueError("body must be a JSON object")
+            return data
+
+        def send_response(self, code: int, message: str | None = None) -> None:
+            self._status = code
+            super().send_response(code, message)
+
+        def end_headers(self) -> None:
+            self.send_header("X-Served-By", SERVED_BY)
+            if ctx.store.used_rollup():
+                self.send_header("X-SI-Approximate", "rollup-1m")
+            super().end_headers()
+
+        def _guard(self, fn: Any, caught: tuple[type[BaseException], ...], path: str) -> None:
+            started, self._status = time.time(), 0
+            ctx.store.begin_request()
+            try:
+                fn()
+            except caught as exc:
+                self._json({"error": str(exc)}, 400)
+            except UpstreamError as exc:
+                self._send(exc.body, exc.content_type, exc.status)
+            except Unavailable as exc:
+                log("upstream.unavailable", level="warning", error=str(exc)[:200])
+                self._json({"error": UNAVAILABLE_TEXT}, 503)
+            except psycopg.Error as exc:
+                log("db.error", level="error", error=str(exc).strip()[:300])
+                ctx.metrics.inc("db_errors_total")
+                self._db_down(path)
+            if path not in ("/healthz", "/readyz", "/metrics"):
+                ctx.metrics.inc("http_requests_total")
+                log("http", method=self.command, path=path, status=self._status, ms=round((time.time() - started) * 1000, 1))
+
+        def _db_down(self, path: str) -> None:
+            """Legacy paths fall back to legacy-core while MS_LEGACY_FALLBACK is true (default until cycle 16)."""
+            if ctx.fallback and ctx.legacy is not None and self.command in ("GET", "HEAD") and (path.startswith("/api/streams/") or path == "/api/metrics"):
+                try:
+                    status, headers, body = ctx.legacy.request(self.command, self.path, None, read_timeout=10.0)
+                    out = {"X-SI-Upstream": "legacy-core"}
+                    self._send(body, headers.get("Content-Type", "application/json"), status, {"Cache-Control": "no-store", **out})
+                    ctx.metrics.inc("legacy_fallback_total")
+                    return
+                except Unavailable as exc:
+                    log("legacy.unavailable", level="warning", error=str(exc)[:200])
+            self._json({"error": "database unavailable"}, 503)
+
+        # ------------------------------------------------------------------ GET
+        def do_GET(self) -> None:
+            path, query = self._query()             # outside the guard, as in the monolith
+            self._guard(lambda: self._get(path, query), GET_ERRORS, path)
+
+        do_HEAD = do_GET
+
+        def _get(self, path: str, query: dict[str, str]) -> None:
+            if path == "/healthz":
+                self._json({"status": "ok"})
+            elif path == "/readyz":
+                try:
+                    ctx.store.ping()
+                except psycopg.Error as exc:
+                    self._json({"status": "unavailable", "error": str(exc).strip()[:200]}, 503)
+                else:
+                    self._json({"status": "ready"})
+            elif path == "/metrics":
+                self._send(ctx.metrics.render().encode(), "text/plain; version=0.0.4")
+            # ---- the four legacy branches, copied from ApiHandler.do_GET (app.py:208-253)
+            elif path == "/api/metrics":
+                table = path.rsplit("/", 1)[-1]
+                since = float(query["since"]) if "since" in query else None
+                limit = min(int(query.get("limit", 500)), 5000)
+                rows = self.manager.store.rows(
+                    table, query.get("stream_id"), since, limit
+                )
+                self._json(rows)
+            elif path.startswith("/api/streams/") and path.endswith("/srt"):
+                since, until = history_window(query)
+                self._json(self.manager.srt_report(path.split("/")[3], since, until))
+            elif path.startswith("/api/streams/") and path.endswith("/series"):
+                since, until = history_window(query, 3600)
+                bucket = max(1, int((until - since) / 900))
+                self._json(
+                    {
+                        "bucket_s": bucket,
+                        "rows": self.manager.store.metric_series(
+                            path.split("/")[3], since, bucket, until
+                        ),
+                    }
+                )
+            elif path.startswith("/api/streams/") and path.endswith("/bitrates"):
+                since, until = history_window(query, 600)
+                self._json(self.manager.bitrate_history(path.split("/")[3], int(until - since), since, until))
+            # ---- additive /v1
+            elif path.startswith("/v1/metrics/sources/") and path.endswith("/series"):
+                self._v1_series(path.split("/")[4], query)
+            elif path == "/v1/metrics/stats":
+                self._stats()
+            elif path.startswith("/v1/"):
+                self._json({"error": "not found"}, 404)
+            else:
+                self._static(path)              # the baseline's fall-through: send_error(404) for every unknown path
+
+        def _v1_series(self, source_id: str, query: dict[str, str]) -> None:
+            until = _finite(query, "until", time.time())
+            since = _finite(query, "since", until - 3600)
+            if since < 0 or until <= since or until - since > 30 * 86400:
+                raise ValueError("choose a valid time window of up to 30 days")
+            step = _finite(query, "step", float(max(1, int((until - since) / 900))))
+            if step < 1 or step != int(step):
+                raise ValueError("step must be a whole number of seconds, at least 1")
+            if (until - since) / step > MAX_V1_ROWS:
+                raise ValueError(f"the window has more than {MAX_V1_ROWS} steps; raise step")
+            fields = [f for f in (query.get("fields") or "").split(",") if f] or [c for c, _ in S.SERIES_COLUMNS]
+            unknown = [f for f in fields if f not in dict(S.SERIES_COLUMNS)]
+            if unknown:
+                raise ValueError(f"unknown field {unknown[0]}")
+            if ctx.store.source_key(source_id) is None:
+                self._json({"error": "unknown source"}, 404)
+                return
+            rows = ctx.store.metric_series(source_id, since, int(step), until)
+            self._json({"source_id": source_id, "step_s": int(step), "fields": fields,
+                        "rows": [[r["t"]] + [r[f] for f in fields] for r in rows]})
+
+        def _stats(self) -> None:
+            stats = ctx.store.stats()
+            meta = stats["meta"]
+            status = meta.get("ingest_status") or {}
+            age = max(0.0, time.time() - status.get("updated", 0)) if status else 0.0
+            lag_s = status.get("lag_s")
+            if lag_s is not None and age > 10.0:
+                lag_s = round(lag_s + age - 10.0, 3)            # the writer writes its status every 5 s; a frozen one keeps growing
+            self._json({"ingest": {"last_seq": stats["last_seq"], "stream_last_seq": status.get("stream_last_seq"),
+                                   "lag_messages": status.get("lag_messages"), "lag_s": lag_s,
+                                   "status": "stale" if status and age > 30 else "ok" if status else "unknown"},
+                        "window_start": meta.get("window_start_ts"), "raw_floor": meta.get("raw_floor"),
+                        "rollup_watermark": meta.get("rollup_watermark"), "sources": stats["sources"], "rows_by_table": stats["counts"]})
+
+        # ------------------------------------------------------------------ POST
+        def do_POST(self) -> None:
+            path = self.path.split("?", 1)[0]
+            self._guard(lambda: self._post(path), (KeyError, TypeError, ValueError, OSError), path)
+
+        def _post(self, path: str) -> None:
+            if path == "/v1/admin/resync":
+                ctx.store.set_meta("resync_requested", True)
+                self._json({"requested": True}, 202)
+            elif path == "/v1/admin/purge":
+                data = self._request_json()
+                if data.get("confirmation") != "DELETE":
+                    raise ValueError("type DELETE to confirm purge")
+                scope = data.get("scope")
+                if scope not in ("all", "stream"):
+                    raise ValueError("scope must be all or stream")
+                stream_id = data.get("stream_id")
+                if scope == "stream" and (not isinstance(stream_id, str) or not stream_id or "\x00" in stream_id):
+                    raise ValueError("select an input")
+                self._json({"deleted": ctx.store.purge(stream_id if scope == "stream" else None)})
+            else:
+                self._json({"error": "not found"}, 404)
+
+        def do_DELETE(self) -> None:
+            path = self.path.split("?", 1)[0]
+            self._guard(lambda: self._json({"error": "not found"}, 404), (KeyError, TypeError, ValueError, OSError), path)
+
+    return Handler
+
+
+UNAVAILABLE_TEXT = "live source is unavailable; try again"
+
+
+def serve(cfg: Config, store: Any) -> int:
+    ctx = make_context(cfg, store)
+    httpd = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), make_handler(ctx))
+    httpd.daemon_threads = True
+
+    def stop(_signum: int, _frame: Any) -> None:
+        log("api.stopping")
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    log("api.listening", port=cfg.http_port, legacy_fallback=ctx.fallback)
+    httpd.serve_forever()
+    return 0
