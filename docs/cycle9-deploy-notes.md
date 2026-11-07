@@ -39,3 +39,17 @@ Registry 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/<service>.
 - `helm uninstall legacy-bridge-metrics -n streaminsight-ingest` (the KV keys metrics, pid_metrics, srt_metrics stay in SI_LEGACY_BRIDGE; a later install resumes from them, delete them for a fresh window).
 - `helm uninstall metrics-service -n streaminsight-staging` (database `metrics`, role and Secrets stay; PVC untouched). Nothing else depends on it: route and historyUrl are off.
 - Full removal of the database/role is a deletion of data and needs explicit approval.
+
+# 1.0.1 (2026-11-07, user-approved upgrade; routes still OFF)
+
+Built from commit c6721b1 (main). Fixes D1 (writer wedge: `generate_series` float8 in the dirty-minute insert) and adds the `dead_letter` table for poison messages.
+
+- Image: `123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/metrics-service:1.0.1-c6721b1`, digest sha256:f357922e1a260ce7890b2e855d17f6de44ae7cb96045c1043f546e4e6281bb2a (Kaniko job kaniko-metrics-service-1-0-1-c6721b1-115812, only tag pushed).
+- `helm upgrade metrics-service deploy/metrics-service -n streaminsight-staging --reset-then-reuse-values --set image.tag=1.0.1-c6721b1 --wait` -> rev 4 (previous deployed rev was 3, a rollback to rev 1 = 1.0.0-90965a9). The pre-upgrade migrate hook ran (hook is deleted on success); `dead_letter` exists and has 0 rows, stats show `dead_letter.count 0`.
+- Before: the 1.0.0 writer was in a crash loop (8 restarts in 19 min) re-failing on the same message at seq 3328541 (`generate_series(double precision, double precision, integer) does not exist`).
+- After: api 2/2 Ready, writer 1/1 Ready, 0 restarts after 25+ min. `ingest_state` advanced from 3328541 to the stream head; `/v1/metrics/stats` ingest status ok, lag_messages 0, lag_s 0.0.
+- Lag: the cumulative histogram includes the backlog replay (max 6272 s, the writer consumed about 1.7 h of retained stream), so 07-lag.sh FAILS its p99/max check on the cumulative counters (expected: a new pod replaying a backlog). Steady state, measured as a bucket delta over 10 min (7,928 samples): 99.2 % <= 1 s, 100 % <= 2 s (p99 <= 1 s). Writer 57m CPU / 307Mi.
+- 04-ingest-parity: 8/8 pass, run twice (right after the rollout and 12 min later), key sets per (stream, hour) equal legacy SQLite for metrics (102,584 rows / 13 streams), pid_metrics (16,832), srt_metrics (924 / 7 streams), 0 duplicates, 0 probe rows, 0 rejected.
+- Gap since 10:15 PST: filled. The window compared starts at the bridge window start (09:59 PST) so it covers the gap. It was filled by the new writer replaying the retained TELEMETRY stream from its stored sequence (the bridge had kept publishing). The bridge anti-entropy reported `mismatched_blocks: 0` / 0 messages in every resync in the last 20 min, so neither anti-entropy nor the bridge catch-up had to republish anything. No other backfill was done.
+- Not touched: legacy-bridge-metrics 1.2.0, legacy-bridge rev 5, alarm-service rev 13, probe-gateway, routes, legacy-core.
+- Rollback: `helm rollback metrics-service 3 -n streaminsight-staging` (rev 3 = 1.0.0-90965a9; the 1.0.0 writer will wedge again on the D1 message). The additive `dead_letter` table stays; harmless.
