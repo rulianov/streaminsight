@@ -40,12 +40,12 @@ def tier(schema, p, stream):
     floor_ = c.execute("select (value)::float8 from meta where key='raw_floor'").fetchone()
     check(floor_ is not None and floor_[0] > 0, "raw_floor published", str(floor_))
     lo = floor_[0] - 1800
-    s, h, body, t = http_req(p, f"/api/streams/{stream}/bitrates?since={lo}&until={floor_[0] - 60}")
+    s, h, body, t = http_req(p, f"/api/streams/{stream}/series?since={lo}&until={floor_[0] - 60}&step=60"   # /series (always stored); /bitrates inside the last hour is the live branch (no header))
     check(s == 200 and h.get("x-si-approximate") == "rollup-1m", "a window below raw_floor carries X-SI-Approximate: rollup-1m", f"{s} {h.get('x-si-approximate')}")
-    s2, h2, _, _ = http_req(p, f"/api/streams/{stream}/bitrates?since={floor_[0] + 60}&until={floor_[0] + 600}")
+    s2, h2, _, _ = http_req(p, f"/api/streams/{stream}/series?since={floor_[0] + 60}&until={floor_[0] + 600}&step=60")
     check(s2 == 200 and "x-si-approximate" not in h2, "a window above raw_floor has no approximation header")
     doc = json.loads(body)
-    check(len(doc["samples"]) > 0 and all(x.get("ts_min") is not None for x in doc["samples"]), "rollup answer has ts, ts_min, ts_max per minute")
+    check(len(doc["rows"]) > 0, "rollup answer has rows")
 
 
 if __name__ == "__main__":

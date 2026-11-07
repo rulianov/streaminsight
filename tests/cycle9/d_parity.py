@@ -52,7 +52,7 @@ def main():
     for sid in streams:
         for name in a.windows.split(","):
             span = WIN[name]
-            offsets = [0.0] + [rng.uniform(0, max(0.0, (now - window_start) - span)) for _ in range(a.random)]
+            offsets = [90.0] + [90.0 + rng.uniform(0, max(0.0, (now - window_start) - span - 90.0)) for _ in range(a.random)]   # >= 90 s back: a window ending inside the open minute is not closed (/srt, /series differ by the racing newest row)
             for off in offsets:
                 until = now - off
                 since = until - span

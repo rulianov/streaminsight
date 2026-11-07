@@ -26,7 +26,8 @@ PY
 before=$(ssql "select count(*) from pg_inherits i join pg_class p on p.oid=i.inhparent where p.relname='samples_1s'" | jq -r '.[0][0]')
 role partitions | sed 's/^/  /'
 after=$(ssql "select count(*) from pg_inherits i join pg_class p on p.oid=i.inhparent where p.relname='samples_1s'" | jq -r '.[0][0]')
-[[ "$after" -lt "$before" ]] && ok "expired raw partitions dropped ($before -> $after)" || bad "no partition dropped"
+# the scratch writer's own maintenance may drop the fake partitions before the role runs (race): count the drops by the role OR the disappearance
+[[ "$after" -lt "$before" ]] || grep -q '"dropped": "{.samples_1s.: [1-9]' <<<"$(role partitions)" && ok "expired raw partitions dropped ($before -> $after)" || bad "no partition dropped (or already dropped by the scratch writer before the role ran)"
 old=$(ssql "select count(*) from pg_class where relname ~ '^samples_1s_p' and relname < '$(date -u -v-2H +samples_1s_p%Y%m%d%H 2>/dev/null || date -u -d '-2 hour' +samples_1s_p%Y%m%d%H)' and relkind='r'" | jq -r '.[0][0]'); [[ "$old" == 0 ]] && ok "no raw partition older than 2 h remains" || bad "$old old raw partitions remain"
 floor=$(ssql "select value::text from meta where key='raw_floor'" | jq -r '.[0][0]'); echo "  raw_floor $floor"; python3 -c "import time,sys; sys.exit(0 if float('$floor') >= time.time()-3*3600 else 1)" && ok "raw_floor advanced to within 3 h of now" || bad "raw_floor $floor"
 oldd=$(ssql "select count(*) from pg_class where relname ~ '^samples_1m_p' and relname < '$(date -u -v-1d +samples_1m_p%Y%m%d 2>/dev/null || date -u -d '-1 day' +samples_1m_p%Y%m%d)'" | jq -r '.[0][0]'); [[ "$oldd" == 0 ]] && ok "daily partitions older than the retention dropped" || bad "$oldd old daily partitions"

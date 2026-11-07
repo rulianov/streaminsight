@@ -8,7 +8,7 @@ tools_up || { bad tools; finish; exit 1; }
 b=$(bstatus); wst=$(jq '[.tables[].window_start_ts]|max' <<<"$b")
 rs=$(sqllr s_export.py restarts "$wst" "$(now)"); n=$(jq length <<<"$rs"); echo "  RECEIVER_RESTART alarms in the window: $n"
 bad_n=0; tot=0
-for i in $(seq 0 $((n-1))); do
+for ((i=0; i<n; i++)); do
   sid=$(jq -r ".[$i][0]" <<<"$rs"); ts=$(jq -r ".[$i][1]" <<<"$rs"); u=$(python3 -c "print($ts+600)")
   [[ $(python3 -c "print(1 if $u < $(now)-30 else 0)") == 1 ]] || continue
   for span in 900 3600; do

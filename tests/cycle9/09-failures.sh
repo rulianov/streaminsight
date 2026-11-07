@@ -6,16 +6,18 @@ tools_up || { bad tools; finish; exit 1; }
 SCR_RATE=2 scr_up || { bad "scratch up"; finish; exit 1; }
 ctl "rate?n=2" >/dev/null; sleep 120; scr_wait_caught 60 >/dev/null
 compare() { # compare <label> : key sets of the stand-in (SQLite) and the scratch schema over the last 24 h up to now - 40 s
-  local s0 s1; s0=$(python3 -c "print($(now)-86400)"); s1=$(python3 -c "print($(now)-40)")
-  KS exec -i si9s-legacy -- python - <<'PY' > /tmp/c9-f.json
-import hashlib, json, sqlite3
+  local s0 s1 ws; ws=$(drvr d_tool.py http http://si9s-bridge.streaminsight-staging.svc.cluster.local/status | jq '[.tables[].window_start_ts]|max')
+  s0=$(python3 -c "print(max($(now)-86400, $ws))"); s1=$(python3 -c "print($(now)-40)")   # both sides bounded to [window_start, now-40 s] (the SQLite side was unbounded: ~40 s of newest rows looked missing)
+  KS exec -i si9s-legacy -- env S0="$s0" S1="$s1" python - <<'PY' > /tmp/c9-f.json
+import hashlib, json, os, sqlite3
+S0, S1 = float(os.environ["S0"]), float(os.environ["S1"])
 c = sqlite3.connect("file:/data/streamscope.db?mode=ro", uri=True)
 out = {}
 for table in ("metrics", "pid_metrics", "srt_metrics"):
     res = {}
     for (sid,) in c.execute(f"SELECT DISTINCT stream_id FROM {table}").fetchall():
         hours = {}
-        for r in c.execute(f"SELECT CAST(ts/3600 AS INTEGER), ts{', pid' if table == 'pid_metrics' else ''} FROM {table} WHERE stream_id=?", (sid,)):
+        for r in c.execute(f"SELECT CAST(ts/3600 AS INTEGER), ts{', pid' if table == 'pid_metrics' else ''} FROM {table} WHERE stream_id=? AND ts>=? AND ts<=?", (sid, S0, S1)):
             hours.setdefault(str(r[0]), []).append(repr(r[1]) if len(r) == 2 else f"{r[1]!r}:{r[2]}")
         res[sid] = {h: [len(v), hashlib.sha256("\n".join(sorted(v)).encode()).hexdigest()] for h, v in hours.items()}
     out[table] = res
@@ -43,10 +45,10 @@ KS delete pod si9s-writer --grace-period=0 --force >/dev/null 2>&1; SP_ARGS='arg
 caught 180 && ok "writer restarted (kill -9 equivalent) and caught up" || bad "writer kill"
 sleep 30; compare "after writer kill"
 # 5. anti-entropy: injected deletes (stand-in side) and phantoms (service side)
-ctl "delete?id=c9-s02" >/dev/null
+tdel=$(now); ctl "delete?id=c9-s02" >/dev/null   # the stand-in keeps writing c9-s02 at 1 Hz: only rows OLDER than the delete must disappear
 ssql "insert into samples_1s (source_key, ts, origin, bitrate_bps, packets, cc_errors, tei_errors, sync_errors, rtp_loss, pcr_interval_max_ms) select source_key, extract(epoch from now()) - 90.5, 1, 1, 1, 0, 0, 0, 0, 0 from sources limit 1" >/dev/null 2>&1
 t0=$(date +%s)
-for i in $(seq 1 12); do sleep 10; n=$(ssql "select count(*) from samples_1s t join sources s using (source_key) where s.source_id='c9-s02'" | jq -r '.[0][0]'); [[ "$n" == 0 ]] && break; done
+for i in $(seq 1 12); do sleep 10; n=$(ssql "select count(*) from samples_1s t join sources s using (source_key) where s.source_id='c9-s02' and t.ts < $tdel" | jq -r '.[0][0]'); [[ "$n" == 0 ]] && break; done
 (( $(date +%s) - t0 <= 150 )) && [[ "$n" == 0 ]] && ok "deleted stream history repaired within 2 min ($(( $(date +%s) - t0 )) s)" || bad "delete not repaired (rows left: $n)"
 sleep 20; compare "after anti-entropy repair"
 # 6. old blocks: POST /v1/admin/resync runs the full-block rotation immediately

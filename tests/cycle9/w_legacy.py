@@ -83,9 +83,11 @@ def writer():
     while True:
         now = time.time()
         if now < t_next:
+            if t_next - now > 1.0 / max(state["rate"], 1e-6) + 1.0:
+                t_next = now
             time.sleep(min(0.05, t_next - now))
             continue
-        t_next += 1.0 / max(state["rate"], 1e-6)
+        t_next = min(t_next, now) + 1.0 / max(state["rate"], 1e-6)   # a rate raised via /ctl/rate takes effect at once (t_next was pushed 10,000 s ahead by the start rate 0.0001)
         n += 1
         for sid in IDS:
             t = time.time()
