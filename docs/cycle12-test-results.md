@@ -80,3 +80,49 @@ Table 2, restart gates (time from the kill to a sample with `bitrate_bps > 0`, a
 - **Denied by the permission system:** the flip of the real CRs `la` and `SPORTS1-VVC` to `engine=probe` (`kubectl annotate livesource ... streaminsight.io/engine=probe`, script `08-flip-real.sh`, classifier reason "Modify Shared Resources"). It was not retried or worked around; the CRs were never changed (resourceVersions equal to the start of the test). Consequently NOT tested: probe commands on real inputs (thumbnail, buffer capture, pidstats, `srt_report` against `SPORTS1-VVC`), the 2 s flip-back timing on a real source, the byte comparison of probe answers against legacy answers for a legacy-engine source of the same type (only read-only shape comparisons of the gateway paths were done), and the 5 RS cases on a real SRT probe. The same command set passes on the synthetic source.
 - Not done: media-catalog 503 `<host> is unavailable; try again` when the in-use checker is down (needs a scratch media-catalog with a blackholed checker); watchdog self-exit (30 s) and the exec liveness backstop (no way to freeze the supervisor without a debugger); node-loss/`not-ready` toleration; rolling update/rollback of the probes (the fixture pods have no controller); scte35 events from probe (none of the 13 inputs carried SCTE-35 during the run); `si.v1.alarm.raised` handling by alarm-service (probe alarms are published; alarm-service stored none: `rows == legacy_rows`); 235-pod density, HPA (probes have none); `inline` supervisor mode (refused by the build); N2 for the full 1 h (50 min); media-catalog unit tests in the image.
 - Left running for the window: the 13 probe pods, CronJob `cycle12-shadow`, Pod `cycle12-r2` and their ConfigMaps/ServiceAccounts/Roles. The synthetic source `c12-synth-srt` (CR, generator, probe) is also still present and is removed by `tests/cycle12/99-cleanup.sh`.
+
+## 5. Real-input flip (run 2026-11-07 01:53-01:55 UTC, user-approved 2026-11-06)
+
+Script: `tests/cycle12/08-flip-real.sh` (now with `ONLY=<id>` to flip one source per run and an EXIT trap that sets the annotation back to `legacy`). One source at a time, each flip lasted about 6-9 s (annotate to probe, command set, annotate back).
+
+Baseline before the first flip (01:52 UTC, read-only): staging legacy-core `la` and `SPORTS1-VVC` `running`, 0 reconnects, 0 receiver restarts, no recording, no trigger, bitrate 10.003 Mb/s and 5.999 Mb/s; production GET `/api/status` `la` running 0 reconnects, `SPORTS1-VVC` running 565 reconnects (production's own count, unchanged after both flips). Shadow probes of both inputs Running, 0 restarts. legacy-core, `legacy-bridge` rev 5, `alarm-service` rev 13 and the routes were not touched.
+
+| Gate | `la` (multicast) flipped 01:53:28-01:53:34 UTC | `SPORTS1-VVC` (SRT) flipped 01:54:12-01:54:21 UTC |
+|---|---|---|
+| Precondition: no recording / trigger on legacy; served by legacy-core before | PASS | PASS |
+| Gateway routes to the probe after the annotation | PASS (0.9 s) | PASS (1.0 s) |
+| Thumbnail 200 JPEG, `X-SI-Upstream: probe`, `X-Served-By`, age/program/pid headers | PASS | PASS |
+| pidstats 200, key set equals legacy's | PASS | PASS |
+| `/v1/probe` state / bitrate_history / srt_report | PASS (5 ms / 8 ms / 400 for a UDP source as designed) | PASS (5 ms / 8 ms / 51 ms, 200) |
+| Buffer capture 201, `analysis_id` null (analyze=false) | PASS (1039 ms) | PASS (885 ms) |
+| Capture size vs capture_seconds x bitrate (within 25 %) | PASS (75,000,156 B vs 75,017,706 B) | PASS (45,007,200 B vs 44,995,545 B) |
+| Capture is MPEG-TS; metadata `source` "Rolling buffer snapshot of input ..." | PASS | PASS |
+| Own capture deleted again | PASS | PASS |
+| Flip back: legacy-core answers within 2 s; thumbnail by legacy-core again | PASS (1.02 s) | PASS (0.92 s) |
+| CR engine annotation back to `legacy` | PASS | PASS |
+
+Totals: 21/21 and 21/21 (logs `tests/cycle12/.local/08-flip-la.log`, `08-flip-sports1-vvc.log`). Health after: all 13 sources `running`, no new reconnects or receiver restarts on staging, 0 socket drops, no pod restarts, probe logs for the two inputs empty, production `la` / `SPORTS1-VVC` unchanged.
+Final CR state: all 13 LiveSource CRs compared before and after (spec, annotations, labels, finalizers, `jq -S` diff): identical, every CR `streaminsight.io/engine=legacy`. Only `metadata.resourceVersion` of the two flipped CRs differs (660077 -> 1273856, 660082 -> 1274002), as every update bumps it; `generation` is 1 as before.
+
+Gates still not decided: byte comparison of probe answers against legacy answers for the same source (only the pidstats key set, thumbnail headers and capture size were compared; the verb bodies differ in volatile fields), the 5 restart cases on a real SRT probe (they would disturb the shadow probes; not part of the approval), trigger arm / record on a real input (only the buffer capture was run, as in the script), media-catalog 503 with a down in-use checker.
+
+## 6. 24 h shadow final (window 2026-11-05 17:00 to 2026-11-06 17:00 UTC)
+
+Evaluated with `tests/cycle12/16-shadow-final.sh` (report `tests/cycle12/.local/final-report.txt`). Full analysis, evidence and proposed revised criteria: `docs/cycle12-shadow-final.md`.
+
+| Check | Result |
+|---|---|
+| 24 consecutive hourly records, 13 sources | PASS |
+| Bitrate mean difference < 0.1 % (n >= 80,000 aligned seconds) | PASS (<= 0.0007 %) |
+| Multicast cc/tei/sync exactly equal | PASS (0 differing cells) |
+| cc errors equal on SRT/RIST sources per hour | FAIL as written (1 cell, `apbio-tsoverhttp` 1 vs 2): per-session artefact |
+| Alarm multisets equal per (source, hour) | FAIL as written (23 cells: `la` PTS_ERROR +-3 max, hallmark PACKET_LOSS +-1, apbio CC_ERROR +-1; 24 h totals equal within 0.03 %): boundary / rate-limiter phase, not a defect |
+| RECEIVER_RESTART 0, 0 socket drops, `publisher_drops` 0 | PASS |
+| TELEMETRY < 300 MB (max 129 MB), KV age <= 6 s (max 2.0 s), no gap > 3 s (max 1.11 s), row coverage >= 99 % (min 99.3 %) | PASS |
+| SRT/RIST counters 5 % or 2 packets per hour | FAIL as written (112 of 504 cells): Poisson spread of per-session loss; with a 3 sigma rule 3 cells remain, all `lost` of `NEWS1-SRT-DIRECT-MAIN` (probe reports 20.7 % less loss over 24 h, t = -4.1, `lost == retrans`, 0 dropped, unique packets equal): not a defect, open item |
+| SRT/RIST RTT 5 % or 0.2 ms | FAIL as written (1018 of 10080 minutes; 1013 are RIST, 5 are SRT with worst 0.40 ms): independent sessions and a different RTT statistic on RIST |
+| Receiver CPU within 20 % of legacy | FAIL for `hbo` only (+21.8 %): constant in every hour (+18 % to +28 %), +3.6 points of one core, legacy `hbo` path is the cheap one; all others -2.8 % to +4.5 %, pooled +3.3 % |
+| Pod CPU / memory within 20 % of the plan 9.3 request | FAIL (4 and 12 of 13): model was wrong, refit |
+| Refit | CPU `66 m + 7.73 m x Mb/s` (R2 0.944); memory `55.4 Mi + 1.056 x ring + 6.8 Mi x tool` (R2 0.995); supervisor 34.7 MiB + tracker 13.3 MiB. Proposed requests: CPU `75 m + 9 m x Mb/s`, memory `75 Mi + 1.06 x ring + 10 Mi x tool` (cover the 24 h maximum on all 13) |
+
+Verdict for the shadow window: the data-path criteria (bitrate, multicast counters, drops, telemetry health, restarts, production unchanged) pass; every failing item is either a strict-equality criterion between two independent sessions/rate limiters (classified as artefact, with revised rules that the data satisfy) or the resource model (refit). Real open items: `NEWS1-SRT-DIRECT-MAIN` one-sided loss difference (harmless to delivery, unexplained), `hbo` +3.6 points CPU, `hallmark` +0.22 % retransmits. The shadow pods and CronJob `cycle12-shadow` are still running; `99-cleanup.sh` has not been run; routes OFF.
