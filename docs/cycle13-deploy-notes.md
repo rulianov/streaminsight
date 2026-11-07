@@ -37,6 +37,6 @@ Neither image has pytest; tests were run with `python -m unittest discover -s te
 - T0 (00-t0-preconditions.sh): 11 pass, 6 fail. Expected failures while held: operator 2/2 Ready, Lease holder, si_leader, scratch CR Running, KV bitrate.
   UNEXPECTED: "CRD livesources has status.sizing/measured/restarts" fails although the CRD has all three (verified with jq); the check embeds the CRD JSON in
   `bash -c "echo '$crd' | ..."` and breaks on quoting. Test script bug for the coder/tester (read the CRD inside the command instead).
-  The script created and removed its own scratch generator/CR (c13-t0, c13-gen-t0); tools pod si13-drv was left running (the tester script reuses it).
+  The script created and removed its own scratch generator/CR (c13-t0, c13-gen-t0); the tools pod si13-drv is gone again.
 - Unchanged, compared before/after: 13 LiveSource resourceVersions, 13 fixture pods (resourceVersion, restartCount 0), all ingest Deployments/HTTPRoutes, staging
   Deployments/HTTPRoutes/ConfigMaps (probe-gateway, scte35-service route ON, others as before); only new objects are the source-controller ones.
