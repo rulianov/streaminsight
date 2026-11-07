@@ -33,6 +33,8 @@ def serve(cfg: Config, store: PgStore, kube: Any, webhooks: Any) -> int:
     shutdown.install()
     runtime.start()
     shutdown.install()                                             # again, after everything is up: nothing started since can have replaced the handlers
+    if cfg.timezone not in ("UTC", "Etc/UTC", "GMT", "Etc/GMT") and time.tzname[0] in ("UTC", "GMT"):
+        log("timezone.unknown", level="warning", timezone=cfg.timezone, hint="no tzdata for this zone in the image? times in messages fall back to UTC (design Q5)")
     log("started", version=cfg.version, timezone=cfg.timezone, schema=cfg.db_schema, lease=cfg.lease_name, instance=cfg.default_instance,
         test_mode=cfg.test_mode, indoubt=cfg.indoubt_policy, retry=cfg.retry, max_alarm_age_s=cfg.max_alarm_age_s, localtime=time.strftime("%Z"))
     while not stop.wait(1.0):
