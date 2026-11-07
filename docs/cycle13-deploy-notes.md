@@ -40,3 +40,27 @@ Neither image has pytest; tests were run with `python -m unittest discover -s te
   The script created and removed its own scratch generator/CR (c13-t0, c13-gen-t0); the tools pod si13-drv is gone again.
 - Unchanged, compared before/after: 13 LiveSource resourceVersions, 13 fixture pods (resourceVersion, restartCount 0), all ingest Deployments/HTTPRoutes, staging
   Deployments/HTTPRoutes/ConfigMaps (probe-gateway, scte35-service route ON, others as before); only new objects are the source-controller ones.
+
+## Fix release 1.0.1 (step 3, 2026-11-07, user-approved; operator back to HELD at 0)
+- Image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-controller:1.0.1-a081a01, digest sha256:1911ca1f74aad17c0f4c62ff91c1bbfa26bbbf98957dde2513f667531c2a9b2c
+  (Kaniko Job kaniko-source-controller-1-0-1-a081a01-194614). Unit tests inside the image (throwaway pod, deleted): 137 tests OK (5 skipped). probe-worker unchanged (1.1.0-e077ac8).
+- Helm rev 5: `helm upgrade source-controller deploy/source-controller -n streaminsight-staging --reset-then-reuse-values --set image.tag=1.0.1-a081a01 --set replicaCount=2`
+  with the old `appArmorUnconfined=false` override dropped (chart default is false for the operator pod; probe pods keep config.apparmorUnconfined true). Both pods Ready at once, PSA accepted them.
+- Smoke result:
+  - F-1 fixed at runtime: no "Initial authentication has failed" / LoginError. T0 (00-t0-preconditions.sh) 16 pass, 1 fail: "scratch CR reached Running" PASSES now
+    (pod.created for c13-t0 logged; the scratch pod was gone after the script cleanup); only "KV bitrate follows the generator rate file within 5 %" failed (not analysed).
+  - F-2 fixed: SOURCE_STATE and SOURCE_STATE_SHADOW both `kv.watching`, no TypeError, no restart, 0 "bad entry" lines in 6 min (no legacy-shaped entries seen, so the shape handling was not exercised).
+  - F-3 fixed: reconcile count 176 -> 177 in 2 min after the first 3 min (about 0.5 per min for 13 ForeignPod CRs; queue depth 13-14 = delayed items).
+  - 13 LiveSource specs and annotations identical; resourceVersion changed on 4 CRs (operator status writes, expected). 13 fixture pods and all ingest pods identical
+    (resourceVersion, restartCount); no new pod in streaminsight-ingest apart from the scratch pod.
+- NEW FINDINGS (operator then held at 0, Helm rev 6, no restart happened):
+  - F-7 (blocker for a steady release): `/healthz` and `/readyz` both report "stalled" (503) after 90 s without a heartbeat. In `operator.run` the heartbeat `beat[0]` is
+    refreshed only in the standby loop and in `handle()` (when a reconcile runs). An idle leader (all CRs ForeignPod, backed off up to the resync) goes silent for more than 90 s:
+    the leader pod went 0/1 Ready at about 4 min and the liveness probe was failing (kubelet would restart it after 6 failures). Fix: refresh the heartbeat from a timer task
+    (e.g. in `renew()` after a successful lease renewal).
+  - F-8 (medium): kopf in `clusterwide=False` mode still lists CRDs and Namespaces cluster-wide: RBAC denied ("cannot list resource customresourcedefinitions ... / namespaces ... at the cluster scope"),
+    9 retries each (about 1 min of log noise), then "Not enough permissions to list namespaces. Falling back ... {'streaminsight-ingest'}" and "Not enough permissions to watch for resources: changes ... will not be noticed".
+    CR events still arrived (the scratch CR got its pod). Fix options for coder/architect: disable the kopf CRD/namespace scanning (settings.scanning.disabled = True in kopf >= 1.37) or grant list/watch on namespaces and CRDs (an RBAC change, not made).
+  - F-9 (low): `event.failed reason=Created error=Invalid` when recording the pod-created Event.
+  - Not seen: scratch pod deletion log line; the pod was removed after the CR delete (0 c13 pods afterwards), timing within 10 s not measured separately from T0.
+- Release again after fixes: `helm upgrade source-controller deploy/source-controller -n streaminsight-staging --reuse-values --set image.tag=<new> --set replicaCount=2`. Rollback / hold: `--set replicaCount=0`.
