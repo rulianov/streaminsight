@@ -307,7 +307,7 @@ class PgStore:
         parts: dict[int, list] = {}
 
         def run(cur: Any) -> None:
-            roll = cur.execute(partials_sql(True), {"b": b, "k": key, "lo": since, "hi": min(until + 1e-9, floor_)}).fetchall()
+            roll = cur.execute(partials_sql(True), {"b": b, "k": key, "lo": float(int(since // 60) * 60), "hi": min(until, floor_)}).fetchall()
             for r in roll:
                 parts[r["t"]] = merge_partials(parts.get(r["t"]), [r[f"p{i}"] for i in range(N_PARTIAL)])
             if roll and straddle_end > floor_ and until >= floor_:
@@ -380,7 +380,7 @@ class PgStore:
     # ------------------------------------------------------------------ anti-entropy digest (origin legacy only)
     def digest(self, table: str, floor_ts: float, upto_ts: float, streams: list[str] | None = None) -> dict[tuple[str, int], tuple[int, int]]:
         """Per (stream, hour): (count, sum) of the same hash the bridge computes in SQLite (legacy_bridge.tstail.digest)."""
-        h = "(trunc(t.ts * 1000000)::bigint % 1000000007)"
+        h = "(trunc(t.ts * 1000000)::bigint %% 1000000007)"
         where = "t.origin = %(o)s AND t.ts >= %(lo)s AND t.ts < %(hi)s"
         if streams is not None:
             where += " AND s.source_id = ANY(%(streams)s)"
@@ -389,7 +389,7 @@ class PgStore:
                    f"FROM samples_1s t JOIN sources s USING (source_key) WHERE {where} GROUP BY 1, 2")
         elif table == "pid_metrics":
             sql = (f"SELECT source_id, h, count(*) AS c, sum(v)::bigint AS v FROM (SELECT DISTINCT s.source_id, t.ts, t.pid, floor(t.ts / 3600)::bigint AS h, "
-                   f"{h} * 16384 + (t.pid % 16384) AS v FROM pid_1m t JOIN sources s USING (source_key) WHERE {where}) d GROUP BY 1, 2")
+                   f"{h} * 16384 + (t.pid %% 16384) AS v FROM pid_1m t JOIN sources s USING (source_key) WHERE {where}) d GROUP BY 1, 2")
         elif table == "srt_metrics":
             sql = (f"SELECT s.source_id, floor(t.ts / 3600)::bigint AS h, count(*) AS c, sum({h} + t.samples)::bigint AS v "
                    f"FROM srt_1m t JOIN sources s USING (source_key) WHERE {where} GROUP BY 1, 2")

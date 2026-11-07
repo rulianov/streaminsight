@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from . import schema as S
 from .log import log
+from .partitions import Partitions
 
 CHUNK_S = 3600
 
@@ -39,6 +40,7 @@ def rollup_dirty_sql() -> str:
 def run(store: Any, rollup_lag_s: float = 120.0, budget_s: float = 200.0, clock: Callable[[], float] = time.time) -> dict[str, Any]:
     started = time.monotonic()
     now = clock()
+    parts = Partitions(store, store.raw_retention_hours, store.retention_days, store.ahead_hours, store.ahead_days, clock)
     target = float(int((now - rollup_lag_s) // 60) * 60)
     out = {"minutes_from": None, "minutes_to": None, "dirty_recomputed": 0, "dirty_dropped": 0, "complete": True}
     with store._conn() as conn:
@@ -61,12 +63,16 @@ def run(store: Any, rollup_lag_s: float = 120.0, budget_s: float = 200.0, clock:
                 conn.execute("DELETE FROM rollup_dirty WHERE minute < %s", (wm,))
                 out["dirty_recomputed"] = dirty
         # 2. new complete minutes, one hour per transaction so a long backlog makes progress and survives the deadline
+        wm = max(wm, float(int((now - store.retention_days * S.DAY) // 60) * 60))
         out["minutes_from"] = wm
         while wm < target:
             if time.monotonic() - started > budget_s:
                 out["complete"] = False
                 break
             hi = min(target, wm + CHUNK_S)
+            if not parts.available(S.MINUTE_TABLE, [wm, hi - 1]) >= {S.align(S.MINUTE_TABLE, wm), S.align(S.MINUTE_TABLE, hi - 1)}:
+                out["complete"] = False                 # a daily partition is neither there nor allowed: nothing to write into
+                break
             with conn.transaction():
                 conn.execute(rollup_range_sql(), {"lo": wm, "hi": hi})
                 conn.execute("INSERT INTO meta (key, value) VALUES ('rollup_watermark', %s::jsonb) ON CONFLICT (key) DO UPDATE SET value = excluded.value",

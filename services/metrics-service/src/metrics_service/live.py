@@ -145,7 +145,8 @@ class LiveSources:
         if self.legacy is None:
             return None
         item = self._legacy_items().get(stream_id)
-        if item is None or item.get("enabled") is False:
+        # legacy lists a source without a worker as a synthetic item (status "restarting"/"disabled", no pid_names): no live data, stored branch
+        if item is None or item.get("enabled") is False or "pid_names" not in item:
             return None
         return LegacyWorker(self, stream_id, item)
 
