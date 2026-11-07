@@ -86,3 +86,18 @@ Neither image has pytest; tests were run with `python -m unittest discover -s te
     the pod was created at 20:04:53 by the operator and reached Running) and, as a consequence, "KV bitrate follows the generator rate file" (no samples). The generator itself reported 12.00 Mb/s achieved.
     Not analysed further (the 1.0.1 run failed only the bitrate check; the earlier step "probe reports running" was not reached then). The scratch CR/generator were cleaned by the script.
 - Nothing else touched: no legacy-core change, no CR edit/delete, no handover, no gates, VAP not installed.
+
+## Fix release 1.0.3 (step 5, 2026-11-07 morning; operator LEFT RUNNING, 2 replicas)
+- Image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-controller:1.0.3-4b57360, digest sha256:b354e77f06206b25dc160e8d446bf298cdf08907a88d943a92378d622276356d
+  (Kaniko Job kaniko-source-controller-1-0-3-4b57360-055408; context from prepare-context.sh, template rev 1eabf4374f55). No in-image unit test run this time (local tests were run by the coder). probe-worker unchanged (1.1.0-e077ac8).
+- Helm rev 16: `helm upgrade source-controller deploy/source-controller -n streaminsight-staging --reset-then-reuse-values --set image.tag=1.0.3-4b57360 --set replicaCount=2`.
+  Rollout succeeded. Rollback: `helm rollback source-controller 15 -n streaminsight-staging` (rev 15 = 1.0.2-994eac5).
+- Verification (pods started 05:55 PST, checked at 10 min):
+  - Both pods 1/1 Ready, 0 restarts at 10 min. Leader = source-controller-6cdffd4fd8-c9t68 (si_leader 1); primed 13 CRs / 13 pods; kv.watching on SOURCE_STATE and SOURCE_STATE_SHADOW.
+  - 0 log lines matching denied/forbidden/cannot list/Not enough permissions/LoginError/authentication/422/event.failed in the leader log.
+  - Metrics: `si_sources_unschedulable{reason="none"} 0` present. `si_status_patch_fields_total` is NOT yet exposed: the counter is created lazily on the first status patch
+    (reconciler.py:721) and the operator wrote no status in the first 10 min (all 13 CRs steady ForeignPod). Not a failure, but the metric is unverified until a status patch happens.
+  - F-9 (Event 422): no event.failed seen, but no Event was created either (no pod create/delete since start), so the fix is unconfirmed at runtime; the tester should confirm with a scratch CR.
+  - Lease handover: the old (1.0.2) leader did not release the Lease on SIGTERM (old code); the new leader acquired it about 22 s after start (lease duration 15 s). F-10 (release on SIGTERM) is only testable on the next rollout or a pod delete.
+- 13 operator probe/fixture pods: unchanged (uid, resourceVersion, restartCount 0); the upgrade does not touch them. Only diff in streaminsight-ingest is the cycle12-shadow cron pod rotating.
+- legacy-bridge (rev 5) and alarm-service (rev 13) unchanged; no LiveSource edit/delete, no route change, no cluster-scoped change.
