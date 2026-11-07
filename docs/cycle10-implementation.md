@@ -1,7 +1,7 @@
 # Cycle 10: notification-service, implementation notes (coder)
 
 Design: `docs/cycle10-notification-service.md`. Shared-file edits for the main session: `docs/cycle10-shared-snippets.md` (section 8 added; nothing in it was applied).
-Branch `cycle10` (worktree `cycle10-design`), baseline `1eab3b9`. Nothing was built, pushed or deployed; no cluster action of any kind.
+Branch `cycle10-design` (worktree `cycle10-design`, merged with main at 79f3a34), baseline `1eab3b9`. Nothing was built, pushed or deployed; no cluster action of any kind.
 
 ## 1. What exists
 
