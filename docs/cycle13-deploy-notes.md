@@ -25,3 +25,18 @@ Neither image has pytest; tests were run with `python -m unittest discover -s te
 
 ## Odd
 - build.sh log streams end with "failed to create fsnotify watcher: too many open files" (node inotify limit); Job status and ECR digest decided the result, builds succeeded.
+
+## Deploy (step 2, 2026-11-06, user-approved; operator HELD at 0 replicas)
+- probe-worker: `helm upgrade probe-worker deploy/probe-worker -n streaminsight-ingest --reset-then-reuse-values --set image.tag=1.1.0-e077ac8` -> revision 2, DaemonSet probe-worker-node rolled out
+  (only the node-prep pod was replaced). Rollback: `helm rollback probe-worker 1 -n streaminsight-ingest`.
+- source-controller: `helm install source-controller deploy/source-controller -n streaminsight-staging` with image.repository/tag 1.0.0-e077ac8,
+  probeImage probe-worker:1.1.0-e077ac8, **replicaCount=0** (chart has no pause/dry-run switch). Deployment 0/0, no operator pod, no Lease.
+  Why held: the operator never adopts the fixture pods (name collision -> condition ForeignPod), so it would not create pods, but it would write status/conditions
+  and events on all 13 CRs and race the handover. Chart warns: PodSecurity restricted would flag appArmor Unconfined (warn only, by design 7).
+  To release: `helm upgrade source-controller ... --reuse-values --set replicaCount=2`, then the tester runs 01-handover-fixture.sh. Rollback: `helm uninstall source-controller -n streaminsight-staging` or scale to 0.
+- T0 (00-t0-preconditions.sh): 11 pass, 6 fail. Expected failures while held: operator 2/2 Ready, Lease holder, si_leader, scratch CR Running, KV bitrate.
+  UNEXPECTED: "CRD livesources has status.sizing/measured/restarts" fails although the CRD has all three (verified with jq); the check embeds the CRD JSON in
+  `bash -c "echo '$crd' | ..."` and breaks on quoting. Test script bug for the coder/tester (read the CRD inside the command instead).
+  The script created and removed its own scratch generator/CR (c13-t0, c13-gen-t0); tools pod si13-drv was left running (the tester script reuses it).
+- Unchanged, compared before/after: 13 LiveSource resourceVersions, 13 fixture pods (resourceVersion, restartCount 0), all ingest Deployments/HTTPRoutes, staging
+  Deployments/HTTPRoutes/ConfigMaps (probe-gateway, scte35-service route ON, others as before); only new objects are the source-controller ones.
