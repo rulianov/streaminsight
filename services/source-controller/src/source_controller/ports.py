@@ -6,6 +6,7 @@ so the scheduler's NodePorts filter refuses a clash even if this in-memory map w
 """
 from __future__ import annotations
 
+import threading
 from typing import Any, Iterable, Mapping
 
 from . import consts as C
@@ -18,12 +19,22 @@ def pod_listen(pod: Mapping[str, Any]) -> tuple[str, int] | None:
     return (node, int(port)) if port and node and port.isdigit() else None
 
 
+def _locked(fn):
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    wrapper.__name__, wrapper.__doc__ = fn.__name__, fn.__doc__
+    return wrapper
+
+
 class PortAllocator:
     def __init__(self, low: int, high: int) -> None:
         self.low, self.high = low, high
         self.by_cr: dict[str, tuple[str, int]] = {}
         self.used: dict[str, set[int]] = {}
+        self._lock = threading.RLock()                      # 8 reconcile threads allocate concurrently
 
+    @_locked
     def rebuild(self, pods: Iterable[Mapping[str, Any]]) -> None:
         self.by_cr, self.used = {}, {}
         for pod in pods:
@@ -36,14 +47,17 @@ class PortAllocator:
         self.by_cr[cr] = (node, port)
         self.used.setdefault(node, set()).add(port)
 
+    @_locked
     def current(self, cr: str) -> tuple[str, int] | None:
         return self.by_cr.get(cr)
 
+    @_locked
     def release(self, cr: str) -> None:
         old = self.by_cr.pop(cr, None)
         if old:
             self.used.get(old[0], set()).discard(old[1])
 
+    @_locked
     def allocate(self, cr: str, nodes: Iterable[str]) -> tuple[str, int] | None:
         """Keep an existing allocation; else the candidate node with the fewest ports in use (ties by name) and its lowest free port."""
         if cr in self.by_cr:

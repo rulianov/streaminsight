@@ -15,7 +15,9 @@ Triggers, in order:
 from __future__ import annotations
 
 import math
+import threading
 import time
+from functools import wraps
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
@@ -106,18 +108,30 @@ class Track:
     shadow: bool = True
 
 
+def _locked(fn):
+    @wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
 class Sizer:
     def __init__(self, cfg: Config, clock: Callable[[], float] = time.time) -> None:
         self.cfg, self.clock = cfg, clock
         self.tracks: dict[str, Track] = {}
+        self._lock = threading.RLock()                     # fed from the event loop, read by the reconcile threads
 
     # ------------------------------------------------------------------ feeding
+    @_locked
     def forget(self, cr: str) -> None:
         self.tracks.pop(cr, None)
 
+    @_locked
     def track(self, cr: str) -> Track:
         return self.tracks.setdefault(cr, Track())
 
+    @_locked
     def observe(self, cr: str, obs: Observation, ps: PodSizeState | None = None, now: float | None = None) -> None:
         """Fold one sample in. A sample from another pod (an old pod in a make-before-break, a previous uid) is ignored when `ps` names the
         current pod; a new pod uid restarts the track (empty ring, new cgroup)."""
@@ -156,6 +170,7 @@ class Sizer:
         else:
             t.ws_hits = 0
 
+    @_locked
     def observe_metrics(self, cr: str, pod_uid: str, working_set: int, now: float | None = None) -> None:
         """Fallback working set from metrics.k8s.io (used only while the KV carries none)."""
         t = self.track(cr)
@@ -192,27 +207,32 @@ class Sizer:
         else:
             t.below_since, t.below_max = None, 0.0
 
+    @_locked
     def reset_timers(self, cr: str) -> None:
         """A grow was applied: the shrink timer starts over, the grow timer too."""
         t = self.tracks.get(cr)
         if t:
             t.below_since, t.below_max, t.above_since = None, 0.0, None
 
+    @_locked
     def note_resize(self, cr: str, kind: str, now: float | None = None) -> None:
         self.track(cr).resizes.append((self.clock() if now is None else now, kind))
 
     # ------------------------------------------------------------------ views
+    @_locked
     def peak_bps(self, cr: str, now: float | None = None) -> float | None:
         t = self.tracks.get(cr)
         if not t or not t.samples:
             return None
         return max(v for _, v in t.samples)
 
+    @_locked
     def fresh(self, cr: str, now: float | None = None) -> bool:
         t = self.tracks.get(cr)
         now = self.clock() if now is None else now
         return bool(t and t.last_sample_at and now - t.last_sample_at <= self.cfg.sizing_kv_stale_s)
 
+    @_locked
     def working_set(self, cr: str, now: float | None = None) -> int | None:
         t = self.tracks.get(cr)
         if not t:
@@ -224,10 +244,12 @@ class Sizer:
             return t.ws_fallback[1]
         return None
 
+    @_locked
     def blind(self, cr: str, now: float | None = None) -> bool:
         return self.working_set(cr, now) is None
 
     # ------------------------------------------------------------------ decisions
+    @_locked
     def decide_oom(self, cr: str, ps: PodSizeState, why: str) -> Decision:
         """Raise the limit at once (the kubelet already restarted the container). The sized bucket also follows a higher measured peak."""
         cfg = self.cfg
@@ -235,15 +257,18 @@ class Sizer:
         mbps = max(ps.sized_mbps, bucket_mbps(peak, cfg.model) if peak else 0)
         return Decision("oom", mbps, limit_floor=int(math.ceil(ps.limit * cfg.sizing_oom_limit_factor)), urgent=True, note=why)
 
+    @_locked
     def oom_kill_increased(self, cr: str) -> bool:
         t = self.tracks.get(cr)
         return bool(t and t.oom_kill is not None and t.oom_base is not None and t.oom_kill > t.oom_base)
 
+    @_locked
     def ack_oom(self, cr: str) -> None:
         t = self.tracks.get(cr)
         if t and t.oom_kill is not None:
             t.oom_base = t.oom_kill
 
+    @_locked
     def decide(self, cr: str, ps: PodSizeState, spec: Mapping[str, Any], now: float | None = None) -> Decision | None:
         now = self.clock() if now is None else now
         cfg = self.cfg
@@ -294,6 +319,7 @@ class Sizer:
         recent = [1 for at, kind in t.resizes if kind == "model" and now - at < 3600]
         return len(recent) < cfg.sizing_model_per_hour
 
+    @_locked
     def next_check_in(self, cr: str, ps: PodSizeState, now: float | None = None) -> float | None:
         """Seconds until a timer could fire (so the reconciler re-queues the CR instead of polling): the grow hold, the shrink window, the pod age."""
         now = self.clock() if now is None else now

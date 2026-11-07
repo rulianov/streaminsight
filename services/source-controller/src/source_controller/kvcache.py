@@ -5,8 +5,18 @@ Two buckets: SOURCE_STATE_SHADOW (probe pods with PROBE_SHADOW=true) and SOURCE_
 """
 from __future__ import annotations
 
+import threading
 import time
+from functools import wraps
 from typing import Any, Callable, Mapping
+
+
+def _locked(fn):
+    @wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
 
 
 class KvCache:
@@ -14,7 +24,9 @@ class KvCache:
         self.clock = clock
         self.by_cr: dict[str, dict[str, dict[str, Any]]] = {}     # cr -> pod_uid -> entry
         self.legacy: dict[str, tuple[float, float]] = {}          # cr -> (bitrate_bps, at)
+        self._lock = threading.RLock()
 
+    @_locked
     def put(self, bucket_is_shadow: bool, cr: str, value: Mapping[str, Any]) -> str:
         """Returns the pod uid ('' for a legacy entry)."""
         now = self.clock()
@@ -30,30 +42,37 @@ class KvCache:
         self.by_cr.setdefault(cr, {})[uid] = entry
         return uid
 
+    @_locked
     def delete(self, cr: str, uid: str | None = None) -> None:
         if uid is None:
             self.by_cr.pop(cr, None)
         else:
             self.by_cr.get(cr, {}).pop(uid, None)
 
+    @_locked
     def forget_cr(self, cr: str) -> None:
         self.by_cr.pop(cr, None)
         self.legacy.pop(cr, None)
 
+    @_locked
     def get(self, cr: str, uid: str) -> dict[str, Any] | None:
         return self.by_cr.get(cr, {}).get(uid)
 
+    @_locked
     def is_running(self, cr: str, uid: str, stale_s: float = 10.0) -> bool:
         entry = self.get(cr, uid)
         return bool(entry and entry["status"] == "running" and self.clock() - entry["at"] <= stale_s)
 
+    @_locked
     def recording(self, cr: str) -> bool:
         return any(e["recording"] and self.clock() - e["at"] <= 30 for e in self.by_cr.get(cr, {}).values())
 
+    @_locked
     def legacy_bitrate(self, cr: str, max_age_s: float = 300.0) -> float | None:
         item = self.legacy.get(cr)
         return item[0] if item and self.clock() - item[1] <= max_age_s else None
 
+    @_locked
     def prune(self, live_crs: set[str]) -> None:
         for cr in [c for c in self.by_cr if c not in live_crs]:
             del self.by_cr[cr]

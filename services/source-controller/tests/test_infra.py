@@ -104,6 +104,56 @@ class PortTests(unittest.TestCase):
         self.assertNotIn(("n1", 20005), [alloc.allocate("x", ["n1"])])
 
 
+class ConcurrencyTests(unittest.TestCase):
+    """The reconcile workers are threads; the ingest runs on the event loop."""
+
+    def test_port_allocation_from_many_threads_never_duplicates(self):
+        import threading
+        alloc = PortAllocator(20000, 20999)
+        got, lock = [], threading.Lock()
+
+        def work(i):
+            for j in range(25):
+                port = alloc.allocate(f"cr-{i}-{j}", ["n1", "n2"])
+                with lock:
+                    got.append(port)
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(16)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(len(got), 400)
+        self.assertEqual(len(set(got)), 400)
+
+    def test_sizer_and_kvcache_survive_concurrent_feed_and_decide(self):
+        import threading
+        from source_controller.config import Config
+        from source_controller.kvcache import KvCache
+        from source_controller.sizer import Observation, PodSizeState, Sizer
+        clock = Clock()
+        sizer, kv, errors = Sizer(Config(), clock), KvCache(clock), []
+        ps = PodSizeState("u", 20, 10**9, started_at=clock.now - 3600)
+
+        def feed():
+            try:
+                for i in range(3000):
+                    clock.now += 0.01
+                    sizer.observe("c", Observation("u", "running", 20e6 + i, 100, None, 0, clock.now), ps, clock.now)
+                    kv.put(True, "c", {"pod_uid": "u", "status": "running", "engine_hint": "probe"})
+            except Exception as exc:                                # noqa: BLE001
+                errors.append(exc)
+
+        def read():
+            try:
+                for _ in range(3000):
+                    sizer.decide("c", ps, {"url": "srt://x:1"}, clock.now)
+                    sizer.peak_bps("c"), kv.recording("c"), kv.is_running("c", "u")
+            except Exception as exc:                                # noqa: BLE001
+                errors.append(exc)
+        threads = [threading.Thread(target=feed), threading.Thread(target=read), threading.Thread(target=read)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(errors, [])
+
+
 class LeaderTests(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
