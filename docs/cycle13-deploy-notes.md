@@ -101,3 +101,19 @@ Neither image has pytest; tests were run with `python -m unittest discover -s te
   - Lease handover: the old (1.0.2) leader did not release the Lease on SIGTERM (old code); the new leader acquired it about 22 s after start (lease duration 15 s). F-10 (release on SIGTERM) is only testable on the next rollout or a pod delete.
 - 13 operator probe/fixture pods: unchanged (uid, resourceVersion, restartCount 0); the upgrade does not touch them. Only diff in streaminsight-ingest is the cycle12-shadow cron pod rotating.
 - legacy-bridge (rev 5) and alarm-service (rev 13) unchanged; no LiveSource edit/delete, no route change, no cluster-scoped change.
+
+## Fix release 1.0.4 (step 6, 2026-11-07; operator LEFT RUNNING, 2 replicas)
+- Image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-controller:1.0.4-24e0679, digest sha256:3f1a990d81cd1304aa465e7ee7a7c293a4487b0978e8c35cf6e80e9e2c757e4b
+  (Kaniko Job kaniko-source-controller-1-0-4-24e0679-072501; context from prepare-context.sh, template rev 1eabf4374f55). Only ECR write: this tag (repo is IMMUTABLE).
+- Helm rev 17: `helm upgrade source-controller deploy/source-controller -n streaminsight-staging --reset-then-reuse-values --set image.tag=1.0.4-24e0679 --set replicaCount=2`.
+  Rollout succeeded. Rollback: `helm rollback source-controller 16 -n streaminsight-staging` (rev 16 = 1.0.3-4b57360).
+- Verification at ~6 min: both pods 1/1 Ready, 0 restarts, leader elected, 0 log lines matching denied/forbidden/cannot list/Not enough permissions/LoginError/authentication/422/event.failed/error.
+  The 13 probe pods in streaminsight-ingest (+ probe-worker-node): uid and restartCount identical before/after (diff empty).
+- si_sources_unschedulable: only `reason="none"` 0 exposed on the leader; the code's fixed set is none/NoMulticastNode/InsufficientCPU/InsufficientMemory/Other (reconciler.py unschedulable_class).
+- F-10 failover check (delete the leader pod, poll lease every ~1.5 s incl. kubectl latency, follow leader log):
+  - Run 1: leader ...-tckv8 deleted; new holder ...-jhl4m (the replacement pod) after 11.6 s; log: signal.received (SIGTERM) and lease.released (0.01 s).
+  - Run 2: leader ...-jhl4m deleted; new holder ...-2qh7x (the standby) after 8.5 s; log: signal.received and lease.released (0.005 s).
+  - Both within the 20 s target. Caveat: lease.released is logged within milliseconds of SIGTERM, yet holderIdentity still showed the old pod for 7-10 s, and in run 1 the replacement pod won over
+    the already-running standby. So the release is logged, but the handover is not instantaneous (probably bounded by the standby's retry period, or the release does not clear holderIdentity). Worth a look by the coder; not a failure against the 20 s gate.
+  - Afterwards: 2 pods Ready (2qh7x, ks759), lease holder 2qh7x, leaseTransitions 28.
+- legacy-bridge, alarm-service and other releases untouched; no LiveSource edit/delete, no route change, no cluster-scoped change.
