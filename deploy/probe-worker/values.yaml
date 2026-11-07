@@ -44,11 +44,12 @@ nodePrep:
 podTemplate:
   terminationGracePeriodSeconds: 90
   # resources: cpu = cpuBaseMilli + cpuPerMbpsMilli x Mb/s ; memory = base + captureSeconds x Mb/s / 8 + tool + supervisor ; limit adds the two headrooms
-  cpuBaseMilli: 30
-  cpuPerMbpsMilli: 7
-  memoryBaseMiB: 100
-  memoryToolMiB: 15             # srt-live-transmit / ristreceiver
-  memorySupervisorMiB: 40       # the in-pod ProcessWorker process (measured in R2)
+  cpuBaseMilli: 75
+  cpuPerMbpsMilli: 9
+  memoryBaseMiB: 75
+  memoryToolMiB: 10             # srt-live-transmit / ristreceiver
+  memorySupervisorMiB: 0         # inside memoryBaseMiB since the refit (docs/cycle12-shadow-final.md)
+  memoryRingFactor: 1.06
   memoryLimitHeadroomMiB: 512   # 256 kernel receive queue + 256 thumbnail decode
   defaultBitrateMbps: 20
   slotsHostDir: /var/lib/streaminsight/thumbnail-slots

@@ -932,6 +932,8 @@ Design (as written before the tests): Design in `docs/cycle6-ts-analysis.md`. De
 
 ### Cycle 13: source-controller (operator)
 
+**Status: CODED (2026-11-07), local tests pass (operator 132, probe-worker 140, tests/cycle13 16); CRDs applied (LiveSource status fields, ProbeRollout); build, deploy and cluster test next.** Design `docs/cycle13-source-controller.md` (user decisions in 14.1), notes `docs/cycle13-implementation-notes.md`. Refit constants: CPU 75m + 9m x Mb/s, memory 75Mi + 1.06 x ring + 10Mi x tool, limit +512Mi. Shrink: requests only, whole-window (30 min) hold, never right after a grow. probe-worker 1.1.0 (KV `cgroup`, `si.v1.probe.ctl.<pod_uid>.set_active`). New annotations `streaminsight.io/record` and `shadow`. Gates G1-G15 in `tests/cycle13/`.
+
 - **Placement**: the operator runs in `streaminsight-staging`. It creates every probe Pod (all classes, including `cni`) in `streaminsight-ingest`, with AppArmor Unconfined when `APPARMOR_UNCONFINED` is set (section 10.5).
 - **Scope**: reconcile `LiveSource` -> Pod (one per source; classes `cni`, `multicast-host`, `listener-host`), placement via scheduler (nodeSelectors, requests) plus listener port allocation, `ProbeRollout` (paced make-before-break / break-before-make, canary, rollback), creation rate limit, status phases and reasons, Lease leadership, metrics `si_sources_pending/unschedulable`. Optional `packing: shared` (off by default). Cutover from legacy-core source by source: disable the input in legacy, enable the `LiveSource`.
 - **Acceptance**:
