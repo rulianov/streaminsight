@@ -76,6 +76,8 @@ class Bus:
         self._closing = False
         self._sub: Any = None
         self._command_handler: CommandHandler | None = None
+        self._ctl_sub: Any = None                          # 1.1.0: control subject of this pod (set_active), subscribed whether active or not
+        self._ctl_handler: CommandHandler | None = None
         self._tasks: list[asyncio.Task] = []
         self._inflight_now = 0
 
@@ -279,6 +281,8 @@ class Bus:
 
     def subscribe_commands(self, pattern: str, handler: CommandHandler) -> None:
         self._command_handler = handler
+        if self._sub is not None:                           # 1.1.0: set_active(true) twice must not leave two subscriptions
+            return
 
         async def sub() -> None:
             self._sub = await self._nc.subscribe(pattern, cb=self._on_command)
@@ -296,11 +300,21 @@ class Bus:
         asyncio.run_coroutine_threadsafe(unsub(), self.loop).result(5)
         self._sub = None
 
-    async def _on_command(self, msg: Any) -> None:
-        self.loop.run_in_executor(self._pool, self._handle, msg)
+    def subscribe_control(self, subject: str, handler: CommandHandler) -> None:
+        """1.1.0: a second plain subscription (the pod-addressed control subject) that survives `unsubscribe_commands`."""
+        self._ctl_handler = handler
 
-    def _handle(self, msg: Any) -> None:
-        handler = self._command_handler
+        async def sub() -> None:
+            self._ctl_sub = await self._nc.subscribe(subject, cb=self._on_control)
+        asyncio.run_coroutine_threadsafe(sub(), self.loop).result(5)
+
+    async def _on_command(self, msg: Any) -> None:
+        self.loop.run_in_executor(self._pool, self._handle, msg, self._command_handler)
+
+    async def _on_control(self, msg: Any) -> None:
+        self.loop.run_in_executor(self._pool, self._handle, msg, self._ctl_handler)
+
+    def _handle(self, msg: Any, handler: CommandHandler | None) -> None:
         if handler is None or not msg.reply:
             return
         try:

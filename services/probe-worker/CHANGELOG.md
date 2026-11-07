@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0
+- Additive for the cycle 13 source-controller (`docs/cycle13-source-controller.md` 4.3, 10). 1.0.x behaviour is unchanged when nothing addresses the new
+  paths: a pod without the `active` annotation file keeps `PROBE_ACTIVE`, and the KV value only gains one key.
+- KV state gains `cgroup {memory_current, inactive_file, memory_max, oom_kill}` (cgroup v2, null when unreadable; `PROBE_CGROUP_ROOT` for tests). The operator
+  derives the working set (`memory_current - inactive_file`, the kubelet's definition) and sees OOM kills from it. `api/events/state.kv.schema.json` updated.
+- New control subject `si.v1.probe.ctl.<pod_uid>.set_active` (`api/probe-ctl.schema.json`, `control.py`): `{active, epoch}` moves the `active` flag at run
+  time (subscribe to / leave the command subjects, alarms and SCTE-35 published or suppressed, KV `active` updated at once). Every pod subscribes to its
+  own control subject from start. `api/probe-cmd.schema.json` is untouched (it must stay byte-equal to probe-gateway's).
+- `active` can also come from the downward-API file `/etc/si-probe/active` (pod annotation `streaminsight.io/active`): it overrides `PROBE_ACTIVE` at start
+  and is re-read every 10 s until the first control message arrives (backstop for a lost message).
+- `Bus.subscribe_commands` is idempotent; the duplicate-responder retry loop stands down when the pod was set inactive meanwhile.
+
 ## 1.0.0
 - First release (migration cycle 12), design `docs/cycle12-probe-worker.md`, baseline `1eab3b9` (v0.14.0): one pod per live source.
 - Runs the **unmodified** `streamscope` supervisor (`receiver.ProcessWorker`) and child (`receiver._receiver_main` -> `monitor.StreamWorker`):

@@ -16,11 +16,12 @@ from typing import Any, Callable
 from streamscope.monitor import StreamConfig
 from streamscope.receiver import ProcessWorker
 
-from . import child
+from . import cgroup, child
 from .bus import Bus
 from .clients import AnalysisClient, CatalogClient
 from .commands import Commands
 from .config import ProbeConfig
+from .control import Control, ctl_subject
 from .log import log
 from .manager import ProbeManager
 from .restart import container_restart, pod_replaced, record_exit, restart_message
@@ -31,7 +32,8 @@ KV_MAX_BYTES = 64 * 1024
 DUPLICATE_RETRY_S = 30.0
 TRUNCATE_METRICS = ("pid_packets", "pes_timing")
 ESSENTIAL_STATE = ("id", "name", "url", "status", "error", "pod", "pod_uid", "node", "boot", "cr_name", "shadow", "active", "published_at", "engine_hint",
-                   "receiver_restarts", "receiver_pid", "snapshot_age_s", "passphrase_set", "publisher_drops", "probe_meta_failures", "analysis_failures")
+                   "receiver_restarts", "receiver_pid", "snapshot_age_s", "passphrase_set", "publisher_drops", "probe_meta_failures", "analysis_failures", "cgroup")
+ACTIVE_FILE_POLL_S = 10.0
 
 
 def cmd_pattern(source_id: str) -> str:
@@ -43,8 +45,12 @@ class Runtime:
         self.cfg, self.clock = cfg, clock
         s = cfg.settings
         self.bus = bus or Bus(s.nats_url, name=f"probe-{cfg.cr_name}")
+        from_file = s.active_from_file()                    # 1.1.0: the pod annotation (downward API) wins over the PROBE_ACTIVE default
         self.ident = Identity(source_id=cfg.source_id, cr_name=cfg.cr_name, pod=s.pod_name, node=s.node_name, pod_uid=s.pod_uid,
-                              version=s.version, shadow=s.shadow, active=s.active)
+                              version=s.version, shadow=s.shadow, active=s.active if from_file is None else from_file)
+        self.control = Control(s.pod_uid, self.apply_active)
+        self._active_lock = threading.Lock()
+        self._active_file_checked = 0.0
         self.store = ProbeStore(self.bus, self.ident, CatalogClient(s.catalog_url) if s.catalog_url else None)
         self.stop_event = threading.Event()
         self.stopped = False
@@ -75,9 +81,10 @@ class Runtime:
         self.watchdog = Watchdog(s.run_dir, {"supervisor": self._check_supervisor, "bus": self._check_bus}, stall_s=s.watchdog_stall_s)
         self.watchdog.start()
         self._spawn(self._detect_restart, "restart-detect", restart_note)
-        if s.active:
-            self._spawn(self._subscribe_commands, "cmd-subscribe")
-        log("probe.started", version=s.version, shadow=s.shadow, active=s.active, ring=cfg.ring_buffer, bind_group=cfg.bind_group_address)
+        self._spawn(self._subscribe_control, "ctl-subscribe")
+        if self.ident.active:
+            self._spawn(self._subscribe_commands, "cmd-subscribe")      # keep last: tests (and operators) look at _helpers[-1]
+        log("probe.started", version=s.version, shadow=s.shadow, active=self.ident.active, ring=cfg.ring_buffer, bind_group=cfg.bind_group_address)
 
     def _spawn(self, fn: Callable[..., None], name: str, *args: Any) -> None:
         thread = threading.Thread(target=fn, args=args, name=name, daemon=True)
@@ -127,6 +134,8 @@ class Runtime:
             if not self.bus.connected:
                 self.stop_event.wait(0.2)
                 continue
+            if not self.ident.active:                        # 1.1.0: told to stand down while we were waiting
+                return
             if self.bus.has_responder(subject, ask):
                 log("cmd.duplicate_responder", level="error")
                 self.stop_event.wait(DUPLICATE_RETRY_S)
@@ -134,6 +143,46 @@ class Runtime:
             self.bus.subscribe_commands(cmd_pattern(self.cfg.source_id), self.commands)
             log("cmd.subscribed")
             return
+
+    # ------------------------------------------------------------------ control: set_active (1.1.0)
+    def _subscribe_control(self) -> None:
+        if not self.cfg.settings.pod_uid:
+            return                                           # not running as a pod (tests, local run): nothing addresses us
+        while not self.stop_event.is_set():
+            if self.bus.connected:
+                self.bus.subscribe_control(ctl_subject(self.cfg.settings.pod_uid), self.control)
+                log("ctl.subscribed")
+                return
+            self.stop_event.wait(0.2)
+
+    def apply_active(self, active: bool, epoch: int = 0) -> None:
+        """Move the `active` flag of this pod: only the active pod subscribes to command subjects and publishes alarms / SCTE-35.
+        Idempotent; safe to call from the control handler thread, the state loop (annotation backstop) and tests."""
+        with self._active_lock:
+            if active == self.ident.active:
+                return
+            self.ident.active = active
+            if active:
+                try:
+                    if self.bus.connected:
+                        self.bus.subscribe_commands(cmd_pattern(self.cfg.source_id), self.commands)   # no duplicate-responder probe: the old pod answers until told otherwise
+                except Exception as exc:                     # noqa: BLE001
+                    log("cmd.subscribe_failed", level="error", error=type(exc).__name__)
+            else:
+                self.bus.unsubscribe_commands()
+        self._last_signature = None                          # publish the new `active` at once
+        log("probe.active", active=active)
+
+    def _check_active_file(self) -> None:
+        """Backstop for a lost control message: while no set_active has ever arrived, follow the annotation file. Once the operator has
+        spoken on the control subject the file may lag behind the verb (kubelet sync), so it is ignored from then on."""
+        now = time.monotonic()
+        if self.control.epoch >= 0 or now - self._active_file_checked < ACTIVE_FILE_POLL_S:
+            return
+        self._active_file_checked = now
+        wanted = self.cfg.settings.active_from_file()
+        if wanted is not None and wanted != self.ident.active:
+            self.apply_active(wanted)
 
     # ------------------------------------------------------------------ state (KV value = one /api/status item + probe fields)
     def state_value(self, stopped: bool = False) -> dict[str, Any]:
@@ -144,7 +193,8 @@ class Runtime:
         state.update({"pod": i.pod, "pod_uid": i.pod_uid, "node": i.node, "boot": i.boot, "cr_name": self.cfg.cr_name, "shadow": i.shadow,
                       "active": i.active, "published_at": self.clock(), "engine_hint": "probe",
                       "publisher_drops": self.bus.drops, "probe_meta_failures": self.store.meta_failures,
-                      "analysis_failures": self.manager.analysis_failures if self.manager else 0})
+                      "analysis_failures": self.manager.analysis_failures if self.manager else 0,
+                      "cgroup": cgroup.read(self.cfg.settings.cgroup_root)})
         return state
 
     def encode_state(self, state: dict[str, Any]) -> bytes:
@@ -177,6 +227,7 @@ class Runtime:
         worker = self.worker
         if worker is None:
             return
+        self._check_active_file()
         with worker.lock:
             snapshot = worker.snapshot
             signature = (snapshot.get("status"), bool(snapshot.get("recording")), bool(snapshot.get("trigger")))

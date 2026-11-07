@@ -25,7 +25,18 @@
     "recording": {"type": ["object", "null"]},
     "trigger": {"type": ["object", "null"]},
     "receiver_restarts": {"type": "integer"},
-    "rcvbuf_bytes": {"type": ["integer", "null"]}
+    "rcvbuf_bytes": {"type": ["integer", "null"]},
+    "cgroup": {
+      "type": "object",
+      "description": "1.1.0: cgroup v2 memory counters of the container (bytes / count, null when the file is unreadable). Working set as the kubelet defines it = memory_current - inactive_file. oom_kill counts OOM kills in the container cgroup since it was created.",
+      "properties": {
+        "memory_current": {"type": ["integer", "null"]},
+        "inactive_file": {"type": ["integer", "null"]},
+        "memory_max": {"type": ["integer", "null"], "description": "null = no limit (the file says max)"},
+        "oom_kill": {"type": ["integer", "null"]}
+      },
+      "additionalProperties": false
+    }
   },
   "not": {"required": ["passphrase"]}
 }

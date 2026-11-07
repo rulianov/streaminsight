@@ -74,6 +74,7 @@ class Settings:
     supervisor: str = "process"
     run_dir: str = "/run/si-probe"
     watchdog_stall_s: float = 30.0
+    cgroup_root: str = "/sys/fs/cgroup"
     version: str = __version__
 
     @property
@@ -83,6 +84,19 @@ class Settings:
     @property
     def passphrase_file(self) -> Path:
         return Path(self.spec_file).with_name("passphrase")
+
+    @property
+    def active_file(self) -> Path:
+        """1.1.0: the downward-API projection of the pod annotation `streaminsight.io/active` (next to spec.json)."""
+        return Path(self.spec_file).with_name("active")
+
+    def active_from_file(self) -> bool | None:
+        """True/False when the annotation file says so, None when it is absent, empty or unreadable (then PROBE_ACTIVE decides)."""
+        try:
+            text = self.active_file.read_text().strip().strip('"').lower()
+        except OSError:
+            return None
+        return True if text == "true" else False if text == "false" else None
 
     @staticmethod
     def from_env(env: Mapping[str, str] | None = None) -> "Settings":
@@ -114,6 +128,7 @@ class Settings:
             supervisor=supervisor,
             run_dir=env.get("PROBE_RUN_DIR") or "/run/si-probe",
             watchdog_stall_s=_number(env, "PROBE_WATCHDOG_STALL_S", 30.0),
+            cgroup_root=env.get("PROBE_CGROUP_ROOT") or "/sys/fs/cgroup",
         )
 
     def child_settings(self) -> dict[str, Any]:

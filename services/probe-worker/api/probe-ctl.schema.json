@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://streaminsight.io/schemas/probe-ctl/v1",
+  "title": "Probe control contract (core NATS request-reply, addressed to one pod)",
+  "description": "Subject si.v1.probe.ctl.<pod_uid>.set_active (1.1.0). Every probe pod subscribes to its own subject from start, whether or not it holds the `active` flag; only the source-controller publishes. Not part of api/probe-cmd.schema.json (that file is byte-equal to the probe-gateway copy and addresses a SOURCE, which cannot choose between the two pods of a make-before-break replacement).",
+  "request": {
+    "type": "object",
+    "required": ["v", "args"],
+    "properties": {
+      "v": {"const": 1},
+      "args": {
+        "type": "object",
+        "required": ["active", "epoch"],
+        "properties": {
+          "active": {"type": "boolean", "description": "true: subscribe to si.v1.probe.cmd.<source_id>.* and publish alarms / SCTE-35; false: unsubscribe and suppress them"},
+          "epoch": {"type": "integer", "description": "strictly monotonic per pod (the operator sends unix milliseconds); a lower epoch is refused, the same epoch with the same value is an idempotent retry"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "additionalProperties": false
+  },
+  "reply": {
+    "oneOf": [
+      {"type": "object", "required": ["ok", "result"], "properties": {"ok": {"const": true}, "result": {"type": "object", "required": ["active", "epoch"]}}, "additionalProperties": false},
+      {"type": "object", "required": ["ok", "status", "error"], "properties": {"ok": {"const": false}, "status": {"enum": [400, 404, 409]}, "error": {"type": "string"}}, "additionalProperties": false}
+    ]
+  },
+  "annotation_backstop": "The pod annotation streaminsight.io/active is projected to /etc/si-probe/active. It sets the initial value (over PROBE_ACTIVE) and, until the first control message arrives, is re-read every 10 s."
+}
