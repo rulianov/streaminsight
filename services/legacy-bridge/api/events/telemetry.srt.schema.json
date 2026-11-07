@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.telemetry.srt v1 (legacy-bridge 1.2.0)",
+  "description": "The whole state of one srt_metrics row (stream, minute). Published on EVERY change of the row (legacy updates the open minute in place), so the consumer replaces values and guards with `samples` (only grows). Subject si.v1.telemetry.srt.<stream token>. Nats-Msg-Id legacy-core/srt/<stream>/<repr(ts)>/<samples>.",
+  "type": "object",
+  "required": [
+    "schema",
+    "v",
+    "id",
+    "ts",
+    "source_id",
+    "producer",
+    "data"
+  ],
+  "properties": {
+    "schema": {
+      "const": "si.telemetry.srt"
+    },
+    "v": {
+      "const": 1
+    },
+    "id": {
+      "type": "string"
+    },
+    "ts": {
+      "type": "number"
+    },
+    "source_id": {
+      "type": "string"
+    },
+    "producer": {
+      "type": "string",
+      "pattern": "^legacy-bridge@"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "origin",
+        "shadow",
+        "ts",
+        "samples",
+        "rtt_sum",
+        "rtt_n",
+        "rtt_min",
+        "rtt_max",
+        "buffer_sum",
+        "latency_sum",
+        "rate_sum",
+        "packets_unique",
+        "packets_lost",
+        "packets_dropped",
+        "packets_retransmitted",
+        "packets_belated"
+      ],
+      "properties": {
+        "origin": {
+          "const": "legacy"
+        },
+        "shadow": {
+          "const": false
+        },
+        "bridged_at": {
+          "type": "number"
+        },
+        "ts": {
+          "type": "number"
+        },
+        "samples": {
+          "type": "integer"
+        },
+        "rtt_sum": {
+          "type": "number"
+        },
+        "rtt_n": {
+          "type": "integer"
+        },
+        "rtt_min": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "rtt_max": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "buffer_sum": {
+          "type": "number"
+        },
+        "latency_sum": {
+          "type": "number"
+        },
+        "rate_sum": {
+          "type": "number"
+        },
+        "packets_unique": {
+          "type": "integer"
+        },
+        "packets_lost": {
+          "type": "integer"
+        },
+        "packets_dropped": {
+          "type": "integer"
+        },
+        "packets_retransmitted": {
+          "type": "integer"
+        },
+        "packets_belated": {
+          "type": "integer"
+        }
+      }
+    }
+  }
+}

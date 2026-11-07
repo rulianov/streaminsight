@@ -7,6 +7,8 @@ image:
 # Object names (Deployment, Service, labels, selector). Empty = "legacy-bridge", exactly the objects of chart 0.1.0 (the alarms release; a
 # Deployment selector is immutable, so it must not change). A second release sets it, for example --set nameOverride=legacy-bridge-scte35
 # together with config.tables=scte35 and config.resyncSubject=si.v1.legacy.bridge.resync.scte35. The KV key is the table name.
+# Third release (cycle 9): --set nameOverride=legacy-bridge-metrics --set config.tables=metrics\,pid_metrics\,srt_metrics
+# --set config.resyncSubject=si.v1.legacy.bridge.resync.metrics (KV keys metrics, pid_metrics, srt_metrics).
 nameOverride: ""
 
 # uid 10001 reads the files legacy-core (root, umask 022) writes: world-readable, including -wal and -shm.
@@ -28,13 +30,15 @@ legacy:
 # --- Application settings (env BRIDGE_*) -----------------------------------------------------------------------------
 config:
   db: /var/lib/streamscope/streamscope.db       # opened as file:<path>?mode=ro, never immutable=1
-  tables: alarms                                 # exactly ONE table per release: alarms or scte35 (cycle 8: second release legacy-bridge-scte35)
+  tables: alarms                                 # alarms or scte35 (ONE table per release), or the three ts tables: metrics,pid_metrics,srt_metrics
+                                                 # (cycle 9: third release legacy-bridge-metrics, --set config.tables=metrics\,pid_metrics\,srt_metrics)
   natsUrl: nats://nats.streaminsight-data.svc:4222
   kvBucket: SI_LEGACY_BRIDGE                     # created by the platform bootstrap (deploy/platform/nats/streams.yaml)
-  resyncSubject: si.v1.legacy.bridge.resync.alarms   # scte35 release: si.v1.legacy.bridge.resync.scte35
+  resyncSubject: si.v1.legacy.bridge.resync.alarms   # scte35 release: .scte35; metrics release: si.v1.legacy.bridge.resync.metrics
   pollSeconds: 0.5
   batch: 1000
   maxRowsPerPass: 5000
+  tsStreamLimit: ""                              # ts tables only: rows read per stream and pass (empty = bridge default 2000)
   # Fault injection for the tester ONLY (design 8.6): exit 137 after the PubAcks, before the cursor is written. Keep empty in releases.
   testExitAfterPublish: ""
 

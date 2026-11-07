@@ -23,6 +23,25 @@ CREATE TABLE IF NOT EXISTS alarms (
     pid INTEGER, value REAL, acknowledged INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS alarms_stream_ts ON alarms(stream_id, ts);
+CREATE TABLE IF NOT EXISTS metrics (
+    ts REAL NOT NULL, stream_id TEXT NOT NULL, bitrate_bps REAL NOT NULL,
+    packets INTEGER NOT NULL, cc_errors INTEGER NOT NULL, tei_errors INTEGER NOT NULL,
+    sync_errors INTEGER NOT NULL, rtp_loss INTEGER NOT NULL, pcr_interval_max_ms REAL NOT NULL,
+    iat_jitter_ms REAL, iat_max_ms REAL, df_ms REAL, mlr_pps REAL, loss_ts_packets REAL, pcr_oj_ms REAL, pcr_ac_ns REAL,
+    pcr_drift_ppm REAL, rtp_jitter_ms REAL, receiver_lag_ms REAL, sample_interval_s REAL, socket_drops REAL,
+    socket_drops_total REAL, telemetry_drops REAL, receiver_cpu_percent REAL, receiver_rss_bytes REAL
+);
+CREATE INDEX IF NOT EXISTS metrics_stream_ts ON metrics(stream_id, ts);
+CREATE TABLE IF NOT EXISTS pid_metrics (ts REAL NOT NULL, stream_id TEXT NOT NULL, pid INTEGER NOT NULL, bitrate REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS pid_metrics_stream_ts ON pid_metrics(stream_id, ts);
+CREATE TABLE IF NOT EXISTS srt_metrics (
+    ts REAL NOT NULL, stream_id TEXT NOT NULL, samples INTEGER NOT NULL,
+    rtt_sum REAL NOT NULL, rtt_n INTEGER NOT NULL, rtt_min REAL, rtt_max REAL,
+    buffer_sum REAL NOT NULL, latency_sum REAL NOT NULL, rate_sum REAL NOT NULL,
+    packets_unique INTEGER NOT NULL, packets_lost INTEGER NOT NULL,
+    packets_dropped INTEGER NOT NULL, packets_retransmitted INTEGER NOT NULL,
+    packets_belated INTEGER NOT NULL, PRIMARY KEY(stream_id, ts)
+);
 CREATE TABLE IF NOT EXISTS scte35 (
     id INTEGER PRIMARY KEY, ts REAL NOT NULL, stream_id TEXT NOT NULL,
     command TEXT NOT NULL, event_id INTEGER, pts_time INTEGER, data TEXT NOT NULL
@@ -60,6 +79,33 @@ class LegacyDb:
                                data if data is not None else json.dumps(event)))
         self.db.commit()
         return cur.lastrowid
+
+    def metric(self, stream_id="S1", ts=None, bitrate=1_000_000.0, **extra) -> None:
+        """Like Store.metric: the 9 fixed columns plus NETWORK_COLUMNS (None unless given)."""
+        from legacy_bridge.tstail import NETWORK_COLUMNS
+        ts = ts if ts is not None else self.now
+        self.now = max(self.now, ts) + 0.001
+        values = [ts, stream_id, bitrate, 7, 0, 0, 0, 0, 12.5, *[extra.get(c) for c in NETWORK_COLUMNS]]
+        self.db.execute(f"INSERT INTO metrics VALUES({','.join('?' * len(values))})", values)
+        self.db.commit()
+
+    def pids(self, stream_id="S1", ts=None, rates=None) -> None:
+        ts = ts if ts is not None else self.now
+        self.now = max(self.now, ts) + 0.001
+        self.db.executemany("INSERT INTO pid_metrics VALUES(?,?,?,?)", [(ts, stream_id, p, r) for p, r in (rates or {256: 1000.5, 257: 99.0}).items()])
+        self.db.commit()
+
+    def srt(self, stream_id="S1", minute=960.0, rtt=20.0, lost=0) -> None:
+        """Like Store.srt_metric for one point of the minute starting at `minute` (the same upsert)."""
+        self.db.execute(
+            "INSERT INTO srt_metrics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(stream_id,ts) DO UPDATE SET samples=samples+1,"
+            "rtt_sum=rtt_sum+excluded.rtt_sum,rtt_n=rtt_n+excluded.rtt_n,rtt_min=MIN(rtt_min,excluded.rtt_min),rtt_max=MAX(rtt_max,excluded.rtt_max),"
+            "buffer_sum=buffer_sum+excluded.buffer_sum,latency_sum=latency_sum+excluded.latency_sum,rate_sum=rate_sum+excluded.rate_sum,"
+            "packets_unique=packets_unique+excluded.packets_unique,packets_lost=packets_lost+excluded.packets_lost,"
+            "packets_dropped=packets_dropped+excluded.packets_dropped,packets_retransmitted=packets_retransmitted+excluded.packets_retransmitted,"
+            "packets_belated=packets_belated+excluded.packets_belated",
+            (minute, stream_id, 1, rtt, 1, rtt, rtt, 120.0, 120.0, 5.0, 1000, lost, 0, 0, 0))
+        self.db.commit()
 
     def delete(self, where: str, *params: Any, table: str = "alarms") -> None:
         self.db.execute(f"DELETE FROM {table} WHERE {where}", params)

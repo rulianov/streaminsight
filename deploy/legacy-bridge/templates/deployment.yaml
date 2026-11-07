@@ -42,6 +42,9 @@ spec:
             - { name: BRIDGE_START, value: "latest" }
             - { name: BRIDGE_VERSION, value: {{ .Chart.AppVersion | quote }} }
             - { name: BRIDGE_HTTP_PORT, value: {{ .Values.httpPort | quote }} }
+            {{- if .Values.config.tsStreamLimit }}
+            - { name: BRIDGE_TS_STREAM_LIMIT, value: {{ .Values.config.tsStreamLimit | quote }} }
+            {{- end }}
             {{- if .Values.config.testExitAfterPublish }}
             - { name: BRIDGE_TEST_EXIT_AFTER_PUBLISH, value: {{ .Values.config.testExitAfterPublish | quote }} }
             {{- end }}

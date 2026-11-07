@@ -22,6 +22,22 @@ class State:
         return State(float(d["window_start_ts"]), int(d["cursor_id"]), float(d["cursor_ts"]))
 
 
+@dataclass(frozen=True)
+class TsState:
+    """1.2.0 (ts-tail tables): one KV key per table. cursors: stream_id -> ts of the last row handled (metrics, pid_metrics) or the
+    first minute that may still change (srt_metrics). A stream without a cursor starts at window_start_ts."""
+    window_start_ts: float
+    cursors: dict
+
+    def dumps(self) -> bytes:
+        return json.dumps({"window_start_ts": self.window_start_ts, "cursors": self.cursors}, separators=(",", ":")).encode()
+
+    @staticmethod
+    def loads(raw: bytes) -> "TsState":
+        d = json.loads(raw)
+        return TsState(float(d["window_start_ts"]), {str(k): float(v) for k, v in d.get("cursors", {}).items()})
+
+
 class RevisionConflict(Exception):
     """Another bridge wrote the key (or created it first)."""
 
@@ -29,7 +45,7 @@ class RevisionConflict(Exception):
 class StateStore(Protocol):
     def load(self) -> tuple[State, int] | None: ...
     def create(self, state: State) -> int: ...
-    def update(self, state: State, revision: int) -> int: ...
+    def update(self, state: State, revision: int) -> int: ...      # State or TsState (1.2.0)
 
 
 class MemoryState:

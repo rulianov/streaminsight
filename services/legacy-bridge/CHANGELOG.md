@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0
+- Migration cycle 9: the `ts`-tail mode for `metrics`, `pid_metrics` and `srt_metrics` (`BRIDGE_TABLES=metrics,pid_metrics,srt_metrics`), run as a third
+  Deployment/release `legacy-bridge-metrics`. These tables have no stable rowid, so each is tailed by `ts` per stream (`WHERE stream_id=? AND ts > cursor`,
+  loose index scan for the stream list); one process, one read transaction per pass, one KV key per table (`metrics`, `pid_metrics`, `srt_metrics`) with
+  its own CAS. New module `tstail.py`; the alarms/scte35 tailer, envelopes, KV keys and resync subjects are byte-for-byte unchanged.
+- Publishes to TELEMETRY: `si.v1.telemetry.sample.<id>` (Msg-Id `legacy-core/metrics/<id>/<repr(ts)>`), `si.v1.telemetry.pid.<id>` (one message per
+  (stream, ts)), `si.v1.telemetry.srt.<id>` (the whole row state on EVERY change of the open minute, Msg-Id `.../<ts>/<samples>`; this changes the cycle 7
+  reservation of closed-minute-only publishing), `si.v1.telemetry.sync` (anti-entropy parts below 900 KB). Subject token `_` for ids with `.`, `*`, `>`
+  or whitespace (the real id stays in `source_id`).
+- Anti-entropy by `(stream, hour)` digests on `si.v1.legacy.bridge.resync.metrics` (request `resync.ts.request.schema.json`).
+- No backfill: `window_start_ts` per table = the first start; the `srt_metrics` minute that contains it is published whole.
+- New env `BRIDGE_TS_STREAM_LIMIT` (rows read per stream and pass, default 2000). Helm chart 0.3.0 (values only; the alarms and scte35 releases render
+  identically except version labels and image).
+
 ## 1.1.1
 - Cycle 8 fix F3: `lag_s` (status and `bridge_lag_seconds`) reflects the unpublished backlog. A failed publish keeps the pass's `legacy_max_id`/`cursor_id`
   visible and sets lag to the age of the oldest unpublished row; an unreachable legacy database or KV makes it the time since the last successful pass.
