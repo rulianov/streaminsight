@@ -195,6 +195,55 @@ class ScratchRelease(unittest.TestCase):
         self.assertNotIn("Secret/si-notify-webhooks", k)
 
 
+BRIDGE = ROOT / "deploy" / "legacy-bridge"
+
+
+def bridge(values: str, name: str) -> dict[str, dict]:
+    argv = [HELM, "template", name, str(BRIDGE), "-n", "streaminsight-ingest", "--set", "image.repository=r/x", "--set", "image.tag=1.3.0-abc", "-f", str(BRIDGE / values)]
+    out = subprocess.run(argv, capture_output=True, text=True)
+    if out.returncode:
+        raise AssertionError(out.stderr)
+    return kinds([d for d in yaml.safe_load_all(out.stdout) if d])
+
+
+@needs_helm
+class BridgeReleases(unittest.TestCase):
+    """legacy-bridge 1.3.0: the two new releases of cycle 10 (the old three are compared with the previous chart by tests/cycle9/test_helm.py)."""
+
+    def env(self, d):
+        return {e["name"]: e.get("value") for e in d["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+    def test_events_release_reads_the_sqlite_like_the_other_bridges(self):
+        k = bridge("values-events.yaml", "legacy-bridge-events")
+        d = k["Deployment/legacy-bridge-events"]
+        self.assertEqual(self.env(d)["BRIDGE_TABLES"], "events")
+        pod = d["spec"]["template"]["spec"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        self.assertEqual(pod["volumes"][0]["persistentVolumeClaim"], {"claimName": "legacy-core-data", "readOnly": True})
+        self.assertNotIn("Role/legacy-bridge-events", k)
+
+    def test_status_release_has_no_pvc_and_a_read_only_livesource_role(self):
+        k = bridge("values-status.yaml", "legacy-bridge-status")
+        d = k["Deployment/legacy-bridge-status"]
+        pod = d["spec"]["template"]["spec"]
+        env = self.env(d)
+        self.assertEqual((env["BRIDGE_TABLES"], env["BRIDGE_STATUS_URL"], env["BRIDGE_STATE_BUCKET"], env["BRIDGE_CR_NAMESPACE"]),
+                         ("status", "http://legacy-core.streaminsight-ingest.svc:80/api/status", "SOURCE_STATE", "streaminsight-ingest"))
+        self.assertEqual([v["name"] for v in pod["volumes"]], ["tmp"])
+        self.assertEqual([m["name"] for m in pod["containers"][0]["volumeMounts"]], ["tmp"])
+        self.assertTrue(pod["automountServiceAccountToken"])
+        self.assertEqual(pod["serviceAccountName"], "legacy-bridge-status")
+        rules = k["Role/legacy-bridge-status"]["rules"]
+        self.assertEqual(rules, [{"apiGroups": ["streaminsight.io"], "resources": ["livesources"], "verbs": ["get", "list"]}])
+
+    def test_the_default_release_has_no_rbac_and_no_status_env(self):
+        out = subprocess.run([HELM, "template", "legacy-bridge", str(BRIDGE), "-n", "streaminsight-ingest", "--set", "image.repository=r/x", "--set", "image.tag=1.3.0-abc"],
+                             capture_output=True, text=True)
+        k = kinds([d for d in yaml.safe_load_all(out.stdout) if d])
+        self.assertEqual(set(k), {"Service/legacy-bridge", "Deployment/legacy-bridge"})
+        self.assertNotIn("BRIDGE_STATUS_URL", self.env(k["Deployment/legacy-bridge"]))
+
+
 class GateScripts(unittest.TestCase):
     def test_every_script_has_valid_bash_syntax_and_no_real_address(self):
         for f in sorted((ROOT / "tests" / "cycle10").glob("*.sh")) + [ROOT / "deploy" / "notification-service" / "db-init.sh"]:

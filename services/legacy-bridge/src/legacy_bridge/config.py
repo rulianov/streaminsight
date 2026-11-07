@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 DEFAULT_NATS_URL = "nats://nats.streaminsight-data.svc:4222"
 TS_TABLES = ("metrics", "pid_metrics", "srt_metrics")      # 1.2.0 (cycle 9): bridged by `ts` per stream, see tstail.py
+STATUS_TABLE = "status"                                    # 1.3.0 (cycle 10): not a table: polls legacy-core GET /api/status into KV, see status.py
 
 
 def _version() -> str:
@@ -39,6 +40,14 @@ class Config:
     max_sync_bytes: int
     ts_stream_limit: int = 2000          # 1.2.0: rows read per stream and pass in the ts-tail mode
     ts_mode: bool = False                # 1.2.0: BRIDGE_TABLES names the metrics tables
+    status_mode: bool = False            # 1.3.0: BRIDGE_TABLES=status
+    status_url: str = "http://legacy-core.streaminsight-ingest.svc:80/api/status"
+    state_bucket: str = "SOURCE_STATE"   # 1.3.0: one entry per source, key = LiveSource CR name
+    status_poll_s: float = 2.0
+    status_timeout_s: float = 3.0
+    cr_namespace: str = "streaminsight-ingest"
+    cr_poll_s: float = 10.0
+    value_max_bytes: int = 65536         # same cap as the probe's state value (state.kv.schema.json)
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -48,6 +57,9 @@ class Config:
         if start != "latest":
             # plan 9.0: no backfill. 'earliest' would publish legacy-core's whole table and needs the user's OK.
             raise ValueError("BRIDGE_START must be 'latest' (no backfill, plan 9.0)")
+        status_mode = tables == (STATUS_TABLE,)
+        if STATUS_TABLE in tables and not status_mode:
+            raise ValueError("BRIDGE_TABLES=status is a release of its own (it reads no table)")
         ts_mode = any(t in TS_TABLES for t in tables)
         if ts_mode and not all(t in TS_TABLES for t in tables):
             raise ValueError(f"BRIDGE_TABLES must be either one of alarms/scte35 or a subset of {', '.join(TS_TABLES)}")
@@ -77,4 +89,12 @@ class Config:
             max_sync_bytes=int(e.get("BRIDGE_MAX_SYNC_BYTES", str(900_000))),
             ts_stream_limit=int(e.get("BRIDGE_TS_STREAM_LIMIT", "2000")),
             ts_mode=ts_mode,
+            status_mode=status_mode,
+            status_url=e.get("BRIDGE_STATUS_URL", "http://legacy-core.streaminsight-ingest.svc:80/api/status"),
+            state_bucket=e.get("BRIDGE_STATE_BUCKET", "SOURCE_STATE"),
+            status_poll_s=float(e.get("BRIDGE_STATUS_POLL_S", "2")),
+            status_timeout_s=float(e.get("BRIDGE_STATUS_TIMEOUT_S", "3")),
+            cr_namespace=e.get("BRIDGE_CR_NAMESPACE", "streaminsight-ingest"),
+            cr_poll_s=float(e.get("BRIDGE_CR_POLL_S", "10")),
+            value_max_bytes=int(e.get("BRIDGE_VALUE_MAX_BYTES", "65536")),
         )

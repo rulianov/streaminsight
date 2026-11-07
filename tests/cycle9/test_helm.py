@@ -151,15 +151,15 @@ class BridgeChart(unittest.TestCase):
         return [l[1:].strip() for l in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0) if l[:1] in "+-" and l[:3] not in ("+++", "---")]
 
     def test_alarm_release_renders_as_before_apart_from_versions(self):
-        d = self.diff(self.render(self.old, "1.1.1-abc"), self.render(self.chart, "1.2.0-abc"))
-        self.assertEqual(sorted(d), sorted(['app.kubernetes.io/version: "1.1.1"'] * 3 + ['app.kubernetes.io/version: "1.2.0"'] * 3 +
-                                           ['image: "r/x:1.1.1-abc"', 'image: "r/x:1.2.0-abc"', '- { name: BRIDGE_VERSION, value: "1.1.1" }',
-                                            '- { name: BRIDGE_VERSION, value: "1.2.0" }']))
+        d = self.diff(self.render(self.old, "1.1.1-abc"), self.render(self.chart, "1.3.0-abc"))
+        self.assertEqual(sorted(d), sorted(['app.kubernetes.io/version: "1.1.1"'] * 3 + ['app.kubernetes.io/version: "1.3.0"'] * 3 +
+                                           ['image: "r/x:1.1.1-abc"', 'image: "r/x:1.3.0-abc"', '- { name: BRIDGE_VERSION, value: "1.1.1" }',
+                                            '- { name: BRIDGE_VERSION, value: "1.3.0" }']))
 
     def test_scte35_release_renders_as_before_apart_from_versions(self):
         extra = ["--set", "nameOverride=legacy-bridge-scte35", "--set", "config.tables=scte35", "--set", "config.resyncSubject=si.v1.legacy.bridge.resync.scte35"]
-        d = self.diff(self.render(self.old, "1.1.1-abc", extra, "legacy-bridge-scte35"), self.render(self.chart, "1.2.0-abc", extra, "legacy-bridge-scte35"))
-        self.assertTrue(all("1.1.1" in l or "1.2.0" in l for l in d), d)
+        d = self.diff(self.render(self.old, "1.1.1-abc", extra, "legacy-bridge-scte35"), self.render(self.chart, "1.3.0-abc", extra, "legacy-bridge-scte35"))
+        self.assertTrue(all("1.1.1" in l or "1.3.0" in l for l in d), d)
         self.assertEqual(len(d), 10)
 
     def test_third_release_for_the_metrics_tables(self):

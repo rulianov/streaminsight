@@ -12,8 +12,11 @@ PY="${PYTHON:-python3}"
 [[ -n "${NT_TEST_DB_URL:-}" ]] || echo "NOTE: NT_TEST_DB_URL is not set, the PostgreSQL stack tests are skipped"
 echo ">> notification-service unit tests"
 (cd "$ROOT/services/notification-service" && PYTHONPATH="src:$ROOT/src" "$PY" -W ignore -m unittest discover -s tests -t .)
-echo ">> cycle 10 helpers (mock webhook, gate evaluators) and charts"
-(cd "$ROOT" && PYTHONPATH="services/notification-service/src:$ROOT/src:services/alarm-service/src" "$PY" -W ignore -m unittest tests.cycle10.test_mock_webhook tests.cycle10.test_helm)
+echo ">> legacy-bridge 1.3.0 unit tests (cycle 7/8/9 tests unchanged + events table and status mode)"
+(cd "$ROOT/services/legacy-bridge" && PYTHONPATH="src:$ROOT/src" "$PY" -W ignore -m unittest discover -s tests -t .)
+echo ">> cycle 9 chart tests (the old bridge releases still render as before) and cycle 10 helpers (mock webhook, gate evaluators) and charts"
+(cd "$ROOT" && PYTHONPATH="services/notification-service/src:$ROOT/src:services/alarm-service/src:services/legacy-bridge/src:services/metrics-service/src" "$PY" -W ignore -m unittest discover -s tests/cycle9 -p "test_helm.py" \
+  && PYTHONPATH="services/notification-service/src:$ROOT/src:services/alarm-service/src" "$PY" -W ignore -m unittest tests.cycle10.test_mock_webhook tests.cycle10.test_helm)
 echo ">> gate scripts: syntax"
 for f in "$ROOT"/tests/cycle10/*.sh "$ROOT"/deploy/notification-service/db-init.sh; do bash -n "$f"; done
 echo "all cycle 10 local checks passed"

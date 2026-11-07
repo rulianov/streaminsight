@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS srt_metrics (
     packets_dropped INTEGER NOT NULL, packets_retransmitted INTEGER NOT NULL,
     packets_belated INTEGER NOT NULL, PRIMARY KEY(stream_id, ts)
 );
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY, ts REAL NOT NULL, severity TEXT NOT NULL, source TEXT NOT NULL, code TEXT NOT NULL, message TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 CREATE TABLE IF NOT EXISTS scte35 (
     id INTEGER PRIMARY KEY, ts REAL NOT NULL, stream_id TEXT NOT NULL,
     command TEXT NOT NULL, event_id INTEGER, pts_time INTEGER, data TEXT NOT NULL
@@ -77,6 +81,14 @@ class LegacyDb:
                                event_id if event_id is not None else summary.get("event_id"),
                                pts_time if pts_time is not None else summary.get("pts_time"),
                                data if data is not None else json.dumps(event)))
+        self.db.commit()
+        return cur.lastrowid
+
+    def event(self, severity="warning", source="disk", code="DISK_LOW", message="Captures volume: 8% free", ts=None) -> int:
+        """Like Store.event (store.py:288)."""
+        ts = ts if ts is not None else self.now
+        self.now = max(self.now, ts) + 0.001
+        cur = self.db.execute("INSERT INTO events(ts,severity,source,code,message) VALUES(?,?,?,?,?)", (ts, severity, source, code, message))
         self.db.commit()
         return cur.lastrowid
 

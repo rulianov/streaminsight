@@ -16,7 +16,12 @@ spec:
       annotations: {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
+      {{- if eq .Values.config.tables "status" }}
+      serviceAccountName: {{ include "lb.name" . }}
+      automountServiceAccountToken: true     # status mode lists LiveSources (read-only Role, templates/rbac.yaml)
+      {{- else }}
       automountServiceAccountToken: false
+      {{- end }}
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
@@ -45,6 +50,12 @@ spec:
             {{- if .Values.config.tsStreamLimit }}
             - { name: BRIDGE_TS_STREAM_LIMIT, value: {{ .Values.config.tsStreamLimit | quote }} }
             {{- end }}
+            {{- if eq .Values.config.tables "status" }}
+            - { name: BRIDGE_STATUS_URL, value: {{ .Values.config.statusUrl | quote }} }
+            - { name: BRIDGE_STATE_BUCKET, value: {{ .Values.config.stateBucket | quote }} }
+            - { name: BRIDGE_STATUS_POLL_S, value: {{ .Values.config.statusPollSeconds | quote }} }
+            - { name: BRIDGE_CR_NAMESPACE, value: {{ .Values.config.crNamespace | default .Release.Namespace | quote }} }
+            {{- end }}
             {{- if .Values.config.testExitAfterPublish }}
             - { name: BRIDGE_TEST_EXIT_AFTER_PUBLISH, value: {{ .Values.config.testExitAfterPublish | quote }} }
             {{- end }}
@@ -68,10 +79,14 @@ spec:
             failureThreshold: 3
           resources: {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if .Values.legacy.mount }}
             - { name: legacy-data, mountPath: {{ .Values.legacy.mountPath }}, readOnly: {{ .Values.legacy.readOnly }} }
+            {{- end }}
             - { name: tmp, mountPath: /tmp }
       volumes:
+        {{- if .Values.legacy.mount }}
         - name: legacy-data
           persistentVolumeClaim: { claimName: {{ .Values.legacy.claimName }}, readOnly: {{ .Values.legacy.readOnly }} }
+        {{- end }}
         - name: tmp
           emptyDir: { sizeLimit: {{ .Values.tmpSize }} }

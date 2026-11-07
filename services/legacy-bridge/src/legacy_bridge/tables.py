@@ -1,5 +1,6 @@
 """Table specs: the tailer is generic; a table is added by values plus a row-to-envelope mapping.
-1.0.0 wired `alarms`; 1.1.0 (cycle 8) adds `scte35` (design docs/cycle8-scte35-service.md section 4). Still one table per process."""
+1.0.0 wired `alarms`; 1.1.0 (cycle 8) adds `scte35` (design docs/cycle8-scte35-service.md section 4); 1.3.0 (cycle 10) adds `events` (host health,
+docs/cycle10-notification-service.md section 3). Still one table per process."""
 from __future__ import annotations
 
 import json
@@ -50,6 +51,11 @@ def _scte35_data(row: tuple, bridged_at: float) -> dict[str, Any]:
     return data
 
 
+def _health_data(row: tuple, bridged_at: float) -> dict[str, Any]:
+    rid, _ts, source, severity, code, message = row
+    return {"origin": "legacy", "legacy_id": rid, "severity": severity, "source": source, "code": code, "message": message, "bridged_at": bridged_at}
+
+
 ALARMS = TableSpec(
     name="alarms",
     columns=("id", "ts", "stream_id", "priority", "code", "message", "pid", "value", "acknowledged"),
@@ -73,7 +79,21 @@ SCTE35 = TableSpec(
     bad_row=lambda row: _scte35_event(row[6]) is None,
 )
 
-TABLES = {"alarms": ALARMS, "scte35": SCTE35}
+# 1.3.0 (cycle 10): legacy `events` (id INTEGER PRIMARY KEY, ts, severity, source, code, message; store.py:80). No sync / anti-entropy: the consumer
+# (notification-service) only needs the live tail, and nobody asks for a resync of this subject. The third column is the row's `source`, which becomes the
+# envelope's source_id (every bridged table starts with id, ts, <source>).
+EVENTS = TableSpec(
+    name="events",
+    columns=("id", "ts", "source", "severity", "code", "message"),
+    raised_subject="si.v1.health.event",
+    sync_subject="si.v1.health.sync",
+    schema_raised="si.health.event",
+    schema_sync="si.health.sync",
+    msg_prefix="legacy-core/events",
+    build_data=_health_data,
+)
+
+TABLES = {"alarms": ALARMS, "scte35": SCTE35, "events": EVENTS}
 
 
 def spec_for(name: str) -> TableSpec:

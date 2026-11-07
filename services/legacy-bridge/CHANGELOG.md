@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0
+- Migration cycle 10 (docs/cycle10-notification-service.md section 3). Two more releases of the same image; the alarms, scte35 and metrics releases are NOT upgraded by this cycle.
+- Table spec `events` (`BRIDGE_TABLES=events`, release `legacy-bridge-events`): legacy `events` rows (host health: SERVICE_START, HIGH_CPU, DISK_LOW, ... and `*_OK`)
+  become `si.v1.health.event` (`api/events/health.event.schema.json`, Nats-Msg-Id `legacy-core/events/<id>/<repr(ts)>`, source_id = the row's `source`). Live tail from the first
+  start (no backfill), KV key `events`, no sync / anti-entropy. The generic tailer is unchanged.
+- `status` mode (`BRIDGE_TABLES=status`, release `legacy-bridge-status`, new module `status.py`, no SQLite): polls legacy-core `GET /api/status` every 2 s and writes one entry per source
+  to KV `SOURCE_STATE` (key = LiveSource CR name, `engine_hint: legacy`, `polled_at`, value capped at 64 KiB) and a heartbeat `{polled_at, ok, count, error}` to `SI_LEGACY_BRIDGE/status`
+  on every poll, failed ones included. Sources whose CR has `streaminsight.io/record=probe` (with `engine=probe`) are skipped (their probe pod owns the key); nothing is written until
+  the first successful LiveSource list (read-only Role, stdlib REST, no new dependency).
+
 ## 1.2.0
 - Migration cycle 9: the `ts`-tail mode for `metrics`, `pid_metrics` and `srt_metrics` (`BRIDGE_TABLES=metrics,pid_metrics,srt_metrics`), run as a third
   Deployment/release `legacy-bridge-metrics`. These tables have no stable rowid, so each is tailed by `ts` per stream (`WHERE stream_id=? AND ts > cursor`,
