@@ -4,15 +4,14 @@ source "$(dirname "$0")/common.sh"
 ver=$(K version -o json 2>/dev/null | jq -r '.serverVersion|"\(.major).\(.minor)"' | tr -d '+')
 echo "  server version $ver"; check "Kubernetes >= 1.33 (in-place resize beta, stable 1.35)" python3 -c "import sys;a,b=map(int,'$ver'.split('.')[:2]);sys.exit(0 if (a,b)>=(1,33) else 1)"
 check "pods/resize subresource served" bash -c "kubectl get --raw /api/v1 | jq -e '.resources[]|select(.name==\"pods/resize\")'"
-crd=$(K get crd livesources.streaminsight.io -o json)
-check "CRD livesources has status.sizing / measured / restarts" bash -c "echo '$crd' | jq -e '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties|has(\"sizing\") and has(\"measured\") and has(\"restarts\")'"
+check "CRD livesources has status.sizing / measured / restarts" bash -c "kubectl get crd livesources.streaminsight.io -o json | jq -e '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties|has(\"sizing\") and has(\"measured\") and has(\"restarts\")'"
 check "CRD proberollouts exists" K get crd proberollouts.streaminsight.io
 check "PriorityClass si-probe" K get priorityclass si-probe
 img=$(probe_image); echo "  probe image $img"
 check "probe-worker 1.1.x deployed (KV cgroup fields, set_active)" bash -c "[[ '$img' == *:1.1.* ]]"
 check "operator Deployment has 2/2 Ready" bash -c "[[ \"\$(kubectl -n $STG_NS get deploy source-controller -o jsonpath='{.status.readyReplicas}')\" == 2 ]]"
 L=$(leader_pod); echo "  leader $L"; check "Lease source-controller has a holder" test -n "$L"
-check "leader reports si_leader 1" bash -c "[[ \"\$(KS get --raw /api/v1/namespaces/$STG_NS/pods/$L:8080/proxy/metrics | awk '/^si_leader /{print \$2}')\" == 1 ]]"
+check "leader reports si_leader 1" bash -c "[[ \"\$(kubectl -n $STG_NS get --raw /api/v1/namespaces/$STG_NS/pods/$L:8080/proxy/metrics | awk '/^si_leader /{print \$2}')\" == 1 ]]"
 sa="system:serviceaccount:$STG_NS:source-controller"
 check "operator can patch pods/resize" bash -c "[[ \"\$(kubectl auth can-i patch pods --subresource=resize -n $ING_NS --as=$sa)\" == yes ]]"
 check "operator can NOT read Secrets" bash -c "[[ \"\$(kubectl auth can-i get secrets -n $ING_NS --as=$sa)\" == no && \"\$(kubectl auth can-i list secrets -n $ING_NS --as=$sa)\" == no ]]"

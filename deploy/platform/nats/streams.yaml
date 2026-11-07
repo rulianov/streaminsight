@@ -49,3 +49,9 @@ spec:
                   --max-bucket-size 64MiB --max-value-size 65536
               fi
               nats $S stream info KV_SOURCE_STATE_SHADOW >/dev/null
+              # Cycle 13: primary probe state (same settings as the shadow bucket; written by probes with PROBE_SHADOW=false).
+              if nats $S kv info SOURCE_STATE >/dev/null 2>&1; then echo "SOURCE_STATE exists"; else
+                nats $S kv add SOURCE_STATE --history 1 --ttl 90s --storage file --replicas 1 \
+                  --max-bucket-size 64MiB --max-value-size 65536
+              fi
+              nats $S stream info KV_SOURCE_STATE >/dev/null
