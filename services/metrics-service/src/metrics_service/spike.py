@@ -1,6 +1,6 @@
 """Spikes S1 (float order) and S2 (pid order), design 8.1, as a library and a command:
 
-    python -m metrics_service.spike --legacy-db /var/lib/streamscope/streamscope.db --stream S --hours 24 --pg-url postgresql://... --schema msspike
+    python -m metrics_service.spike --legacy-db /var/lib/streamscope/streamscope.db --stream S --hours 24 --schema msspike   (MS_DB_URL in the environment)
 
 Copies the rows of one stream (read-only ATTACH of the legacy file) into a scratch SQLite created by the REAL baseline `Store`, loads the same rows
 into a scratch PostgreSQL schema through the writer code path (Applier), then runs the baseline queries (`metric_series`, `bitrate_series`,
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -103,10 +104,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stream", required=True)
     ap.add_argument("--hours", type=float, default=24.0)
     ap.add_argument("--until", type=float, default=None, help="end of the window (default: the newest ts of the stream)")
-    ap.add_argument("--pg-url", required=True)
+    ap.add_argument("--pg-url", default=os.environ.get("MS_DB_URL", ""), help="default: $MS_DB_URL (never pass a password on a command line)")
     ap.add_argument("--schema", default="msspike", help="scratch schema, created and DROPPED by this command")
     ap.add_argument("--keep", action="store_true")
     args = ap.parse_args(argv)
+    if not args.pg_url:
+        print("set MS_DB_URL or --pg-url")
+        return 2
     from .partitions import Partitions
     from .store import PgStore
     src = sqlite3.connect(f"file:{args.legacy_db}?mode=ro", uri=True)
