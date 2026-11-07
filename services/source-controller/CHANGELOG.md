@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.4
+- F-10 (real cause): kopf's `operator()` calls `loop.add_signal_handler(SIGINT/SIGTERM, ...)` while it spawns its tasks, REPLACING the handler 1.0.3 installed; the old leader never saw the signal. New `shutdown.py`: the handler is installed again once kopf is ready (`ready_flag`), and the same path also runs when the kopf task ends. On SIGTERM it logs `signal.received`, stops the work and releases the Lease (holder cleared, duration 1 s) from its own thread, logs `lease.released` with the seconds taken, and the process waits (max 5 s) for the release. Tests use a REAL SIGTERM delivered to the test process: without the re-install the signal is swallowed (the 1.0.3 behaviour), with it the Lease is released in well under a second.
+- Entrypoint checked: exec form (`ENTRYPOINT ["python", "-m", "source_controller"]`), so python is PID 1 and receives SIGTERM once a handler exists; no children to reap, so no tini; `terminationGracePeriodSeconds` 20 is ample. A test pins the exec form.
+- F-13c: `si_sources_unschedulable{reason}` uses a fixed set (NoMulticastNode, InsufficientCPU, InsufficientMemory, Other, none); the scheduler message stays in the CR.
+
 ## 1.0.3
 - F-9: Event `generateName` is `<cr>-` (the trailing dot made the generated name invalid, 422); the logged API detail is 1500 characters.
 - F-10: on SIGTERM the Lease is released at once (holder cleared, duration 1 s, renew time in the past) from the signal handler, and the elector never renews or re-acquires afterwards; the standby takes over without waiting for the 15 s expiry.

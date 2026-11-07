@@ -20,6 +20,7 @@ from .caches import Caches
 from .config import Config
 from .events import Recorder
 from .health import Health
+from .shutdown import Shutdown
 from .httpd import serve
 from .ingest import KvIngest
 from .kube import KubeApi
@@ -118,13 +119,8 @@ async def run(cfg: Config) -> int:
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     elector_ref: list[LeaderElector] = []
-
-    def on_signal() -> None:
-        stop.set()
-        if elector_ref:                                           # give the Lease back NOW and never renew again (cluster test F-10)
-            threading.Thread(target=elector_ref[0].release, daemon=True).start()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        loop.add_signal_handler(sig, on_signal)
+    shutdown = Shutdown(stop, lambda: elector_ref[0].release() if elector_ref else None)
+    shutdown.install(loop)                                       # until kopf starts; kopf then REPLACES it, so it is installed again below
     metrics = Metrics()
     health = Health(max_reconcile_s=max(180.0, 3 * cfg.replace_pending_timeout_s / 10))
     serve(cfg.http_port, metrics, health.problems)
@@ -232,13 +228,28 @@ async def run(cfg: Config) -> int:
     tasks += [asyncio.create_task(run_worker(queue, handle, stop, on_error)) for _ in range(cfg.workers)]
     import kopf
     registry = build_registry(caches, queue, loop, cfg)
-    tasks.append(asyncio.create_task(kopf.operator(registry=registry, namespaces=[cfg.namespace], standalone=True, clusterwide=False,
-                                                   liveness_endpoint=None, stop_flag=stop)))
+    kopf_ready = asyncio.Event()
+    kopf_task = asyncio.create_task(kopf.operator(registry=registry, namespaces=[cfg.namespace], standalone=True, clusterwide=False,
+                                                  liveness_endpoint=None, stop_flag=stop, ready_flag=kopf_ready))
+    kopf_task.add_done_callback(lambda _t: shutdown.trigger("kopf ended"))     # kopf took the signal itself, or died: same path
+    tasks.append(kopf_task)
+
+    async def reinstall_signals() -> None:
+        try:
+            await asyncio.wait_for(kopf_ready.wait(), 60.0)
+        except asyncio.TimeoutError:
+            pass
+        shutdown.install(loop)                                   # after kopf's own handlers: ours win (F-10)
+        log("signals.installed")
+    tasks.append(asyncio.create_task(reinstall_signals()))
     for task, name in zip(tasks, ["ticker", "renew", "housekeeping", "census", "metrics_fallback", "nats", "kv_shadow", "kv_primary"] + [f"worker{i}" for i in range(cfg.workers)] + ["kopf"]):
         if name != "nats":                                        # the NATS connect task ends normally once connected
             health.watch_task(name, task)
     await stop.wait()
-    elector.release()
+    for _ in range(50):                                          # let the Lease release finish before the loop goes away
+        if shutdown.released_at is not None:
+            break
+        await asyncio.sleep(0.1)
     for task in tasks:
         task.cancel()
     return 0

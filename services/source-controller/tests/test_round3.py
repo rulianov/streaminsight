@@ -71,8 +71,8 @@ class MulticastConditionTests(unittest.TestCase):
         rig.step(name, start=False)
         rig.rec.census()
         text = rig.metrics.render()
-        self.assertRegex(text, r'si_sources_unschedulable\{reason="0/1 nodes are available[^"]*"\} 1')
-        self.assertNotIn('reason="none"', text.split("si_sources_unschedulable", 1)[1].splitlines()[0])
+        self.assertIn('si_sources_unschedulable{reason="NoMulticastNode"} 1', text)          # fixed label set, the scheduler text stays in the CR (F-13c)
+        self.assertNotIn("nodes are available", text)
 
     def test_label_values_are_escaped(self):
         m = Metrics()
@@ -108,3 +108,14 @@ class RolloutStatusTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnschedulableClassTests(unittest.TestCase):
+    def test_F13c_fixed_label_set(self):
+        from source_controller.reconciler import unschedulable_class as uc
+        cfg = lambda r: {"conditions": [{"type": "ConfigValid", "reason": r}]}
+        self.assertEqual(uc({**cfg("NoMulticastNode"), "reason": "whatever"}), "NoMulticastNode")
+        self.assertEqual(uc({"reason": "0/1 nodes are available: 1 Insufficient cpu."}), "InsufficientCPU")
+        self.assertEqual(uc({"reason": "0/1 nodes: 1 Insufficient memory. preemption: ..."}), "InsufficientMemory")
+        self.assertEqual(uc({"reason": "0/1 nodes are available: 1 node(s) had untolerated taint"}), "Other")
+        self.assertEqual(uc({}), "Other")

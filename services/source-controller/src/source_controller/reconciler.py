@@ -87,6 +87,19 @@ class Ctx:
     hash: str
 
 
+def unschedulable_class(status: dict[str, Any]) -> str:
+    """Fixed label set for si_sources_unschedulable (no scheduler text as a label: cardinality). The message stays in the CR."""
+    for cond in status.get("conditions") or []:
+        if cond.get("type") == C.C_CONFIG and cond.get("reason") == "NoMulticastNode":
+            return "NoMulticastNode"
+    text = (status.get("reason") or "").lower()
+    if "insufficient cpu" in text:
+        return "InsufficientCPU"
+    if "insufficient memory" in text:
+        return "InsufficientMemory"
+    return "Other"
+
+
 class Reconciler:
     def __init__(self, cfg: Config, kube: Kube, caches: Caches, sizer: Sizer, kv: KvCache, messenger: Messenger, builder: PodBuilder,
                  metrics: Metrics, events: Recorder, clock: Callable[[], float] = time.time, mono: Callable[[], float] = time.monotonic) -> None:
@@ -845,7 +858,7 @@ class Reconciler:
             if phase == "Pending":
                 pending[cls] = pending.get(cls, 0) + 1
             if phase == "Unschedulable":
-                key = (status.get("reason") or "unknown")[:60]
+                key = unschedulable_class(status)
                 unsched[key] = unsched.get(key, 0) + 1
         for name in ("si_sources", "si_sources_pending", "si_sources_unschedulable"):
             self.metrics.clear(name)
