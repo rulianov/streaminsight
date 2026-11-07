@@ -64,3 +64,25 @@ Neither image has pytest; tests were run with `python -m unittest discover -s te
   - F-9 (low): `event.failed reason=Created error=Invalid` when recording the pod-created Event.
   - Not seen: scratch pod deletion log line; the pod was removed after the CR delete (0 c13 pods afterwards), timing within 10 s not measured separately from T0.
 - Release again after fixes: `helm upgrade source-controller deploy/source-controller -n streaminsight-staging --reuse-values --set image.tag=<new> --set replicaCount=2`. Rollback / hold: `--set replicaCount=0`.
+
+## Fix release 1.0.2 (step 4, 2026-11-06 evening, user-approved; operator LEFT RUNNING, 2 replicas, for the tester)
+- Image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-controller:1.0.2-994eac5, digest sha256:b9b5fd7dada3e6eca7c79b71695db536d50fb7a52a90cb31766bb0063dfdc8bf
+  (Kaniko Job kaniko-source-controller-1-0-2-994eac5-200153; context from prepare-context.sh, template rev 1eabf4374f55). Unit tests inside the image (throwaway pod sc-ut-102, deleted): 143 tests OK (5 skipped).
+  probe-worker unchanged (1.1.0-e077ac8).
+- Helm rev 7: `helm upgrade source-controller deploy/source-controller -n streaminsight-staging --reset-then-reuse-values --set image.tag=1.0.2-994eac5 --set replicaCount=2`.
+  Rollout succeeded, both pods Ready. Rollback: `helm rollback source-controller 6 -n streaminsight-staging` (rev 6 = 1.0.1, 0 replicas) or `--set replicaCount=0`.
+- Smoke (pods started 20:04 PST, sampled every ~55 s until 20:18):
+  - F-7 fixed: both pods 1/1 Ready, 0 restarts for 14+ minutes (previous release went 0/1 at about 4 min); /readyz on the leader `{"status": "ok", "problems": []}`.
+  - Lease holder = source-controller-79df96f7f4-bxrkt (si_leader 1); the other pod standby.
+  - No LoginError / authentication failure. SOURCE_STATE and SOURCE_STATE_SHADOW both `kv.watching`.
+  - F-8 fixed: 0 lines matching denied/forbidden/cannot list/Not enough permissions in the leader log (the whole log has only 8 lines).
+  - Reconcile rate: si_reconcile_duration_seconds_count 961 -> 976 in 2 min (about 7 per min for 13 ForeignPod CRs, queue depth 12); the 960 at 15 min include the start-up burst and the T0 scratch CR.
+  - 13 LiveSource specs and annotations identical; resourceVersion changed on 12 of 13 CRs (operator status writes, expected). 13 cycle 12 fixture pods unchanged
+    (the only diff in streaminsight-ingest is the cycle12-shadow cron pod rotating); no c13 pod left in streaminsight-ingest after T0 cleanup.
+  - F-9, the logged event.failed line (detail is cut at 300 characters by the code, so the end of the message is missing):
+    `{"ts": 1794024293.161, "level": "warning", "event": "event.failed", "reason": "Created", "error": "Invalid", "detail": "422 {\"kind\":\"Status\",\"apiVersion\":\"v1\",\"metadata\":{},\"status\":\"Failure\",\"message\":\"Event \\\"c13-t0.jh2sj\\\" is invalid: metadata.generateName: Invalid value: \\\"c13-t0.\\\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alpha"}`
+    Cause: the Event's generateName is `<cr>.` (trailing dot); the API requires a name that ends alphanumeric. Fix for the coder: avoid the trailing dot (e.g. `<cr>-` or an explicit name) and check with a dry-run create. Still open (low).
+  - T0 (00-t0-preconditions.sh), run once: 16 pass, 2 fail. Failures: "probe never reported running" (the KV read of SOURCE_STATE_SHADOW for c13-t0 returned nothing within 120 s;
+    the pod was created at 20:04:53 by the operator and reached Running) and, as a consequence, "KV bitrate follows the generator rate file" (no samples). The generator itself reported 12.00 Mb/s achieved.
+    Not analysed further (the 1.0.1 run failed only the bitrate check; the earlier step "probe reports running" was not reached then). The scratch CR/generator were cleaned by the script.
+- Nothing else touched: no legacy-core change, no CR edit/delete, no handover, no gates, VAP not installed.
