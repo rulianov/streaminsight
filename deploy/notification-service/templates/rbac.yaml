@@ -1,0 +1,56 @@
+# Design 8. The Role on Secrets names ONE Secret (get/update/patch by resourceName): no list, no watch, no create (RBAC cannot restrict create by name; the chart
+# creates the Secret). LiveSources are read only. Leases: get/update of its own name, create (cannot be restricted by name).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "nt.fullname" . }}
+  labels: {{- include "nt.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "nt.fullname" . }}
+  labels: {{- include "nt.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ .Values.secrets.webhooksName | quote }}]
+    verbs: [get, update, patch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [{{ include "nt.fullname" . | quote }}]
+    verbs: [get, update]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "nt.fullname" . }}
+  labels: {{- include "nt.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ include "nt.fullname" . }} }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "nt.fullname" . }}, namespace: {{ .Release.Namespace }} }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "%s-livesources" (include "nt.fullname" .) }}
+  namespace: {{ .Values.config.ingestNamespace }}
+  labels: {{- include "nt.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [streaminsight.io]
+    resources: [livesources]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "%s-livesources" (include "nt.fullname" .) }}
+  namespace: {{ .Values.config.ingestNamespace }}
+  labels: {{- include "nt.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ printf "%s-livesources" (include "nt.fullname" .) }} }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "nt.fullname" . }}, namespace: {{ .Release.Namespace }} }

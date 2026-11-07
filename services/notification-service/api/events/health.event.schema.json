@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.health.event v1",
+  "description": "A service-health event of the host (legacy-core's events table: SERVICE_START, HIGH_CPU, DISK_LOW, ... and their *_OK recoveries). Subject si.v1.health.event, header Nats-Msg-Id legacy-core/events/<id>/<repr(ts)>. Producer today: legacy-bridge 1.3.0, release legacy-bridge-events (tails the legacy events table); from cycle 15 node-agent / health-service with another `origin`. Consumer: notification-service (rules with health=true).",
+  "type": "object",
+  "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
+  "properties": {
+    "schema": {"const": "si.health.event"},
+    "v": {"const": 1},
+    "id": {"type": "string", "description": "uuid5 of the Nats-Msg-Id; the dedupe key of notification-service"},
+    "ts": {"type": "number"},
+    "source_id": {"type": "string"},
+    "producer": {"type": "string"},
+    "data": {
+      "type": "object",
+      "required": ["severity", "code", "message"],
+      "properties": {
+        "origin": {"type": "string"},
+        "legacy_id": {"type": "integer"},
+        "severity": {"type": "string", "description": "info | warning | critical (anything else is treated as info by the notifier)"},
+        "source": {"type": "string"},
+        "code": {"type": "string"},
+        "message": {"type": "string"},
+        "bridged_at": {"type": "number"}
+      }
+    }
+  }
+}

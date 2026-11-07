@@ -1,0 +1,28 @@
+# The scratch release of the cycle 10 gates (install: tests/cycle10/scratch.sh). Test mode ON, redirect to the in-cluster mock, its own schema, Secret, Lease (the release name),
+# KV buckets and LiveSource namespace, and NO internet egress. The main release cannot be given any of this (chart `fail` checks).
+scratch: true
+database:
+  schema: c10scratch
+secrets:
+  webhooksName: si-notify-webhooks-c10
+config:
+  kvSourceState: SOURCE_STATE_C10
+  kvBridge: SI_LEGACY_BRIDGE_C10
+  ingestNamespace: si-c10-scratch
+  defaultInstance: c10host
+  timezone: UTC
+  agentVersion: "0.14.0"
+  heartbeatRequiresHealthy: true
+testMode:
+  enabled: true
+  redirect: http://mock-webhook.si-c10-scratch.svc:8080
+networkPolicy:
+  enabled: true
+  allowInternet: false
+  extraEgress:
+    - to:
+        - podSelector: { matchLabels: { app: mock-webhook } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+podDisruptionBudget:
+  enabled: false

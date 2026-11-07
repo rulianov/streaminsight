@@ -1,0 +1,51 @@
+openapi: 3.0.3
+info:
+  title: StreamInsight notification-service
+  version: 1.0.0
+  description: >
+    The monolith's /api/notifications routes (same shapes, status codes and error texts; `path` is "postgresql:<schema>.settings") plus the additive
+    /v1/notifications API. Every replica serves it; only the Lease holder sends. The route is OFF until the cluster gates pass.
+paths:
+  /api/notifications:
+    get:
+      summary: Settings (secrets replaced by a hint), revision, delivery log (last 200), per-channel stats, heartbeat, inputs down, dropped count
+      responses: {"200": {description: ok}, "503": {description: database unavailable}}
+    post:
+      summary: Save settings. Content-Type must be application/json (400 "send settings as application/json").
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                settings: {type: object}
+                revision: {type: string, description: "from GET; a mismatch is 400 'notification settings were changed elsewhere; reload the page'"}
+      responses: {"200": {description: the new public view}, "400": {description: validation error ({error})}, "503": {description: database or webhook Secret unavailable}}
+  /api/notifications/test:
+    post:
+      summary: Send one test message to a destination (one attempt, runs on the replica that took the request)
+      responses: {"200": {description: '{"ok": true}'}, "400": {description: '{error}, e.g. "Slack rejected the test: HTTP 404: no_service"'}}
+  /v1/notifications/status:
+    get:
+      summary: Leader, epoch, consumer lag, feed state, outbox counts
+      responses: {"200": {description: ok}}
+  /v1/notifications/deliveries:
+    get:
+      summary: Outbox rows (no bodies), newest first, keyset paging (`after` = next_after)
+      parameters:
+        - {name: state, in: query, schema: {type: string, enum: [queued, sending, sent, failed, dead]}}
+        - {name: channel, in: query, schema: {type: string}}
+        - {name: after, in: query, schema: {type: integer}}
+        - {name: limit, in: query, schema: {type: integer, default: 100, maximum: 1000}}
+      responses: {"200": {description: ok}}
+  /v1/notifications/deliveries/{id}/retry:
+    post:
+      summary: Re-queue a dead or failed delivery (409 otherwise). The leader sends it with 3 fresh attempts.
+      responses: {"202": {description: queued}, "409": {description: not dead or failed}}
+  /v1/notifications/inputs:
+    get:
+      summary: Input-down detector state per source
+      responses: {"200": {description: ok}}
+  /healthz: {get: {responses: {"200": {description: the tick (leader) or the Lease loop (standby) made progress within 30 s / 60 s}}}}
+  /readyz: {get: {responses: {"200": {description: PostgreSQL reachable}}}}
+  /metrics: {get: {responses: {"200": {description: Prometheus text}}}}

@@ -1,0 +1,94 @@
+# Cycle 10, design: docs/cycle10-notification-service.md, notes: docs/cycle10-implementation.md. Install with `-n streaminsight-staging`.
+# PREREQUISITES (main session / deployer, docs/cycle10-shared-snippets.md): EVENTS subject si.v1.health.>, CNPG role `notify` + deploy/notification-service/db-init.sh,
+# NATS permissions, alarm-service publishRecorded=true, release legacy-bridge-events / legacy-bridge-status (cluster-test stage).
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/notification-service   (required)
+  repository: ""
+  tag: ""                       # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+fullnameOverride: ""            # default: the release name; it is also the Lease name and the prefix of the object names
+replicaCount: 2                 # one active (Lease + PostgreSQL epoch), one hot standby; both serve the API
+runAsUser: 10001
+podAnnotations: {}              # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+nodeSelector: {}
+tolerations: []
+
+# A SCRATCH release (tests/cycle10) sets scratch=true: only then may testMode be on. The main release can never send to a redirect (chart `fail`).
+scratch: false
+
+database:
+  secretName: notify-service-db # created by deploy/notification-service/db-init.sh; never in git / values. Key `uri` holds the connection URI.
+  secretKey: uri
+  schema: notify                # the scratch release uses its own schema in the same database (c10scratch)
+  migrate: true                 # pre-install/pre-upgrade hook Job: `python -m notification_service migrate` (additive, idempotent)
+
+secrets:
+  # The webhook Secret: created EMPTY by this chart when it does not exist (lookup; helm.sh/resource-policy keep) and filled only through the API or the import Job.
+  # NEVER put a webhook URL or a bot token in a values file or in git.
+  webhooksName: si-notify-webhooks
+  create: true
+
+config:
+  natsUrl: nats://nats.streaminsight-data.svc:4222
+  stream: EVENTS
+  alarmSubject: si.v1.alarm.recorded
+  healthSubject: si.v1.health.event
+  kvSourceState: SOURCE_STATE
+  kvBridge: SI_LEGACY_BRIDGE
+  ingestNamespace: streaminsight-ingest      # where the LiveSource CRs live (read-only Role is created there)
+  defaultInstance: tsanalyzer                # Q4: payloads show this when instance_name is empty (staging legacy: tsanalyzer; production: localhost.localdomain)
+  timezone: UTC                              # Q5 OPEN: the production zone is unknown; `_when` prints it ("Nov 07 14:03:21 UTC"). Needs tzdata in the image for anything but UTC.
+  agentVersion: "0.14.0"                     # User-Agent StreamInsight/<version> (the legacy-core image version)
+  maxAlarmAgeSeconds: 3600                   # Q6: recorded alarms older than this when processed are skipped and counted
+  feedStaleSeconds: 10
+  probeStaleSeconds: 10
+  indoubtPolicy: resend                      # Q2: resend | drop (a send in flight at a hard kill)
+  retry: parity                              # Q1: parity (3 attempts, then a visible dead letter) | extended (2,4,8.. s up to 300 s, at most 1 h)
+  heartbeatRequiresHealthy: true             # Q3 (proposal): ping only while NATS and the feeds are healthy; false = legacy behaviour (ping while alive)
+  drainSeconds: 10
+  httpsProxy: ""                             # Q10: urllib honours it, as legacy does
+
+# Test mode (scratch release only): every outgoing webhook scheme and host is rewritten to `redirect`, path and query are kept.
+testMode:
+  enabled: false
+  redirect: ""                  # e.g. http://mock-webhook.si-c10-scratch.svc:8080
+
+resources:
+  requests: { cpu: "50m", memory: 128Mi }
+  limits: { cpu: "500m", memory: 384Mi }
+terminationGracePeriodSeconds: 30
+tmpSize: 32Mi
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+service:
+  port: 80
+httpPort: 8080
+
+# Egress: DNS, NATS and PostgreSQL (streaminsight-data), the API server, and the internet on 80/443 EXCEPT the pod and service CIDRs (an SSRF through
+# heartbeat_url to in-cluster services is blocked; private LAN monitors stay reachable). k3s enforces NetworkPolicy with its embedded kube-router controller.
+networkPolicy:
+  enabled: true
+  dataNamespace: streaminsight-data
+  dnsNamespace: kube-system
+  apiServerCidrs: ["192.0.2.105/32"]         # k3s: the node address (the apiserver listens on 6443 there). Change for another cluster.
+  apiServerPorts: [6443, 443]
+  allowInternet: true                        # the scratch release sets false: its only way out is extraEgress (the mock)
+  internetPorts: [443, 80]
+  exceptCidrs: ["10.42.0.0/16", "10.43.0.0/16"]
+  extraEgress: []
+
+# Gateway route (strangler): DEFAULT FALSE until the gates pass (design 6); the main session decides.
+route:
+  enabled: false
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []
+
+# Optional one-shot import of a legacy notifications.json (rollout step 6): the file comes from a Secret YOU create (kubectl create secret generic ... --from-file),
+# is mounted read-only, normalised, its secrets go to the webhook Secret, and the settings row gets the file's revision. Empty today on staging.
+import:
+  enabled: false
+  fileSecret: ""
+  fileKey: notifications.json

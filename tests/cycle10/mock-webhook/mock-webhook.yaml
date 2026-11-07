@@ -1,0 +1,27 @@
+# The in-cluster mock webhook (namespace si-c10-scratch). The script is mounted from ConfigMap mock-webhook-src (created by scratch.sh from mock-webhook/server.py),
+# so no image build is needed: any python image already on the node (the notification-service image) runs it.
+apiVersion: v1
+kind: Service
+metadata: { name: mock-webhook, namespace: si-c10-scratch, labels: { app: mock-webhook, streaminsight.io/fixture: cycle10-scratch } }
+spec:
+  selector: { app: mock-webhook }
+  ports: [{ name: http, port: 8080, targetPort: 8080 }]
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: mock-webhook, namespace: si-c10-scratch, labels: { app: mock-webhook, streaminsight.io/fixture: cycle10-scratch } }
+spec:
+  automountServiceAccountToken: false
+  securityContext: { runAsNonRoot: true, runAsUser: 10001, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: mock
+      image: "${IMAGE}"
+      command: ["python", "/src/server.py"]
+      env: [{ name: MOCK_JSONL, value: /data/requests.jsonl }]
+      ports: [{ containerPort: 8080 }]
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 256Mi } }
+      volumeMounts: [{ name: src, mountPath: /src }, { name: data, mountPath: /data }]
+  volumes:
+    - { name: src, configMap: { name: mock-webhook-src } }
+    - { name: data, emptyDir: {} }
