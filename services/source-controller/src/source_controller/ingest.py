@@ -18,6 +18,8 @@ class KvIngest:
         self.caches, self.kv, self.sizer, self.ps_of, self.enqueue, self.spec_of, self.metrics = caches, kv, sizer, ps_of, enqueue, spec_of, metrics
 
     def on_entry(self, shadow_bucket: bool, cr: str, value: dict[str, Any] | None) -> None:
+        if value is not None and not isinstance(value, dict):
+            return                                              # bridge-fed or foreign entries of another shape
         if value is None:                                       # KV delete / purge / max-age expiry
             self.kv.delete(cr)
             return

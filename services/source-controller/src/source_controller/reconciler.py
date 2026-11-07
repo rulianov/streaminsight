@@ -109,6 +109,7 @@ class Reconciler:
         self.unwanted_since: dict[str, float] = {}
         self.ports_ready = False
         self.shrink_hold: dict[str, tuple[float, str]] = {}          # pod uid -> (until, message): a reverted limit shrink is not retried for 6 h
+        self.foreign_attempts: dict[str, int] = {}
         self.carry: dict[str, tuple[int, str, int, float]] = {}      # break-before-make: sizing of the deleted pod, for its successor
         self._describe()
 
@@ -291,7 +292,8 @@ class Reconciler:
             name = pod["metadata"]["name"]
             w.config = (C.C_CONFIG, "False", "ForeignPod", f"a pod named {name} exists that source-controller does not manage; it is not adopted")
             w.say(w.config[3])
-            w.later(5.0)
+            n = self.foreign_attempts[ctx.name] = self.foreign_attempts.get(ctx.name, 0) + 1
+            w.later(min(self.cfg.resync_s, 5.0 * 2 ** min(n - 1, 10)))      # back off to the resync interval instead of a 5 s hot loop (test F-3)
             return False
         except Invalid as exc:
             w.config = (C.C_CONFIG, "False", "PodRejected", str(exc)[:300])
@@ -299,6 +301,7 @@ class Reconciler:
             return False
         self.metrics.inc("si_api_writes_total", resource="pods", verb="create")
         self.metrics.inc("si_pod_actions_total", action="replace" if old is not None else "create")
+        self.foreign_attempts.pop(ctx.name, None)
         self.caches.upsert_pod(created)
         self.events.emit(ctx.cr, "Replaced" if old is not None else "Created",
                          f"pod {pv.name(created)} ({ctx.cls}, {mbps} Mb/s {basis})" + (f", replacing {pv.name(old)} ({cause})" if old else ""))

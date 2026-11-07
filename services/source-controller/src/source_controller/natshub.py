@@ -59,10 +59,10 @@ class NatsHub:
                     if entry.operation in ("DEL", "PURGE") or not entry.value:
                         handler(shadow, entry.key, None)
                         continue
-                    try:
+                    try:                                        # one odd value must never kill the watch (cycle 13 test F-2: TypeError every 2 s)
                         handler(shadow, entry.key, json.loads(entry.value))
-                    except ValueError:
-                        log("kv.bad_value", level="warning", bucket=bucket)
+                    except Exception as exc:                    # noqa: BLE001
+                        log("kv.bad_value", level="warning", bucket=bucket, error=type(exc).__name__)
             except Exception as exc:                            # noqa: BLE001
                 log("kv.watch_failed", level="warning", bucket=bucket, error=type(exc).__name__)
                 await asyncio.sleep(2.0)

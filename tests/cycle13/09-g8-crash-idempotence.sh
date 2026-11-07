@@ -6,6 +6,7 @@ source "$(dirname "$0")/common.sh"; trap cleanup_scratch EXIT
 tools_up || { bad tools; finish; exit 1; }
 snap() { KI get pods -o json | jq -r '[.items[]|select(.metadata.labels["app.kubernetes.io/managed-by"]=="source-controller")|.metadata.uid]|sort|join(",")'; }
 restart_sum() { KI get pods -l app.kubernetes.io/managed-by=source-controller -o json | jq '[.items[].status.containerStatuses[0].restartCount]|add'; }
+export -f restart_sum snap
 crash() { local l; l=$(leader_pod); KS delete pod "$l" --force --grace-period=0 >/dev/null 2>&1; wait_for 60 "new leader" bash -c "[[ -n \$(kubectl -n $STG_NS get lease source-controller -o jsonpath='{.spec.holderIdentity}') && \$(kubectl -n $STG_NS get lease source-controller -o jsonpath='{.spec.holderIdentity}') != $l ]]"; }
 gen_up g8 20; mkcr c13-g8 c13-g8 "$(gen_url g8)" expected=20000000 seconds=60
 wait_for 150 Running cr_running c13-g8 || bad "not Running"; sleep 620

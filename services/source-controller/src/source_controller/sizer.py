@@ -43,17 +43,21 @@ class Observation:
 
     @staticmethod
     def parse(bucket_is_shadow: bool, value: Mapping[str, Any]) -> "Observation":
-        metrics = value.get("metrics") or {}
-        cg = value.get("cgroup") or {}
-        current, inactive = cg.get("memory_current"), cg.get("inactive_file")
-        ws = max(0, int(current) - int(inactive or 0)) if isinstance(current, int) else None
-        rate = metrics.get("bitrate_bps")
-        return Observation(pod_uid=str(value.get("pod_uid", "")), status=str(value.get("status", "")),
-                           bitrate_bps=float(rate) if isinstance(rate, (int, float)) and math.isfinite(rate) else None, working_set=ws,
-                           memory_max=cg.get("memory_max") if isinstance(cg.get("memory_max"), int) else None,
-                           oom_kill=cg.get("oom_kill") if isinstance(cg.get("oom_kill"), int) else None,
-                           published_at=float(value.get("published_at") or 0.0), recording=bool(value.get("recording")),
-                           shadow=bucket_is_shadow)
+        """Defensive: KV values written by other producers (the legacy bridge) may have other shapes; every field is type checked."""
+        def mapping(x: Any) -> Mapping[str, Any]:
+            return x if isinstance(x, Mapping) else {}
+
+        def number(x: Any) -> float | None:
+            return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) else None
+
+        def integer(x: Any) -> int | None:
+            return x if isinstance(x, int) and not isinstance(x, bool) else None
+        metrics, cg = mapping(value.get("metrics")), mapping(value.get("cgroup"))
+        current, inactive = integer(cg.get("memory_current")), integer(cg.get("inactive_file"))
+        ws = max(0, current - (inactive or 0)) if current is not None else None
+        return Observation(pod_uid=str(value.get("pod_uid", "")), status=str(value.get("status", "")), bitrate_bps=number(metrics.get("bitrate_bps")),
+                           working_set=ws, memory_max=integer(cg.get("memory_max")), oom_kill=integer(cg.get("oom_kill")),
+                           published_at=number(value.get("published_at")) or 0.0, recording=bool(value.get("recording")), shadow=bucket_is_shadow)
 
 
 @dataclass

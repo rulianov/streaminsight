@@ -30,6 +30,8 @@ class KvCache:
     def put(self, bucket_is_shadow: bool, cr: str, value: Mapping[str, Any]) -> str:
         """Returns the pod uid ('' for a legacy entry)."""
         now = self.clock()
+        if not isinstance(value.get("metrics") or {}, dict):
+            value = {**value, "metrics": {}}
         if value.get("engine_hint") != "probe" and not value.get("pod_uid"):
             rate = (value.get("metrics") or {}).get("bitrate_bps")
             if isinstance(rate, (int, float)) and rate > 0:

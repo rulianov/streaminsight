@@ -80,14 +80,16 @@ class ChartTests(unittest.TestCase):
         self.assertEqual(dep["spec"]["replicas"], 2)
         self.assertEqual((spec["securityContext"]["runAsNonRoot"], main["securityContext"]["readOnlyRootFilesystem"], main["securityContext"]["capabilities"]),
                          (True, True, {"drop": ["ALL"]}))
-        self.assertEqual(main["securityContext"]["appArmorProfile"], {"type": "Unconfined"})
+        self.assertNotIn("appArmorProfile", main["securityContext"])               # baseline PSA in streaminsight-staging rejects Unconfined (F-5)
         env = {e["name"]: e.get("value") for e in main["env"]}
         self.assertEqual((env["SC_NAMESPACE"], env["SC_SELF_NAMESPACE"], env["SC_CONFIG_FILE"]),
                          ("streaminsight-ingest", "streaminsight-staging", "/etc/source-controller/config.json"))
         self.assertTrue(env["SC_DEFAULT_IMAGE"].endswith("probe-worker:1.1.0-abc1234"))
         self.assertIn("checksum/config", dep["spec"]["template"]["metadata"]["annotations"])
-        plain = kind(render("appArmorUnconfined=false"), "Deployment")[0]["spec"]["template"]["spec"]["containers"][0]
-        self.assertNotIn("appArmorProfile", plain["securityContext"])
+        forced = kind(render("appArmorUnconfined=true"), "Deployment")[0]["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(forced["securityContext"]["appArmorProfile"], {"type": "Unconfined"})
+        cfg = json.loads(kind(render(), "ConfigMap")[0]["data"]["config.json"])
+        self.assertTrue(cfg["apparmorUnconfined"])                                  # ...while the probe pods it creates keep Unconfined
 
     def test_the_rendered_config_is_accepted_and_has_the_decisions(self):
         from source_controller.config import Config

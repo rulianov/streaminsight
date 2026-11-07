@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+- Fix (cluster test F-1, blocker): `kopf.OperatorRegistry()` has no login handler, so kopf never authenticated and no watch event was delivered. `build_registry` registers `@kopf.on.login` (service account, then kubeconfig).
+- Fix (F-2): a KV value of another shape (legacy bridge entries in `SOURCE_STATE`) raised TypeError and restarted the watch every 2 s; parsing is type-checked and a bad entry is logged and skipped.
+- Fix (F-3): a CR whose pod name is taken by a foreign pod backs off 5 s doubling up to the resync interval instead of a 5 s loop.
+- Chart (F-5): the operator pod is no longer AppArmor Unconfined by default (PodSecurity baseline rejects it); probe pods keep Unconfined through `config.apparmorUnconfined`.
+
 ## 1.0.0
 - First release (migration cycle 13), design `docs/cycle13-source-controller.md`, implementation notes `docs/cycle13-implementation-notes.md`.
 - Reconciles `LiveSource` -> one probe Pod (classes `cni`, `multicast-host`, `listener-host`) from the cycle 12 template and variants, unchanged.

@@ -14,7 +14,8 @@ probeImage: ""
 ingestNamespace: streaminsight-ingest
 replicaCount: 2                 # one leader, one hot standby (Lease)
 runAsUser: 10001
-appArmorUnconfined: true        # design 7: the k3s value, as for every other workload of the platform
+appArmorUnconfined: false       # the OPERATOR pod: namespace streaminsight-staging enforces PodSecurity baseline, which rejects Unconfined. The operator runs no child
+                                # processes and needs none. (Cluster test F-5.)
 podAnnotations: {}              # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
 nodeSelector: {}
 tolerations: []
@@ -41,6 +42,7 @@ config:
     memorySupervisorMiB: 0
     memoryLimitHeadroomMiB: 512  # 256 kernel receive queue + 256 thumbnail decode
     defaultBitrateMbps: 20
+  apparmorUnconfined: true       # the PROBE pods the operator creates in streaminsight-ingest (PSA privileged): the k3s value of plan 10.5; not the operator's own pod
   maxMemoryLimit: 8Gi            # user decision: 8 GiB per pod covers about 100 Mb/s at 60 s capture
   maxNodeFraction: 0.5
   shadowDefault: true            # streaminsight.io/shadow absent: engine=legacy sources still run a shadow pod

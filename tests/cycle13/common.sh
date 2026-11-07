@@ -170,3 +170,7 @@ cleanup_scratch() {
   KI delete deploy,svc,pod -l streaminsight.io/fixture=cycle13-scratch --ignore-not-found --wait=false >/dev/null 2>&1
   KI delete configmap c13-gen-script --ignore-not-found >/dev/null 2>&1
 }
+
+# Helpers are used inside `bash -c "..."` by wait_for / check: export them (and the namespaces) so the child shell sees them (F-4 of docs/cycle13-test-results.md).
+export ING_NS STG_NS DATA_NS NODE_NAME NODE_SSH LOCAL CDIR
+export -f K KI KS cr_json phase live_pods npods active_pod pod_uid restarts spec_res applied_res sizing cond cgroup_max pod_running cr_running leader_pod op_pods metrics_raw metric probe_image

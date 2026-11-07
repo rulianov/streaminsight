@@ -49,6 +49,12 @@ def build_registry(caches: Caches, queue: WorkQueue, loop: asyncio.AbstractEvent
     import kopf
     registry = kopf.OperatorRegistry()
 
+    @kopf.on.login(registry=registry)
+    def login(**kwargs: Any) -> Any:
+        """A bare OperatorRegistry has NO login handler (only the module-level global registry gets the defaults): without this kopf logs
+        "Ran out of valid credentials" and never delivers a watch event (cycle 13 test F-1)."""
+        return kopf.login_with_service_account(**kwargs) or kopf.login_with_kubeconfig(**kwargs)
+
     @kopf.on.startup(registry=registry)
     def configure(settings: kopf.OperatorSettings, **_: Any) -> None:
         settings.posting.enabled = False                         # we post our own, rate-limited Events
