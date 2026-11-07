@@ -25,7 +25,7 @@ gen_up t0 8 && ok "generator c13-gen-t0 up" || bad generator
 mkcr c13-t0 c13-t0 "$(gen_url t0)" expected=10000000
 wait_for 120 "c13-t0 Running" cr_running c13-t0 && ok "scratch CR reached Running" || bad "scratch CR not Running: $(KI get livesource c13-t0 -o jsonpath='{.status.reason}')"
 # Pod Running is not the same as the receiver running: wait for the KV state to say `running` (SRT connect + first samples), THEN step the rate and sample.
-wait_for 120 "KV status running" bash -c "kubectl -n $ING_NS exec si13-drv -- env NATS_URL=nats://nats.$DATA_NS.svc:4222 python -I /work/d_kv.py SOURCE_STATE_SHADOW c13-t0 | grep -q ' running '" && ok "probe reports running in the KV" || bad "probe never reported running: $(kvline c13-t0)"
+wait_for 120 "KV status running" bash -c "kubectl -n $ING_NS exec si13-drv -- env NATS_URL=nats://nats.$DATA_NS.svc:4222 python /work/d_kv.py SOURCE_STATE_SHADOW c13-t0 | grep -q ' running '" && ok "probe reports running in the KV" || bad "probe never reported running: $(kvline c13-t0)"
 gen_rate t0 12; sleep 30
 rates=""; for i in 1 2 3 4 5; do line=$(kvline c13-t0); rates="$rates $(echo "$line" | awk '{print $8}')"; sleep 3; done
 echo "  last KV line: $line"; echo "  bitrate samples (bps):$rates"; echo "  generator log:"; KI logs deploy/c13-gen-t0 --tail=3 2>/dev/null | sed 's/^/    /'

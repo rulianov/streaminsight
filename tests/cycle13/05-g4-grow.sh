@@ -11,7 +11,7 @@ echo "  waiting for the 10 min ring-fill guard"; sleep 620
 pod=$(active_pod c13-g4); uid=$(pod_uid "$pod"); before=$(spec_res "$pod"); echo "  before $before"
 drv d_kv.py SOURCE_STATE_SHADOW c13-g4 | tee "$LOCAL/g4-before.txt"
 # continuity sampler in the background while the step happens
-KI exec si13-drv -- sh -c "rm -f /work/g4.out; python -I /work/d_continuity.py SOURCE_STATE_SHADOW c13-g4 150 1 > /work/g4.out 2>&1 &"
+KI exec si13-drv -- sh -c "rm -f /work/g4.out; python /work/d_continuity.py SOURCE_STATE_SHADOW c13-g4 150 1 > /work/g4.out 2>&1 &"
 sleep 5; t0=$(date +%s); gen_rate g4 $HIGH; echo "  step to $HIGH Mb/s at $(date -u +%T)"
 if [[ "$VARIANT" == safety ]]; then
   wait_for 120 "safety trigger" bash -c "[[ \$(kubectl -n $ING_NS get livesource c13-g4 -o jsonpath='{.status.sizing.lastResizeReason}') == safety-grow ]]" && ok "safety-grow fired" || bad "no safety-grow"

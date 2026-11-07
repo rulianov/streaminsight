@@ -10,7 +10,9 @@ async def main():
     nc = await nats_connect()
     subject, body = f"si.v1.probe.cmd.{sid}.state", b'{"v":1,"args":{}}'
     inbox, replies = nc.new_inbox(), []
-    sub = await nc.subscribe(inbox, cb=lambda m: replies.append((m.data, time.time())))
+    async def on_reply(m):
+        replies.append((m.data, time.time()))
+    sub = await nc.subscribe(inbox, cb=on_reply)
     end, sent, dupes, misses, worst = time.time() + seconds, 0, 0, 0, 0
     run_len = 0
     while time.time() < end:

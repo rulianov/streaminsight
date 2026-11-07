@@ -12,7 +12,7 @@ check "replacement pod created within 5 s of the edit" awk -v a="$t0" -v b="$t1"
 check "old pod still receiving while the new one starts" bash -c "[[ \$(kubectl -n $ING_NS get pod $old -o jsonpath='{.status.phase}') == Running ]]"
 wait_for 90 "old pod gone" bash -c "[[ \$(kubectl -n $ING_NS get pods -l streaminsight.io/cr=c13-g2 --no-headers | wc -l) -eq 1 ]]" && ok "make-before-break finished: one pod" || bad "two pods remain"
 new=$(active_pod c13-g2); check "new pod is the active one and a different uid" test "$(pod_uid "$new")" != "$uid"
-check "KV shows exactly the new pod active" bash -c "[[ \"\$(kubectl -n $ING_NS exec si13-drv -- env NATS_URL=nats://nats.$DATA_NS.svc:4222 python -I /work/d_kv.py SOURCE_STATE_SHADOW c13-g2 | awk '{print \$9}')\" == True ]]"
+check "KV shows exactly the new pod active" bash -c "[[ \"\$(kubectl -n $ING_NS exec si13-drv -- env NATS_URL=nats://nats.$DATA_NS.svc:4222 python /work/d_kv.py SOURCE_STATE_SHADOW c13-g2 | awk '{print \$9}')\" == True ]]"
 uid2=$(pod_uid "$new"); patch_spec c13-g2 '{"position":9100}'; sleep 8
 check "position-only edit: same pod uid, no new pod" bash -c "[[ \"\$(kubectl -n $ING_NS get pod $new -o jsonpath='{.metadata.uid}')\" == '$uid2' && \$(kubectl -n $ING_NS get pods -l streaminsight.io/cr=c13-g2 --no-headers | wc -l) -eq 1 ]]"
 check "position-only edit reached the pod annotation" bash -c "kubectl -n $ING_NS get pod $new -o jsonpath='{.metadata.annotations.streaminsight\.io/spec}' | jq -e '.position==9100'"

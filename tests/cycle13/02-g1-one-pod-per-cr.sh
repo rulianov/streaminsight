@@ -15,5 +15,5 @@ done
 check "every CR has the right number of pods (0 mismatches)" test "$bad_n" -eq 0
 check "no pod without an owner CR" bash -c "! kubectl -n $ING_NS get pods -l app.kubernetes.io/managed-by=source-controller -o json | jq -e '.items[]|select(.metadata.ownerReferences==null or (.metadata.ownerReferences[0].controller!=true))'"
 check "13 real CRs: all Running" bash -c "[[ \$(kubectl -n $ING_NS get livesource -o json | jq '[.items[]|select(.metadata.name|startswith(\"c13-\")|not)|select(.status.phase==\"Running\")]|length') -ge 13 ]]"
-check "si_sources{phase=Running} >= 13" bash -c "awk -v v=\"$(metric 'si_sources\{phase="Running"')\" 'BEGIN{exit !(v>=13)}'"
+check "si_sources{phase=Running} >= 13" bash -c "awk -v v=\"$(metric 'si_sources\{.*phase="Running"')\" 'BEGIN{exit !(v>=13)}'"
 finish

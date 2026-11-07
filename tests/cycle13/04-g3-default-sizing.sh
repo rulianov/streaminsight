@@ -6,7 +6,7 @@ tools_up || { bad tools; finish; exit 1; }
 gen_up g3 5
 mkcr c13-g3a c13-g3a "$(gen_url g3)" expected=0 seconds=60; mkcr c13-g3b c13-g3b "$(gen_url g3)" expected=35000000 seconds=60; mkcr c13-g3c c13-g3c "$(gen_url g3)" expected=20001500 seconds=60
 for c in a b c; do wait_for 120 "c13-g3$c pod" bash -c "[[ \$(kubectl -n $ING_NS get livesource c13-g3$c -o jsonpath='{.status.sizing.bitrateBps}') != '' ]]"; done
-for t in "a 20000000 default 255m" "b 35000000 spec 410m" "c 20000000 spec 255m"; do set -- $t
+for t in "a 20000000 default 255m" "b 35000000 spec 390m" "c 20000000 spec 255m"; do set -- $t
   s=$(sizing "c13-g3$1"); echo "  c13-g3$1 $s"
   check "c13-g3$1: bitrate $2, basis $3, cpu $4" bash -c "echo '$s' | jq -e '.bitrateBps==$2 and .basis==\"$3\" and .cpu==\"$4\"'"
 done

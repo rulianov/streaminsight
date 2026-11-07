@@ -84,10 +84,10 @@ node_pods() { K get pods -A --field-selector "spec.nodeName=$NODE_NAME" -o json;
 
 # ---- tools pod + generators ----------------------------------------------------------------------------------------------------------------------------------------------
 probe_image() { KI get ds probe-worker-node -o jsonpath='{.spec.template.spec.containers[0].image}'; }
-drv() { KI exec -i si13-drv -- env NATS_URL="nats://nats.$DATA_NS.svc:4222" python -I /work/"$@"; }
+drv() { KI exec -i si13-drv -- env NATS_URL="nats://nats.$DATA_NS.svc:4222" python /work/"$@"; }
 tools_up() {
   local want; want="$(probe_image)"
-  if [[ "$(KI get pod si13-drv -o jsonpath='{.status.phase}' 2>/dev/null)" != Running ]]; then
+  if [[ "$(KI get pod si13-drv -o jsonpath='{.status.phase}{.metadata.deletionTimestamp}' 2>/dev/null)" != Running ]]; then
     KI delete pod si13-drv --ignore-not-found --wait=true >/dev/null 2>&1
     cat <<YAML | KI apply -f - >/dev/null
 apiVersion: v1
@@ -123,7 +123,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: { name: c13-gen-$n, labels: { app.kubernetes.io/name: c13-gen-$n, streaminsight.io/fixture: cycle13-scratch } }
 spec:
-  replicas: 1
+  replicas: ${GEN_REPLICAS:-1}
   selector: { matchLabels: { app.kubernetes.io/name: c13-gen-$n } }
   template:
     metadata: { labels: { app.kubernetes.io/name: c13-gen-$n, streaminsight.io/fixture: cycle13-scratch } }
@@ -161,7 +161,7 @@ YAML
   KI create configmap c13-gen-script --from-file=d_gen.py="$CDIR/d_gen.py" --dry-run=client -o yaml | KI apply -f - >/dev/null
   KI rollout status "deploy/c13-gen-$n" --timeout=120s >/dev/null
 }
-gen_rate() { KI exec "deploy/c13-gen-$1" -- sh -c "echo $2 > /tmp/rate"; }                # gen_rate <name> <mbps>
+gen_rate() { local p; for p in $(KI get pods -l app.kubernetes.io/name=c13-gen-$1 -o name); do KI exec "$p" -- sh -c "echo $2 > /tmp/rate"; done; }                # gen_rate <name> <mbps>
 gen_url() { echo "srt://c13-gen-$1.$ING_NS.svc:9000"; }
 gen_down() { local n; for n in "$@"; do KI delete deploy "c13-gen-$n" svc "c13-gen-$n" --ignore-not-found --wait=false >/dev/null; done; }
 
