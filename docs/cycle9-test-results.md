@@ -69,3 +69,37 @@ Start only after D1 is fixed and deployed (the soak compares every row), the wri
     ./16-soak-final.sh                   # after 24 h of window (prints SOAK NOT COMPLETE before); then ./99-cleanup.sh (CLEAN_SOAK=1 to remove the soak objects)
 
 Faults injected on the real pipeline during the soak are logged in ConfigMap cycle9-soak-results (fault_begin / fault_end). The 6 h / 24 h endpoint windows of 05 and G9 real lag are evaluated by 16. 99-cleanup.sh also deletes the two tool pods.
+
+# Attempt 3 (2026-11-07, metrics-service 1.0.1-c6721b1, Helm rev 4; legacy-bridge-metrics 1.2.0 unchanged; routes OFF)
+
+Run from tests/cycle9 with the default kubeconfig. Not run (not approved): Q2, Q3, 07b (Q5), retention/purge on real data, the 24 h soak (15/16: readiness only, below). No production access, no legacy-core change, no route change, no other release touched.
+
+## Verdict: D1 fixed (verified live and in scratch). D2 is not a service defect (harness artefact, see below). No open defect for the coder.
+
+| Gate | Result | Notes |
+|---|---|---|
+| 04-ingest-parity (G3, G8 real) | PASS 8/8 | key sets per (stream, hour) equal legacy SQLite from the bridge window start (09:59 PST): metrics 111,904 rows / 13 streams, pid_metrics 18,361, srt_metrics 1,008 / 7 streams; 0 duplicates; 0 probe rows; 101,450 shadow messages skipped; 0 rejected. The D1 gap is closed |
+| 05 real windows 5 m, 15 m, 1 h (G4/G5/G6/G17) | PASS 3/3 | 1,638 closed-window queries equal to legacy-core byte for byte (status, Content-Type, body) over 13 streams; live /bitrates (5 m, 30 m) equal except the newest 2 s; 20 /api/metrics equal. Windows now include the 10:15 onward range that was empty under D1 |
+| 05 real 6 h / 24 h | CANNOT BE TESTED | the bridge window is 2 h 25 min old (no backfill); the script skips windows larger than the data. Re-run after about 6 h of window, 24 h by 16-soak-final |
+| 07 lag (G9 real), steady-state 10 min delta (no 07b) | PASS | writer histogram delta over 600 s, 7,787 samples: 99.09 % <= 1 s, 100 % <= 2 s (p99 <= 1 s, max <= 2 s; threshold 5 s). Cumulative 07-lag.sh on the fresh writer pod after gate 11 (3,390 rows): p99 <= 2.0 s, max 1.31 s, 4/4 PASS; lag_s 0.0, lag_messages 0, writer 63m CPU / 32Mi |
+| 09 failures (scratch) incl. new case 5b | PASS 38/38 | PG down 60 s / 130 s, NATS restart, 3x bridge kill -9, writer kill, injected delete repaired in 23 s, DB-down fallback, 0 duplicates. Case 5b: rollup_watermark set to now-60 s, 10 min of c9-s03 rows deleted below it: anti-entropy restored them in 11 s, writer Ready and caught up, 0 restarts, 9 rollup_dirty rows recorded (the former D1 INSERT executed), `dead_letter` count 0, key sets equal afterwards, no wedge |
+| 11 rollout/rollback (G14) real | PASS 10/10 | helm upgrade (rev 5), api and writer rollout restart, `helm rollback 4` (rev 6, deployed): metrics Service loop 5 rps, 1,201 requests, all 200, p95 28 ms, max 59 ms; writer caught up; key sets after the rollout equal legacy SQLite: metrics 146,894 rows / 13 streams, pid_metrics 24,102, srt_metrics 1,323 / 7 streams, 0 duplicates (zero lost rows by key sets). Probe-gateway path skipped (historyUrl empty, Q3 not approved) |
+| 14 v1 API | PASS 8/8 | purge without confirmation answered 400 (not executed), resync 202 |
+| 06 (b) receiver restart, scratch | PASS 5/5 (after harness fix) | see D2 below; (a) no RECEIVER_RESTART alarms in the real window (skipped), (c) no c12-synth-srt pod (skipped) |
+| G8 real / G9 real | PASS | 0 probe rows with all probes shadow; lag as above |
+| Cluster state after the run | PASS | metrics-service api 2/2, writer 1/1 Ready, 0 restarts; `dead_letter` 0 rows; ingest status ok; logs of api and writer (2,000 lines each) contain no error/warn/exception lines; legacy-core pod unchanged (0 restarts, age 3d23h), legacy-bridge-metrics unchanged (0 restarts) |
+| 15/16 24 h soak | READINESS ONLY, not started | D1 is fixed, writer Ready, lag <= 2 s steady, 04 passes: the start criteria of the section above are met. Start with ./15-soak-install.sh when approved |
+
+## D2 settled: harness artefact, not a service defect
+
+Evidence (scratch, c9-s01, stand-in R = reference, P = metrics-service api):
+- The bridge's window_start_ts was 1794083910.11 (scratch install). The stand-in SQLite holds a row at ts 1794083907.1597 (written before the bridge started; there is no backfill by design); PG does not have it. A window with `since` earlier than window_start therefore has one more stored sample in R (t 1794083907, first of the response). PG and SQLite are otherwise identical around the junction (checked with SELECT ts for 1794083895..925 and 1794084388..402 on both sides: same 14 timestamps each).
+- 1800 s windows (since before window_start): R 292 samples vs P 291 on every try; only R has t 1794083907, 3 of 3 times. The 300 s window in 06 ran while 300 s still reached back before window_start (scratch 6 min old): same cause. The next 10 sequential 300 s tries (R, P, R) were all equal and R vs R2 never differed.
+- Windows clamped to window_start+1 spanning the stored/live junction (and after a fresh synthetic restart of c9-s01 at 1794084394): 540 samples each, entirely equal. The first 3 samples of both bodies: `{"t":1794083939,"ts":5300237,"pids":{},"stored":true}`, `{"t":1794083940,"ts":7950527,...}`, `{"t":1794083941,"ts":4435967,...}`. Junction (idx 457) in both: ... t 1794084394 (stored), 1794084395 (stored), then live `t` 1794084396.385 with pids {0,256,257,4096} on both, identical values; stored `t` are integer and live `t` fractional in both R and P.
+- The integer vs fractional `t` seen in attempt 2 is the same stored (integer, floored) vs live (fractional) distinction present in R as well; not reproduced as a difference. A one-sample timing tolerance was not needed beyond the clamp; one is kept in 06 for the sequential reads (count within 1).
+- Harness changes: d_parity.py live windows clamp `since` to window_start+1; 06 (b) clamps and tolerates a sample count difference of 1 between two sequential reads. If the user wants the real service to also answer pre-window_start requests, that is a product decision (no backfill), not a defect.
+
+## Observations (no action required)
+- 09 case 5b "rows restored" check compares against a moving 10 min window at 2 rows/s (172 of 97), so it would pass loosely; the stronger evidence is the key-set compare afterwards (equal), rollup_dirty 9 rows and dead_letter 0. A fixed-bound count would be better.
+- Helm history metrics-service: rev 4 (1.0.1), rev 5 (annotation upgrade by gate 11), rev 6 deployed (rollback to 4). No functional change.
+- Scratch objects removed (label si9-scratch, schemas msscratch/msspike absent). Tool pods si9-drv and si9-sqll left in place (do not run 99-cleanup.sh, it deletes them).

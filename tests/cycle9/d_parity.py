@@ -68,7 +68,7 @@ def main():
     for sid in streams:
         for span in (300, 1800):
             until = time.time()
-            q = f"since={until - span!r}&until={until!r}"
+            q = f"since={max(until - span, window_start + 1)!r}&until={until!r}"   # rows older than the bridge window_start are not in PG by design (no backfill): clamp (D2 was this)
             s1, _, b1 = get(ref, f"/api/streams/{sid}/bitrates?{q}")
             s2, _, b2 = get(p, f"/api/streams/{sid}/bitrates?{q}")
             if s1 != 200 or s2 != 200:
