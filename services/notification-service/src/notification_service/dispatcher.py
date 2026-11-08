@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 import psycopg
 
+from . import delivery as dv
 from .config import Config
 from .engine import Engine, State
 from .feeds import Feeds
@@ -99,6 +100,7 @@ class Dispatcher:
         self.backoff = 0.0
         self.finished = threading.Event()
         self.tz_mode: str | None = None
+        self.all_failing = False
 
     # ------------------------------------------------------------------ take-over
     def takeover(self) -> int:
@@ -186,7 +188,7 @@ class Dispatcher:
         if drained:
             self._poll_settings(engine, now, force=True)
         nats_ok = all(s.connected for s in self.sources.values()) if self.sources else True
-        healthy = (nats_ok and self.feeds.kv_synced) if self.cfg.heartbeat_requires_healthy else True      # Q3: ping only while the pipeline is healthy
+        healthy = (nats_ok and self.feeds.kv_synced and not self.all_failing) if self.cfg.heartbeat_requires_healthy else True      # Q3: ping only while the pipeline is healthy
         try:
             new_ids = self._commit(engine, batches, now, healthy)
         except FencedError:
@@ -317,13 +319,15 @@ class Dispatcher:
                 lag[name] = -1
             self.metrics.set("notify_ingest_lag_messages", max(lag[name], 0), consumer=name)
         self.lag = lag
+        summary = dv.refresh_metrics(self.store, self.engine.settings if self.engine else {}, self.metrics, now)
+        self.all_failing = summary["state"] == "failing"          # Q3: no heartbeat while nothing can be delivered anywhere
         counts = self.store.outbox_counts()
         for state, n in counts.items():
             self.metrics.set("notify_outbox", n, state=state)
         self.store.put_status({
             "leader": self.cfg.identity, "epoch": self.epoch, "lag": lag, "outbox": counts,
             "feeds": {"legacy_age_s": self.feeds.legacy_age(), **self.feeds.last_streams},
-            "nats": all(s.connected for s in self.sources.values()) if self.sources else None}, now)
+            "nats": all(s.connected for s in self.sources.values()) if self.sources else None, "delivery_state": summary["state"]}, now)
 
     # ------------------------------------------------------------------ loop
     fenced = False

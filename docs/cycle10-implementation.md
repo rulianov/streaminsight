@@ -20,7 +20,7 @@ Branch `cycle10-design` (worktree `cycle10-design`, merged with main at 79f3a34)
 
 | Suite | Tests | Notes |
 |---|---|---|
-| notification-service | **120** OK | `test_ported` 9, `test_replay_parity` 2 (22 scenarios), `test_vendored` 4, `test_feeds` 14, `test_persistence` 19, `test_sender` 12, `test_service` 11, `test_api` 10, `test_runtime` 9, `test_migrate_config` 12, `test_contracts` 6, `test_timezone` 12 (1.0.1). Without `NT_TEST_DB_URL` the PostgreSQL stack tests are skipped and the rest (parity, vendored, feeds, contracts, config, tzclock/DST) still run (parity, vendored, feeds, contracts, config). |
+| notification-service | **131** OK | `test_ported` 9, `test_replay_parity` 2 (22 scenarios), `test_vendored` 4, `test_feeds` 14, `test_persistence` 19, `test_sender` 12, `test_service` 11, `test_api` 10, `test_runtime` 9, `test_migrate_config` 12, `test_contracts` 6, `test_timezone` 12 (1.0.1), `test_failure_visibility` 11 (1.0.2). Without `NT_TEST_DB_URL` the PostgreSQL stack tests are skipped and the rest (parity, vendored, feeds, contracts, config, tzclock/DST) still run (parity, vendored, feeds, contracts, config). |
 | legacy-bridge | **98** OK | the 85 existing tests unchanged + 13 new (`test_events_status.py`) |
 | tests/cycle9/test_helm.py | 12 OK | the three old bridge releases render as before (the test now expects 1.3.0) |
 | tests/cycle10 | **28** OK | chart (20), mock webhook and gate evaluators (8) |
@@ -94,3 +94,57 @@ What changed:
 
 ### Timezone for the UI (not implemented now)
 Everything that shows time (the UI and any other service that formats timestamps) should read ONE value: `GET /v1/notifications/settings` -> `timezone.effective` (IANA name; `timezone.mode` says how it was chosen, `abbreviation`/`utc_offset_s` are for the current instant only). The persisted key is `runtime_settings.timezone` in database `notify` (modes `utc` | `server` | `zone:<IANA>`; `server` resolves to `server_timezone`, America/New_York). The UI switch calls `POST /v1/notifications/settings`. A later cycle can move the setting into a shared settings service or make each service resolve it through this endpoint; until then only notification text follows it. Timestamps stay UTC epoch seconds in all APIs; only formatting follows the zone.
+
+## 8. Release 1.0.2: failure visibility (user decisions: Q1 parity retries + clear visibility, Q2 resend, Q3 heartbeat only while healthy, Q6 1 h, Q9 main session asks before changing EVENTS)
+
+Retries stay at parity (3 attempts over about 6 s, then the item stays in the dead letter; manual retry). What is new:
+
+- **Status** (`GET /v1/notifications/status`, also `delivery` in `GET /v1/notifications/settings`): `status` is `ok`, `degraded` (at least one dead or failed item waits) or `failing` (every enabled
+  destination that has a result failed its LAST terminal delivery, so nothing reaches anybody; destinations without any result yet are ignored). `status_message` is a ready sentence.
+  `delivery.channels[<id>]`: `name, type, enabled, sent, failed, last_success_at, last_failure_at, last_error` (text only, URLs and tokens scrubbed; empty after a success), `consecutive_failures`,
+  `last_success_age_s`, `dead_letter {count, oldest_at}`. `delivery.dead_letter {count, oldest_at}` is the total.
+- **Dead letter**: `GET /v1/notifications/dead-letter[?channel=&after=&limit=]` lists `id, alarm_ids, item_keys, channel_id, channel, attempts, error, title, subject, count, created_at, failed_at`
+  (never the body); `POST /v1/notifications/dead-letter/{id}/retry`; `POST /v1/notifications/dead-letter/retry-all` (body `{"channel": "<id>"}` optional). A retried item gets 3 fresh attempts.
+- **Metrics** (any replica, computed from PostgreSQL at scrape time): `dead_letter_depth`, `dead_letter_oldest_age_seconds`, `notifications_degraded`, `notifications_failing`,
+  `notifications_failed_total{channel}`, `notifications_consecutive_failures{channel}`, `last_success_age_seconds{channel}`. Use `max by (channel)` over the replicas.
+- **Log**: one `ERROR` line `delivery.dead_letter` per dead or failed item (id, channel, attempts, outcome, scrubbed error, alarm ids).
+- **All channels fail** (fallback signal): status `failing`, `notifications_failing 1`, and the heartbeat stops (the dispatcher's `healthy` flag includes "not failing"), so the external heartbeat monitor
+  alerts even if nobody looks at the UI or Prometheus. Recovery: the first successful delivery resets `consecutive_failures`; the dead letters stay (status `degraded`) until retried.
+- `GET /api/notifications` and its log/stats shape are unchanged (a test asserts the keys).
+- Limit worth knowing: a destination that is wrong from the start never produces a "success", so with a single bad destination the state is `failing` after the first alarm, not at save time. The
+  "Send test" button is the way to catch it earlier (it is logged and counted like a delivery).
+
+### Prometheus alert rules (example; not installed anywhere)
+```yaml
+groups:
+  - name: notification-service
+    rules:
+      - alert: NotificationsDeadLetter
+        expr: max(dead_letter_depth{job="notification-service"}) > 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} notification(s) could not be delivered"
+          description: "Open the notifications page and use Retry, or POST /v1/notifications/dead-letter/retry-all. Oldest item age {{ with query \"max(dead_letter_oldest_age_seconds)\" }}{{ . | first | value | humanizeDuration }}{{ end }}."
+      - alert: NotificationsAllChannelsFailing
+        expr: max(notifications_failing{job="notification-service"}) == 1
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "No notification destination is receiving messages", description: "Every enabled destination failed its last delivery; the heartbeat has stopped."}
+      - alert: NotificationChannelFailing
+        expr: max by (channel) (notifications_consecutive_failures{job="notification-service"}) >= 3
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "Destination {{ $labels.channel }} failed 3 deliveries in a row"}
+      - alert: NotificationChannelSilent
+        expr: max by (channel) (last_success_age_seconds{job="notification-service"}) > 86400 and max by (channel) (notifications_consecutive_failures) > 0
+        labels: {severity: warning}
+        annotations: {summary: "Destination {{ $labels.channel }} has not delivered for a day and is failing"}
+```
+
+### UI contract (red banner / badge)
+Poll `GET /v1/notifications/status` (every 10-30 s while the notifications page or the global header is shown). Fields:
+- `status` = `ok`: nothing. `degraded`: **amber/red badge** on the Notifications entry with `delivery.dead_letter.count`, and a banner `status_message` + "Retry" (calls `POST /v1/notifications/dead-letter/retry-all`) + "Details" (lists `GET /v1/notifications/dead-letter`, per-row "Retry"). `failing`: **red banner** on every page ("No destination is receiving notifications"), same actions.
+- Per destination row: `delivery.channels[id].last_success_at` / `last_failure_at` (format with the timezone setting), `last_error` as a tooltip, a red dot when `consecutive_failures > 0`, and a count chip for `dead_letter.count`.
+- Dead-letter rows: time `failed_at`, destination `channel`, `title`/`subject` (+ `count`), `alarm_ids` (link to the alarm), `attempts`, `error`, button Retry.
+- Not implemented now (the UI part is a later cycle).

@@ -22,8 +22,8 @@ class MigrateTests(unittest.TestCase):
         return {r[0] for r in self.store.q("SELECT table_name FROM information_schema.tables WHERE table_schema = %s", (self.schema,))}
 
     def test_migrate_is_idempotent_and_creates_the_defaults(self):
-        self.assertEqual(self.store.migrate(), 2)
-        self.assertEqual(self.store.migrate(), 2)
+        self.assertEqual(self.store.migrate(), 3)
+        self.assertEqual(self.store.migrate(), 3)
         for t in ("settings", "leader", "ingest_state", "seen", "inputs", "names", "windows", "active", "pending", "sent_times", "deliveries", "channel_stats",
                   "heartbeat", "meta", "dead_letter", "runtime_status", "runtime_settings", "schema_version"):
             self.assertIn(t, self.tables())
@@ -37,7 +37,7 @@ class MigrateTests(unittest.TestCase):
         self.store.migrate()
         self.store.x("DROP TABLE dead_letter")
         self.store.x("DROP TABLE runtime_status")
-        self.assertEqual(self.store.q("SELECT max(v) FROM schema_version")[0][0], 2)       # still stamped
+        self.assertEqual(self.store.q("SELECT max(v) FROM schema_version")[0][0], 3)       # still stamped
         self.store.migrate()
         self.assertTrue({"dead_letter", "runtime_status"} <= self.tables())
         self.assertEqual(self.store.q("SELECT count(*) FROM dead_letter"), [(0,)])
@@ -47,14 +47,14 @@ class MigrateTests(unittest.TestCase):
         self.store.x("INSERT INTO deliveries (kind, channel_id, idem_key, body, title, count, item_keys, state, created_at) "
                      "VALUES ('notify','c','k','{}','t',1,'{}','sent',1)")
         old = list(S.MIGRATIONS)
-        S.MIGRATIONS.append((3, "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS priority int; CREATE TABLE IF NOT EXISTS extra (k text PRIMARY KEY);"))
+        S.MIGRATIONS.append((4, "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS priority int; CREATE TABLE IF NOT EXISTS extra (k text PRIMARY KEY);"))
         try:
-            self.assertEqual(self.store.migrate(), 3)
-            self.assertEqual(self.store.migrate(), 3)
+            self.assertEqual(self.store.migrate(), 4)
+            self.assertEqual(self.store.migrate(), 4)
         finally:
             S.MIGRATIONS[:] = old
         self.assertIn("extra", self.tables())
-        self.assertEqual(self.store.migrate(), 3)                                              # the previous code on the newer schema: no error, nothing dropped
+        self.assertEqual(self.store.migrate(), 4)                                              # the previous code on the newer schema: no error, nothing dropped
         self.assertIn("extra", self.tables())
         self.assertEqual(self.store.q("SELECT count(*), max(priority) FROM deliveries")[0], (1, None))
 

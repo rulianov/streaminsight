@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.2
+- Failure visibility. `GET /v1/notifications/status` gains `status` (`ok` | `degraded` while dead letters exist | `failing` when every enabled destination that has a result failed its last terminal
+  delivery), `status_message` and `delivery` {state, dead_letter {count, oldest_at}, channels{id: name, type, enabled, sent, failed, last_success_at, last_failure_at, last_error, consecutive_failures,
+  last_success_age_s, dead_letter {count, oldest_at}}}; the same `delivery` object is in `GET /v1/notifications/settings`. New `GET /v1/notifications/dead-letter` (+ `POST .../{id}/retry`,
+  `POST .../retry-all`). Errors are scrubbed of URLs and secrets. One ERROR log line (`delivery.dead_letter`, with alarm ids) per dead letter.
+- Prometheus (computed from PostgreSQL at scrape time, so every replica agrees): `dead_letter_depth`, `dead_letter_oldest_age_seconds`, `notifications_degraded`, `notifications_failing`,
+  `notifications_failed_total{channel}`, `notifications_consecutive_failures{channel}`, `last_success_age_seconds{channel}`.
+- Fallback signal when ALL channels fail: status `failing`, and the heartbeat stops (Q3) so the external monitor notices.
+- Migration step 3 (additive): `channel_stats.consecutive_failures`. `GET /api/notifications` is unchanged (monolith shape).
+
 ## 1.0.1
 - Runtime timezone for notification text (user decision): persisted setting `runtime_settings.timezone` (modes `utc`, `server`, `zone:<IANA>`; default `server` = `NT_SERVER_TIMEZONE`, default
   America/New_York, parity with the monolith), changed with `POST /v1/notifications/settings` without a restart, applied from the next alert; the effective zone is in

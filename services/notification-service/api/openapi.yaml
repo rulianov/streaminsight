@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: StreamInsight notification-service
-  version: 1.0.1
+  version: 1.0.2
   description: >
     The monolith's /api/notifications routes (same shapes, status codes and error texts; `path` is "postgresql:<schema>.settings") plus the additive
     /v1/notifications API. Every replica serves it; only the Lease holder sends. The route is OFF until the cluster gates pass.
@@ -36,6 +36,18 @@ paths:
     post:
       summary: 'Body {"timezone": "utc" | "server" | "zone:<IANA name>"}, application/json. Persisted, applied from the next alert on every replica without a restart. 400 for an unknown zone.'
       responses: {"200": {description: the new timezone object}, "400": {description: invalid value}}
+  /v1/notifications/dead-letter:
+    get:
+      summary: "Failed items (state dead or failed): id, alarm_ids, channel, attempts, error (no URLs or tokens), created_at, failed_at; keyset paging (after = next_after). Also dead_letter {count, oldest_at}."
+      responses: {"200": {description: ok}}
+  /v1/notifications/dead-letter/{id}/retry:
+    post:
+      summary: Re-queue one item (409 if it is not dead or failed). application/json.
+      responses: {"202": {description: queued}, "409": {description: not dead or failed}}
+  /v1/notifications/dead-letter/retry-all:
+    post:
+      summary: 'Re-queue every dead or failed item; body {"channel": "<id>"} optional. Returns {queued: n}.'
+      responses: {"202": {description: queued}}
   /v1/notifications/deliveries:
     get:
       summary: Outbox rows (no bodies), newest first, keyset paging (`after` = next_after)

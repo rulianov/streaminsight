@@ -15,6 +15,7 @@ from typing import Any, Callable
 import psycopg
 from streamscope.app import ApiHandler
 
+from . import delivery as dv
 from .log import log
 from .metrics import Metrics
 from .service import DependencyError, SettingsService
@@ -93,11 +94,20 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 else:
                     self._json({"status": "ready"})
             elif path == "/metrics":
+                try:
+                    dv.refresh_metrics(ctx.store, ctx.store.get_settings()["cfg"], ctx.metrics, ctx.clock())
+                except psycopg.Error:
+                    pass                                          # the process metrics are still worth serving while the database is down
                 self._send(ctx.metrics.render().encode(), "text/plain; version=0.0.4")
             elif path == "/api/notifications":
                 self._json(ctx.svc.public())
             elif path == "/v1/notifications/settings":
-                self._json({"timezone": ctx.svc.timezone_info()})
+                self._json({"timezone": ctx.svc.timezone_info(), "delivery": ctx.svc.delivery_status()})
+            elif path == "/v1/notifications/dead-letter":
+                limit = min(int(query.get("limit", 100)), 1000)
+                if limit < 1:
+                    raise ValueError("limit must be positive")
+                self._json(ctx.svc.dead_letter(query.get("channel") or None, int(query["after"]) if query.get("after") else None, limit))
             elif path == "/v1/notifications/status":
                 self._status_doc()
             elif path == "/v1/notifications/deliveries":
@@ -116,11 +126,13 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
 
         def _status_doc(self) -> None:
             leader = ctx.store.leader_info()
+            delivery = ctx.svc.delivery_status()
             stored = ctx.store.get_status()
             doc, updated = stored if stored else ({}, 0.0)
             self._json({"leader": leader["holder"], "epoch": leader["epoch"], "since": leader["since"],
                         "lag": doc.get("lag", {}), "feeds": doc.get("feeds", {}), "nats": doc.get("nats"),
-                        "outbox": ctx.store.outbox_counts(), "timezone": ctx.svc.timezone_info(), "status_age_s": round(ctx.clock() - updated, 1) if updated else None})
+                        "outbox": ctx.store.outbox_counts(), "timezone": ctx.svc.timezone_info(), "delivery": delivery, "status": delivery["state"],
+                        "status_message": delivery["message"], "status_age_s": round(ctx.clock() - updated, 1) if updated else None})
 
         # ------------------------------------------------------------------ POST
         def do_POST(self) -> None:
@@ -148,6 +160,23 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 if isinstance(value, dict):
                     value = value.get("mode")
                 self._json({"timezone": ctx.svc.set_timezone(value)})
+            elif path == "/v1/notifications/dead-letter/retry-all":
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("send as application/json")
+                channel = self._request_json().get("channel") or None
+                n = ctx.store.retry_all(channel)
+                ctx.metrics.inc("notify_manual_retries_total", n)
+                log("dead_letter.retry_all", count=n, channel=channel)
+                self._json({"queued": n}, 202)
+            elif re.fullmatch(r"/v1/notifications/dead-letter/\d+/retry", path):
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("send as application/json")
+                did = int(path.split("/")[4])
+                if not ctx.store.retry_delivery(did):
+                    self._json({"error": "only a dead or failed delivery can be retried"}, 409)
+                else:
+                    ctx.metrics.inc("notify_manual_retries_total")
+                    self._json({"queued": did}, 202)
             elif re.fullmatch(r"/v1/notifications/deliveries/\d+/retry", path):
                 if self.headers.get_content_type() != "application/json":
                     raise ValueError("send as application/json")

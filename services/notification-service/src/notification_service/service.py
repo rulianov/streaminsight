@@ -18,6 +18,7 @@ from .kube import KubeError
 from .log import log, redact
 from .notify_vendored import (ALARMS, HEALTH, TYPES, DeliveryError, _when, http_request, instance, normalise, normalise_channel, public_channel, render)
 from .secrets import WebhookSecrets, fingerprint, secret_key, secret_value
+from . import delivery as dv
 from . import timezone as tz
 from .store import PgStore, SettingsConflict
 
@@ -60,6 +61,17 @@ class SettingsService:
         self.store.set_runtime(tz.KEY, mode, by)
         self.apply_timezone()
         return self.timezone_info()
+
+    # ------------------------------------------------------------------ failure visibility (1.0.2)
+    def delivery_status(self) -> dict[str, Any]:
+        return dv.summarize(self.store, self.store.get_settings()["cfg"], self.clock())
+
+    def dead_letter(self, channel: str | None, after: int | None, limit: int) -> dict[str, Any]:
+        items = self.store.dead_letter(channel, after, limit)
+        for i in items:
+            i["alarm_ids"] = dv.alarm_ids(i["item_keys"])
+            i["error"] = dv.safe_error(i["error"] or "")
+        return {"items": items, "next_after": items[-1]["id"] if len(items) == limit else None, **{k: v for k, v in self.delivery_status().items() if k == "dead_letter"}}
 
     # ------------------------------------------------------------------ public view
     def public(self) -> dict[str, Any]:

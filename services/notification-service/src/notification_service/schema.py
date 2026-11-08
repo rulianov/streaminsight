@@ -50,6 +50,10 @@ INSERT INTO heartbeat (id) VALUES (1) ON CONFLICT DO NOTHING;
 MIGRATIONS.append((2, """
 CREATE TABLE IF NOT EXISTS runtime_settings (key text PRIMARY KEY, value text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(), updated_by text);
 """))
+MIGRATIONS.append((3, """
+ALTER TABLE channel_stats ADD COLUMN IF NOT EXISTS consecutive_failures int NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS deliveries_dead ON deliveries (channel_id) WHERE state IN ('dead', 'failed');
+"""))
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
 

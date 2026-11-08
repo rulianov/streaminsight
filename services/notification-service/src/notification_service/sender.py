@@ -14,6 +14,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from .config import Config
+from .delivery import alarm_ids, safe_error
 from .kube import KubeError
 from .log import log, redact
 from .metrics import Metrics
@@ -72,7 +73,7 @@ class Sender:
             self.metrics.observe("notify_delivery_seconds", time.monotonic() - started)
             return "sent", "", 0.0
         except DeliveryError as exc:
-            error = str(exc).replace(secret or "\0", "<token>")
+            error = safe_error(str(exc).replace(secret or "\0", "<token>"))
             if not exc.retry:
                 return "failed", error, 0.0
             attempt = row["attempts"]
@@ -104,7 +105,8 @@ class Sender:
             else:
                 self.store.mark_failed(row, self.epoch, now, error, outcome)
                 self.metrics.inc("notify_deliveries_total", type=row["snapshot"]["channel"]["type"], outcome=outcome)
-                log("delivery.failed", level="warning", id=row["id"], channel=channel_id, outcome=outcome, attempts=row["attempts"], error=error[:200])
+                log("delivery.dead_letter", level="error", id=row["id"], channel=channel_id, outcome=outcome, attempts=row["attempts"], error=error,
+                    alarm_ids=alarm_ids([i.get("key", "") for i in row["snapshot"].get("items", [])]), count=row["count"])
         finally:
             with self._lock:
                 self.inflight -= 1

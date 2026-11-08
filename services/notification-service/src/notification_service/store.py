@@ -220,10 +220,11 @@ class PgStore:
     def _stat(self, c: psycopg.Connection, cid: str, ok: bool, error: str, now: float) -> None:
         if ok:
             c.execute("INSERT INTO channel_stats (channel_id, sent, last_ok, last_error) VALUES (%s, 1, %s, '') ON CONFLICT (channel_id) DO UPDATE "
-                      "SET sent = channel_stats.sent + 1, last_ok = EXCLUDED.last_ok, last_error = ''", (cid, now))
+                      "SET sent = channel_stats.sent + 1, last_ok = EXCLUDED.last_ok, last_error = '', consecutive_failures = 0", (cid, now))
         else:
-            c.execute("INSERT INTO channel_stats (channel_id, failed, last_error, last_error_at) VALUES (%s, 1, %s, %s) ON CONFLICT (channel_id) "
-                      "DO UPDATE SET failed = channel_stats.failed + 1, last_error = EXCLUDED.last_error, last_error_at = EXCLUDED.last_error_at",
+            c.execute("INSERT INTO channel_stats (channel_id, failed, last_error, last_error_at, consecutive_failures) VALUES (%s, 1, %s, %s, 1) ON CONFLICT (channel_id) "
+                      "DO UPDATE SET failed = channel_stats.failed + 1, last_error = EXCLUDED.last_error, last_error_at = EXCLUDED.last_error_at, "
+                      "consecutive_failures = channel_stats.consecutive_failures + 1",
                       (cid, error, now))
 
     def mark_sent(self, row: dict[str, Any], epoch: int, now: float) -> bool:
@@ -261,6 +262,24 @@ class PgStore:
         """dead|failed -> queued (the leader sends it again; attempts start over)."""
         return self.x("UPDATE deliveries SET state = 'queued', attempts = 0, next_at = 0, finished_at = NULL, last_error = NULL "
                       "WHERE id = %s AND state IN ('dead', 'failed')", (did,)) == 1
+
+    def retry_all(self, channel: str | None = None) -> int:
+        """Every dead or failed delivery (of one channel) back to queued; the leader sends them with fresh attempts."""
+        sql = "UPDATE deliveries SET state = 'queued', attempts = 0, next_at = 0, finished_at = NULL, last_error = NULL WHERE state IN ('dead', 'failed')"
+        return self.x(sql + (" AND channel_id = %s" if channel else ""), (channel,) if channel else None)
+
+    def dead_letter(self, channel: str | None, after: int | None, limit: int) -> list[dict[str, Any]]:
+        where, params = ["state IN ('dead', 'failed')"], []
+        if channel:
+            where.append("channel_id = %s")
+            params.append(channel)
+        if after is not None:
+            where.append("id < %s")
+            params.append(after)
+        rows = self.q("SELECT id, channel_id, channel_name, state, attempts, last_error, created_at, finished_at, item_keys, title, subject, count FROM deliveries "
+                      f"WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT %s", (*params, limit))
+        return [{"id": r[0], "channel_id": r[1], "channel": r[2], "state": r[3], "attempts": r[4], "error": r[5], "created_at": r[6], "failed_at": r[7],
+                 "item_keys": r[8], "title": r[9], "subject": r[10], "count": r[11]} for r in rows]
 
     # ------------------------------------------------------------------ heartbeat
     def last_beat(self, ok: bool, now: float, error: str | None) -> None:
