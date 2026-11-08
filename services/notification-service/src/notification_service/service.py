@@ -18,6 +18,7 @@ from .kube import KubeError
 from .log import log, redact
 from .notify_vendored import (ALARMS, HEALTH, TYPES, DeliveryError, _when, http_request, instance, normalise, normalise_channel, public_channel, render)
 from .secrets import WebhookSecrets, fingerprint, secret_key, secret_value
+from . import timezone as tz
 from .store import PgStore, SettingsConflict
 
 CONFLICT = "notification settings were changed elsewhere; reload the page"
@@ -36,6 +37,29 @@ class SettingsService:
     def __init__(self, cfg: Config, store: PgStore, secrets: WebhookSecrets, send: Callable[..., str] = http_request,
                  clock: Callable[[], float] = time.time) -> None:
         self.cfg, self.store, self.secrets, self.send, self.clock = cfg, store, secrets, send, clock
+
+    # ------------------------------------------------------------------ timezone (runtime setting, no restart)
+    def timezone_mode(self) -> str:
+        return self.store.get_runtime(tz.KEY, tz.DEFAULT_MODE)
+
+    def apply_timezone(self) -> str:
+        """Read the persisted mode and make `_when` follow it (every replica, before it renders anything)."""
+        mode = self.timezone_mode()
+        try:
+            tz.apply(mode, self.cfg.server_timezone)
+        except Exception:                                      # a bad stored value must not stop notifications: fall back to the server zone
+            mode = tz.DEFAULT_MODE
+            tz.apply(mode, self.cfg.server_timezone)
+        return mode
+
+    def timezone_info(self) -> dict[str, Any]:
+        return tz.describe(self.timezone_mode(), self.cfg.server_timezone, self.clock())
+
+    def set_timezone(self, value: Any, by: str = "") -> dict[str, Any]:
+        mode = tz.parse(value)
+        self.store.set_runtime(tz.KEY, mode, by)
+        self.apply_timezone()
+        return self.timezone_info()
 
     # ------------------------------------------------------------------ public view
     def public(self) -> dict[str, Any]:
@@ -125,6 +149,7 @@ class SettingsService:
         return url
 
     def test(self, data: dict[str, Any]) -> dict[str, Any]:
+        self.apply_timezone()
         row = self.store.get_settings()
         secret_data, _rv = self._read_secrets()
         previous = self._with_secrets(row["cfg"], secret_data)

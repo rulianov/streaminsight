@@ -147,6 +147,15 @@ class PgStore:
         if self.x(sql, params) != 1:
             raise SettingsConflict("notification settings were changed elsewhere; reload the page")
 
+    # ------------------------------------------------------------------ runtime settings (timezone)
+    def get_runtime(self, key: str, default: str) -> str:
+        r = self.q("SELECT value FROM runtime_settings WHERE key = %s", (key,))
+        return r[0][0] if r else default
+
+    def set_runtime(self, key: str, value: str, by: str = "") -> None:
+        self.x("INSERT INTO runtime_settings (key, value, updated_by) VALUES (%s, %s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now(), "
+               "updated_by = EXCLUDED.updated_by", (key, value, by))
+
     # ------------------------------------------------------------------ leader
     def become_leader(self, holder: str) -> int:
         """Take over: bump the epoch (the row lock also waits for a tick transaction of the old leader). Every later tick checks it."""

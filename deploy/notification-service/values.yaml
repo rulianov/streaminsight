@@ -37,8 +37,9 @@ config:
   kvSourceState: SOURCE_STATE
   kvBridge: SI_LEGACY_BRIDGE
   ingestNamespace: streaminsight-ingest      # where the LiveSource CRs live (read-only Role is created there)
-  defaultInstance: tsanalyzer                # Q4: payloads show this when instance_name is empty (staging legacy: tsanalyzer; production: localhost.localdomain)
-  timezone: UTC                              # Q5 OPEN: the production zone is unknown; `_when` prints it ("Nov 07 14:03:21 UTC"). Needs tzdata in the image for anything but UTC.
+  defaultInstance: localhost.localdomain     # Q4 (decided): payloads show this when instance_name is empty (production parity)
+  serverTimezone: America/New_York           # Q5 (decided): the production server zone (EST -0500). The ACTIVE zone is a runtime setting (utc | server | zone:<IANA>, default server):
+                                             # POST /v1/notifications/settings {"timezone": ...}, no restart. tzdata is a pinned dependency of the image.
   agentVersion: "0.14.0"                     # User-Agent StreamInsight/<version> (the legacy-core image version)
   maxAlarmAgeSeconds: 3600                   # Q6: recorded alarms older than this when processed are skipped and counted
   feedStaleSeconds: 10

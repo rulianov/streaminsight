@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from notification_service import tzclock
 from notification_service.engine import Engine
 from notification_service.notify_vendored import ALARMS, HEALTH, normalise
 from notification_service.sender import TELEGRAM_URL
@@ -162,6 +163,9 @@ def _drive(steps: list[tuple], state: dict[str, Any], submit: Any, do_tick: Any)
 
 @unittest.skipUnless(Notifier, "the baseline streamscope (./src) must be importable")
 class ReplayParity(unittest.TestCase):
+    def setUp(self):
+        tzclock.set_zone(None)                       # the monolith prints the PROCESS zone; the hook must be transparent when no zone is set
+
     def test_every_scenario_is_identical(self):
         total = 0
         for name, (settings, steps) in scenarios().items():

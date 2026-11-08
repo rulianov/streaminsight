@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+- Runtime timezone for notification text (user decision): persisted setting `runtime_settings.timezone` (modes `utc`, `server`, `zone:<IANA>`; default `server` = `NT_SERVER_TIMEZONE`, default
+  America/New_York, parity with the monolith), changed with `POST /v1/notifications/settings` without a restart, applied from the next alert; the effective zone is in
+  `GET /v1/notifications/settings` and `GET /v1/notifications/status`. The vendored `_when`/`render` stay byte-identical: `time` is the `tzclock` hook. `tzdata` is a pinned dependency.
+- Migration step 2 (additive): table `runtime_settings`. `NT_DEFAULT_INSTANCE` defaults to `localhost.localdomain` (production parity). The process-level `TZ` no longer decides the text.
+
 ## 1.0.0
 - First extraction (migration cycle 10) of the monolith's notifier (`src/streamscope/notify.py`, baseline `1eab3b9`, v0.14.0): rules, grouping window, rate limit,
   repeat windows with digests, input-down / restored watch, health events, heartbeat, test message, Teams / Slack / Telegram payloads.

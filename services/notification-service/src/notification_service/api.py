@@ -96,6 +96,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._send(ctx.metrics.render().encode(), "text/plain; version=0.0.4")
             elif path == "/api/notifications":
                 self._json(ctx.svc.public())
+            elif path == "/v1/notifications/settings":
+                self._json({"timezone": ctx.svc.timezone_info()})
             elif path == "/v1/notifications/status":
                 self._status_doc()
             elif path == "/v1/notifications/deliveries":
@@ -118,7 +120,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             doc, updated = stored if stored else ({}, 0.0)
             self._json({"leader": leader["holder"], "epoch": leader["epoch"], "since": leader["since"],
                         "lag": doc.get("lag", {}), "feeds": doc.get("feeds", {}), "nats": doc.get("nats"),
-                        "outbox": ctx.store.outbox_counts(), "status_age_s": round(ctx.clock() - updated, 1) if updated else None})
+                        "outbox": ctx.store.outbox_counts(), "timezone": ctx.svc.timezone_info(), "status_age_s": round(ctx.clock() - updated, 1) if updated else None})
 
         # ------------------------------------------------------------------ POST
         def do_POST(self) -> None:
@@ -135,6 +137,17 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                     self._json(ctx.svc.test(data.get("channel") or {}))
                 else:
                     self._json(ctx.svc.save(data.get("settings") or {}, data.get("revision")))
+            elif path == "/v1/notifications/settings":
+                data = self._request_json()
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("send as application/json")
+                unknown = set(data) - {"timezone"}
+                if unknown or "timezone" not in data:
+                    raise ValueError("send {\"timezone\": \"utc\" | \"server\" | \"zone:<IANA name>\"}")
+                value = data["timezone"]
+                if isinstance(value, dict):
+                    value = value.get("mode")
+                self._json({"timezone": ctx.svc.set_timezone(value)})
             elif re.fullmatch(r"/v1/notifications/deliveries/\d+/retry", path):
                 if self.headers.get_content_type() != "application/json":
                     raise ValueError("send as application/json")

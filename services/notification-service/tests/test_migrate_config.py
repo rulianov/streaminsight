@@ -22,10 +22,10 @@ class MigrateTests(unittest.TestCase):
         return {r[0] for r in self.store.q("SELECT table_name FROM information_schema.tables WHERE table_schema = %s", (self.schema,))}
 
     def test_migrate_is_idempotent_and_creates_the_defaults(self):
-        self.assertEqual(self.store.migrate(), 1)
-        self.assertEqual(self.store.migrate(), 1)
+        self.assertEqual(self.store.migrate(), 2)
+        self.assertEqual(self.store.migrate(), 2)
         for t in ("settings", "leader", "ingest_state", "seen", "inputs", "names", "windows", "active", "pending", "sent_times", "deliveries", "channel_stats",
-                  "heartbeat", "meta", "dead_letter", "runtime_status", "schema_version"):
+                  "heartbeat", "meta", "dead_letter", "runtime_status", "runtime_settings", "schema_version"):
             self.assertIn(t, self.tables())
         cfg = self.store.get_settings()
         self.assertEqual((cfg["revision"], cfg["cfg"]["enabled"], cfg["cfg"]["channels"]), ("", False, []))
@@ -37,7 +37,7 @@ class MigrateTests(unittest.TestCase):
         self.store.migrate()
         self.store.x("DROP TABLE dead_letter")
         self.store.x("DROP TABLE runtime_status")
-        self.assertEqual(self.store.q("SELECT max(v) FROM schema_version")[0][0], 1)       # still stamped
+        self.assertEqual(self.store.q("SELECT max(v) FROM schema_version")[0][0], 2)       # still stamped
         self.store.migrate()
         self.assertTrue({"dead_letter", "runtime_status"} <= self.tables())
         self.assertEqual(self.store.q("SELECT count(*) FROM dead_letter"), [(0,)])
@@ -47,14 +47,14 @@ class MigrateTests(unittest.TestCase):
         self.store.x("INSERT INTO deliveries (kind, channel_id, idem_key, body, title, count, item_keys, state, created_at) "
                      "VALUES ('notify','c','k','{}','t',1,'{}','sent',1)")
         old = list(S.MIGRATIONS)
-        S.MIGRATIONS.append((2, "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS priority int; CREATE TABLE IF NOT EXISTS extra (k text PRIMARY KEY);"))
+        S.MIGRATIONS.append((3, "ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS priority int; CREATE TABLE IF NOT EXISTS extra (k text PRIMARY KEY);"))
         try:
-            self.assertEqual(self.store.migrate(), 2)
-            self.assertEqual(self.store.migrate(), 2)
+            self.assertEqual(self.store.migrate(), 3)
+            self.assertEqual(self.store.migrate(), 3)
         finally:
             S.MIGRATIONS[:] = old
         self.assertIn("extra", self.tables())
-        self.assertEqual(self.store.migrate(), 2)                                              # the 1.0.0 code on the 2-schema: no error, nothing dropped
+        self.assertEqual(self.store.migrate(), 3)                                              # the previous code on the newer schema: no error, nothing dropped
         self.assertIn("extra", self.tables())
         self.assertEqual(self.store.q("SELECT count(*), max(priority) FROM deliveries")[0], (1, None))
 
@@ -86,9 +86,11 @@ class MigrateTests(unittest.TestCase):
 class ConfigTests(unittest.TestCase):
     def test_defaults_and_timezone(self):
         c = Config.from_env({"NT_DB_URL": "x"})
-        self.assertEqual((c.timezone, c.indoubt_policy, c.retry, c.max_alarm_age_s, c.default_instance, c.secret_name, c.lease_name),
-                         ("UTC", "resend", "parity", 3600.0, "tsanalyzer", "si-notify-webhooks", "notification-service"))
-        self.assertEqual(Config.from_env({"TZ": "Europe/Paris"}).timezone, "Europe/Paris")
+        self.assertEqual((c.server_timezone, c.indoubt_policy, c.retry, c.max_alarm_age_s, c.default_instance, c.secret_name, c.lease_name),
+                         ("America/New_York", "resend", "parity", 3600.0, "localhost.localdomain", "si-notify-webhooks", "notification-service"))
+        self.assertEqual(Config.from_env({"NT_SERVER_TIMEZONE": "Europe/Paris"}).server_timezone, "Europe/Paris")
+        with self.assertRaises(Exception):
+            Config.from_env({"NT_SERVER_TIMEZONE": "Mars/Olympus"})
 
     def test_test_redirect_is_refused_outside_test_mode(self):
         with self.assertRaises(ValueError):

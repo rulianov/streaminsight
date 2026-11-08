@@ -38,11 +38,12 @@ import json
 import platform
 import re
 import secrets
-import time
 import urllib.error
 import urllib.request
 from typing import Any
 from urllib.parse import urlparse
+
+from . import tzclock as time          # the one hook: `time.localtime` / `time.strftime` follow the runtime timezone setting (tzclock.py)
 
 AGENT_VERSION = "0.14.0"
 

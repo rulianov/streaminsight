@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CHART = ROOT / "deploy" / "notification-service"
 SCRATCH = ROOT / "tests" / "cycle10" / "scratch-values.yaml"
 HELM = shutil.which("helm")
-IMG = ["--set", "image.repository=123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/notification-service", "--set", "image.tag=1.0.0-abc1234"]
+IMG = ["--set", "image.repository=123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/notification-service", "--set", "image.tag=1.0.1-abc1234"]
 needs_helm = unittest.skipUnless(HELM and yaml, "helm and PyYAML are needed")
 
 
@@ -81,8 +81,9 @@ class MainRelease(unittest.TestCase):
         self.assertEqual(env["NT_DB_SCHEMA"]["value"], "notify")
         self.assertEqual(env["NT_LEASE_NAME"]["value"], "notification-service")
         self.assertEqual(env["NT_SECRET_NAME"]["value"], "si-notify-webhooks")
-        self.assertEqual(env["TZ"]["value"], "UTC")
-        self.assertEqual(env["NT_DEFAULT_INSTANCE"]["value"], "tsanalyzer")
+        self.assertEqual(env["NT_SERVER_TIMEZONE"]["value"], "America/New_York")
+        self.assertNotIn("TZ", env)
+        self.assertEqual(env["NT_DEFAULT_INSTANCE"]["value"], "localhost.localdomain")
         self.assertEqual((env["NT_INDOUBT_POLICY"]["value"], env["NT_RETRY"]["value"], env["NT_MAX_ALARM_AGE_S"]["value"]), ("resend", "parity", "3600"))
         self.assertIn("secretKeyRef", env["NT_DB_URL"]["valueFrom"])
         self.assertNotIn("NT_TEST_MODE", env)
@@ -146,11 +147,11 @@ class MainRelease(unittest.TestCase):
         self.assertNotIn("PodDisruptionBudget/notification-service", k)
 
     def test_config_values_reach_the_pod(self):
-        docs = kinds(template("--set", "config.timezone=Europe/Paris", "--set", "config.indoubtPolicy=drop", "--set", "config.retry=extended",
-                              "--set", "config.httpsProxy=http://proxy:3128", "--set", "config.defaultInstance=localhost.localdomain"))
+        docs = kinds(template("--set", "config.serverTimezone=Europe/Paris", "--set", "config.indoubtPolicy=drop", "--set", "config.retry=extended",
+                              "--set", "config.httpsProxy=http://proxy:3128", "--set", "config.defaultInstance=other"))
         env = {e["name"]: e.get("value") for e in docs["Deployment/notification-service"]["spec"]["template"]["spec"]["containers"][0]["env"]}
-        self.assertEqual((env["TZ"], env["NT_INDOUBT_POLICY"], env["NT_RETRY"], env["HTTPS_PROXY"], env["NT_DEFAULT_INSTANCE"]),
-                         ("Europe/Paris", "drop", "extended", "http://proxy:3128", "localhost.localdomain"))
+        self.assertEqual((env["NT_SERVER_TIMEZONE"], env["NT_INDOUBT_POLICY"], env["NT_RETRY"], env["HTTPS_PROXY"], env["NT_DEFAULT_INSTANCE"]),
+                         ("Europe/Paris", "drop", "extended", "http://proxy:3128", "other"))
 
     def test_import_job_only_when_enabled(self):
         self.assertNotIn("Job/notification-service-import", self.k)

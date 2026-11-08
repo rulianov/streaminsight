@@ -22,6 +22,7 @@ from .metrics import Metrics
 from .nats_source import Delivered, Source
 from .secrets import SecretCache
 from .sender import Sender
+from . import timezone as tz
 from .store import FencedError, PgStore
 
 PRUNE_EVERY_S = 600.0
@@ -97,6 +98,7 @@ class Dispatcher:
         self.lag: dict[str, int] = {"alarm": 0, "health": 0}
         self.backoff = 0.0
         self.finished = threading.Event()
+        self.tz_mode: str | None = None
 
     # ------------------------------------------------------------------ take-over
     def takeover(self) -> int:
@@ -209,6 +211,15 @@ class Dispatcher:
         if not force and now - self.last_settings_poll < SETTINGS_EVERY_S:
             return
         self.last_settings_poll = now
+        mode = self.store.get_runtime(tz.KEY, tz.DEFAULT_MODE)       # the timezone follows the persisted setting from the next alert on
+        if mode != self.tz_mode:
+            try:
+                tz.apply(mode, self.cfg.server_timezone)
+            except Exception:                                      # noqa: BLE001
+                mode = tz.DEFAULT_MODE
+                tz.apply(mode, self.cfg.server_timezone)
+            self.tz_mode = mode
+            log("timezone.changed", mode=mode)
         stamp = self.store.settings_stamp()
         if stamp != self.settings_stamp:
             row = self.store.get_settings()

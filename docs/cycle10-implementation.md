@@ -20,7 +20,7 @@ Branch `cycle10-design` (worktree `cycle10-design`, merged with main at 79f3a34)
 
 | Suite | Tests | Notes |
 |---|---|---|
-| notification-service | **108** OK | `test_ported` 9, `test_replay_parity` 2 (22 scenarios), `test_vendored` 4, `test_feeds` 14, `test_persistence` 19, `test_sender` 12, `test_service` 11, `test_api` 10, `test_runtime` 9, `test_migrate_config` 12, `test_contracts` 6. Without `NT_TEST_DB_URL` 75 of the 108 tests are skipped and 33 still run (parity, vendored, feeds, contracts, config). |
+| notification-service | **120** OK | `test_ported` 9, `test_replay_parity` 2 (22 scenarios), `test_vendored` 4, `test_feeds` 14, `test_persistence` 19, `test_sender` 12, `test_service` 11, `test_api` 10, `test_runtime` 9, `test_migrate_config` 12, `test_contracts` 6, `test_timezone` 12 (1.0.1). Without `NT_TEST_DB_URL` the PostgreSQL stack tests are skipped and the rest (parity, vendored, feeds, contracts, config, tzclock/DST) still run (parity, vendored, feeds, contracts, config). |
 | legacy-bridge | **98** OK | the 85 existing tests unchanged + 13 new (`test_events_status.py`) |
 | tests/cycle9/test_helm.py | 12 OK | the three old bridge releases render as before (the test now expects 1.3.0) |
 | tests/cycle10 | **28** OK | chart (20), mock webhook and gate evaluators (8) |
@@ -67,8 +67,8 @@ Findings of the implementation (all fixed): `CREATE SCHEMA IF NOT EXISTS` is rac
 ## 6. Not done / open items
 
 For the user (the design's questions, answered with the defaults you named unless noted):
-1. **Q5 production timezone: OPEN.** `_when` prints the local zone (`Nov 07 14:03:21 UTC`). The chart value `config.timezone` defaults to **UTC**; production's zone is unknown, so payloads would differ from legacy's by the zone offset and abbreviation until you give it. Needs `tzdata` in the image for any zone but UTC (not checked in `si-media-base`, which is `python:3.12-slim-bookworm`); the service logs `timezone.unknown` at start if the zone does not resolve.
-2. Q1 3 retries + visible dead letter (`parity`), Q2 resend in-doubt, Q6 skip alarms older than 1 h, Q8 `legacy-bridge-events` added: defaults as you named them. Q3 (heartbeat only while healthy) is implemented as the design's proposal and switchable. **Q4 instance name** stays a value (`config.defaultInstance`: staging `tsanalyzer`; production's `localhost.localdomain` is yours to confirm at cutover). **Q7** (Telegram token into the Secret, by you) and **Q10** (`HTTPS_PROXY`, chart `config.httpsProxy`) stay open. **Q9** (EVENTS size) is G0's decision: `lib10 events-headroom`.
+1. **Q5 production timezone: DECIDED (1.0.1), see section 7.** (Original text, superseded:) `_when` prints the local zone (`Nov 07 14:03:21 UTC`). The chart value `config.timezone` defaults to **UTC**; production's zone is unknown, so payloads would differ from legacy's by the zone offset and abbreviation until you give it. Needs `tzdata` in the image for any zone but UTC (not checked in `si-media-base`, which is `python:3.12-slim-bookworm`); the service logs `timezone.unknown` at start if the zone does not resolve.
+2. Q1 3 retries + visible dead letter (`parity`), Q2 resend in-doubt, Q6 skip alarms older than 1 h, Q8 `legacy-bridge-events` added: defaults as you named them. Q3 (heartbeat only while healthy) is implemented as the design's proposal and switchable. **Decided in the follow-up:** Q4 instance name `localhost.localdomain` (`NT_DEFAULT_INSTANCE`, now the default), Q10 direct egress to `api.telegram.org:443` (`HTTPS_PROXY` only if needed), Q7 you copy the Telegram token into Secret `si-notify-webhooks`, Q8 `legacy-bridge-events` is part of the cycle. **Q9** (EVENTS size) is G0's decision: `lib10 events-headroom`.
 3. Telegram token and instance name are never written anywhere by this work; the import Job reads a file YOU place.
 
 For the main session / tester:
@@ -78,3 +78,19 @@ For the main session / tester:
 7. The `status` bridge sends one KV put per source every 2 s (13 sources today, about 66 KB per poll). At 5,000 sources that is 2,500 puts/s: revisit when cycle 14 sizes it (the design already allowed this for the legacy feed, which is removed at cycle 16).
 8. `NT_DRAIN_S` (10 s) must stay below the pod's `terminationGracePeriodSeconds` (30 s) minus the final commit; the HTTP timeout is 10 s, so a send in flight at SIGTERM normally finishes.
 9. If the user wants the production rule's settings imported before cycle 16: `import.enabled=true` with a Secret holding the file (token inside) created by the user; not exercised on a cluster.
+
+## 7. Release 1.0.1: runtime timezone (user decisions of the follow-up)
+
+Reference value: the production server zone is **America/New_York (EST, -0500)**; it is the documented staging/prod value (`NT_SERVER_TIMEZONE`, chart `config.serverTimezone`).
+
+What changed:
+- Persisted runtime setting `runtime_settings.timezone` (migration step 2, additive; table `runtime_settings(key, value, updated_at, updated_by)`). Modes: `utc`, `server` (default, = `NT_SERVER_TIMEZONE`, parity with the monolith), `zone:<IANA>` (validated with `zoneinfo`, name pattern checked, path tricks rejected). A bad stored value falls back to `server`.
+- `POST /v1/notifications/settings {"timezone": "utc"|"server"|"zone:Europe/Paris"}` (JSON-only; 400 for an unknown zone, wrong type, extra keys); `GET /v1/notifications/settings` and `GET /v1/notifications/status` return `timezone: {mode, effective, abbreviation, utc_offset_s, server_timezone, modes}`. `GET /api/notifications` is unchanged (monolith shape, G10).
+- Applies without a restart: the leader re-reads the setting every second and before every non-empty batch; the API replicas apply it before a test send. So the next alert is rendered in the new zone on every replica.
+- **Vendored code stays byte-identical** (AST test still passes): `notify_vendored.py` and `engine.py` import `tzclock` AS `time`; `tzclock.localtime/strftime` follow the selected zone (`%Z` gives EST/EDT, UTC, CET ...) and fall through to the real `time` module when no zone is set (the replay parity test therefore still compares against the monolith's process-zone output). Only the generated header of `notify_vendored.py` changed (`import time` -> `from . import tzclock as time`); `_agent` was already the one deliberate difference.
+- DST: 02:xx on the spring-forward day does not exist (01:59:59 EST -> 03:00:00 EDT); on the fall-back day 01:xx occurs twice and is told apart by EST/EDT (tests `test_timezone.py`).
+- `tzdata` is a pinned dependency (`tzdata==2025.2` in `constraints.txt`, `tzdata>=2024.1` in `pyproject.toml`) because `si-media-base` (`python:3.12-slim-bookworm` + the media toolchain; checked in its Dockerfile) installs no tzdata package explicitly; `zoneinfo` uses system files first and the wheel as fallback. The image build also asserts `ZoneInfo('America/New_York')` loads. The pod `TZ` env is gone (the process zone only affects logs).
+- Also in 1.0.1: `NT_DEFAULT_INSTANCE` defaults to `localhost.localdomain`; chart 0.1.1 / app 1.0.1.
+
+### Timezone for the UI (not implemented now)
+Everything that shows time (the UI and any other service that formats timestamps) should read ONE value: `GET /v1/notifications/settings` -> `timezone.effective` (IANA name; `timezone.mode` says how it was chosen, `abbreviation`/`utc_offset_s` are for the current instant only). The persisted key is `runtime_settings.timezone` in database `notify` (modes `utc` | `server` | `zone:<IANA>`; `server` resolves to `server_timezone`, America/New_York). The UI switch calls `POST /v1/notifications/settings`. A later cycle can move the setting into a shared settings service or make each service resolve it through this endpoint; until then only notification text follows it. Timestamps stay UTC epoch seconds in all APIs; only formatting follows the zone.

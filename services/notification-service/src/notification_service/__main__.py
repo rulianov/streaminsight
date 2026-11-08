@@ -10,7 +10,7 @@ from .log import log
 
 
 def _timezone() -> None:
-    os.environ.setdefault("TZ", "UTC")
+    os.environ.setdefault("TZ", "UTC")           # the PROCESS zone (logs only); notification text follows the runtime setting (timezone.py)
     if hasattr(time, "tzset"):
         time.tzset()
 

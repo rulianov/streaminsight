@@ -10,7 +10,7 @@ config:
   kvBridge: SI_LEGACY_BRIDGE_C10
   ingestNamespace: si-c10-scratch
   defaultInstance: c10host
-  timezone: UTC
+  serverTimezone: America/New_York
   agentVersion: "0.14.0"
   heartbeatRequiresHealthy: true
 testMode:

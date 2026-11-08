@@ -165,3 +165,11 @@ The three existing bridge releases (alarms, scte35, metrics) are NOT upgraded to
 - k3s NetworkPolicy: the chart's egress rule for the API server is the node address (`networkPolicy.apiServerCidrs`), not the `kubernetes` Service address; confirm for this cluster.
 - Plan 5.5: keep "notification egress to the internet except pod/service CIDRs"; the rule is `networkPolicy.exceptCidrs` (10.42.0.0/16, 10.43.0.0/16 on this k3s).
 - Plan 4.2 row 8: the service reads LiveSources (read-only) in addition to what the row lists; add `LiveSource` (read) to the row's inputs.
+
+## 9. Timezone for the UI (1.0.1; do not implement the UI part now)
+
+- Single source of truth for "which zone do we show": `GET /v1/notifications/settings` -> `timezone.effective` (IANA name) and `timezone.mode` (`utc` | `server` | `zone:<IANA>`); changed with `POST /v1/notifications/settings {"timezone": ...}`. Persisted as `runtime_settings.timezone` in database `notify`. Default `server` = America/New_York (production server zone, EST -0500).
+- Plan 4.2 row 8: add `/v1/notifications/settings` (runtime settings, timezone) to the routes. Gateway route: the chart's `/v1/notifications` prefix already covers it.
+- A later cycle: make the web UI (`web-ui`) and other services format displayed times with that zone (read it once at load and on change), or move the key into a shared settings service. No platform change is needed now.
+- Chart values: `config.serverTimezone: America/New_York`, `config.defaultInstance: localhost.localdomain`; the pod `TZ` env was removed.
+- Decisions recorded: Q4 instance name `localhost.localdomain`, Q10 direct egress to api.telegram.org:443 (`config.httpsProxy` only if needed), Q7 the user copies the Telegram token into Secret `si-notify-webhooks` (no agent reads or writes it), Q8 `legacy-bridge-events` is added (section 8.2).

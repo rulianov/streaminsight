@@ -11,6 +11,7 @@ import uuid
 from typing import Any
 
 from notification_service import log as logmod
+from notification_service import tzclock
 from notification_service.config import Config
 from notification_service.dispatcher import Dispatcher
 from notification_service.metrics import Metrics
@@ -33,8 +34,7 @@ TOKEN = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ"
 
 
 def make_cfg(schema: str, **env: str) -> Config:
-    base = {"NT_DB_URL": DB_URL, "NT_DB_SCHEMA": schema, "NT_DEFAULT_INSTANCE": "testhost", "POD_NAME": "pod-a", "POD_NAMESPACE": NS, "NT_NATS_URL": "",
-            "TZ": "UTC"}
+    base = {"NT_DB_URL": DB_URL, "NT_DB_SCHEMA": schema, "NT_DEFAULT_INSTANCE": "testhost", "POD_NAME": "pod-a", "POD_NAMESPACE": NS, "NT_NATS_URL": ""}
     base.update(env)
     return Config.from_env(base)
 
@@ -156,6 +156,7 @@ class Harness:
         return [p["attachments"][0]["blocks"][0]["text"]["text"] for _, p in self.sent]
 
     def close(self) -> None:
+        tzclock.set_zone(None)                                 # the zone is process global: never leak it into the next test
         try:
             self.store.drop_schema()
         finally:

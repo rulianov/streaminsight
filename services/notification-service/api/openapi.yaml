@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: StreamInsight notification-service
-  version: 1.0.0
+  version: 1.0.1
   description: >
     The monolith's /api/notifications routes (same shapes, status codes and error texts; `path` is "postgresql:<schema>.settings") plus the additive
     /v1/notifications API. Every replica serves it; only the Lease holder sends. The route is OFF until the cluster gates pass.
@@ -29,6 +29,13 @@ paths:
     get:
       summary: Leader, epoch, consumer lag, feed state, outbox counts
       responses: {"200": {description: ok}}
+  /v1/notifications/settings:
+    get:
+      summary: "Runtime settings. timezone = {mode: utc|server|zone:<IANA>, effective (IANA name), abbreviation, utc_offset_s, server_timezone}. The single value the UI and other services read."
+      responses: {"200": {description: ok}}
+    post:
+      summary: 'Body {"timezone": "utc" | "server" | "zone:<IANA name>"}, application/json. Persisted, applied from the next alert on every replica without a restart. 400 for an unknown zone.'
+      responses: {"200": {description: the new timezone object}, "400": {description: invalid value}}
   /v1/notifications/deliveries:
     get:
       summary: Outbox rows (no bodies), newest first, keyset paging (`after` = next_after)

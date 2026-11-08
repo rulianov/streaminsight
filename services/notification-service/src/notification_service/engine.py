@@ -17,11 +17,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import time
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from . import tzclock as time          # `time.time` / `localtime` / `strftime`: the runtime timezone hook (tzclock.py)
 from .notify_vendored import (ALARMS, DEFAULTS, HEALTH, INPUT_STATE_CODES, PRIORITY_SEVERITY, RANK, RESTORE_AFTER_S, SIGNAL_LOSS_S, STARTUP_GRACE_S,
                               STATEFUL_HEALTH, _duration, _short, _when, instance, render)
 

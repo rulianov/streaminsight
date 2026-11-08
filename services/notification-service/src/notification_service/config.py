@@ -42,7 +42,7 @@ class Config:
     lease_retry_s: float
     secret_name: str
     default_instance: str
-    timezone: str
+    server_timezone: str
     agent_version: str
     max_alarm_age_s: float
     feed_stale_s: float
@@ -75,6 +75,8 @@ class Config:
         test_mode, redirect = _bool(e.get("NT_TEST_MODE"), False), e.get("NT_TEST_REDIRECT", "")
         if redirect and not test_mode:
             raise ValueError("NT_TEST_REDIRECT is refused unless NT_TEST_MODE=true")
+        from zoneinfo import ZoneInfo
+        ZoneInfo(e.get("NT_SERVER_TIMEZONE", "America/New_York") or "America/New_York")     # fail at start on an unknown zone
         pod = e.get("POD_NAME") or socket.gethostname()
         return Config(
             db_url=e.get("NT_DB_URL", e.get("NT_DB_DSN", "")),
@@ -93,8 +95,8 @@ class Config:
             lease_renew_s=float(e.get("NT_LEASE_RENEW_S", "10")),
             lease_retry_s=float(e.get("NT_LEASE_RETRY_S", "2")),
             secret_name=e.get("NT_SECRET_NAME", "si-notify-webhooks"),
-            default_instance=e.get("NT_DEFAULT_INSTANCE", "tsanalyzer"),
-            timezone=e.get("TZ", "UTC") or "UTC",                       # Q5: the production zone is unknown; UTC until the user answers
+            default_instance=e.get("NT_DEFAULT_INSTANCE", "localhost.localdomain"),
+            server_timezone=e.get("NT_SERVER_TIMEZONE", "America/New_York") or "America/New_York",     # production reference zone (EST -0500)
             agent_version=e.get("NT_AGENT_VERSION", "0.14.0"),
             max_alarm_age_s=float(e.get("NT_MAX_ALARM_AGE_S", "3600")),
             feed_stale_s=float(e.get("NT_FEED_STALE_S", "10")),
