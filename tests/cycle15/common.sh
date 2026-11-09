@@ -3,7 +3,7 @@
 #   ING = streaminsight-ingest (the MAIN releases `health-service` and `node-agent`, routes OFF)   SCR = si-c15-scratch (the scratch release `health-service-c15`, stub owners,
 #   the driver pod si15-drv).  bash 3.2 / BSD userland compatible (macOS workstation); every cluster-side driver runs INSIDE a pod, never as a workstation loop.
 # SAFETY (design section 10): (1) clean-database tests ONLY against the scratch release with stub owners: the driver never sends DELETE /api/database to legacy-core or the
-# main release, and never POSTs to the main release; (2) G4 (deliberate UDP drops) only while the notifier has no enabled channel, else G4_APPROVED=1 (the user's go-ahead);
+# main release, and never POSTs to the main release; (2) G4 (deliberate UDP drops) only while the notifier has no enabled channel, else G4_APPROVED=yes (the user's go-ahead);
 # (3) the main release keeps its routes OFF until 17-g17-routes.sh with ROUTES_APPROVED=yes; (4) production 192.0.2.159 is never contacted (refused below); (5) the one write
 # against a production bucket (events-bridge cursor purge) is only in 10b-switch-real.sh behind SWITCH_APPROVED=yes.
 set -uo pipefail
