@@ -1,0 +1,31 @@
+{
+  "name": "EVENTS",
+  "subjects": [
+    "si.v1.scte35.>",
+    "si.v1.analysis.>",
+    "si.v1.alarm.>"
+  ],
+  "retention": "limits",
+  "max_consumers": -1,
+  "max_msgs_per_subject": -1,
+  "max_msgs": -1,
+  "max_bytes": 805306368,
+  "max_age": 604800000000000,
+  "max_msg_size": -1,
+  "storage": "file",
+  "discard": "old",
+  "num_replicas": 1,
+  "duplicate_window": 120000000000,
+  "sealed": false,
+  "deny_delete": false,
+  "deny_purge": false,
+  "allow_rollup_hdrs": false,
+  "allow_direct": false,
+  "mirror_direct": false,
+  "metadata": {
+    "_nats.level": "5",
+    "_nats.req.level": "0",
+    "_nats.ver": "2.15.2"
+  },
+  "consumer_limits": {}
+}

@@ -60,3 +60,46 @@ Note: enforcement lags a policy's creation by about 15-40 s (the first test, run
 - `helm uninstall legacy-bridge-status -n streaminsight-ingest` (KV SOURCE_STATE entries expire in 90 s; SI_LEGACY_BRIDGE key `status` stays).
 - Scratch: `helm uninstall notification-service-c10 -n si-c10-scratch`, namespace deletion needs approval.
 - Database/role removal is a deletion of data and needs explicit approval.
+
+---
+
+# Continuation (2026-11-08 22:50 PST to 2026-11-09 01:00 PST): both blockers resolved, 1.0.3 deployed, scratch gates run
+
+## User-approved shared changes (only these two)
+**(A) NATS stream EVENTS: subject `si.v1.health.>` added.** Command: `nats stream edit EVENTS --subjects "si.v1.scte35.>,si.v1.analysis.>,si.v1.alarm.>,si.v1.health.>" --force` (via nats-box). Config before/after saved in
+`docs/cycle10-events-config-before.json` and `docs/cycle10-events-config-after.json`; the diff of the full config is exactly one line: `subjects` gained `si.v1.health.>` (retention limits, max_bytes 768 MiB,
+max_age 7 d, file storage, 1 replica, discard old, duplicate_window 120 s all unchanged). Messages (161,776 then) kept. Rollback: `nats stream edit EVENTS --subjects "si.v1.scte35.>,si.v1.analysis.>,si.v1.alarm.>" --force`.
+No `si.v1.health.*` message exists yet (legacy-bridge-events started at the current end of the legacy `events` table, nothing new yet).
+
+**(B) alarm-service rev 13 -> 14: publishRecorded=true.** NOTE: the key in the chart is `config.publishRecorded` (`_helpers.tpl:51`, `AL_PUBLISH_RECORDED`); a top-level `--set publishRecorded=true` (as written in the task and in blocker 3
+above) would be ignored. I used `helm upgrade alarm-service deploy/alarm-service -n streaminsight-staging --reset-then-reuse-values --set config.publishRecorded=true`. Before the upgrade, `--dry-run=server` rendered a
+manifest differing from the live one in exactly two lines (`AL_PUBLISH_RECORDED` of the api and ingest Deployments, "false" -> "true"). After: `helm get values -a` diff = that one value; images, replicas, HPA 2..6 unchanged.
+Rolling update finished (api 2/2, ingest 1/1), log `ingest.starting ... publish_recorded: true`, `outbox.published`, 0 error lines, HPA 7 % CPU. `si.v1.alarm.recorded` now flows (8,871 messages in EVENTS, incl. the gates' synthetic ones).
+Rollback: `helm rollback alarm-service 13 -n streaminsight-staging`.
+
+## Image
+notification-service 1.0.3-5527ae3, `123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/notification-service:1.0.3-5527ae3` digest `sha256:2bc5b3647a38edc97106ddefdf803b28a810d1e244d7e33909fe80ae4bbfb349` (Kaniko, immutable).
+
+## Releases now
+- `legacy-bridge-events` (ns streaminsight-ingest, rev 1, chart 0.4.0, values-events.yaml, image legacy-bridge 1.3.0-e4a44be): 1/1 Running. Rollback: `helm uninstall legacy-bridge-events -n streaminsight-ingest`.
+- `notification-service` (staging) rev 2: `helm upgrade ... --reset-then-reuse-values --set image.tag=1.0.3-5527ae3`, helm replicaCount 2 -> 2/2 Ready, leader elected, migrate hook ok, enabled=false, 0 channels, no HTTPRoute, Secret si-notify-webhooks empty and never read.
+  Rollback: `helm rollback notification-service 1 -n streaminsight-staging` (1.0.2 leaks connections: prefer `kubectl -n streaminsight-staging scale deploy notification-service --replicas=0`).
+- `notification-service-c10` (scratch) upgraded to 1.0.3-5527ae3, 2/2 Ready. It is at helm rev 11 because G6 upgrade/rollback modes make revisions (all 1.0.3).
+- PostgreSQL connection watch (every 15 s for 30 min after the upgrade, then spot checks): server total 24..27 of 100 (baseline without us 16), notification-service 8..10 (cap 15), never above 29 even during the 4,000-request burst. The scale-to-0 trigger (> 80) never fired.
+  Note: application_name is cut at 63 characters, so both pods of a release show up under one name (`notification-service-<pod hash>-api|bg`); the per-name count is per release, not per pod.
+
+## Harness defects found and fixed in tests/cycle10 (not service code)
+1. Scratch Secret `si-notify-webhooks-c10` did not exist (the scratch chart upgrade does not create it, the earlier 1.0.2 install had no running secret refresh), so every delivery dead-lettered "destination is not configured" (`secret.read_failed 404`). I created it empty in si-c10-scratch
+   (`kubectl create secret generic si-notify-webhooks-c10`, labelled part-of=cycle10-scratch; the service fills it with the fake webhook URLs). `scratch.sh` should create it.
+2. G3 compared against the monolith render in the driver pod's UTC; the service renders in the server timezone America/New_York (1.0.1 decision). `check_parity` now sets TZ=America/New_York. Also the batch size/rate: the monolith caps max_per_minute at 60, so 0.4 s intervals get
+   digested and give only ~150 requests; the par batch is now 80 alarms at 1.1 s (and the gate waits for the outbox before the group batch): 243 requests.
+3. G6 `check_ledger` counted deliveries of earlier runs (item_keys 100 vs 50 ...) and demanded every subject on a card although group cards show 8 lines + "+N more": now only this run's deliveries and "+N more" tolerated.
+4. `count_body` (G7) searched the raw body, in which "×" is `×`: it can never match "repeated 4× in 5 min". Now matches the decoded body.
+5. G5 flip stage started while the previous stage's probe was still down, so the "Input restored" after the flips was legitimate: the stage now first restores the input.
+6. G7(a) and G6 must not be re-run within 5 min of each other for the same source (repeat window 300 s); `wait_for ... test "$(mock_count)" -ge 1` evaluates once (prints a spurious "timeout waiting for: first alarm sent"; harmless).
+7. New gate script `11-pg-connection-cap.sh` (G13).
+Scratch state: the schema c10scratch was dropped and recreated once (helm upgrade re-ran the migrate hook) after the first polluted run.
+
+## Scratch objects created by this session (none deleted; namespace deletion still needs approval)
+Secret si-notify-webhooks-c10; LiveSources ls-c10-in-1..3 deleted by the gates themselves; synthetic alarms c10-par-*, c10-grp-*, c10-kill*-*, c10-out-*, c10-dig-01, c10-f* in EVENTS (age out in 7 d). 99-cleanup.sh NOT run (it deletes the namespace).
+Nothing was sent to Telegram, Slack or any real webhook (mock only, scratch has no internet egress; G0 guards pass).

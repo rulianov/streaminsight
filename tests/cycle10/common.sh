@@ -47,7 +47,7 @@ mock_reset() { drv mock-reset >/dev/null; }
 mock_script() { drv mock-script "replies=$1" >/dev/null; }
 mock_count() { drv_bg mock-requests 2>/dev/null | head -1 | jq '[.[]|select(.path|startswith("/services/") or startswith("/workflows/") or startswith("/bot"))]|length'; }
 mock_reqs() { drv_bg mock-requests "$@" 2>/dev/null | head -1; }
-count_body() { mock_reqs | jq --arg s "$1" '[.[]|select(.body|contains($s))]|length'; }          # requests whose raw body contains the text
+count_body() { mock_reqs | jq --arg s "$1" '[.[]|select((.body|fromjson?|tojson)|contains($s))]|length'; }          # requests whose DECODED body contains the text (raw bodies carry \\u00d7 for the multiplication sign)
 body_count_is() { [[ "$(count_body "$1")" == "$2" ]]; }
 api() { KC exec si10-drv -- python -c "import urllib.request;print(urllib.request.urlopen('http://$REL.$SCR.svc$1',timeout=10).read().decode())"; }   # GET through the driver pod
 deliveries() { api "/v1/notifications/deliveries?limit=100"; }

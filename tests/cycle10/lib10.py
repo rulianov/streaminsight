@@ -265,8 +265,14 @@ def check_ledger(ledger: str, expect: int, allow_indoubt: int = 0) -> None:
     check(f"item count sums to {expect}", total == expect, f"got {total}")
     want = {e["subject"] for e in expected}
     seen_subjects = {s for s in subjects if s in want}
-    check("every subject appears (single cards or group lines)", seen_subjects == want, f"missing {sorted(want - seen_subjects)[:5]}")
-    d = [x for x in deliveries() if x["kind"] == "notify"]
+    hidden = 0                      # a group card shows at most 8 lines and then "+N more": those subjects cannot be seen on the card (the item_keys check below covers them)
+    for body in bodies:
+        for t in json.loads(body)["attachments"][0]["blocks"][0]["text"]["text"].split("\n"):
+            m = re.match(r"\+(\d+) more", t)
+            hidden += int(m.group(1)) if m else 0
+    check("every subject appears (single cards or group lines; subjects behind '+N more' tolerated)", len(want - seen_subjects) <= hidden, f"missing {sorted(want - seen_subjects)[:5]}, hidden {hidden}")
+    wantkeys = {e["key"] for e in expected}
+    d = [x for x in deliveries() if x["kind"] == "notify" and set(x["item_keys"]) & wantkeys]      # only this run's deliveries (the schema keeps earlier runs)
     flat = sorted(k for x in d for k in x["item_keys"])
     check("ledger item_keys equal the published keys", flat == sorted(e["key"] for e in expected), f"{len(flat)} vs {len(expected)}")
     check("no delivery is queued, sending or dead", all(x["state"] == "sent" for x in d), str({x["state"] for x in d}))
@@ -400,6 +406,7 @@ def check_fake_secrets() -> None:
 
 def check_parity() -> None:
     """Gate G3: for every request the mock received, body == json.dumps(render(...)) over the delivery's stored inputs, computed with the MONOLITH's render."""
+    os.environ["TZ"] = os.environ.get("NT_SERVER_TZ", "America/New_York"); time.tzset()     # the monolith renders in the SERVER timezone (service: America/New_York), not the driver pod's UTC
     from streamscope.notify import render
     d = {x["body"]: x for x in deliveries() if x["state"] == "sent" and x["kind"] == "notify"}
     reqs = [r for r in mock_requests() if r["method"] == "POST"]

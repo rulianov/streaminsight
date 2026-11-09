@@ -24,6 +24,7 @@ mock_reset; drv_bg feed "specs=$(spec true)" seconds=45 >/dev/null 2>&1
 drv_bg feed "specs=$(spec true true)" seconds=60 >/dev/null 2>&1
 check "a probe that vanished is reported down (Receiver restarting)" body_count_is "Receiver restarting" 1
 echo "== flipping record both ways: no spurious transition"
+drv_bg feed "specs=$(spec true)" seconds=30 >/dev/null 2>&1      # first let the vanished probe come back (state up), so that the flip stage starts from a settled state
 mock_reset; drv_bg feed "specs=$(spec true)" seconds=20 >/dev/null 2>&1 & fp=$!
 sleep 6; mkcr probe legacy; sleep 6; mkcr probe probe; wait "$fp"
 check "no notification caused by the flips" test "$(mock_count)" = 0
