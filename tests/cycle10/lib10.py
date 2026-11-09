@@ -376,7 +376,7 @@ def g10(legacy: str) -> None:
     check("G10: GET keys and types equal", shape({k: v for k, v in a.items() if k != "path"}) == shape({k: v for k, v in b.items() if k != "path"}))
 
 
-def main(argv: list[str]) -> int:
+def check_parity() -> None:
     """Gate G3: for every request the mock received, body == json.dumps(render(...)) over the delivery's stored inputs, computed with the MONOLITH's render."""
     from streamscope.notify import render
     d = {x["body"]: x for x in deliveries() if x["state"] == "sent" and x["kind"] == "notify"}
