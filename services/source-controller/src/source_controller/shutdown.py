@@ -32,11 +32,12 @@ class Shutdown:
         threading.Thread(target=self._release, name="lease-release", daemon=True).start()
 
     def _release(self) -> None:
+        ok: object = False
         try:
-            self.release()
+            ok = self.release()
         finally:
             self.released_at = time.monotonic()
-            log("lease.released", seconds=round(self.released_at - (self.triggered_at or self.released_at), 3))
+            log("shutdown.release_done", ok=ok, seconds=round(self.released_at - (self.triggered_at or self.released_at), 3))
 
     def install(self, loop: asyncio.AbstractEventLoop) -> None:
         """(Re)install on the running loop; call again after anything else (kopf) may have replaced the handlers."""
