@@ -1,0 +1,3 @@
+captured 3186 messages
+PASS: G11: 0 canary hits in the NATS capture
+-- capture: 1 passed, 0 failed
