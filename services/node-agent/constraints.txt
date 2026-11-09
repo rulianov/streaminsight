@@ -1,0 +1,4 @@
+# Pins for the image build (pip install -c constraints.txt). psutil equals the pip freeze of the deployed legacy-core image (the same library, the same
+# counters); nats-py equals the other services.
+psutil==7.2.2
+nats-py==2.16.0

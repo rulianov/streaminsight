@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "node-agent"
+version = "1.0.0"
+description = "StreamInsight node-agent: a DaemonSet that samples the node (CPU, memory, swap, load, UDP / softnet / OOM counters, NICs, node disks, per-pod cgroup totals) every 5 s and publishes the raw values to the JetStream KV bucket NODE_STATE. No database, no Kubernetes API, no rules."
+requires-python = ">=3.11"
+dependencies = ["psutil>=5.9", "nats-py>=2.9,<3"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

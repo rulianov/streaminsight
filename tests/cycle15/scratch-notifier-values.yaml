@@ -1,0 +1,30 @@
+# Scratch notifier of G10/G19 (notification-service chart, scratch=true): own schema, Lease, Secret, health subject = the scratch LIVE subject of health-service-c15, test mode redirect
+# to the cycle 10 mock, no internet egress.
+scratch: true
+fullnameOverride: notification-service-c15
+database:
+  schema: c15notify
+  secretName: health-service-db       # the DB Secret copied into the scratch namespace by scratch.sh (the driver and the scratch notifier use the same database role)
+secrets:
+  webhooksName: si-notify-webhooks-c15
+config:
+  healthSubject: si.v1.health.c15.event
+  alarmSubject: si.v1.alarm.c15.unused
+  kvSourceState: SOURCE_STATE_C15
+  kvBridge: SI_LEGACY_BRIDGE_C15
+  ingestNamespace: si-c15-scratch
+  serverTimezone: America/New_York
+  defaultInstance: c15host
+testMode:
+  enabled: true
+  redirect: http://mock-webhook.si-c15-scratch.svc:8080
+networkPolicy:
+  enabled: true
+  allowInternet: false
+  extraEgress:
+    - to:
+        - podSelector: { matchLabels: { app: mock-webhook } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+podDisruptionBudget:
+  enabled: false

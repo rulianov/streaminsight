@@ -1,0 +1,37 @@
+# The scratch release of the cycle 15 gates (install: tests/cycle15/scratch.sh). Its own Lease (the release name), schema, KV buckets, event subjects, LiveSource namespace and
+# STUB owners; no routes, no PVC mounts, no PDB/HPA. The chart refuses a scratch release that shares any of these with the main release (`hs.validate`).
+scratch: true
+replicaCount: 2
+database:
+  schema: hs15scratch
+config:
+  kvNodeState: NODE_STATE_C15
+  kvSourceState: SOURCE_STATE_C15
+  eventSubject: shadow
+  eventSubjectShadow: si.v1.health.c15.shadow.event
+  eventSubjectLive: si.v1.health.c15.event
+  ingestNamespace: si-c15-scratch
+  appNamespaces: [si-c15-scratch]
+  nodeStaleSeconds: 30
+  notificationUrl: http://notification-service-c15.si-c15-scratch.svc          # the scratch notifier of G10/G19 (absent = unreachable: the fallback path)
+  alarmUrl: http://si15-stubs.si-c15-scratch.svc:8080/alarm
+  analysisUrl: http://si15-stubs.si-c15-scratch.svc:8080/ts
+  registryUrl: http://si15-stubs.si-c15-scratch.svc:8080/reg
+  owners:
+    - { name: legacy-core, url: "http://si15-stubs.si-c15-scratch.svc:8080/legacy", kind: legacy }
+    - { name: ts-analysis, url: "http://si15-stubs.si-c15-scratch.svc:8080/ts", kind: purge, map: { analyses: analyses } }
+    - { name: alarm-service, url: "http://si15-stubs.si-c15-scratch.svc:8080/alarm", kind: purge, map: { alarms: alarms } }
+    - { name: scte35-service, url: "http://si15-stubs.si-c15-scratch.svc:8080/scte", kind: purge, map: { scte35: scte35 } }
+    - { name: metrics-service, url: "http://si15-stubs.si-c15-scratch.svc:8080/metrics", kind: purge, map: { samples_1s: metrics, pid_1m: pid_metrics, srt_1m: srt_metrics } }
+disks: []
+podDisruptionBudget:
+  enabled: false
+autoscaling:
+  enabled: false
+networkPolicy:
+  enabled: true
+  serviceNamespaces: [si-c15-scratch]
+route:
+  enabled: false
+dbRoute:
+  enabled: false

@@ -1,0 +1,87 @@
+{{- include "hs.validate" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "hs.fullname" . }}
+  labels: {{- include "hs.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}      # 1 active (Lease + epoch) + 1 standby; both Ready, both serve the API
+  {{- end }}
+  strategy:
+    type: RollingUpdate                      # the old leader releases the Lease on SIGTERM, the standby takes it in about 2 s
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels: {{- include "hs.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "hs.labels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "hs.fullname" . }}
+      automountServiceAccountToken: true     # Lease, Pods, Nodes, LiveSources (read only, Roles below)
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext: {{- include "hs.podSecurityContext" . | nindent 8 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {{- include "hs.selector" . | nindent 20 }}
+      containers:
+        - name: health-service
+          image: "{{ include "hs.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["run"]
+          ports:
+            - { name: http, containerPort: {{ .Values.httpPort }}, protocol: TCP }
+          env:
+            {{- include "hs.env" . | nindent 12 }}
+            - { name: HS_HTTP_PORT, value: {{ .Values.httpPort | quote }} }
+          securityContext: {{- include "hs.containerSecurityContext" . | nindent 12 }}
+          readinessProbe:                    # informers synced and the NODE_STATE watch started; PostgreSQL is NOT a condition (the legacy page must keep working without it)
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 3
+          livenessProbe:                     # the tick (leader) or the Lease loop (standby) made progress within 30 / 60 s
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- range .Values.disks }}
+            - name: {{ printf "pvc-%s" .claimName }}
+              mountPath: {{ .mountPath }}
+              readOnly: true
+              {{- if .subPath }}
+              subPath: {{ .subPath }}
+              {{- end }}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: {{ .Values.tmpSize }} }
+        {{- $seen := dict }}
+        {{- range .Values.disks }}
+        {{- if not (hasKey $seen .claimName) }}
+        {{- $_ := set $seen .claimName true }}
+        - name: {{ printf "pvc-%s" .claimName }}
+          persistentVolumeClaim: { claimName: {{ .claimName }}, readOnly: true }
+        {{- end }}
+        {{- end }}

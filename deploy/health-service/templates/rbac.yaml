@@ -1,0 +1,94 @@
+# Design 13. READ-ONLY on the cluster: Pods of the app namespaces, Nodes, LiveSources of the ingest namespace (get/list/watch; no status write) and the own Lease.
+# NO `nodes/proxy` (get on it allows exec into any pod of the node), NO `pods/exec`, NO Secrets, no write on pods or LiveSources.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "hs.fullname" . }}
+  labels: {{- include "hs.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "hs.fullname" . }}
+  labels: {{- include "hs.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [{{ include "hs.fullname" . | quote }}]
+    verbs: [get, update]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]                          # cannot be restricted by name
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "hs.fullname" . }}
+  labels: {{- include "hs.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ include "hs.fullname" . }} }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "hs.fullname" . }}, namespace: {{ .Release.Namespace }} }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "%s-livesources" (include "hs.fullname" .) }}
+  namespace: {{ .Values.config.ingestNamespace }}
+  labels: {{- include "hs.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [streaminsight.io]
+    resources: [livesources]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "%s-livesources" (include "hs.fullname" .) }}
+  namespace: {{ .Values.config.ingestNamespace }}
+  labels: {{- include "hs.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ printf "%s-livesources" (include "hs.fullname" .) }} }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "hs.fullname" . }}, namespace: {{ .Release.Namespace }} }
+{{- range .Values.config.appNamespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ printf "%s-pods" (include "hs.fullname" $) }}
+  namespace: {{ . }}
+  labels: {{- include "hs.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ printf "%s-pods" (include "hs.fullname" $) }}
+  namespace: {{ . }}
+  labels: {{- include "hs.labels" $ | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ printf "%s-pods" (include "hs.fullname" $) }} }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "hs.fullname" $ }}, namespace: {{ $.Release.Namespace }} }
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ printf "%s-%s-nodes" .Release.Namespace (include "hs.fullname" .) }}
+  labels: {{- include "hs.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]                       # NOT nodes/proxy
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ printf "%s-%s-nodes" .Release.Namespace (include "hs.fullname" .) }}
+  labels: {{- include "hs.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ printf "%s-%s-nodes" .Release.Namespace (include "hs.fullname" .) }} }
+subjects:
+  - { kind: ServiceAccount, name: {{ include "hs.fullname" . }}, namespace: {{ .Release.Namespace }} }

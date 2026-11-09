@@ -1,0 +1,50 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "hs.fullname" . }}
+  labels: {{- include "hs.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "hs.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:                                   # design 13: the clean-database endpoint is destructive and unauthenticated (no authentication, network isolation)
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.gatewayNamespace }} } }
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels: {{- toYaml .Values.networkPolicy.clientLabel | nindent 14 }}
+        {{- range .Values.networkPolicy.nodeCidrs }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.httpPort }} }
+  egress:
+    - to:                                    # DNS
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.dnsNamespace }} } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:                                    # NATS and PostgreSQL
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.dataNamespace }} } }
+      ports:
+        - { protocol: TCP, port: 4222 }
+        - { protocol: TCP, port: 5432 }
+    - to:                                    # owners, notifier, alarm-service, ts-analysis, source-registry (legacy-core included)
+        {{- range .Values.networkPolicy.serviceNamespaces }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ . }} } }
+        {{- end }}
+    {{- with .Values.networkPolicy.apiServerCidrs }}
+    - to:                                    # kube-apiserver (Lease, Pods, Nodes, LiveSources: read only)
+        {{- range . }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
+      ports:
+        {{- range $.Values.networkPolicy.apiServerPorts }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+    {{- end }}
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

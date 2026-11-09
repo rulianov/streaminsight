@@ -1,0 +1,48 @@
+# Cycle 15, design: docs/cycle15-health-service.md section 3, notes: docs/cycle15-implementation.md. Install with `-n streaminsight-ingest` (PSA privileged: hostNetwork + hostPath).
+# PREREQUISITES (main session, docs/cycle15-shared-snippets.md): KV bucket NODE_STATE (history 1, TTL 60 s, max value 256 KiB, max bucket 16 MiB), PriorityClass si-probe.
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/node-agent   (required)
+  repository: ""
+  tag: ""                       # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+fullnameOverride: ""            # default: the release name
+runAsUser: 10001
+podAnnotations: {}              # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+priorityClassName: si-probe     # it must not be evicted before the probes it reports on
+nodeSelector: {}                # none = every node
+tolerations:
+  - { key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule }
+  - { key: node-role.kubernetes.io/master, operator: Exists, effect: NoSchedule }
+
+# A SCRATCH release (tests/cycle15) writes to its own bucket and must not run on the node a second time with the same host port.
+scratch: false
+
+config:
+  natsUrl: nats://nats.streaminsight-data.svc:4222
+  kvBucket: NODE_STATE
+  intervalSeconds: 5
+  httpPort: 9479                # a HOST port (hostNetwork): change it on a node where 9479 is taken
+  # NICs in the health sample: physical ports (a `device` link in sysfs), bonds, VLANs and the `include` matches, minus `exclude`.
+  nicInclude: ""
+  nicExclude: '^(lo|veth.*|cni.*|flannel.*|cali.*|vxlan.*|tunl.*|kube-ipvs.*|docker.*)$'
+  maxPods: 1000
+
+# Node disk directories (read-only hostPath, shown as `node:<hostPath>` in /api/health). Default k3s: the local-path storage directory (PostgreSQL and NATS).
+# On EKS / GKE / AKS / OKE the databases are managed: set `nodeDisks: []` and only /sys/fs/cgroup is mounted.
+nodeDisks:
+  - { label: Database, hostPath: /var/lib/rancher/k3s/storage }
+
+resources:
+  requests: { cpu: "20m", memory: 48Mi }
+  limits: { cpu: "200m", memory: 128Mi }
+terminationGracePeriodSeconds: 10
+updateStrategy:
+  maxUnavailable: 1
+
+# Egress policy for the pod. NOTE: a hostNetwork pod is NOT selected by pod NetworkPolicies on k3s (kube-router matches pod IPs); keep this off there. It is
+# here for CNIs that do apply policies to host-network pods.
+networkPolicy:
+  enabled: false
+  dataNamespace: streaminsight-data
+  dnsNamespace: kube-system

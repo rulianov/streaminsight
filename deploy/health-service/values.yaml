@@ -1,0 +1,118 @@
+# Cycle 15, design: docs/cycle15-health-service.md, notes: docs/cycle15-implementation.md. Install with `-n streaminsight-ingest` (it mounts the media PVCs read-only; the pod
+# itself is restricted-compatible). PREREQUISITES (main session / deployer, docs/cycle15-shared-snippets.md): KV NODE_STATE, CNPG role+database `health` +
+# deploy/health-service/db-init.sh, node-agent running, ts-analysis 1.2.0 (the clean-database fan-out needs POST /v1/admin/purge there).
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/health-service   (required)
+  repository: ""
+  tag: ""                       # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+fullnameOverride: ""            # default: the release name; it is also the Lease name and the prefix of the object names
+replicaCount: 2                 # one active (Lease + PostgreSQL epoch), one hot standby; both serve the API (HPA below may raise it)
+runAsUser: 10001
+podAnnotations: {}              # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+nodeSelector: {}
+tolerations: []
+
+# A SCRATCH release (tests/cycle15) uses its own Lease, schema, KV buckets and event subject and must never take a route.
+scratch: false
+
+database:
+  secretName: health-service-db # created by deploy/health-service/db-init.sh; never in git / values. Key `uri` holds the connection URI.
+  secretKey: uri
+  schema: public                # the scratch release uses its own schema in the same database (hs15scratch)
+  # PostgreSQL connections per pod are HARD-capped at 5 (si-pg max_connections=100 is shared by every service): poolApi for HTTP request threads, the rest for the
+  # leader loop (tick transaction, outbox, retention). Budget: 2 replicas + 1 surge pod = 15, the HPA at 4 replicas = 20 (+5 surge), the migrate Job <= 2.
+  poolMax: 5
+  poolApi: 2
+  poolTimeoutSeconds: 5
+  migrate: true                 # pre-install/pre-upgrade hook Job: `python -m health_service migrate` (additive, idempotent)
+
+config:
+  natsUrl: nats://nats.streaminsight-data.svc:4222
+  stream: EVENTS
+  kvNodeState: NODE_STATE
+  kvSourceState: SOURCE_STATE
+  kvBridge: SI_LEGACY_BRIDGE
+  # Event subject: `shadow` (default until the switch, design 12 step 5: the notifier never sees it) or `live` (si.v1.health.event). Seeds the runtime setting at the
+  # FIRST start only; afterwards POST /v1/health/settings {"event_subject": "live"} changes it without a restart (needs the user's go-ahead, Q1/Q14).
+  eventSubject: shadow
+  eventSubjectShadow: si.v1.health.shadow.event
+  eventSubjectLive: si.v1.health.event
+  ingestNamespace: streaminsight-ingest                 # where the LiveSource CRs live
+  appNamespaces: [streaminsight-staging, streaminsight-ingest, streaminsight-data]   # Pods read for the per-pod accounting and SERVICE_CRASH (a read-only Role in each)
+  primaryNode: ""                                       # Q6: the node the old Health page shows ("" = the first Ready multicast node, else the first by name)
+  nodeInMessage: auto                                   # auto: "<node>: " prefix only with more than one node (one node = byte-identical to legacy) | always | never
+  retentionDays: 30
+  serverTimezone: America/New_York                      # = notification-service serverTimezone; the ACTIVE zone follows the notifier's runtime setting (tz.py)
+  productVersion: ""                                    # Q9: "StreamInsight x.y.z" in /api/health `version` ("" = the health-service version)
+  rmemMin: 134217728                                    # RMEM_MAX_LOW: net.core.rmem_max below this on a multicast node (plan 8.1 node prep)
+  rules:                                                # additive rules (Q3/Q4); also runtime settings: POST /v1/health/settings {"rule_<name>": true|false}
+    rmemMaxLow: true
+    nodeStale: true
+    sourceUnschedulable: false
+    serviceCrash: true
+  nodeStaleSeconds: 30
+  notificationUrl: http://notification-service.streaminsight-staging.svc
+  alarmUrl: http://alarm-service-api.streaminsight-staging.svc
+  analysisUrl: http://ts-analysis-api.streaminsight-ingest.svc
+  registryUrl: http://source-registry-api.streaminsight-staging.svc
+  # Clean-database owners, ordered. kind legacy = legacy-core's own DELETE /api/database (until cycle 16); kind purge = POST /v1/admin/purge with `map` from the
+  # owner's `deleted` keys to the legacy keys (unmapped keys are kept in /v1 owners[] only).
+  owners:
+    - { name: legacy-core, url: http://legacy-core.streaminsight-ingest.svc.cluster.local, kind: legacy }
+    - { name: ts-analysis, url: http://ts-analysis-api.streaminsight-ingest.svc, kind: purge, map: { analyses: analyses } }
+    - { name: alarm-service, url: http://alarm-service-api.streaminsight-staging.svc, kind: purge, map: { alarms: alarms } }
+    - { name: scte35-service, url: http://scte35-service-api.streaminsight-staging.svc, kind: purge, map: { scte35: scte35 } }
+    - { name: metrics-service, url: http://metrics-service-api.streaminsight-staging.svc, kind: purge, map: { samples_1s: metrics, pid_1m: pid_metrics, srt_1m: srt_metrics } }
+  drainSeconds: 5
+
+# PVCs mounted READ-ONLY for the disk table (statvfs; an NFS share reports the whole share, as legacy reports the whole filesystem). `logical` is what /api/health
+# shows as the disk path (no absolute paths, plan 7.3).
+disks:
+  - { label: Captures, logical: "pvc:si-media/captures", claimName: si-media, subPath: captures, mountPath: /mnt/si-media/captures }
+  - { label: Uploads, logical: "pvc:si-media/uploads", claimName: si-media, subPath: uploads, mountPath: /mnt/si-media/uploads }
+  - { label: Cache, logical: "pvc:media-inspector-cache", claimName: media-inspector-cache, subPath: "", mountPath: /mnt/media-inspector-cache }
+
+resources:
+  requests: { cpu: "100m", memory: 256Mi }
+  limits: { cpu: "1", memory: 512Mi }
+terminationGracePeriodSeconds: 30
+tmpSize: 32Mi
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  cpuAverageUtilization: 70
+service:
+  port: 80
+httpPort: 8080
+
+# Network policy. Egress: DNS, NATS + PostgreSQL (data namespace), the API server, and the Services of the owners / notifier / alarm / ts-analysis / registry.
+# Ingress (design 13: the clean-database endpoint is destructive and unauthenticated): only the gateway (traefik), the nodes (kubelet probes) and pods labelled
+# `streaminsight.io/health-client=true` (the cluster tests' driver pod, Prometheus).
+networkPolicy:
+  enabled: true
+  dataNamespace: streaminsight-data
+  dnsNamespace: kube-system
+  gatewayNamespace: kube-system
+  serviceNamespaces: [streaminsight-staging, streaminsight-ingest]
+  apiServerCidrs: ["192.0.2.105/32"]         # k3s: the node address (the apiserver listens on 6443 there). Change for another cluster.
+  apiServerPorts: [6443, 443]
+  nodeCidrs: ["192.0.2.105/32"]              # kubelet probes come from the node address
+  clientLabel: { streaminsight.io/health-client: "true" }
+  extraEgress: []
+
+# Gateway routes (strangler): BOTH OFF until all gates pass and the user approves (Q14). `route` takes the four legacy paths and the /v1 paths; `dbRoute` takes
+# DELETE /api/database from the interim ts-analysis route: enable dbRoute FIRST (it loses the equal-specificity tie to the older `ts-analysis-db`, so nothing
+# changes), then `helm upgrade ts-analysis --set dbRoute.enabled=false` (design 12 step 6). Rollback: re-enable ts-analysis-db (older, wins again).
+route:
+  enabled: false
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []
+dbRoute:
+  enabled: false

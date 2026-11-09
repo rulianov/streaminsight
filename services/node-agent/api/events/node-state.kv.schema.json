@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si.node.state v1 and si.node.pods v1 (KV bucket NODE_STATE)",
+  "description": "Latest sample of one node, written by node-agent every NA_INTERVAL_S (5 s). Bucket NODE_STATE: history 1, TTL 60 s, max value 256 KiB, max bucket 16 MiB. Key <nodekey> (si.node.state) and <nodekey>.pods (si.node.pods); nodekey = the node name with every character outside [-_a-zA-Z0-9] replaced by '_' (the real name is in the value). Counters are raw and monotonic; health-service computes deltas. Additive changes only within v1 (tolerant reader both ways). `seq` is monotonic across agent restarts (it starts at the start time in ms). A group that could not be read is null (or empty) and named in `errors`.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": ["schema", "v", "node", "agent", "seq", "at", "kernel", "interfaces", "errors"],
+      "properties": {
+        "schema": {"const": "si.node.state"},
+        "v": {"const": 1},
+        "node": {"type": "string"},
+        "agent": {"type": "string"},
+        "seq": {"type": "integer"},
+        "at": {"type": "number"},
+        "boot_time": {"type": ["number", "null"]},
+        "hostname": {"type": "string"},
+        "platform": {"type": "string"},
+        "cpu": {"type": ["object", "null"], "properties": {"percent": {"type": "number"}, "cores": {"type": ["integer", "null"]}, "load": {"type": "array", "items": {"type": "number"}}}},
+        "memory": {"type": ["object", "null"], "properties": {"total_bytes": {"type": "integer"}, "available_bytes": {"type": "integer"}, "used_percent": {"type": "number"}}},
+        "swap": {"type": ["object", "null"], "properties": {"total_bytes": {"type": "integer"}, "used_bytes": {"type": "integer"}, "used_percent": {"type": "number"}}},
+        "uptime_s": {"type": ["number", "null"]},
+        "kernel": {
+          "type": "object",
+          "properties": {
+            "udp": {"type": "object", "description": "every numeric Udp: column of /proc/net/snmp (InDatagrams, NoPorts, InErrors, OutDatagrams, RcvbufErrors, SndbufErrors, InCsumErrors, IgnoredMulti, MemErrors when present)", "additionalProperties": {"type": "integer", "minimum": 0}},
+            "softnet": {"type": "object", "properties": {"processed": {"type": "integer"}, "dropped": {"type": "integer"}, "time_squeeze": {"type": "integer"}}},
+            "oom_kill": {"type": ["integer", "null"]}
+          }
+        },
+        "net_core": {"type": "object", "properties": {"rmem_max": {"type": "integer"}, "rmem_default": {"type": "integer"}, "netdev_max_backlog": {"type": "integer"}}},
+        "sockstat_udp": {"type": "object", "properties": {"inuse": {"type": "integer"}, "mem_pages": {"type": "integer"}}},
+        "interfaces": {
+          "type": "array",
+          "description": "physical ports, bonds, VLANs and NA_NIC_INCLUDE matches, minus NA_NIC_EXCLUDE (veth*, cni*, flannel*, ...)",
+          "items": {"type": "object", "required": ["name", "up", "rx_bytes", "tx_bytes", "rx_errors", "rx_drops", "tx_errors", "tx_drops"],
+                    "properties": {"name": {"type": "string"}, "up": {"type": ["boolean", "null"]}, "speed_mbps": {"type": "integer"}, "rx_bytes": {"type": "integer"}, "tx_bytes": {"type": "integer"},
+                                   "rx_errors": {"type": "integer"}, "rx_drops": {"type": "integer"}, "tx_errors": {"type": "integer"}, "tx_drops": {"type": "integer"},
+                                   "rx_missed_errors": {"type": "integer"}, "rx_fifo_errors": {"type": "integer"}, "rx_over_errors": {"type": "integer"}}}
+        },
+        "ipv4": {"type": "array", "description": "every IPv4 interface (SIOCGIFADDR), unfiltered: legacy /api/interfaces parity", "items": {"type": "object", "required": ["name", "address"], "properties": {"name": {"type": "string"}, "address": {"type": "string"}}}},
+        "disks": {"type": "array", "items": {"type": "object", "required": ["label", "path", "total_bytes", "free_bytes", "used_percent"], "properties": {"label": {"type": "string"}, "path": {"type": "string"}, "total_bytes": {"type": "integer"}, "free_bytes": {"type": "integer"}, "used_percent": {"type": "number"}}}},
+        "errors": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    {
+      "type": "object",
+      "required": ["schema", "v", "node", "at", "seq", "truncated", "pods"],
+      "properties": {
+        "schema": {"const": "si.node.pods"},
+        "v": {"const": 1},
+        "node": {"type": "string"},
+        "at": {"type": "number"},
+        "seq": {"type": "integer"},
+        "truncated": {"type": "integer", "description": "pod cgroups beyond NA_MAX_PODS that were not read"},
+        "pods": {"type": "object", "description": "pod UID -> [cpu_usage_usec, memory_current, inactive_file, oom_kill, pids_current] (cgroup v2, pod level; an unreadable file is null)",
+                 "additionalProperties": {"type": "array", "minItems": 5, "maxItems": 5, "items": {"type": ["integer", "null"]}}}
+      }
+    }
+  ]
+}

@@ -455,8 +455,36 @@ class V1Tests(ApiBase):
         self.assertEqual(self.j("GET", "/v1/in-use")[:2], (400, {"error": "path is required"}))
 
 
+class PurgeTests(ApiBase):
+    """1.2.0: POST /v1/admin/purge (history-owner contract)."""
+    P = {"confirmation": "DELETE", "scope": "all"}
+
+    def test_confirmation_scope_and_before_ts_are_validated(self):
+        self.assertEqual(self.j("POST", "/v1/admin/purge", {"scope": "all"})[:2], (400, {"error": "type DELETE to confirm purge"}))
+        self.assertEqual(self.j("POST", "/v1/admin/purge", {**self.P, "scope": "stream"})[:2], (400, {"error": "scope must be all"}))
+        self.assertEqual(self.j("POST", "/v1/admin/purge", {**self.P, "before_ts": "x"})[0], 400)
+        self.assertEqual(self.j("POST", "/v1/admin/purge", {**self.P, "before_ts": True})[0], 400)
+
+    def test_deletes_finished_rows_older_than_before_ts_and_is_idempotent(self):
+        import time as _t
+        now = _t.time()
+        self.store.seed(now - 100, "/x/old.ts", "complete")
+        self.store.seed(now + 100, "/x/new.ts", "complete")
+        s, body, _ = self.j("POST", "/v1/admin/purge", {**self.P, "before_ts": now})
+        self.assertEqual((s, body), (200, {"deleted": {"analyses": 1}}))
+        self.assertEqual(self.j("POST", "/v1/admin/purge", {**self.P, "before_ts": now})[1], {"deleted": {"analyses": 0}})
+        self.assertEqual(self.j("POST", "/v1/admin/purge", self.P)[1], {"deleted": {"analyses": 1}})
+
+    def test_409_while_a_row_is_queued_or_running_and_nothing_is_deleted(self):
+        self.store.seed(1.0, "/x/old.ts", "complete")
+        self.store.create("/x/a.ts")
+        s, body, _ = self.j("POST", "/v1/admin/purge", self.P)
+        self.assertEqual((s, body), (409, {"error": "wait for running analyses to finish before clearing the database"}))
+        self.assertEqual(len(self.store.rows(None, 100)), 2)
+
+
 for _kind in store_kinds():
-    for _cls in (MergeTests, ForwardTests, SubmitTests, DeleteTests, OwnerFanoutTests, V1Tests):
+    for _cls in (MergeTests, ForwardTests, SubmitTests, DeleteTests, OwnerFanoutTests, V1Tests, PurgeTests):
         globals()[f"{_cls.__name__}_{_kind}"] = type(f"{_cls.__name__}_{_kind}", (_cls, unittest.TestCase), {"kind": _kind})
 del _kind, _cls
 

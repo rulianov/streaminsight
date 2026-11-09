@@ -56,6 +56,14 @@ paths:
   /v1/analyses/stats:
     get:
       responses: {"200": {description: '{"running": <queued + running>}'}}
+  /v1/admin/purge:
+    post:
+      summary: "1.2.0: delete this service's own finished rows (history-owner contract; used by health-service clean-database fan-out)"
+      requestBody: {content: {application/json: {schema: {type: object, required: [confirmation, scope], properties: {confirmation: {type: string, enum: [DELETE]}, scope: {type: string, enum: [all]}, before_ts: {type: number}}}}}}
+      responses:
+        "200": {description: '{"deleted": {"analyses": n}}'}
+        "400": {description: type DELETE to confirm purge | scope must be all | before_ts must be a number}
+        "409": {description: wait for running analyses to finish before clearing the database (any own row queued or running; nothing deleted)}
   /v1/in-use:
     get:
       summary: In-use checker contract (media-catalog CAT_INUSE_URLS)

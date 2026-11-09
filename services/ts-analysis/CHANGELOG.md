@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+- Cycle 15 (approved): additive `POST /v1/admin/purge {"confirmation":"DELETE","scope":"all","before_ts":<number, optional>}` (the history-owner contract
+  of alarm-service, scte35-service and metrics-service). Deletes the service's OWN finished rows with `ts < before_ts` and answers
+  `{"deleted":{"analyses":n}}`; 409 `{"error":"wait for running analyses to finish before clearing the database"}` while any own row is queued or
+  running (nothing deleted); 400 for a wrong confirmation, scope or `before_ts` type. Used by health-service's clean-database fan-out. The interim
+  `DELETE /api/database` facade is unchanged (kept for rollback). No schema change.
+
 ## 1.1.1
 - Cycle 8 fix F1: ids are never reused. `migrate` restarts the identity of an empty table only while its next value is below `TA_ID_BASE` (the sequence
   is the persistent high-water mark; 1.1.0 restarted at the base whenever the table was empty). The scte35 event key (= Nats-Msg-Id = seed of the

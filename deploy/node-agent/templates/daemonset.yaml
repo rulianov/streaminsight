@@ -1,0 +1,120 @@
+{{- include "na.validate" . }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "na.fullname" . }}
+  labels: {{- include "na.labels" . | nindent 4 }}
+automountServiceAccountToken: false      # the agent never talks to the Kubernetes API: no token, no RBAC at all
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "na.fullname" . }}
+  labels: {{- include "na.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "na.selector" . | nindent 6 }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: {{ .Values.updateStrategy.maxUnavailable }} }
+  template:
+    metadata:
+      labels: {{- include "na.labels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "na.fullname" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostNetwork: true                  # the node's network namespace: /proc/net/snmp, /proc/net/dev, softnet_stat, /sys/class/net, interface ioctls
+      dnsPolicy: ClusterFirstWithHostNet # it needs the NATS Service name
+      hostPID: false
+      hostIPC: false
+      priorityClassName: {{ .Values.priorityClassName }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.runAsUser }}
+        runAsGroup: {{ .Values.runAsUser }}
+        seccompProfile: { type: RuntimeDefault }
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: node-agent
+          image: "{{ include "na.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: {{ .Values.runAsUser }}
+            runAsGroup: {{ .Values.runAsUser }}
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            appArmorProfile: { type: RuntimeDefault }      # one process that never signals a child: the containerd AppArmor denial of plan 10.5 does not apply (G12 checks the kernel log)
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef: { fieldPath: spec.nodeName }
+            - { name: NA_NATS_URL, value: {{ .Values.config.natsUrl | quote }} }
+            - { name: NA_KV_BUCKET, value: {{ .Values.config.kvBucket | quote }} }
+            - { name: NA_INTERVAL_S, value: {{ .Values.config.intervalSeconds | quote }} }
+            - { name: NA_HTTP_PORT, value: {{ .Values.config.httpPort | quote }} }
+            - { name: NA_NIC_INCLUDE, value: {{ .Values.config.nicInclude | quote }} }
+            - { name: NA_NIC_EXCLUDE, value: {{ .Values.config.nicExclude | quote }} }
+            - { name: NA_MAX_PODS, value: {{ .Values.config.maxPods | quote }} }
+            - { name: NA_POD_CGROUP_ROOT, value: /host/cgroup }
+            - { name: NA_NODE_DISKS, value: {{ include "na.nodeDisksJson" . | quote }} }
+            - { name: NA_VERSION, value: {{ .Chart.AppVersion | quote }} }
+          ports:
+            - { name: http, containerPort: {{ .Values.config.httpPort }}, hostPort: {{ .Values.config.httpPort }}, protocol: TCP }
+          livenessProbe:                   # a sample was published within 20 s (NATS stuck or sampling stuck); a plain NATS outage restarts nothing for 60 s
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: cgroup, mountPath: /host/cgroup, readOnly: true }
+            {{- range .Values.nodeDisks }}
+            - { name: {{ printf "disk-%s" (.label | lower | replace " " "-") }}, mountPath: {{ include "na.diskMount" .label }}, readOnly: true }
+            {{- end }}
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: cgroup
+          hostPath: { path: /sys/fs/cgroup, type: Directory }
+        {{- range .Values.nodeDisks }}
+        - name: {{ printf "disk-%s" (.label | lower | replace " " "-") }}
+          hostPath: { path: {{ .hostPath | quote }}, type: Directory }
+        {{- end }}
+        - name: tmp
+          emptyDir: { sizeLimit: 8Mi }
+{{- if .Values.networkPolicy.enabled }}
+---
+# Egress only: DNS and NATS. (Not enforced for hostNetwork pods on k3s, see values.)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "na.fullname" . }}
+  labels: {{- include "na.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "na.selector" . | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.dnsNamespace }} } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.dataNamespace }} } }
+      ports:
+        - { protocol: TCP, port: 4222 }
+{{- end }}

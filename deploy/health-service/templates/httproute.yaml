@@ -1,0 +1,52 @@
+{{- if .Values.route.enabled }}
+# Lives next to the Service in streaminsight-ingest (no ReferenceGrant needed) and attaches to the Gateway in streaminsight-staging. DEFAULT OFF until the gates
+# pass and the user approves. Exact beats PathPrefix, so the four legacy paths beat legacy-core's PathPrefix `/` at once. PathPrefix matches whole path
+# elements. Disjoint from the other owners (alarm-service /api/alarms, metrics-service /api/metrics, source-registry /v1/sources, notification-service /v1/notifications).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "hs.fullname" . }}
+  labels: {{- include "hs.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path: { type: Exact, value: /api/health }
+        - path: { type: Exact, value: /api/interfaces }
+        - path: { type: Exact, value: /api/status }
+        - path: { type: PathPrefix, value: /v1/health }
+        - path: { type: PathPrefix, value: /v1/interfaces }
+        - path: { type: PathPrefix, value: /v1/status }
+        - path: { type: PathPrefix, value: /v1/maintenance }
+      backendRefs:
+        - name: {{ include "hs.fullname" . }}
+          port: {{ .Values.service.port }}
+{{- end }}
+{{- if .Values.dbRoute.enabled }}
+---
+# DELETE /api/database (the UI's clean-database dialog). Switchable on its own: enable THIS first (it loses the equal-specificity tie to the older ts-analysis-db, so
+# nothing changes), then `helm upgrade ts-analysis --set dbRoute.enabled=false` (design 12 step 6). No window without an owner. Rollback: re-enable ts-analysis-db.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ printf "%s-db" (include "hs.fullname" .) }}
+  labels: {{- include "hs.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path: { type: Exact, value: /api/database }
+      backendRefs:
+        - name: {{ include "hs.fullname" . }}
+          port: {{ .Values.service.port }}
+{{- end }}

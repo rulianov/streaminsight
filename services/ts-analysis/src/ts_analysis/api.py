@@ -211,8 +211,26 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._json({"analysis_id": self._submit(self._request_json()["path"])}, 202)
             elif path == "/v1/analyses":
                 self._json({"id": self._submit(self._request_json()["path"])}, 202)
+            elif path == "/v1/admin/purge":
+                self._purge(self._request_json())
             else:
                 self._json({"error": "not found"}, 404)
+
+        def _purge(self, data: dict[str, Any]) -> None:
+            """1.2.0, the history-owner contract of alarm/scte35/metrics-service: delete this service's OWN finished rows (legacy ids are not touched;
+            legacy-core is purged by its own `DELETE /api/database`). 409 while any own row is queued or running (nothing deleted)."""
+            if data.get("confirmation") != "DELETE":
+                raise ValueError("type DELETE to confirm purge")
+            if data.get("scope") != "all":
+                raise ValueError("scope must be all")
+            before = data.get("before_ts")
+            if before is not None and (isinstance(before, bool) or not isinstance(before, (int, float))):
+                raise ValueError("before_ts must be a number")
+            deleted = ctx.store.purge_before(before)
+            if deleted is None:
+                self._json({"error": "wait for running analyses to finish before clearing the database"}, 409)
+            else:
+                self._json({"deleted": {"analyses": deleted}})
 
         def _submit(self, value: Any) -> int:
             file_path = ctx.files.resolve_media(value)       # unchanged legacy resolve (analyze_async)

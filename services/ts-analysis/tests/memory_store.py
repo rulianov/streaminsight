@@ -89,6 +89,15 @@ class MemoryStore:
             self.outbox.clear()
             return n
 
+    def purge_before(self, before_ts: float | None) -> int | None:
+        with self.lock:
+            if any(r["status"] in ("queued", "running") for r in self.rows_.values()):
+                return None
+            gone = [i for i, r in self.rows_.items() if before_ts is None or r["ts"] < before_ts]
+            for i in gone:
+                del self.rows_[i]
+            return len(gone)
+
     def _mine(self, i: int, pod: str) -> dict[str, Any] | None:
         r = self.rows_.get(i)
         return r if r and r["worker"] == pod and r["status"] == "running" else None

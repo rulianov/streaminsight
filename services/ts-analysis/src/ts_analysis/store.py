@@ -169,6 +169,17 @@ class PgStore:
             conn.execute("DELETE FROM outbox")
             return n
 
+    def purge_before(self, before_ts: float | None) -> int | None:
+        """1.2.0 (/v1/admin/purge): delete this service's own finished rows with ts < before_ts (None = all). Returns the count, or None when a
+        queued or running row exists (nothing is deleted; the caller answers 409). One transaction, idempotent. The outbox is left alone."""
+        with self._conn() as conn, conn.transaction():
+            conn.execute("LOCK TABLE analyses IN SHARE ROW EXCLUSIVE MODE")
+            if conn.execute("SELECT 1 FROM analyses WHERE status IN ('queued','running') LIMIT 1").fetchone():
+                return None
+            if before_ts is None:
+                return conn.execute("DELETE FROM analyses").rowcount
+            return conn.execute("DELETE FROM analyses WHERE ts < %s", (before_ts,)).rowcount
+
     # ------------------------------------------------------------------ worker side
     def claim(self, pod: str) -> dict[str, Any] | None:
         with self._conn() as conn:
