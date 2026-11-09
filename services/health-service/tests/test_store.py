@@ -204,5 +204,112 @@ class Names(unittest.TestCase):
             s.close()
 
 
+class _Proxy:
+    """A loopback TCP forwarder in front of PostgreSQL that can drop every established connection (what a failing network path or a restarting server does)."""
+
+    def __init__(self, target: tuple[str, int]) -> None:
+        import socket
+        self.target, self.conns, self.lock = target, [], threading.Lock()
+        self.srv = socket.socket()
+        self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(16)
+        self.port = self.srv.getsockname()[1]
+        self.accepting = True
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _pipe(self, a, b) -> None:
+        try:
+            while data := a.recv(65536):
+                b.sendall(data)
+        except OSError:
+            pass
+        finally:
+            for x in (a, b):
+                try:
+                    x.close()
+                except OSError:
+                    pass
+
+    def _accept(self) -> None:
+        import socket
+        while True:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            if not self.accepting:
+                c.close()
+                continue
+            try:
+                u = socket.create_connection(self.target, timeout=5)
+            except OSError:
+                c.close()
+                continue
+            with self.lock:
+                self.conns += [c, u]
+            threading.Thread(target=self._pipe, args=(c, u), daemon=True).start()
+            threading.Thread(target=self._pipe, args=(u, c), daemon=True).start()
+
+    def drop_all(self) -> None:
+        with self.lock:
+            conns, self.conns = self.conns, []
+        for c in conns:
+            try:
+                c.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        self.srv.close()
+        self.drop_all()
+
+
+@needs_db
+class NetworkLoss(unittest.TestCase):
+    """D-8: the pooled connections die (or hang) under a request. A request fails fast with a database error (-> 503 / X-SI-Partial: health-db) and the SAME
+    process recovers once the path is back. The silent-drop variant (no RST) is covered by the libpq settings below, only observable on Linux (cluster G14)."""
+
+    def test_connection_settings_bound_a_silent_loss(self):
+        s = Stack()
+        try:
+            kw = s.store.net_kwargs
+            self.assertLessEqual(kw["tcp_user_timeout"], 10000)
+            self.assertEqual(kw["keepalives"], 1)
+            self.assertLessEqual(kw["keepalives_idle"] + kw["keepalives_interval"] * kw["keepalives_count"], 30)
+            self.assertEqual(s.store.q("SELECT 1")[0][0], 1)                                # libpq accepts every parameter
+        finally:
+            s.close()
+
+    def test_a_dropped_path_fails_fast_and_recovers_in_the_same_process(self):
+        import time
+        from urllib.parse import urlsplit
+        u = urlsplit(DB_URL)
+        proxy = _Proxy((u.hostname or "127.0.0.1", u.port or 5432))
+        store = None
+        try:
+            via = DB_URL.replace(f"{u.hostname}:{u.port}", f"127.0.0.1:{proxy.port}") if u.port else DB_URL
+            store = PgStore(via, "public", timeout_s=2.0, app_name="hs-test-netloss")
+            self.assertEqual(store.q("SELECT 1")[0][0], 1)
+            proxy.accepting = False
+            proxy.drop_all()
+            started = time.time()
+            with self.assertRaises(psycopg.Error):
+                store.q("SELECT 1")
+            self.assertLess(time.time() - started, 20)
+            proxy.accepting = True
+            deadline, ok = time.time() + 20, False
+            while time.time() < deadline and not ok:
+                try:
+                    ok = store.q("SELECT 1")[0][0] == 1
+                except psycopg.Error:
+                    time.sleep(0.5)
+            self.assertTrue(ok, "the pool did not recover")
+        finally:
+            if store:
+                store.close()
+            proxy.close()
+
+
 if __name__ == "__main__":
     unittest.main()

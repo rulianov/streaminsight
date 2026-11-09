@@ -31,6 +31,10 @@ spec:
       ports: [ { protocol: TCP, port: 6443 } ]
     - to: [ { podSelector: { matchLabels: { app: si15-stubs } } } ]
 YAML
+sleep 3
+# D-7/D-8: a NetworkPolicy does not cut connections that are already ESTABLISHED (conntrack), so the pooled connections survived and the service rightly kept working. Drop the
+# pooled connections now: the pools reconnect into the blocked path (connect timeout 5 s) and the degraded answers follow.
+echo "backends terminated: $(drv_bg pg-kill-backends "prefix=health-service-$REL-" | head -1)"
 sleep 15
 H="$(drv_bg get url="http://$REL.$SCR.svc/api/health" | head -1)"
 jqchk "PostgreSQL down: /api/health 200 from memory, history [] and X-SI-Partial: health-db" "$H" '(.status==200) and (.body.history==[]) and (.headers["X-SI-Partial"]|tostring|contains("health-db"))'

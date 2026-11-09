@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.1
+- D-4: the Lease was NOT released on SIGTERM. Cause: `renewTime` of the release was epoch 0 exactly; the `kubernetes` client re-serialises the datetime with `isoformat()`, which drops a zero fraction
+  (`1970-01-01T00:00:00+00:00`), the API server rejects a MicroTime without six fraction digits (422) and `release()` swallowed the `KubeError`. `_stamp` never emits a zero fraction, `acquireTime` is
+  normalised the same way, a 409 is retried with a fresh read, and every outcome is logged (`lease.released`, `lease.release_failed` with the status). Test through the real client against a validating fake API server.
+- D-5: SIGTERM -> `/readyz` 503, `Connection: close` on every answer, the listener stays open `HS_HTTP_GRACE_S` (6 s), then waits at most `HS_HTTP_INFLIGHT_S` (10 s) for the requests being handled.
+- D-6: `/api/status` keeps `rcvbuf_bytes` per stream, as legacy returns it (UI "Receive buffer" row).
+- D-8: PostgreSQL connections carry libpq keepalives and `tcp_user_timeout` (`HS_DB_TCP_USER_TIMEOUT_MS`, 6 s): a silent network loss fails the request into the 503 / `X-SI-Partial: health-db` path instead of blocking for the kernel retransmission limit.
+- D-2/D-3 packaging: no `api/` COPY (the directory was empty and not in git), `tools/` is copied into the image so the vendoring-identity tests run there.
+
 ## 1.0.0
 - Cycle 15: first release. Rule engine of the monolith's `HealthSampler` (vendored, ported over a persisted per-node `State`), host history,
   events with a transactional outbox to `si.v1.health.shadow.event` (shadow) or `si.v1.health.event` (live, runtime setting), `/api/health`,

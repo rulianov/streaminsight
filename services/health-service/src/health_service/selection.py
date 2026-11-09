@@ -18,7 +18,9 @@ from . import crmap
 A_ENGINE = "streaminsight.io/engine"
 A_RECORD = "streaminsight.io/record"
 INTERNAL_KEYS = ("pod", "pod_uid", "node", "boot", "cr_name", "shadow", "active", "published_at", "engine_hint", "origin", "polled_at", "producer",
-                 "cgroup", "publisher_drops", "probe_meta_failures", "analysis_failures", "rcvbuf_bytes", "truncated")
+                 "cgroup", "publisher_drops", "probe_meta_failures", "analysis_failures", "truncated")
+# D-6 (cluster run of 1.0.0): `rcvbuf_bytes` is NOT internal. Legacy `/api/status` returns it per stream (monitor.py:1669, the granted SO_RCVBUF) and the UI's
+# "Receive buffer" row (app.js:769) reads it; both producers carry it in the KV value (legacy-bridge copies the legacy item, probe-worker publishes its socket's value).
 
 
 def select(cr: dict[str, Any], entry: dict[str, Any] | None, bridge_fresh: bool, now: float, probe_stale_s: float, feed_stale_s: float) -> str:

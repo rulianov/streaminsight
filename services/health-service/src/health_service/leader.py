@@ -9,10 +9,17 @@ import time
 from typing import Any, Callable
 
 from .kube import Conflict, Kube, KubeError
+from .log import log
 
 
 def _stamp(epoch: float) -> str:
-    return dt.datetime.fromtimestamp(epoch, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
+    """MicroTime text. The microseconds are never 0: the `kubernetes` client turns the string into a datetime and back with `isoformat()`, which DROPS a zero
+    fraction ("1970-01-01T00:00:00+00:00"), and the API server rejects a MicroTime without exactly six fraction digits (422). That is what made
+    `release()` fail silently in cluster test 1.0.0 (renewTime = epoch 0 exactly)."""
+    moment = dt.datetime.fromtimestamp(epoch, dt.timezone.utc)
+    if moment.microsecond == 0:
+        moment = moment.replace(microsecond=1)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
 
 def _parse(text: str | None) -> float:
@@ -39,7 +46,7 @@ class LeaderElector:
         if resource_version:
             meta["resourceVersion"] = resource_version
         return {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": meta,
-                "spec": {"holderIdentity": self.identity, "leaseDurationSeconds": int(self.duration_s), "acquireTime": acquire_time,
+                "spec": {"holderIdentity": self.identity, "leaseDurationSeconds": int(self.duration_s), "acquireTime": _stamp(_parse(acquire_time)) if acquire_time else _stamp(self.clock()),
                          "renewTime": _stamp(self.clock()), "leaseTransitions": transitions}}
 
     def try_acquire_or_renew(self) -> bool:
@@ -79,17 +86,27 @@ class LeaderElector:
         self.leader = False
         return False
 
-    def release(self) -> None:
+    def release(self) -> bool:
         """Hand the Lease back at once (SIGTERM) so the standby takes over without waiting for the expiry: holder cleared, duration 1 s, renew time in
-        the past. After this the elector never renews again (cluster test F-10: the old leader kept renewing for 14 s after SIGTERM)."""
+        the past. After this the elector never renews again (cluster test F-10: the old leader kept renewing for 14 s after SIGTERM).
+        Returns True when the Lease was written (or was not ours any more). A 409 (a renewal of the Lease thread was in flight) is retried with a fresh read;
+        any other API error is LOGGED (cluster test D-4: the old swallow-everything `except` hid a 422 for a whole cycle)."""
         self.stopped = True
-        was_leader, self.leader = self.leader, False
-        try:
-            lease = self.kube.get_lease(self.ns, self.name)
-            if lease and (lease.get("spec") or {}).get("holderIdentity") == self.identity:
-                body = self._body(lease["metadata"]["resourceVersion"], (lease["spec"].get("acquireTime") or _stamp(self.clock())), self.transitions)
-                body["spec"].update(holderIdentity=None, leaseDurationSeconds=1, renewTime=_stamp(0))
+        self.leader = False
+        for attempt in range(1, 4):
+            try:
+                lease = self.kube.get_lease(self.ns, self.name)
+                if not lease or (lease.get("spec") or {}).get("holderIdentity") != self.identity:
+                    log("lease.release", result="not-holder", attempt=attempt)
+                    return True
+                spec = lease.get("spec") or {}
+                body = self._body(lease["metadata"]["resourceVersion"], spec.get("acquireTime") or _stamp(self.clock()), self.transitions)
+                body["spec"].update(holderIdentity=None, leaseDurationSeconds=1, renewTime=_stamp(self.clock() - 3600))
                 self.kube.replace_lease(self.ns, self.name, body)
-        except KubeError:
-            pass
-        del was_leader
+                log("lease.released", attempt=attempt)
+                return True
+            except Conflict:
+                continue
+            except KubeError as exc:
+                log("lease.release_failed", level="error", attempt=attempt, status=exc.status, reason=exc.reason[:120])
+        return False

@@ -200,6 +200,20 @@ class HealthService(unittest.TestCase):
         self.assertNotIn("HTTPRoute/health-service", only_db)
         self.assertIn("HTTPRoute/health-service-db", only_db)
 
+    def test_graceful_stop_budget_and_env(self):                                                      # D-5
+        e = env(self.c)
+        self.assertEqual((e["HS_HTTP_GRACE_S"], e["HS_HTTP_INFLIGHT_S"], e["HS_DRAIN_S"]), ("6", "10", "5"))
+        self.assertGreaterEqual(self.spec["terminationGracePeriodSeconds"], 6 + 10 + 5)
+        self.assertNotIn("lifecycle", self.c)                         # no preStop sleep: it would delay the SIGTERM and the Lease release
+        self.assertIn("terminationGracePeriodSeconds", fails(HS, "--set", "terminationGracePeriodSeconds=15", name="health-service"))
+
+    def test_chart_and_app_version(self):                                                             # 1.0.1 fix release
+        import yaml as _y
+        chart = _y.safe_load((HS / "Chart.yaml").read_text())
+        self.assertEqual(chart["appVersion"], (ROOT / "services" / "health-service" / "VERSION").read_text().strip())
+        ts = _y.safe_load((ROOT / "deploy" / "ts-analysis" / "Chart.yaml").read_text())
+        self.assertEqual(ts["appVersion"], (ROOT / "services" / "ts-analysis" / "VERSION").read_text().strip())
+
     def test_guards(self):
         self.assertIn("hard-capped", fails(HS, "--set", "database.poolMax=6", name="health-service"))
         self.assertIn("eventSubject", fails(HS, "--set", "config.eventSubject=x", name="health-service"))

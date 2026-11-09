@@ -85,12 +85,29 @@ def key_paths(obj: Any, prefix: str = "") -> dict[str, str]:
     return out
 
 
-def compare_keys(legacy: Any, new: Any) -> tuple[list[str], list[str], list[str]]:
-    """(paths only in legacy, paths only in new, paths with a different JSON type). A null on one side matches any type (an unset optional value)."""
+def _empty_lists(paths: dict[str, str]) -> set[str]:
+    return {p for p, t in paths.items() if p.endswith("[]") and t == "list" and not any(q.startswith(p + ".") or q.startswith(p + "[]") for q in paths)}
+
+
+def compare_keys_ex(legacy: Any, new: Any) -> tuple[list[str], list[str], list[str], list[str]]:
+    """(paths only in legacy, paths only in new, paths with a different JSON type, paths that differ only because the OTHER side's list was empty).
+    A null on one side matches any type (an unset optional value). The last group is DATA, not shape (D-7): the node-agent sees the host's NICs, so the new service can
+    report a real `NIC_DOWN enp1s0f1` that legacy-core (pod network namespace) cannot see; an empty `events` list says nothing about the keys of its items."""
     a, b = key_paths(legacy), key_paths(new)
-    only_a, only_b = sorted(set(a) - set(b)), sorted(set(b) - set(a))
+    ea, eb = _empty_lists(a), _empty_lists(b)
+
+    def under(path: str, lists: set[str]) -> bool:
+        return any(path.startswith(e + ".") or path.startswith(e + "[]") for e in lists)
+    only_a_all, only_b_all = sorted(set(a) - set(b)), sorted(set(b) - set(a))
+    data = [p for p in only_a_all if under(p, eb)] + [p for p in only_b_all if under(p, ea)]
+    only_a, only_b = [p for p in only_a_all if not under(p, eb)], [p for p in only_b_all if not under(p, ea)]
     types = sorted(p for p in set(a) & set(b) if a[p] != b[p] and "NoneType" not in (a[p], b[p]))
-    return only_a, only_b, types
+    return only_a, only_b, types, sorted(data)
+
+
+def compare_keys(legacy: Any, new: Any) -> tuple[list[str], list[str], list[str]]:
+    """(paths only in legacy, paths only in new, paths with a different JSON type) without the expected data differences of `compare_keys_ex`."""
+    return compare_keys_ex(legacy, new)[:3]
 
 
 def scenario_samples(name: str, n: int = 12, node: str = "c15-node", base_at: float | None = None, step_s: float = 5.0) -> list[dict[str, Any]]:
@@ -429,6 +446,16 @@ def db() -> Any:
     return c
 
 
+def pg_kill_backends(prefix: str) -> int:
+    """D-8: terminate the PostgreSQL backends of the pods whose application_name starts with `prefix` (same role: allowed). A NetworkPolicy does not cut connections that are
+    already ESTABLISHED (conntrack), so the G14 blackhole must first drop the pooled connections; the pool's reconnects then hit the blocked path. Never matches this driver."""
+    if not prefix.startswith("health-service-"):
+        raise SystemExit("refusing: the prefix must start with health-service-")
+    with db() as c:
+        rows = c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name LIKE %s AND pid <> pg_backend_pid()", (prefix + "%",)).fetchall()
+    return len(rows)
+
+
 def pg_connections(prefix: str, cap_per_pod: int = 5, pods: int | None = None) -> None:
     import psycopg
     with psycopg.connect(os.environ["HS_DB_URL"], autocommit=True) as c:
@@ -475,7 +502,9 @@ def compare_urls(legacy_url: str, new_url: str, path: str, require_same_values: 
     ls, lb, _ = http("GET", legacy_url + path, timeout=15)
     hs, hb, _ = http("GET", new_url + path, timeout=15)
     check(f"{path}: both answer 200", ls == 200 and hs == 200, f"{ls}/{hs}")
-    only_l, only_h, types = compare_keys(lb, hb)
+    only_l, only_h, types, data = compare_keys_ex(lb, hb)
+    if data:
+        print(f"INFO: {path}: {len(data)} key path(s) exist on one side only because the other side's list is empty (expected data difference, e.g. a real NIC_DOWN event the pod cannot see): {data[:6]}")
     check(f"{path}: no key path only in legacy", not only_l, str(only_l[:10]))
     check(f"{path}: no key path only in health-service", not only_h, str(only_h[:10]))
     check(f"{path}: JSON types equal at every path", not types, str(types[:10]))
@@ -525,6 +554,7 @@ def g8() -> None:
     """G8 on the SCRATCH release with stub owners: every scope path, legacy texts, refusal while analyses run (nothing deleted), owner down -> 502 naming it, retry completes,
     key mapping, 409 on a concurrent clean (second request while the stub is slow), audit rows. NEVER against legacy-core or the main release."""
     stubs_ctl(reset=True)
+    runs0 = len(http("GET", f"{HS}/v1/maintenance/runs?limit=200")[1]["items"])               # earlier runs stay in the table: count the NEW rows only
     check("legacy text: missing confirmation", http("DELETE", f"{HS}/api/database", {"scope": "all"})[:2] == (400, {"error": "type DELETE to confirm database cleanup"}))
     check("legacy text: bad scope", http("DELETE", f"{HS}/api/database", {"confirmation": "DELETE", "scope": "x"})[:2] == (400, {"error": "scope must be all, analysis or stream"}))
     check("legacy text: stream without id", clean("stream")[1] == {"error": "select an input"})
@@ -553,8 +583,6 @@ def g8() -> None:
     stubs_ctl(mode={"legacy": "ok"})
     check("scope analysis relays ts-analysis", clean("analysis", analysis_id=5)[0] == 200)
     check("scope stream relays source-registry", clean("stream", stream_id="x")[0] == 200)
-    runs = http("GET", f"{HS}/v1/maintenance/runs?limit=50")[1]["items"]
-    check("every clean is audited, failures included", len(runs) >= 8 and any(r["status"] == 502 for r in runs) and any(r["status"] == 400 for r in runs), str(len(runs)))
     stubs_ctl(mode={"alarm": "slow"})
     first = {}
     t = threading.Thread(target=lambda: first.update(r=clean("all")))
@@ -563,7 +591,17 @@ def g8() -> None:
     st, body = clean("all")
     check("a concurrent clean answers 409", (st, body) == (409, {"error": "a database cleanup is already running"}), str((st, body)))
     stubs_ctl(mode={"alarm": "ok"}, reset=False)
-    t.join(60)
+    t.join(90)
+    # D-7: audit rows are checked only AFTER the slow clean finished (its row is written when it ends: listing earlier gave 7 of 8). Rows: refused-while-running 400, scope all 200,
+    # owner down 502, retry 200, legacy down 502, analysis 200, stream 200, the slow clean = 8; validation 400s and the concurrent 409 write no row.
+    new, deadline = [], time.time() + 60
+    while time.time() < deadline:
+        rows = http("GET", f"{HS}/v1/maintenance/runs?limit=200")[1]["items"]
+        new = rows[: max(0, len(rows) - runs0)]                                      # newest first
+        if len(new) >= 8 and all(r.get("finished_at") is not None for r in new):
+            break
+        time.sleep(2)
+    check("every clean is audited, failures included (8 new rows)", len(new) >= 8 and any(r["status"] == 502 for r in new) and any(r["status"] == 400 for r in new), f"{len(new)} new rows")
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------- main
@@ -594,6 +632,8 @@ def main(argv: list[str]) -> int:
         asyncio.run(kv_status_feed(json.loads(kv["entries"]), float(kv.get("seconds", 60))))
     elif cmd == "pg-connections":
         pg_connections(kv.get("prefix", "health-service"), int(kv.get("cap", 5)), int(kv["pods"]) if "pods" in kv else None)
+    elif cmd == "pg-kill-backends":
+        print(json.dumps({"terminated": pg_kill_backends(kv["prefix"])}))
     elif cmd == "db-query":
         c = db()
         print(json.dumps(c.execute(kv["sql"]).fetchall(), default=str))

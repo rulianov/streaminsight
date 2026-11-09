@@ -84,8 +84,11 @@ class Config:
     db_pool_max: int
     db_pool_api: int
     db_pool_timeout_s: float
+    db_tcp_user_timeout_ms: int          # silent network loss: the kernel drops a connection with unacknowledged data after this long (D-8)
     tick_s: float
     drain_s: float
+    http_grace_s: float                  # SIGTERM -> the HTTP server keeps answering (readiness 503, Connection: close) this long, so endpoints and the Gateway drop the pod first
+    http_inflight_s: float               # then waits at most this long for the requests being handled
     clean_legacy_timeout_s: float
     clean_owner_timeout_s: float
     kube_poll_s: float
@@ -162,8 +165,11 @@ class Config:
             db_pool_max=pool_max,
             db_pool_api=pool_api,
             db_pool_timeout_s=float(e.get("HS_DB_POOL_TIMEOUT_S", "5")),
+            db_tcp_user_timeout_ms=int(e.get("HS_DB_TCP_USER_TIMEOUT_MS", "6000")),
             tick_s=float(e.get("HS_TICK_S", "1")),
             drain_s=float(e.get("HS_DRAIN_S", "5")),
+            http_grace_s=float(e.get("HS_HTTP_GRACE_S", "6")),
+            http_inflight_s=float(e.get("HS_HTTP_INFLIGHT_S", "10")),
             clean_legacy_timeout_s=float(e.get("HS_CLEAN_LEGACY_TIMEOUT_S", "120")),
             clean_owner_timeout_s=float(e.get("HS_CLEAN_OWNER_TIMEOUT_S", "30")),
             kube_poll_s=float(e.get("HS_KUBE_POLL_S", "5")),

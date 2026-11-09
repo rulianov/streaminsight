@@ -39,7 +39,7 @@ def msg_id(event_id: int) -> str:
 
 class PgStore:
     def __init__(self, url: str, schema: str = "public", pool_max: int = 5, pool_api: int = 2, timeout_s: float = 5.0, app_name: str = "health-service",
-                 max_idle_s: float = 120.0, max_lifetime_s: float = 1800.0, clock: Any = time.time) -> None:
+                 max_idle_s: float = 120.0, max_lifetime_s: float = 1800.0, clock: Any = time.time, tcp_user_timeout_ms: int = 6000) -> None:
         from psycopg_pool import ConnectionPool
         if pool_max < 2 or pool_max > 5 or not 1 <= pool_api < pool_max:
             raise ValueError("pool_max must be 2..5 and 1 <= pool_api < pool_max")
@@ -47,13 +47,18 @@ class PgStore:
         self.pool_max, self.pool_api = pool_max, pool_api
         self._local = threading.local()
         self.timeouts = 0
+        # D-8: a SILENT network loss (packets dropped, no RST) leaves a pooled connection blocked inside libpq: the pool timeout only covers the checkout, so a request or the
+        # tick would hang for the kernel's retransmission limit (about 15 minutes) instead of failing into the 503 / `X-SI-Partial: health-db` path. The kernel gives up
+        # on unacknowledged data after `tcp_user_timeout` (Linux; ignored elsewhere) and keepalives find an idle dead connection; the pool then reconnects.
+        self.net_kwargs = {"connect_timeout": 5, "keepalives": 1, "keepalives_idle": 10, "keepalives_interval": 3, "keepalives_count": 3,
+                           "tcp_user_timeout": int(tcp_user_timeout_ms)}
 
         def configure(conn: psycopg.Connection) -> None:
             conn.execute(f'SET search_path TO "{schema}", public')
 
         def make(name: str, size: int) -> Any:
             pool = ConnectionPool(url, min_size=1, max_size=size, timeout=timeout_s, max_idle=max_idle_s, max_lifetime=max_lifetime_s, name=f"{app_name}-{name}",
-                                  kwargs={"autocommit": True, "connect_timeout": 5, "application_name": f"{app_name}-{name}"}, configure=configure,
+                                  kwargs={"autocommit": True, **self.net_kwargs, "application_name": f"{app_name}-{name}"}, configure=configure,
                                   check=ConnectionPool.check_connection, open=False)
             pool.open(wait=False)
             return pool

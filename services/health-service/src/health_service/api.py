@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from http.server import ThreadingHTTPServer
 from typing import Any, Callable
@@ -51,6 +52,24 @@ class Context:
         self.alarms, self.cleaner, self.tz, self.pvc, self.procinfo, self.analyses_running, self.clock = alarm_source, cleaner, tz, pvc, procinfo, analyses_running, clock
         self.ready = ready or self._ready
         self.started = clock()
+        self.draining = threading.Event()             # SIGTERM: /readyz answers 503 and every response carries `Connection: close` (D-5, rolling updates)
+        self._inflight = 0
+        self._idle = threading.Condition()
+
+    def request_started(self) -> None:
+        with self._idle:
+            self._inflight += 1
+
+    def request_done(self) -> None:
+        with self._idle:
+            self._inflight -= 1
+            if self._inflight <= 0:
+                self._idle.notify_all()
+
+    def wait_idle(self, timeout_s: float) -> bool:
+        """Block until no request is being handled (True) or the timeout passes (False)."""
+        with self._idle:
+            return self._idle.wait_for(lambda: self._inflight <= 0, timeout_s)
 
     def _ready(self) -> list[str]:
         out = []
@@ -121,6 +140,9 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
 
         def end_headers(self) -> None:
             self.send_header("X-Served-By", SERVED_BY)
+            if ctx.draining.is_set():
+                self.send_header("Connection", "close")               # keep-alive clients reconnect, to a pod that is not stopping
+                self.close_connection = True
             super().end_headers()
 
         def _request_json(self) -> dict:
@@ -138,6 +160,13 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             self._send(json.dumps(data, separators=(",", ":"), default=str).encode(), "application/json", status, headers)
 
         def _guard(self, fn: Callable[[], None], caught: tuple[type[BaseException], ...]) -> None:
+            ctx.request_started()                                 # the drain on SIGTERM waits for the requests being handled
+            try:
+                self._guarded(fn, caught)
+            finally:
+                ctx.request_done()
+
+        def _guarded(self, fn: Callable[[], None], caught: tuple[type[BaseException], ...]) -> None:
             started, self._status = time.time(), 0
             path = self.path.split("?", 1)[0]
             try:
@@ -170,6 +199,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._json({"status": "ok" if not problems else "stalled", "problems": problems}, 200 if not problems else 503)
             elif path == "/readyz":
                 problems = ctx.ready()                            # PostgreSQL is NOT a readiness condition: the legacy page must keep working without it
+                if ctx.draining.is_set():
+                    problems = [*problems, "draining"]
                 self._json({"status": "ready" if not problems else "unavailable", "problems": problems}, 200 if not problems else 503)
             elif path == "/metrics":
                 self._metrics()

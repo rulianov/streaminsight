@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = Config.from_env()
     cfg.require_db()
     from .store import PgStore
-    store = PgStore(cfg.db_url, cfg.db_schema, pool_max=cfg.db_pool_max, pool_api=cfg.db_pool_api, timeout_s=cfg.db_pool_timeout_s,
+    store = PgStore(cfg.db_url, cfg.db_schema, pool_max=cfg.db_pool_max, pool_api=cfg.db_pool_api, timeout_s=cfg.db_pool_timeout_s, tcp_user_timeout_ms=cfg.db_tcp_user_timeout_ms,
                     app_name=f"health-service-{cfg.pod_name}"[:48])
     if role == "migrate":
         log("migrate.done", schema_version=store.migrate(cfg.initial_event_subject), schema=cfg.db_schema)

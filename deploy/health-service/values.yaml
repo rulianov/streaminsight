@@ -65,7 +65,12 @@ config:
     - { name: alarm-service, url: http://alarm-service-api.streaminsight-staging.svc, kind: purge, map: { alarms: alarms } }
     - { name: scte35-service, url: http://scte35-service-api.streaminsight-staging.svc, kind: purge, map: { scte35: scte35 } }
     - { name: metrics-service, url: http://metrics-service-api.streaminsight-staging.svc, kind: purge, map: { samples_1s: metrics, pid_1m: pid_metrics, srt_1m: srt_metrics } }
-  drainSeconds: 5
+  drainSeconds: 5                                       # SIGTERM: outbox flush budget (the Lease is released at once, in parallel)
+  # D-5: SIGTERM -> /readyz 503 + `Connection: close`, the listener stays open httpGraceSeconds (endpoints / Gateway drop the pod meanwhile), then the requests being handled
+  # get httpInflightSeconds. Done in the process, not as a preStop `sleep`: a preStop delay would also delay the SIGTERM and with it the Lease release (takeover <= 5 s).
+  # terminationGracePeriodSeconds must cover grace + inflight + drain (enforced by the chart).
+  httpGraceSeconds: 6
+  httpInflightSeconds: 10
 
 # PVCs mounted READ-ONLY for the disk table (statvfs; an NFS share reports the whole share, as legacy reports the whole filesystem). `logical` is what /api/health
 # shows as the disk path (no absolute paths, plan 7.3).

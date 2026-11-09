@@ -53,3 +53,24 @@ listen_bg() {    # listen_bg <file> <seconds> <subjects>: capture events into <f
   ( drv_bg listen "subjects=$3" "seconds=$2" > "$1" 2>/dev/null ) &
 }
 codes_in() { jq -r '.[]|.env.data.code' "$1" 2>/dev/null | sort | tr '\n' ' ' | sed 's/ $//'; }          # sorted event codes of a listen capture
+
+# ---- LiveSource stubs that the CRD accepts (deploy/platform/crds/livesources.streaminsight.io.yaml: required spec.interface, expectedBitrateBps, captureSeconds, limits, link, position) ----
+# livesource_yaml <cr-name> <sourceId> <displayName> <url> <true|false> <position> [namespace]; strings are always QUOTED ("off" / "on" would be YAML booleans).
+livesource_yaml() {
+  cat <<YAML
+apiVersion: streaminsight.io/v1alpha1
+kind: LiveSource
+metadata: { name: "$1", namespace: "${7:-$SCR}" }
+spec:
+  sourceId: "$2"
+  displayName: "$3"
+  url: "$4"
+  interface: "bond0"
+  enabled: $5
+  expectedBitrateBps: 5000000
+  captureSeconds: 60
+  position: $6
+  limits: { bitrateTolerancePercent: 10, dfMs: 50, pcrJitterMs: 5, pcrAccuracyAlarm: false }
+  link: { mode: caller, latencyMs: 120, encryptionBits: 0, ristBufferMs: 1000 }
+YAML
+}

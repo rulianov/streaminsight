@@ -98,6 +98,17 @@ class Compose(unittest.TestCase):
         self.assertEqual(row["public"]["receiver_pid"], 12)
         self.assertEqual(row["full"]["pod"], "p1")
 
+    def test_rcvbuf_bytes_is_part_of_the_public_item_like_legacy(self):                      # D-6
+        f = self.feed()
+        f.on_state("a", probe_entry(rcvbuf_bytes=268435456))
+        f.on_state("l", legacy_entry(rcvbuf_bytes=268435456, socket_drops_total=3))
+        rows = compose([cr("a", "A", record="probe", engine="probe"), cr("l", "L")], f, NOW)
+        self.assertEqual([r["kind"] for r in rows], ["probe", "legacy"])
+        for row in rows:
+            self.assertEqual(row["public"]["rcvbuf_bytes"], 268435456)
+        self.assertNotIn("rcvbuf_bytes", selection.INTERNAL_KEYS)
+        self.assertEqual(rows[1]["public"]["socket_drops_total"], 3)
+
     def test_a_frozen_legacy_source_is_served_with_its_last_entry(self):
         f = SourceFeed(clock=lambda: NOW)
         f.on_bridge({"ok": False, "polled_at": NOW - 100})

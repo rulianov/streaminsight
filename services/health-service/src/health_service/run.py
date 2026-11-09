@@ -75,8 +75,16 @@ def serve(cfg: Config, store: PgStore, kube: Any) -> int:
         if not shutdown.handlers_intact():
             log("signals.replaced", level="warning")
             shutdown.install()
+    # D-5: the Lease is released and the outbox flushed by `shutdown` already (thread). The HTTP server stays up for a grace period with /readyz 503 and
+    # `Connection: close` on every answer, so the endpoint controller / Gateway stop sending traffic BEFORE the listener closes; then the requests being handled finish.
+    ctx.draining.set()
+    log("http.draining", grace_s=cfg.http_grace_s)
+    time.sleep(cfg.http_grace_s)
     shutdown.done.wait(cfg.drain_s + 15)
     httpd.shutdown()
+    httpd.server_close()
+    if not ctx.wait_idle(cfg.http_inflight_s):
+        log("http.inflight_timeout", level="warning")
     poller.stop()
     pvc.halt.set()
     if watcher is not None:

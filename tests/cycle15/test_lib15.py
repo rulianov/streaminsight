@@ -20,6 +20,18 @@ _log.QUIET = True
 
 
 class KeyPaths(unittest.TestCase):
+    def test_an_empty_list_on_one_side_is_a_data_difference_not_a_shape_failure(self):           # D-7 (G2: NIC_DOWN enp1s0f1 on the physical NIC)
+        legacy = {"cpu": 1, "events": [], "history": [{"t": 1}]}
+        new = {"cpu": 1, "events": [{"ts": 1.0, "code": "NIC_DOWN", "node": "n"}], "history": [{"t": 1}]}
+        self.assertEqual(lib15.compare_keys(legacy, new), ([], [], []))
+        only_l, only_h, types, data = lib15.compare_keys_ex(legacy, new)
+        self.assertEqual((only_l, only_h, types), ([], [], []))
+        self.assertEqual(data, [".events[].code", ".events[].node", ".events[].ts"])
+        # a real shape difference with both lists non-empty is still reported
+        self.assertEqual(lib15.compare_keys({"events": [{"a": 1}]}, {"events": [{"a": 1, "b": 2}]})[1], [".events[].b"])
+        # and a key missing outside any empty list as well
+        self.assertEqual(lib15.compare_keys({"x": 1, "events": []}, {"events": []})[0], [".x"])
+
     def test_compare_keys(self):
         legacy = {"a": 1, "b": {"c": [1, 2], "d": "x"}, "e": None, "list": [{"k": 1}, {"k": 2, "z": 3}]}
         same = {"a": 2.5, "b": {"c": [], "d": "y"}, "e": 3, "list": [{"k": 9, "z": 1}]}
@@ -152,6 +164,64 @@ class Charts(unittest.TestCase):
         spec = ds["spec"]["template"]["spec"]
         self.assertTrue(spec["hostNetwork"])
         self.assertFalse(spec["automountServiceAccountToken"])
+
+
+def _validate(value, schema, path="spec"):
+    """The subset of OpenAPI v3 the LiveSource CRD uses: type, required, enum, minimum, minLength, nested properties. Returns a list of problems."""
+    out = []
+    t = schema.get("type")
+    kinds = {"string": str, "boolean": bool, "integer": int, "number": (int, float), "object": dict, "array": list}
+    if t and (not isinstance(value, kinds[t]) or (t in ("integer", "number") and isinstance(value, bool))):
+        return [f"{path}: expected {t}, got {type(value).__name__} ({value!r})"]
+    if "enum" in schema and value not in schema["enum"]:
+        out.append(f"{path}: {value!r} not in {schema['enum']}")
+    if "minimum" in schema and isinstance(value, (int, float)) and value < schema["minimum"]:
+        out.append(f"{path}: below minimum")
+    if "minLength" in schema and isinstance(value, str) and len(value) < schema["minLength"]:
+        out.append(f"{path}: too short")
+    if t == "object":
+        for req in schema.get("required", []):
+            if req not in value:
+                out.append(f"{path}.{req}: required")
+        for k, v in value.items():
+            if k in schema.get("properties", {}):
+                out += _validate(v, schema["properties"][k], f"{path}.{k}")
+    return out
+
+
+class LiveSourceStubs(unittest.TestCase):
+    """D-7 (cluster run): the G6 / G18 stubs were rejected by the CRD (missing required fields, `displayName: off` parsed as a YAML boolean) and G18's 2,000 stubs created 0 CRs."""
+
+    def crd_spec(self):
+        import yaml
+        crd = yaml.safe_load((ROOT / "deploy" / "platform" / "crds" / "livesources.streaminsight.io.yaml").read_text())
+        return crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]
+
+    def test_the_helper_used_by_g6_makes_documents_the_crd_accepts(self):
+        import shutil
+        import subprocess
+        import yaml
+        if not shutil.which("jq"):
+            self.skipTest("common.sh needs jq")
+        script = 'cd "%s"; SCR=si-c15-scratch; source ./common.sh >/dev/null; livesource_yaml ls-a off "Off stub" "udp://239.1.1.1:5000" false 1; echo ---; livesource_yaml ls-b on "On" "udp://239.1.1.2:5000" true 2' % HERE
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        docs = [d for d in yaml.safe_load_all(out.stdout) if d]
+        self.assertEqual([d["spec"]["sourceId"] for d in docs], ["off", "on"])             # strings stay strings ("off" / "on" are YAML 1.1 booleans when unquoted)
+        for d in docs:
+            self.assertEqual(_validate(d["spec"], self.crd_spec()), [])
+
+    def test_g18_generates_the_same_required_fields(self):
+        text = (HERE / "18-g18-resources.sh").read_text()
+        for key in self.crd_spec()["required"]:
+            self.assertIn(f"  {key}:", text, key)
+
+
+class ShellQuotingOfG15(unittest.TestCase):
+    def test_the_dead_letter_raw_check_has_no_sql_double_quote_escape(self):
+        text = (HERE / "15-g15-poison.sh").read_text()
+        self.assertNotIn('<>\\\"\\\"', text)
+        self.assertIn("error <> ''", text)
 
 
 if __name__ == "__main__":

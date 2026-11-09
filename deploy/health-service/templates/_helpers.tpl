@@ -26,6 +26,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if not (has .Values.config.eventSubject (list "shadow" "live")) -}}{{ fail "config.eventSubject must be shadow or live" }}{{- end -}}
 {{- if not (has .Values.config.nodeInMessage (list "auto" "always" "never")) -}}{{ fail "config.nodeInMessage must be auto, always or never" }}{{- end -}}
 {{- if gt (int .Values.database.poolMax) 5 -}}{{ fail "database.poolMax is hard-capped at 5 per pod" }}{{- end -}}
+{{- if lt (int .Values.terminationGracePeriodSeconds) (add (int .Values.config.httpGraceSeconds) (int .Values.config.httpInflightSeconds) (int .Values.config.drainSeconds) 3) -}}{{ fail "terminationGracePeriodSeconds must be at least config.httpGraceSeconds + httpInflightSeconds + drainSeconds + 3" }}{{- end -}}
 {{- end -}}
 {{- define "hs.containerSecurityContext" -}}
 runAsNonRoot: true
@@ -89,6 +90,8 @@ seccompProfile: { type: RuntimeDefault }
 - { name: HS_OWNERS, value: {{ .Values.config.owners | toJson | quote }} }
 - { name: HS_DISKS, value: {{ include "hs.disksJson" . | quote }} }
 - { name: HS_DRAIN_S, value: {{ .Values.config.drainSeconds | quote }} }
+- { name: HS_HTTP_GRACE_S, value: {{ .Values.config.httpGraceSeconds | quote }} }
+- { name: HS_HTTP_INFLIGHT_S, value: {{ .Values.config.httpInflightSeconds | quote }} }
 - { name: HS_VERSION, value: {{ .Chart.AppVersion | quote }} }
 - name: POD_NAME
   valueFrom:

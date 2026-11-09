@@ -5,17 +5,7 @@ source "$(dirname "$0")/common.sh"
 echo "== G6 (1 h)"
 drv status-compare seconds="${SECONDS_TOTAL:-3600}" every=5
 echo "== disabled / unknown handling on scratch CRs"
-cat <<YAML | KC apply -f - >/dev/null
-apiVersion: streaminsight.io/v1alpha1
-kind: LiveSource
-metadata: { name: ls-c15-off, namespace: $SCR }
-spec: { sourceId: c15-off, displayName: Off, url: "udp://239.1.1.1:5000", enabled: false, position: 1 }
----
-apiVersion: streaminsight.io/v1alpha1
-kind: LiveSource
-metadata: { name: ls-c15-on, namespace: $SCR }
-spec: { sourceId: c15-on, displayName: On, url: "udp://239.1.1.2:5000", enabled: true, position: 2 }
-YAML
+{ livesource_yaml ls-c15-off c15-off "Off stub" "udp://239.1.1.1:5000" false 1; echo "---"; livesource_yaml ls-c15-on c15-on "On stub" "udp://239.1.1.2:5000" true 2; } | KC apply -f - >/dev/null || bad "the LiveSource stubs were rejected by the CRD"
 sleep 12
 S="$(hs /api/status)"
 jqchk "disabled CR -> status disabled" "$S" '.streams[]|select(.id=="c15-off")|.status=="disabled"'

@@ -239,6 +239,37 @@ class ApiTests(unittest.TestCase):
                        "health_outbox_pending"):
             self.assertIn(needle, text)
 
+    def test_draining_fails_readiness_closes_connections_and_still_answers(self):          # D-5
+        ctx = self.s.api_ctx
+        self.assertNotIn("Connection", self.c.call("GET", "/api/status")[2])
+        ctx.draining.set()
+        status, doc, headers = self.c.call("GET", "/readyz")
+        self.assertEqual((status, doc["status"], doc["problems"]), (503, "unavailable", ["draining"]))
+        self.assertEqual(headers.get("Connection"), "close")
+        status, _, headers = self.c.call("GET", "/api/status")                                       # new requests during the grace period still succeed
+        self.assertEqual((status, headers.get("Connection")), (200, "close"))
+
+    def test_a_request_in_flight_finishes_while_the_server_shuts_down(self):                       # D-5
+        ctx = self.s.api_ctx
+        entered, result = threading.Event(), []
+        orig = ctx.rows
+
+        def slow(include_shadow=False):
+            entered.set()
+            threading.Event().wait(0.6)
+            return orig(include_shadow)
+        ctx.rows = slow
+        t = threading.Thread(target=lambda: result.append(self.c.call("GET", "/api/status")[0]))
+        t.start()
+        self.assertTrue(entered.wait(5))
+        ctx.draining.set()
+        self.server.shutdown()
+        self.server.server_close()
+        self.assertFalse(ctx.wait_idle(0.05))                                                        # still being handled
+        self.assertTrue(ctx.wait_idle(5))
+        t.join(5)
+        self.assertEqual(result, [200])
+
     def test_readyz_and_status_do_not_depend_on_postgresql(self):
         def down(*a, **k):
             raise __import__("psycopg").OperationalError("down")

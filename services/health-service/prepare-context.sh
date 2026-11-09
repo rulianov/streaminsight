@@ -12,7 +12,7 @@ git -C "$ROOT" cat-file -e "${BASELINE}^{commit}" || { echo "baseline $BASELINE 
 rm -rf "$OUT"; mkdir -p "$OUT/baseline"
 git -C "$ROOT" archive "$BASELINE" pyproject.toml src tests | tar -x -C "$OUT/baseline"
 cp "$SVC/Dockerfile" "$SVC/pyproject.toml" "$SVC/VERSION" "$SVC/constraints.txt" "$OUT/"
-cp -R "$SVC/src" "$SVC/tests" "$SVC/api" "$OUT/"
+cp -R "$SVC/src" "$SVC/tests" "$SVC/tools" "$OUT/"      # tools/: tests/test_vendored.py needs vendor_health.py in the image (D-3); every path is tracked in git (D-2)
 find "$OUT" -name __pycache__ -type d -prune -exec rm -rf {} +
 echo "$BASELINE" > "$OUT/BASELINE_COMMIT"
 echo "context ready: $OUT (baseline $(git -C "$ROOT" rev-parse --short "$BASELINE"), health-service $(cat "$SVC/VERSION"))"
