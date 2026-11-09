@@ -49,3 +49,40 @@ The first health-service build FAILED: see D-2.
 - `helm rollback ts-analysis 25 -n streaminsight-ingest` (back to 1.1.1-33b9201).
 - `helm uninstall health-service -n streaminsight-ingest`; `helm uninstall node-agent -n streaminsight-ingest`. The NODE_STATE bucket, the `health` role/database and the Secrets stay (deletion needs approval).
 - Scratch: `helm uninstall health-service-c15 -n si-c15-scratch`; namespace, buckets NODE_STATE_C15 / SOURCE_STATE_C15 and schema hs15scratch deletion needs approval.
+
+# Round 2 (2026-11-09, deployer): health-service 1.0.1, ts-analysis appVersion 1.2.0
+
+Built from commit 6cb7613 (clean tree; the only later edits are the two gate-script fixes listed below).
+
+## Image
+| Service | Tag | Digest |
+|---|---|---|
+| health-service 1.0.1 | 1.0.1-6cb7613 | sha256:e82546b95baab4cc8ad857e6c156375ec2123178c66ceba4ce6e6d281691e268 |
+`prepare-context.sh` + `deploy/kaniko/build.sh` (Job kaniko-health-service-1-0-1-6cb7613-105523, Complete 1/1, 73 s; digest confirmed with `aws ecr describe-images`). D-2 (api dir) and D-3 (tools/) are fixed: the build needed no workaround and the in-image unit run (G1) passes.
+
+## Releases
+- `health-service-c15` (si-c15-scratch): `tests/cycle15/scratch.sh` with the new image (rev 6), G16 added rev 7 (annotation) and rev 8 (rollback): now rev 8, chart 0.1.1, image 1.0.1-6cb7613.
+- `health-service` (streaminsight-ingest): rev 1 -> **rev 2**: `helm upgrade health-service deploy/health-service -n streaminsight-ingest --reset-then-reuse-values --set image.tag=1.0.1-6cb7613 --wait`. 3/3 ready, no restarts. HS_EVENT_SUBJECT=shadow, routes OFF (no HTTPRoute), HS_HTTP_GRACE_S 6, HS_HTTP_INFLIGHT_S 10, HPA 2..4 (3 replicas, 64 % of the 70 % target).
+- `ts-analysis` rev 26 -> **rev 27**: `helm upgrade ts-analysis deploy/ts-analysis -n streaminsight-ingest --reset-then-reuse-values --wait`. Image stays 1.2.0-378807b. A `--dry-run=server` diff against the live manifest showed only `app.kubernetes.io/version` labels and `TA_VERSION` 1.1.1 -> 1.2.0 (so /health version strings are now correct). api 2/2 rolled once, `/healthz` ok. The migrate hook ran (idempotent).
+- `node-agent`: unchanged (helm rev 3, a G12 rollout annotation; same image 1.0.0-378807b).
+
+## Harness fixes made here (tests/cycle15, not service code)
+- 14-g14-dependencies.sh: the PostgreSQL/NATS "blackhole" NetworkPolicies were VACUOUS. Kubernetes NetworkPolicies are additive and the chart's own egress policy (`health-service-c15`) already allows 5432 and 4222, so a narrower second policy never cut anything (verified by hand: connect to si-pg-rw:5432 still worked with the block policy applied). That is the true cause of D-8 (not conntrack alone). The gate now saves and deletes the chart policy for the outage and restores it afterwards (also in an EXIT trap).
+- 18-g18-resources.sh: `g18-top.log` was appended across runs, so peaks could come from an older run; it is truncated at the start now.
+Both are uncommitted-by-others edits of the gate harness; the tester should review.
+
+## D-6 confirmed on the main release
+`/api/status` of the main health-service (1.0.1) vs legacy-core, 3 reads 5 s apart (in-cluster, via the scratch driver): 13 items each, `rcvbuf_bytes` present on 13 of 13, value equal on 13 of 13, per-item key sets equal 13 of 13. Values: 268435456 (256 MiB, the granted SO_RCVBUF) or null on both sides (null for the same items on both).
+
+## Rollback
+- `helm rollback health-service 1 -n streaminsight-ingest` (back to 1.0.0-378807b, which lacks the Lease release fix and drops rcvbuf_bytes).
+- `helm rollback ts-analysis 26 -n streaminsight-ingest` (same image; only the version labels differ), or 25 for 1.1.1-33b9201.
+- Scratch: `helm rollback health-service-c15 5 -n si-c15-scratch`.
+
+## Side effects, open items
+- Rolling restarts of the real health-service (3 pods) and ts-analysis-api (2 pods) once each. Synthetic events only on `si.v1.health.c15.shadow.event`; nothing on `si.v1.health.event`, no notification traffic.
+- G14 temporarily removed and restored the scratch chart NetworkPolicy; G18 created and deleted 2,000 LiveSource stubs in si-c15-scratch only; the 13 real LiveSources are untouched (13 present).
+- si-c15-scratch left in place (namespace, KV NODE_STATE_C15 / SOURCE_STATE_C15, schema hs15scratch): deletion needs approval.
+- Pre-existing, not from this cycle: failed `cycle12-shadow-*` Job pods (Error) in streaminsight-ingest.
+- G5 is not re-runnable on a scratch release that already ran it (see test results); the first-run result (12 pass) stands.
+- Not run (need approval): G4, G9, 10b-switch-real.sh, G17. G10/G19 need NT_IMAGE.

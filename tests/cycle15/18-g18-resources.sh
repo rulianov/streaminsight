@@ -3,7 +3,7 @@
 # synthetic SOURCE_STATE_C15 entries + 2,000 scratch LiveSource stubs in the scratch namespace (CRs only, no pods: the operator must not watch si-c15-scratch).
 source "$(dirname "$0")/common.sh"
 echo "== G18 (1 h sampling of the main release)"
-DUR="${SECONDS_TOTAL:-3600}"
+DUR="${SECONDS_TOTAL:-3600}"; : > "$LOCAL/g18-top.log"      # round 2: the log was appended across runs, so an old run could set the peaks
 for i in $(seq 1 $((DUR / 60))); do
   K top pod -n "$ING" --no-headers 2>/dev/null | awk '$1 ~ /^(health-service|node-agent)/ {print $1, $2, $3}' >> "$LOCAL/g18-top.log"; sleep 60
 done
