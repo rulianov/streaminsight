@@ -90,3 +90,6 @@ Fixed and verified: F-9, F-12, F-13 (a and b), F-14.
 Test script changes: `09-g8` takes `STEP` / `EXPECT` (default 40 / 40000000), `15-g14` takes `N` (CR count) and `SKIP_REFIT=1`, prints `si_status_patch_fields_total` before and after, and checks for `event.failed` in the leader log.
 
 State left behind: Helm rev 16 unchanged, 2 operator pods Running (leader failed over by the tests), 13 real LiveSources Running with 13 operator pods and 0 restarts, ProbeRollout `default` kept (image 1.1.0-e077ac8, Complete), scratch objects 0, no ECR tag created in this attempt.
+
+## F-10 re-test on source-controller 1.0.5-9cf1043 (2026-11-09)
+G9 equivalent (delete the leader pod, 3 runs, Lease object polled): standby holds the Lease after about 1.0 s, 2.6 s and 1.0 s (poll resolution about 1 s), against 8.5-11.6 s on 1.0.4. The Lease was seen with an empty holder, duration 1 s and a past renewTime (run 2). Logs show `lease.released attempt=1` and `shutdown.release_done ok=true` (0.009-0.015 s) on every run. The 1.0.4 delay was the swallowed 422 on the epoch-0 renewTime; fixed and confirmed on the cluster. 0 probe restarts, 13 LiveSources Running and unchanged. Details: docs/cycle13-deploy-notes.md.

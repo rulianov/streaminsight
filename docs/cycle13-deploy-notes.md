@@ -117,3 +117,20 @@ Neither image has pytest; tests were run with `python -m unittest discover -s te
     the already-running standby. So the release is logged, but the handover is not instantaneous (probably bounded by the standby's retry period, or the release does not clear holderIdentity). Worth a look by the coder; not a failure against the 20 s gate.
   - Afterwards: 2 pods Ready (2qh7x, ks759), lease holder 2qh7x, leaseTransitions 28.
 - legacy-bridge, alarm-service and other releases untouched; no LiveSource edit/delete, no route change, no cluster-scoped change.
+
+## Fix release 1.0.5 (2026-11-09; operator LEFT RUNNING, 2 replicas)
+- Image: 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-controller:1.0.5-9cf1043, digest sha256:84ffebf5a19ae2ba1c3e46cbc99ab5f04ced358f818dfdcdbc5edeb822d211d9
+  (Kaniko Job kaniko-source-controller-1-0-5-9cf1043-140835 Complete; ECR describe-images confirms tag and digest; repo IMMUTABLE; context from prepare-context.sh, template rev 1eabf4374f55).
+- In-image unit tests (throwaway pod sc-ut-105, deleted, run as uid 10001): 163 tests, 3 errors, 5 skipped. tests/test_kube_lease.py 7/7 OK (the new Lease test). The 3 errors are environmental, not code:
+  test_shutdown EntrypointTests (needs the Dockerfile, absent from the image) and the two RealSignalTests (`os.kill(getpid(), SIGTERM)` gives PermissionError in the container). The real SIGTERM path is covered by the failover runs below.
+- Pre-checks: 13 LiveSources Running, 2 operator replicas Ready, ProbeRollout default Complete 13/13.
+- Helm rev 18: `helm upgrade source-controller deploy/source-controller -n streaminsight-staging --reset-then-reuse-values --set image.tag=1.0.5-9cf1043 --set replicaCount=2`.
+  Server-side dry-run diff vs rev 17 manifest: only the image tag, app.kubernetes.io/version 1.0.4 -> 1.0.5 labels and the derived checksum/config pod annotation. Rollout succeeded.
+  Rollback: `helm rollback source-controller 17 -n streaminsight-staging` (rev 17 = 1.0.4-24e0679).
+- Verification: both pods 1/1 Ready, 0 error/denied/422/event.failed lines; 13 probe pods (uid, restartCount) and 13 LiveSource (generation, resourceVersion) identical before/after; 13 Running.
+- F-10 failover (delete the leader pod, poll the Lease object; poll resolution about 1 s because each poll spawns python for the timestamp):
+  - Run 1: holder moved to the standby by the first poll, +1.04 s. Log: signal.received, lease.released attempt 1, shutdown.release_done ok=true 0.009 s.
+  - Run 2: Lease observed with holderIdentity empty, leaseDurationSeconds 1, renewTime in the past at +1.02 s; standby holds it at +2.56 s. Log: release_done ok=true 0.015 s.
+  - Run 3: holder moved to the standby by the first poll, +1.03 s. Log: release_done ok=true 0.010 s.
+  - Previous (1.0.4): 8.5-11.6 s. The Lease object itself was verified, not only the log. Final: 2 pods Ready, holder ...-2sl74, leaseTransitions 32.
+- tests/cycle13 had no grep for `lease.released seconds=`, so no harness change was needed. No LiveSource edit/delete, no route change, no cluster-scoped change, other releases untouched.
