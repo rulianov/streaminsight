@@ -76,7 +76,7 @@ seccompProfile: { type: RuntimeDefault }
 - { name: HS_RETENTION_DAYS, value: {{ .Values.config.retentionDays | quote }} }
 - { name: HS_SERVER_TIMEZONE, value: {{ .Values.config.serverTimezone | quote }} }
 - { name: HS_PRODUCT_VERSION, value: {{ .Values.config.productVersion | quote }} }
-- { name: HS_RMEM_MIN, value: {{ .Values.config.rmemMin | quote }} }
+- { name: HS_RMEM_MIN, value: {{ .Values.config.rmemMin | int64 | quote }} }
 - { name: HS_RULE_RMEM_MAX_LOW, value: {{ .Values.config.rules.rmemMaxLow | quote }} }
 - { name: HS_RULE_NODE_STALE, value: {{ .Values.config.rules.nodeStale | quote }} }
 - { name: HS_RULE_SOURCE_UNSCHEDULABLE, value: {{ .Values.config.rules.sourceUnschedulable | quote }} }
