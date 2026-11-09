@@ -223,6 +223,15 @@ def db() -> Any:
     return c
 
 
+def pg_connections() -> None:
+    """G0/G12 helper: PostgreSQL connections held by notification-service pods, from the server side (cap: NT_DB_POOL_MAX per pod)."""
+    c = db()
+    rows = c.execute("SELECT application_name, count(*) FROM pg_stat_activity WHERE application_name LIKE 'notification-service%' GROUP BY 1 ORDER BY 1").fetchall()
+    total = sum(n for _, n in rows)
+    print(json.dumps(dict(rows)))
+    check(f"notification-service holds {total} PostgreSQL connections (<= 5 per pod, 3 pods + scratch)", total <= 30, str(total))
+
+
 def deliveries() -> list[dict]:
     rows = db().execute("SELECT id, channel_id, state, attempts, body, count, item_keys, cfg_snapshot, last_error, created_at, finished_at, kind FROM deliveries ORDER BY id").fetchall()
     keys = ("id", "channel_id", "state", "attempts", "body", "count", "item_keys", "snapshot", "error", "created_at", "finished_at", "kind")
@@ -376,6 +385,19 @@ def g10(legacy: str) -> None:
     check("G10: GET keys and types equal", shape({k: v for k, v in a.items() if k != "path"}) == shape({k: v for k, v in b.items() if k != "path"}))
 
 
+def check_fake_secrets() -> None:
+    """Guard 1 of design section 10: every secret fingerprint stored for the scratch release is the fingerprint of one of the three fake constants (or of a generated canary file)."""
+    import hashlib
+    allowed = {hashlib.sha256(v.encode()).hexdigest()[:16] for v in FAKE_SECRETS}
+    extra = os.environ.get("CANARY_FP_FILE", "")
+    if extra and os.path.exists(extra):
+        allowed |= set(open(extra).read().split())
+    row = db().execute("SELECT secret_fp FROM settings WHERE id = 1").fetchone()
+    stored = row[0] if isinstance(row[0], dict) else json.loads(row[0])
+    unknown = {k for k, v in stored.items() if v not in allowed}
+    check(f"guard 1: all {len(stored)} stored secret fingerprints belong to fake constants", not unknown, f"{sorted(unknown)}")
+
+
 def check_parity() -> None:
     """Gate G3: for every request the mock received, body == json.dumps(render(...)) over the delivery's stored inputs, computed with the MONOLITH's render."""
     from streamscope.notify import render
@@ -424,6 +446,8 @@ def main(argv: list[str]) -> int:
         print("settings saved")
     elif cmd == "check-ledger":
         check_ledger(kv["ledger"], int(kv.get("expect", 50)), int(kv.get("allow_indoubt", 0)))
+    elif cmd == "pg-connections":
+        pg_connections()
     elif cmd == "check-fake-secrets":
         check_fake_secrets()
     elif cmd == "check-parity":

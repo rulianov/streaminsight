@@ -25,7 +25,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg = Config.from_env()
     cfg.require_db()
     from .store import PgStore
-    store = PgStore(cfg.db_url, cfg.db_schema)
+    store = PgStore(cfg.db_url, cfg.db_schema, pool_max=cfg.db_pool_max, pool_api=cfg.db_pool_api, timeout_s=cfg.db_pool_timeout_s,
+                    app_name=f"notification-service-{cfg.pod_name}"[:48])
     if role == "migrate":
         log("migrate.done", schema_version=store.migrate(), schema=cfg.db_schema)
         return 0

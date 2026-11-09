@@ -79,6 +79,7 @@ class MainRelease(unittest.TestCase):
     def test_env_defaults_and_no_secret_values(self):
         env = {e["name"]: e for e in self.k["Deployment/notification-service"]["spec"]["template"]["spec"]["containers"][0]["env"]}
         self.assertEqual(env["NT_DB_SCHEMA"]["value"], "notify")
+        self.assertEqual((env["NT_DB_POOL_MAX"]["value"], env["NT_DB_POOL_API"]["value"], env["NT_DB_POOL_TIMEOUT_S"]["value"]), ("5", "2", "5"))
         self.assertEqual(env["NT_LEASE_NAME"]["value"], "notification-service")
         self.assertEqual(env["NT_SECRET_NAME"]["value"], "si-notify-webhooks")
         self.assertEqual(env["NT_SERVER_TIMEZONE"]["value"], "America/New_York")

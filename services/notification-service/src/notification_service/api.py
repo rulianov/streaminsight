@@ -62,12 +62,15 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             started, self._status = time.time(), 0
             path = self.path.split("?", 1)[0]
             try:
-                fn()
+                with ctx.store.api_scope():                       # request threads borrow from the bounded api pool and give the connection back
+                    fn()
             except caught as exc:
                 self._json({"error": str(exc)}, 400)
             except DependencyError as exc:
                 self._json({"error": str(exc)}, 503)
             except psycopg.Error as exc:
+                if type(exc).__name__ == "PoolTimeout":
+                    ctx.metrics.inc("pg_pool_wait_timeouts_total")
                 log("db.error", level="error", error=str(exc).strip()[:200])
                 ctx.metrics.inc("notify_api_db_errors_total")
                 self._json({"error": "database unavailable"}, 503)
@@ -94,6 +97,11 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 else:
                     self._json({"status": "ready"})
             elif path == "/metrics":
+                for name, s in ctx.store.pool_stats().items():
+                    ctx.metrics.set("pg_pool_in_use", s["in_use"], pool=name)
+                    ctx.metrics.set("pg_pool_size", s["size"], pool=name)
+                    ctx.metrics.set("pg_pool_max", s["max"], pool=name)
+                    ctx.metrics.set("pg_pool_waiting", s["waiting"], pool=name)
                 try:
                     dv.refresh_metrics(ctx.store, ctx.store.get_settings()["cfg"], ctx.metrics, ctx.clock())
                 except psycopg.Error:

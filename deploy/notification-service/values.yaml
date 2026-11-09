@@ -21,6 +21,11 @@ database:
   secretName: notify-service-db # created by deploy/notification-service/db-init.sh; never in git / values. Key `uri` holds the connection URI.
   secretKey: uri
   schema: notify                # the scratch release uses its own schema in the same database (c10scratch)
+  # PostgreSQL connections per pod are HARD-capped (si-pg max_connections is shared by every service). Per pod: poolMax total, poolApi of them for HTTP request threads, the rest for the
+  # leader loop / senders / heartbeat. Budget: 2 replicas + 1 surge pod during a rollout = 3 x 5 = 15, plus 5 for the scratch release, plus the migrate Job (<= 2).
+  poolMax: 5
+  poolApi: 2
+  poolTimeoutSeconds: 5
   migrate: true                 # pre-install/pre-upgrade hook Job: `python -m notification_service migrate` (additive, idempotent)
 
 secrets:

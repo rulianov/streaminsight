@@ -87,7 +87,7 @@ class Notifier:
 
 class Harness:
     def __init__(self, directory: Any = None, streams: list[dict[str, Any]] | None = None, fail: list[Exception] | None = None, schema: str | None = None,
-                 start: bool = True, **env: str) -> None:
+                 start: bool = True, store_kwargs: dict[str, Any] | None = None, **env: str) -> None:
         self.now = 1_000_000.0
         self.skew = 0.0
         self.sent: list[tuple[str, dict[str, Any]]] = []
@@ -95,7 +95,7 @@ class Harness:
         self.streams = streams if streams is not None else []
         self.schema = schema or f"nt_test_{uuid.uuid4().hex[:10]}"
         self.cfg = make_cfg(self.schema, **env)
-        self.store = PgStore(DB_URL, self.schema)
+        self.store = PgStore(DB_URL, self.schema, app_name=f"nt-test-{self.schema}", **(store_kwargs or {}))
         self.store.migrate()
         self.kube = FakeKube()
         self.kube.make_secret(NS, self.cfg.secret_name)

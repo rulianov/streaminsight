@@ -53,6 +53,9 @@ class Config:
     test_mode: bool
     test_redirect: str
     http_port: int
+    db_pool_max: int
+    db_pool_api: int
+    db_pool_timeout_s: float
     tick_s: float
     batch_max: int
     cr_poll_s: float
@@ -77,6 +80,8 @@ class Config:
             raise ValueError("NT_TEST_REDIRECT is refused unless NT_TEST_MODE=true")
         from zoneinfo import ZoneInfo
         ZoneInfo(e.get("NT_SERVER_TIMEZONE", "America/New_York") or "America/New_York")     # fail at start on an unknown zone
+        if int(e.get("NT_DB_POOL_MAX", "5")) < 2 or not 1 <= int(e.get("NT_DB_POOL_API", "2")) < int(e.get("NT_DB_POOL_MAX", "5")):
+            raise ValueError("NT_DB_POOL_MAX must be >= 2 and 1 <= NT_DB_POOL_API < NT_DB_POOL_MAX")
         pod = e.get("POD_NAME") or socket.gethostname()
         return Config(
             db_url=e.get("NT_DB_URL", e.get("NT_DB_DSN", "")),
@@ -107,6 +112,9 @@ class Config:
             test_mode=test_mode,
             test_redirect=redirect.rstrip("/"),
             http_port=int(e.get("NT_HTTP_PORT", "8080")),
+            db_pool_max=int(e.get("NT_DB_POOL_MAX", "5")),          # hard cap of PostgreSQL connections per pod (si-pg max_connections is shared by every service)
+            db_pool_api=int(e.get("NT_DB_POOL_API", "2")),          # of which for HTTP request threads; the rest is the leader loop, senders and heartbeat
+            db_pool_timeout_s=float(e.get("NT_DB_POOL_TIMEOUT_S", "5")),
             tick_s=float(e.get("NT_TICK_S", "0.5")),
             batch_max=int(e.get("NT_BATCH_MAX", "500")),
             cr_poll_s=float(e.get("NT_CR_POLL_S", "5")),

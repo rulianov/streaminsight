@@ -181,3 +181,8 @@ The three existing bridge releases (alarms, scte35, metrics) are NOT upgraded to
 - **UI contract**: the red banner / badge fields are listed in `docs/cycle10-implementation.md` section 8 ("UI contract"): `status`, `status_message`, `delivery.dead_letter.count`, `delivery.channels[*]`, and the retry calls. UI work is a later cycle.
 - **Fallback when all channels fail**: status `failing` + `notifications_failing 1` + the heartbeat stops. Keep the external heartbeat monitor (`heartbeat_url`) alerting on a missing ping; it is the signal that works even if Prometheus and the UI are not watched.
 - Q9: EVENTS growth stays the main session's decision (ask before changing the stream); nothing in this release touches it. Defaults confirmed: Q1 parity + visibility, Q2 resend, Q3 heartbeat only while healthy, Q6 1 h.
+
+## 11. PostgreSQL connection budget (1.0.3)
+
+- `si-pg` `max_connections=100` is shared by every service. notification-service now uses at most `database.poolMax` (5) per pod: 10 steady, 15 during a rollout, +5 scratch, +2 migrate Job. Add this to the platform's connection budget table; check `lib10 pg-connections` after deploy.
+- Alarm-service and metrics-service do not leak (per-operation connections / bounded idle pool) but have no hard cap; consider the same cap when sizing cycle 14.

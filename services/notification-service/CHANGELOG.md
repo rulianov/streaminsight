@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.3
+- **Blocking fix**: PostgreSQL connections are bounded. 1.0.2 opened one connection per thread and never closed it; the API's ThreadingHTTPServer (a thread per request: probes, API, polling) leaked
+  about 84 connections in 14 minutes across 4 pods and exhausted si-pg `max_connections=100`, which every service shares. Now two small `psycopg_pool` pools per pod: `bg` (leader loop, senders,
+  heartbeat, migrations) and `api` (every HTTP request thread, via `api_scope()`), so an API burst can never starve the dispatcher. Hard cap `NT_DB_POOL_MAX` (default 5; `NT_DB_POOL_API` default 2),
+  wait timeout `NT_DB_POOL_TIMEOUT_S` (5 s; a request that cannot get a connection answers 503, the dispatcher backs off), idle connections closed after 120 s, recycled after 30 min.
+  `application_name` is `notification-service-<pod>-bg|api`. Metrics: `pg_pool_in_use{pool}`, `pg_pool_size{pool}`, `pg_pool_max{pool}`, `pg_pool_waiting{pool}`, `pg_pool_wait_timeouts_total`.
+- New dependency `psycopg-pool`. Chart values `database.poolMax`, `database.poolApi`, `database.poolTimeoutSeconds`.
+
 ## 1.0.2
 - Failure visibility. `GET /v1/notifications/status` gains `status` (`ok` | `degraded` while dead letters exist | `failing` when every enabled destination that has a result failed its last terminal
   delivery), `status_message` and `delivery` {state, dead_letter {count, oldest_at}, channels{id: name, type, enabled, sent, failed, last_success_at, last_failure_at, last_error, consecutive_failures,

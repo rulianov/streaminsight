@@ -47,70 +47,94 @@ def _col_ident(name: str) -> str:
 
 
 class PgStore:
-    def __init__(self, url: str, schema: str = "notify", clock: Any = time.time) -> None:
-        self.url, self.schema, self.clock = url, schema, clock
+    """PostgreSQL access through TWO small bounded pools (1.0.3; 1.0.2 kept one connection per thread forever and the API's ThreadingHTTPServer exhausted si-pg):
+
+    * `bg`  : the leader loop, the senders, the heartbeat and migrations. Never shared with request threads, so an API burst cannot starve the dispatcher.
+    * `api` : every HTTP request thread (marked with `api_scope()`); a request borrows a connection for one statement or transaction and returns it.
+
+    `pool_max` is the hard cap per pod (api = `pool_api`, bg = the rest); connections are created lazily (min 1 each), recycled after `max_lifetime_s`, closed after
+    `max_idle_s`, and a request that cannot get one within `timeout_s` fails with PoolTimeout (an OperationalError: HTTP 503, the dispatcher backs off). application_name
+    is `<app_name>-bg` / `<app_name>-api` so pg_stat_activity shows who holds what."""
+
+    def __init__(self, url: str, schema: str = "notify", clock: Any = time.time, pool_max: int = 5, pool_api: int = 2, timeout_s: float = 5.0,
+                 app_name: str = "notification-service", max_idle_s: float = 120.0, max_lifetime_s: float = 1800.0) -> None:
+        from psycopg_pool import ConnectionPool
+        if pool_max < 2 or not 1 <= pool_api < pool_max:
+            raise ValueError("pool_max must be >= 2 and 1 <= pool_api < pool_max")
+        self.url, self.schema, self.clock, self.timeout_s = url, schema, clock, timeout_s
+        self.pool_max, self.pool_api = pool_max, pool_api
         self._local = threading.local()
-        self._all: list[Any] = []
-        self._lock = threading.Lock()
+        self.timeouts = 0
 
-    # ------------------------------------------------------------------ connections
-    def _conn(self) -> psycopg.Connection:
-        c = getattr(self._local, "conn", None)
-        if c is None or c.closed or c.broken:
-            c = psycopg.connect(self.url, autocommit=True, connect_timeout=5, application_name="notification-service")
-            c.execute(f'SET search_path TO "{self.schema}", public')
-            self._local.conn = c
-            with self._lock:
-                self._all.append(c)
-        return c
+        def configure(conn: psycopg.Connection) -> None:
+            conn.execute(f'SET search_path TO "{schema}", public')
 
-    def _drop(self) -> None:
-        c = getattr(self._local, "conn", None)
-        self._local.conn = None
-        if c is not None:
-            with contextlib.suppress(Exception):
-                c.close()
+        def make(name: str, size: int) -> Any:
+            pool = ConnectionPool(url, min_size=1, max_size=size, timeout=timeout_s, max_idle=max_idle_s, max_lifetime=max_lifetime_s, name=f"{app_name}-{name}",
+                                  kwargs={"autocommit": True, "connect_timeout": 5, "application_name": f"{app_name}-{name}"}, configure=configure,
+                                  check=ConnectionPool.check_connection, open=False)
+            pool.open(wait=False)
+            return pool
+        self.bg = make("bg", pool_max - pool_api)
+        self.api = make("api", pool_api)
+
+    # ------------------------------------------------------------------ pools
+    @contextlib.contextmanager
+    def api_scope(self) -> Iterator[None]:
+        """HTTP request threads run inside this: their statements borrow from the api pool (bounded, separate from the leader's)."""
+        prev = getattr(self._local, "api", False)
+        self._local.api = True
+        try:
+            yield
+        finally:
+            self._local.api = prev
+
+    def _pool(self) -> Any:
+        return self.api if getattr(self._local, "api", False) else self.bg
+
+    @contextlib.contextmanager
+    def conn(self) -> Iterator[psycopg.Connection]:
+        from psycopg_pool import PoolTimeout
+        try:
+            with self._pool().connection(timeout=self.timeout_s) as c:
+                yield c
+        except PoolTimeout:
+            self.timeouts += 1
+            raise
 
     @contextlib.contextmanager
     def tx(self) -> Iterator[psycopg.Connection]:
-        c = self._conn()
-        try:
+        with self.conn() as c:
             with c.transaction():
                 yield c
-        except (psycopg.OperationalError, psycopg.InterfaceError):
-            self._drop()
-            raise
 
     def q(self, sql: str, params: Any = None) -> list[tuple]:
-        c = self._conn()
-        try:
+        with self.conn() as c:
             return c.execute(sql, params).fetchall()
-        except (psycopg.OperationalError, psycopg.InterfaceError):
-            self._drop()
-            raise
 
     def x(self, sql: str, params: Any = None) -> int:
-        c = self._conn()
-        try:
+        with self.conn() as c:
             return c.execute(sql, params).rowcount
-        except (psycopg.OperationalError, psycopg.InterfaceError):
-            self._drop()
-            raise
+
+    def pool_stats(self) -> dict[str, dict[str, int]]:
+        out = {}
+        for name, pool in (("bg", self.bg), ("api", self.api)):
+            s = pool.get_stats()
+            size, avail = int(s.get("pool_size", 0)), int(s.get("pool_available", 0))
+            out[name] = {"size": size, "in_use": max(0, size - avail), "max": int(s.get("pool_max", 0)), "waiting": int(s.get("requests_waiting", 0))}
+        return out
 
     def close(self) -> None:
-        with self._lock:
-            conns, self._all = self._all, []
-        for c in conns:
+        for pool in (self.bg, self.api):
             with contextlib.suppress(Exception):
-                c.close()
+                pool.close(timeout=5)
 
     def ping(self) -> None:
         self.q("SELECT 1")
 
     # ------------------------------------------------------------------ migrate (additive, idempotent; see schema.py)
     def migrate(self) -> int:
-        c = self._conn()
-        with c.transaction():
+        with self.tx() as c:
             c.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"notification-service-migrate-{self.schema}",))
             c.execute(f'CREATE SCHEMA IF NOT EXISTS "{self.schema}"')              # inside the lock: CREATE SCHEMA IF NOT EXISTS itself is racy
             for version, sql in S.MIGRATIONS:
@@ -118,7 +142,7 @@ class PgStore:
                 c.execute("INSERT INTO schema_version (v) VALUES (%s) ON CONFLICT DO NOTHING", (version,))
             sql, params = S.default_settings_sql()
             c.execute(sql, params)
-        return int(c.execute("SELECT max(v) FROM schema_version").fetchone()[0])
+        return int(self.q("SELECT max(v) FROM schema_version")[0][0])
 
     def drop_schema(self) -> None:
         """Tests and the scratch pipeline only."""

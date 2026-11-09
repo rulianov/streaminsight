@@ -74,7 +74,9 @@ class MigrateTests(unittest.TestCase):
 
         def run():
             try:
-                PgStore(DB_URL, self.schema).migrate()
+                s = PgStore(DB_URL, self.schema, pool_max=3, pool_api=1)
+                s.migrate()
+                s.close()
             except Exception as exc:                                                           # noqa: BLE001
                 errors.append(exc)
         threads = [threading.Thread(target=run) for _ in range(4)]

@@ -43,6 +43,9 @@ seccompProfile: { type: RuntimeDefault }
 - name: NT_DB_URL
   valueFrom:
     secretKeyRef: { name: {{ .Values.database.secretName }}, key: {{ .Values.database.secretKey }} }
+- { name: NT_DB_POOL_MAX, value: {{ .Values.database.poolMax | quote }} }
+- { name: NT_DB_POOL_API, value: {{ .Values.database.poolApi | quote }} }
+- { name: NT_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | quote }} }
 - { name: NT_DB_SCHEMA, value: {{ .Values.database.schema | quote }} }
 - { name: NT_NATS_URL, value: {{ .Values.config.natsUrl | quote }} }
 - { name: NT_STREAM, value: {{ .Values.config.stream | quote }} }
