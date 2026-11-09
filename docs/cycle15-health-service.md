@@ -576,3 +576,7 @@ health-service.
 - Gateway API route tie-breaking (oldest route, then namespace/name) (**single source**, a spec preview build): https://deploy-preview-2691--kubernetes-sigs-gateway-api.netlify.app/reference/spec
 - Local evidence: the files listed at the top; `docs/cycle10-implementation.md` sections 4, 7, 9; `docs/cycle13-source-controller.md` sections 2, 7;
   `docs/cycle13-implementation-notes.md` section 3; `deploy/README.md` 5.5.
+
+## 16. Decisions (2026-11-09)
+
+The user accepted the recommended defaults for all 14 questions in section 15 (Q1-Q14). Notably: G4 (deliberate UDP drops) is approved while notifications have no enabled channel; the ts-analysis 1.2.0 purge endpoint is approved; routes switch only after all gates pass and the user approves; `legacy-bridge-events` is replaced only with the user's go-ahead after the 24 h comparison.
