@@ -9,6 +9,8 @@ sampler (nodeprobe) and arrive as the measure.
 """
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 from typing import Callable, Mapping
 
@@ -113,6 +115,8 @@ class Guard:
         unmeasured: list[str] = []
         for rule in self.rules:
             value = sample.get(rule.metric)
+            if isinstance(value, float) and not math.isfinite(value):
+                value = None                                       # NaN / inf compare false with every limit: unmeasured
             if value is None:
                 unmeasured.append(rule.metric)
                 for lvl in (1, 2):

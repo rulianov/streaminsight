@@ -42,7 +42,6 @@ class FailClosedStillHolds(unittest.TestCase):
 
 
 class N1UdpDoubleCount(unittest.TestCase):
-    @unittest.expectedFailure
     def test_a_bench_socket_drop_is_not_over_baseline(self):
         """N1: the kernel charges ONE receive-buffer drop to both RcvbufErrors and InErrors (udp.c: 'an ENOMEM error is charged twice') and to the socket's own `drops` column once.
         The monitor sums RcvbufErrors + InErrors and subtracts the bench sockets' drops once, so every bench drop leaves +1 'over baseline' and the rule (ABORT at > 0) trips."""
@@ -53,8 +52,22 @@ class N1UdpDoubleCount(unittest.TestCase):
         self.assertEqual(m.observe(30.0, after), 0.0)
 
 
+    def test_bench_socket_close_within_5s_of_last_drops_is_not_an_abort(self):
+        m = G.UdpErrorMonitor(baseline_per_60s=0.0)
+        m.observe(0.0, {"udp_rcvbuf_errors": 100, "udp_in_errors": 100, "udp_bench_drops_total": 0})
+        self.assertEqual(m.observe(5.0, {"udp_rcvbuf_errors": 150, "udp_in_errors": 150, "udp_bench_drops_total": 50}), 0.0)
+        # the socket closes: its 50 drops leave the bench total, and 10 final drops (x2) never reached it
+        self.assertEqual(m.observe(10.0, {"udp_rcvbuf_errors": 160, "udp_in_errors": 160, "udp_bench_drops_total": 0}), 0.0)
+        self.assertEqual(m.observe(15.0, {"udp_rcvbuf_errors": 160, "udp_in_errors": 160, "udp_bench_drops_total": 0}), 0.0)
+
+    def test_real_non_bench_drops_are_still_detected(self):
+        m = G.UdpErrorMonitor(baseline_per_60s=0.0)
+        m.observe(0.0, {"udp_rcvbuf_errors": 100, "udp_in_errors": 100, "udp_bench_drops_total": 0})
+        self.assertEqual(m.observe(30.0, {"udp_rcvbuf_errors": 150, "udp_in_errors": 150, "udp_bench_drops_total": 20}), 60.0)      # 30 foreign drops, charged twice
+        self.assertGreater(m.observe(40.0, {"udp_rcvbuf_errors": 150, "udp_in_errors": 155, "udp_bench_drops_total": 20}), 0.0)    # an InErrors-only (checksum) error
+
+
 class N2RealSourceBaseline(unittest.TestCase):
-    @unittest.expectedFailure
     def test_an_empty_first_observation_must_not_freeze_an_empty_baseline(self):
         """N2: guard.run() swallows every KV read error and still reports real_sources_bad = 0 (measured), and the watcher then takes `running0 = {}` from that first, empty
         observation for the rest of the run: a real source that stops later is never counted."""
@@ -65,13 +78,33 @@ class N2RealSourceBaseline(unittest.TestCase):
         self.assertEqual(w.observe({"a": {"status": "stopped", "metrics": {}}}), 1)
 
 
+    def test_baseline_is_set_only_from_a_nonempty_read_and_a_blank_legacy_doc_is_no_baseline(self):
+        w = G.RealSourceWatcher()
+        w.observe({}, {"streams": []})
+        self.assertIsNone(w.legacy_live)
+        self.assertEqual(w.legacy({"streams": [{"id": "x", "status": "running"}]}), 0)
+        self.assertEqual(w.legacy({"streams": [{"id": "x", "status": "stopped"}]}), 1)
+
+    def test_run_returns_none_when_no_bucket_was_read(self):
+        src = (ROOT / "services" / "si-loadgen" / "src" / "si_loadgen" / "guard.py").read_text()
+        self.assertIn("if read_ok == 0 or not states", src)
+        self.assertIn('state["legacy"] = None', src)
+
+
 class N3NonFinite(unittest.TestCase):
-    @unittest.expectedFailure
     def test_a_nan_measure_is_unmeasured_not_a_pass(self):
         """N3 (low): float('nan') compares false with every limit, so a critical rule fed NaN (a Prometheus 'NaN' sample, a 0/0 in a producer) passes silently."""
         c = [0.0]
         g = Guard(clock=lambda: c[0])
         sample = dict(HEALTHY, pg_backends=math.nan)
+        g.evaluate(sample)
+        c[0] = 31
+        self.assertEqual(g.evaluate(sample).state, "hold")
+
+    def test_inf_is_unmeasured_too(self):
+        c = [0.0]
+        g = Guard(clock=lambda: c[0])
+        sample = dict(HEALTHY, api_errors_60s=math.inf)
         g.evaluate(sample)
         c[0] = 31
         self.assertEqual(g.evaluate(sample).state, "hold")
@@ -102,7 +135,6 @@ exit 0
             if real:
                 os.symlink(real, self.bin / tool)
 
-    @unittest.expectedFailure
     def test_l2_without_a6_does_not_run_a_drop_schema_even_when_the_schema_query_failed(self):
         """N4: `schemas_present` swallows a failing query (empty = 'none'), so L2 --execute without A6 passes the gate, and the DROP SCHEMA loop that follows no longer has its own
         `approve A6` (round 3 removed it): the drop is attempted on the shared PostgreSQL without approval."""
@@ -113,7 +145,6 @@ exit 0
 
 
 class N5G10HasNoWriterFeed(unittest.TestCase):
-    @unittest.expectedFailure
     def test_the_g10_script_feeds_the_scratch_writer(self):
         """N5: G10 requires writer lag during the burst, read from `metrics_writer_lag_seconds` of the scratch writer. The histogram only moves when telemetry arrives; 70-g10 starts no
         synth, so the figure is None and the gate FAILs 'not measured' on every run (or the writer path is never exercised)."""

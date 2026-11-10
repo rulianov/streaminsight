@@ -39,7 +39,10 @@ level1() {
 }
 
 schemas_present() {     # read-only: the allow-listed scratch schemas that exist on the CURRENT primary (databases metrics, alarms, health); empty when none or when the primary cannot be read
-  for db in metrics alarms health; do pg_ro "$db" "select nspname from pg_namespace where nspname in ('c14bench_metrics','c14bench_alarms','hs14scratch')"; done | sort -u
+  local db out="" r
+  for db in metrics alarms health; do r="$(pg_ro "$db" "select nspname from pg_namespace where nspname in ('c14bench_metrics','c14bench_alarms','hs14scratch')")" || return 1; out="$out$r"$'\n'; done      # a failed query is UNKNOWN (return 1), never 'none'
+  printf '%s' "$out" | grep -v '^$' | sort -u
+  return 0
 }
 
 level2() {
@@ -47,8 +50,8 @@ level2() {
   if [ "$EXEC" = yes ]; then
     # A6 is checked BEFORE anything is deleted: when scratch schemas exist (or cannot be listed) and A6 is not approved, L2 stops here instead of ending half done
     if [ "${C14_APPROVED_A6:-}" != yes ]; then
-      PRESENT="$(schemas_present)"
-      if [ -n "$PRESENT" ] || [ -z "$(pg_primary)" ]; then
+      if PRESENT="$(schemas_present)"; then Q=ok; else Q=failed; fi
+      if [ -n "$PRESENT" ] || [ "$Q" != ok ] || [ -z "$(pg_primary)" ]; then
         echo "REFUSED: L2 would leave scratch schema(s) in the shared PostgreSQL (${PRESENT:-primary not readable}) and A6 is not approved. Nothing was deleted. Set C14_APPROVED_A6=yes ONLY after the user approved packet A6, or delete the schemas first." >&2
         exit 3
       fi
@@ -70,6 +73,8 @@ level2() {
   # schemas: only from the allow-list, only with A6 (shared PostgreSQL); the primary is resolved NOW (never a hard-coded si-pg-1)
   for s in $SCHEMAS; do say "DROP SCHEMA IF EXISTS \"$s\" CASCADE (shared PostgreSQL primary, allow-listed name)"; done
   if [ "$EXEC" = yes ]; then
+    if [ "${C14_APPROVED_A6:-}" != yes ]; then echo "  A6 not approved: no DROP SCHEMA (nothing present, as checked above)"; return 0; fi
+    approve A6 "DROP SCHEMA of the allow-listed scratch schemas in the shared PostgreSQL"
     PRIMARY="$(pg_primary)"; [ -n "$PRIMARY" ] || { bad "no CNPG primary found: schemas NOT dropped"; return 1; }
     for s in $SCHEMAS; do
       case "$s" in c14bench_metrics|c14bench_alarms|hs14scratch) ;; *) echo "REFUSED schema $s" >&2; continue;; esac

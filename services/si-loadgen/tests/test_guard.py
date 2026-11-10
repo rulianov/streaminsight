@@ -153,8 +153,8 @@ class Producers(unittest.TestCase):
     def test_udp_errors_exclude_the_benchs_own_sockets(self):
         m = G.UdpErrorMonitor(baseline_per_60s=0)
         m.observe(0, {"udp_rcvbuf_errors": 10, "udp_in_errors": 10, "udp_bench_drops_total": 0})
-        self.assertEqual(m.observe(10, {"udp_rcvbuf_errors": 510, "udp_in_errors": 510, "udp_bench_drops_total": 1000}), 0)      # all bench drops
-        self.assertEqual(m.observe(20, {"udp_rcvbuf_errors": 515, "udp_in_errors": 515, "udp_bench_drops_total": 1000}), 10)    # 5+5 not explained by the bench: a real socket
+        self.assertEqual(m.observe(10, {"udp_rcvbuf_errors": 510, "udp_in_errors": 510, "udp_bench_drops_total": 500}), 0)      # 500 bench drops, each charged to both counters
+        self.assertEqual(m.observe(20, {"udp_rcvbuf_errors": 515, "udp_in_errors": 515, "udp_bench_drops_total": 500}), 10)    # 5+5 not explained by the bench: a real socket
 
     def test_udp_errors_learn_the_baseline_during_the_first_minutes(self):
         m = G.UdpErrorMonitor(learn_s=300)

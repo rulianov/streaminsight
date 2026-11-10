@@ -160,14 +160,15 @@ class RealSourceWatcher:
         self.legacy_live: set[str] | None = None
 
     def observe(self, states: Mapping[str, Mapping[str, Any]], legacy: Mapping[str, Any] | None = None) -> int:
-        if self.running0 is None:
+        if self.running0 is None and states:                     # the baseline comes only from a NON-empty read (an empty one is a failed/blank read, not a baseline)
             self.running0 = {k for k, v in states.items() if v.get("status") == "running"}
+        running0 = self.running0 or set()
         bad = 0
         for sid, value in states.items():
             metrics = value.get("metrics") or {}
             drops = float(metrics.get("socket_drops") or 0)
             base = self.drops0.setdefault(sid, drops)
-            if sid in self.running0 and value.get("status") != "running":
+            if sid in running0 and value.get("status") != "running":
                 bad += 1
             elif drops - base > 0 or (metrics.get("receiver_lag_ms") or 0) > self.lag_limit:
                 bad += 1
@@ -183,7 +184,8 @@ class RealSourceWatcher:
             if key:
                 live[key] = item.get("status") == "running"
         if self.legacy_live is None:
-            self.legacy_live = {k for k, v in live.items() if v}
+            if live:                                              # no baseline from an empty document
+                self.legacy_live = {k for k, v in live.items() if v}
             return 0
         return sum(1 for k in self.legacy_live if k in live and not live[k])
 
@@ -251,7 +253,7 @@ def pg_backends_from_url(url: str) -> float | None:                  # pragma: n
 
 
 class UdpErrorMonitor:
-    """`udp_errors_over_baseline`: node UDP errors (RcvbufErrors + InErrors, nodeprobe, cumulative) minus the errors of the BENCH's own sockets (nodeprobe `udp_bench_drops_total`),
+    """`udp_errors_over_baseline`: node UDP errors (RcvbufErrors + InErrors, nodeprobe, cumulative) minus TWICE the drops of the BENCH's own sockets (one drop is charged to both counters) (nodeprobe `udp_bench_drops_total`),
     over a 60 s window, minus what the same window held at G0. The G0 figure is `baseline_per_60s` (env C14_UDP_BASELINE_PER_60S from the G0 record) or, when none is given, the
     worst 60 s window seen during the first `learn_s` seconds after the guard started (the node is quiet then). While learning the metric is 0.0 (measured, not over).
     Returns None until the first node sample arrives (unmeasured: the guard holds, fail closed)."""
@@ -262,11 +264,27 @@ class UdpErrorMonitor:
         self.hist: list[tuple[float, float]] = []
         self.t0: float | None = None
         self.worst = 0.0
+        self._bench_max, self._absorbed, self._grace_until = 0.0, 0.0, -1.0
+        self._last_total: float | None = None
+
+    BENCH_CLOSE_GRACE_S = 10.0
 
     def observe(self, now: float, sample: Mapping[str, Any]) -> float | None:
         if "udp_rcvbuf_errors" not in sample and "udp_in_errors" not in sample:
             return None
-        total = float(sample.get("udp_rcvbuf_errors", 0)) + float(sample.get("udp_in_errors", 0)) - float(sample.get("udp_bench_drops_total", 0))
+        # The kernel charges ONE receive-buffer drop to BOTH RcvbufErrors and InErrors (and once to the socket's own `drops` column), so each bench drop is subtracted TWICE.
+        node = float(sample.get("udp_rcvbuf_errors", 0)) + float(sample.get("udp_in_errors", 0))
+        bench = float(sample.get("udp_bench_drops_total", 0))
+        if not (math.isfinite(node) and math.isfinite(bench)):
+            return None
+        if bench < self._bench_max:                       # a bench socket closed: its drops left the sum, and its last drops (< 5 s) never reached it. Keep the ratchet and absorb the node
+            self._grace_until = now + self.BENCH_CLOSE_GRACE_S      # counter's rise for a short grace instead of reporting it as a foreign drop
+        self._bench_max = max(self._bench_max, bench)
+        total = node - 2.0 * self._bench_max - self._absorbed
+        if self._last_total is not None and total > self._last_total and now <= self._grace_until:
+            self._absorbed += total - self._last_total
+            total = self._last_total
+        self._last_total = total
         if self.t0 is None:
             self.t0 = now
         self.hist.append((now, total))
@@ -428,7 +446,7 @@ def run(interval_s: float = 5.0) -> int:                       # pragma: no cove
                 try:
                     state["legacy"] = json.loads(api.request("GET", legacy_path, raw=True, timeout=5))
                 except Exception:                              # noqa: BLE001
-                    pass
+                    state["legacy"] = None                     # a failed read is unmeasured (fail closed after the grace), not a silent skip
             mon = os.environ.get("C14_SHARED_NATS_MON")
             if mon:
                 try:
@@ -447,14 +465,20 @@ def run(interval_s: float = 5.0) -> int:                       # pragma: no cove
                 return None
             js = shared.jetstream()
             states: dict[str, Any] = {}
+            read_ok = 0
             for bucket in ("SOURCE_STATE_SHADOW", "SOURCE_STATE"):
                 try:
                     kv = await js.key_value(bucket)
                     for key in await kv.keys():
                         entry = await kv.get(key)
                         states[f"{bucket}/{key}"] = json.loads(entry.value)
+                    read_ok += 1
                 except Exception:                                  # noqa: BLE001
                     continue
+            if read_ok == 0 or not states:                         # no bucket could be read (or nothing in them): UNMEASURED (fail closed), never 0.0
+                return None
+            if state["legacy"] is None:                            # the legacy proxy has never been read: unmeasured, not silently skipped
+                return None
             return float(sources.observe(states, state["legacy"]))
 
         async def collect() -> dict[str, float]:
