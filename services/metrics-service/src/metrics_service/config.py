@@ -58,6 +58,9 @@ class Config:
     rollup_lag_s: float = 120.0
     rollup_budget_s: float = 200.0
     poison_max_attempts: int = 5
+    db_pool_max: int = 0              # hard cap of PostgreSQL connections per pod; 0 = uncapped (1.0.x behaviour)
+    db_pool_timeout_s: float = 5.0
+    http_max_inflight: int = 32       # concurrent API requests per pod; above it 503 at once (0 = unlimited)
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -102,6 +105,9 @@ class Config:
             partitions_ahead_days=int(e.get("MS_PARTITIONS_AHEAD_DAYS", "7")),
             rollup_lag_s=float(e.get("MS_ROLLUP_LAG_S", "120")),
             rollup_budget_s=float(e.get("MS_ROLLUP_BUDGET_S", "200")),
+            db_pool_max=int(e.get("MS_DB_POOL_MAX", "0")),
+            db_pool_timeout_s=float(e.get("MS_DB_POOL_TIMEOUT_S", "5")),
+            http_max_inflight=int(e.get("MS_HTTP_MAX_INFLIGHT", "32")),
         )
 
     def require_db(self) -> None:

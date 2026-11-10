@@ -46,6 +46,9 @@ class Config:
     batch_ms: float
     version: str
     pod_name: str
+    db_pool_max: int = 0              # hard cap of PostgreSQL connections per pod; 0 = unpooled (1.0.x behaviour)
+    db_pool_timeout_s: float = 5.0
+    http_max_inflight: int = 32       # concurrent API requests per pod; above it 503 at once (0 = unlimited)
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -73,6 +76,9 @@ class Config:
             batch_ms=float(e.get("AL_BATCH_MS", "50")),
             version=e.get("AL_VERSION") or _version(),
             pod_name=e.get("POD_NAME") or socket.gethostname(),
+            db_pool_max=int(e.get("AL_DB_POOL_MAX", "0")),
+            db_pool_timeout_s=float(e.get("AL_DB_POOL_TIMEOUT_S", "5")),
+            http_max_inflight=int(e.get("AL_HTTP_MAX_INFLIGHT", "32")),
         )
 
     def require_db(self) -> None:

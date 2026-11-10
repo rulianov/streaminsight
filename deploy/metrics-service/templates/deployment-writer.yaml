@@ -40,6 +40,8 @@ spec:
             - { name: MS_ANTI_ENTROPY_MAX_LAG_S, value: {{ .Values.config.antiEntropyMaxLagSeconds | quote }} }
             - { name: MS_BATCH_MAX, value: {{ .Values.config.batchMax | quote }} }
             - { name: MS_BATCH_MS, value: {{ .Values.config.batchMs | quote }} }
+            - { name: MS_DB_POOL_MAX, value: {{ .Values.writer.poolMax | quote }} }
+            - { name: MS_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | quote }} }
           securityContext: {{- include "ms.containerSecurityContext" (dict "ctx" . "unconfined" .Values.writer.appArmorUnconfined) | nindent 12 }}
           readinessProbe:       # database reachable and the ordered consumer subscribed
             httpGet: { path: /readyz, port: http }

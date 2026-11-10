@@ -4,6 +4,8 @@ Python types (design 1.2). Order-sensitive aggregates (AVG, float SUM) are calle
 order SQLite takes it (index order); integer sums are cast to bigint (PostgreSQL returns numeric for sum(int8)).
 
 Reads use a small pool of persistent connections (as scte35-service 1.0.2); writes and DDL use their own connections.
+1.1.0: with `pool_max` > 0 EVERY connection of the process (reads, writes, DDL, the applier's persistent session) comes from one bounded
+psycopg_pool pool (hard cap per pod, design docs/cycle14-scale-benchmark.md 11.2); `pool_max` = 0 keeps the 1.0.x behaviour.
 """
 from __future__ import annotations
 
@@ -90,7 +92,8 @@ def finalize_series(t: int, p: list) -> dict[str, Any]:
 
 class PgStore:
     def __init__(self, url: str, schema: str = "public", connect_timeout: int = 5, pool_size: int = 4, pool_max_idle_s: float = 120.0,
-                 raw_retention_hours: int = 192, retention_days: int = 30, ahead_hours: int = 48, ahead_days: int = 7) -> None:
+                 raw_retention_hours: int = 192, retention_days: int = 30, ahead_hours: int = 48, ahead_days: int = 7,
+                 pool_max: int = 0, pool_timeout_s: float = 5.0, app_name: str = "metrics-service", max_lifetime_s: float = 1800.0) -> None:
         if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", schema):
             raise ValueError(f"invalid schema {schema!r}")
         self.url, self.schema, self.connect_timeout = url, schema, connect_timeout
@@ -104,6 +107,17 @@ class PgStore:
         self._keys: dict[str, int] = {}
         self._floor_cache = (0.0, 0.0)                 # (read at, raw_floor)
         self.clock = time.time
+        self.pool_max, self.pool_timeout_s = max(0, int(pool_max)), float(pool_timeout_s)
+        self.timeouts = 0
+        self.hard_pool: Any = None
+        if self.pool_max > 0:
+            from psycopg_pool import ConnectionPool
+            self.hard_pool = ConnectionPool(
+                url, min_size=1, max_size=self.pool_max, timeout=self.pool_timeout_s, max_idle=self.pool_max_idle_s, max_lifetime=max_lifetime_s,
+                name=app_name, check=ConnectionPool.check_connection, open=False,
+                kwargs={"autocommit": True, "connect_timeout": connect_timeout, "application_name": app_name, "options": f"-c search_path={schema}",
+                        "keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 5, "keepalives_count": 3, "tcp_user_timeout": 10000})
+            self.hard_pool.open(wait=False)
 
     # ------------------------------------------------------------------ connections
     def _connect(self, persistent: bool = False) -> psycopg.Connection:
@@ -114,15 +128,61 @@ class PgStore:
                                options=f"-c search_path={self.schema}", **extra)
 
     def connect(self) -> psycopg.Connection:
+        """A dedicated session for the applier (temp tables). Pooled mode: it counts against the cap until `release()`."""
+        if self.hard_pool is not None:
+            return self._getconn()
         return self._connect(persistent=True)
+
+    def release(self, conn: psycopg.Connection) -> None:
+        """Give a `connect()` session back (closed, so no temp table leaks into another borrower)."""
+        if self.hard_pool is None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+        try:
+            conn.close()
+        except Exception:
+            pass
+        try:
+            self.hard_pool.putconn(conn)
+        except Exception:
+            pass
+
+    def _getconn(self) -> psycopg.Connection:
+        from psycopg_pool import PoolTimeout
+        try:
+            return self.hard_pool.getconn(timeout=self.pool_timeout_s)
+        except PoolTimeout:
+            self.timeouts += 1
+            raise
 
     @contextmanager
     def _conn(self) -> Iterator[psycopg.Connection]:
+        if self.hard_pool is not None:
+            from psycopg_pool import PoolTimeout
+            try:
+                with self.hard_pool.connection(timeout=self.pool_timeout_s) as conn:
+                    yield conn
+            except PoolTimeout:
+                self.timeouts += 1
+                raise
+            return
         conn = self._connect()
         try:
             yield conn
         finally:
             conn.close()
+
+    def pool_stats(self) -> dict[str, int]:
+        """size = open connections, in_use = borrowed (incl. the applier session), max = the cap, waiting = callers queued."""
+        if self.hard_pool is None:
+            return {"size": 0, "in_use": 0, "max": 0, "waiting": 0, "timeouts": self.timeouts}
+        s = self.hard_pool.get_stats()
+        size, avail = int(s.get("pool_size", 0)), int(s.get("pool_available", 0))
+        return {"size": size, "in_use": max(0, size - avail), "max": int(s.get("pool_max", 0)),
+                "waiting": int(s.get("requests_waiting", 0)), "timeouts": self.timeouts}
 
     def _take(self) -> tuple[psycopg.Connection, bool]:
         now = time.monotonic()
@@ -161,7 +221,7 @@ class PgStore:
 
     def read(self, fn: Any) -> Any:
         """Run fn(cursor) on a pooled connection with dict rows. A broken pooled connection is replaced once."""
-        if self.pool_size == 0:
+        if self.pool_size == 0 or self.hard_pool is not None:
             with self._conn() as c:
                 with c.cursor(row_factory=dict_row) as cur:
                     return fn(cur)
@@ -191,6 +251,11 @@ class PgStore:
             c.execute("SELECT 1")
 
     def close_pool(self) -> None:
+        if self.hard_pool is not None:
+            try:
+                self.hard_pool.close(timeout=5)
+            except Exception:
+                pass
         with self._pool_lock:
             pool, self._pool = self._pool, []
         for c, _ in pool:

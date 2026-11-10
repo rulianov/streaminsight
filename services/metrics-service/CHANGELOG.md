@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0
+- Cycle 14: hard PostgreSQL connection cap per pod. `MS_DB_POOL_MAX` (default 0 = uncapped, the 1.0.x behaviour; the chart sets 3 for the API and 3 for the
+  writer) puts EVERY connection of the process (reads, writes, DDL, the writer's persistent applier session, anti-entropy, partition maintenance) behind one
+  bounded `psycopg_pool` pool (lazy, min 1, `max_idle` from `MS_DB_POOL_MAX_IDLE_S`, `max_lifetime` 1800 s, `application_name` `metrics-service-api` / `-writer`).
+  The idle read pool `MS_DB_POOL` is only used when `MS_DB_POOL_MAX` is 0. `MS_DB_POOL_TIMEOUT_S` (5): no connection in time -> **503 `{"error": "database busy; try again"}`
+  with `Retry-After: 1`** (not the legacy fallback), counted in `metrics_api_db_pool_timeouts_total`; the writer treats a pool timeout as transient and retries.
+- `MS_HTTP_MAX_INFLIGHT` (32): at most that many concurrent API requests per pod (health, readiness and metrics excepted); above it 503 + `Retry-After: 1` at once.
+- Pool gauges `db_pool_size`, `db_pool_in_use`, `db_pool_waiting`, `db_pool_max`. No schema change, no route change. CronJobs and the migrate Job keep plain connections.
+
 ## 1.0.1
 - D1 (blocking, found by the cluster test): the dirty-minute INSERT after a `metrics` anti-entropy sync part below the rollup watermark called
   `generate_series(float8, float8, int)`, which PostgreSQL does not have; the writer retried the same message forever (readyz 503, CrashLoopBackOff, no rows

@@ -12,7 +12,7 @@ COPY src ./src
 COPY tests ./tests
 COPY api ./api
 RUN pip install --no-cache-dir -c constraints.txt . \
- && python -c "import streamscope.app, nats, psycopg, openpyxl, xlwt, alarm_service; print('alarm-service import ok')" \
+ && python -c "import streamscope.app, nats, psycopg, psycopg_pool, openpyxl, xlwt, alarm_service; print('alarm-service import ok')" \
  && useradd -u 10001 -M -s /usr/sbin/nologin al
 USER 10001
 EXPOSE 8080

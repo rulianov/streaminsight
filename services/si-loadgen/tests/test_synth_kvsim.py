@@ -1,0 +1,163 @@
+import json
+import random
+import unittest
+
+from si_loadgen import kvsim as K
+from si_loadgen.synth import refuse_shared, sample_message
+
+
+class Clock:
+    t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def pod_obj(name, uid, cr, phase="Running", active="true", deleting=False, source="src-1"):
+    meta = {"name": name, "uid": uid, "labels": {"streaminsight.io/cr": cr}, "annotations": {"streaminsight.io/active": active, "streaminsight.io/spec": json.dumps({"sourceId": source})}}
+    if deleting:
+        meta["deletionTimestamp"] = "2027-01-01T00:00:00Z"
+    return {"metadata": meta, "spec": {"nodeName": "c14-kwok-0"}, "status": {"phase": phase}}
+
+
+class Shapes(unittest.TestCase):
+    def test_telemetry_message_shape_matches_the_probe_envelope(self):
+        body, mid = sample_message("s1", 3, 12.5, "b", random.Random(1))
+        doc = json.loads(body)
+        self.assertEqual((doc["schema"], doc["v"], doc["source_id"]), ("si.telemetry.sample", 1, "s1"))
+        self.assertEqual(doc["data"]["row"]["ts"], 12.5)
+        self.assertEqual((doc["data"]["shadow"], doc["data"]["active"], mid), (False, True, "probe/synth/b/s/3"))
+
+    def test_shared_nats_is_refused(self):
+        with self.assertRaises(SystemExit):
+            refuse_shared("nats://nats.streaminsight-data.svc:4222")
+        refuse_shared("nats://c14-nats.si-c14-bench.svc:4222")
+
+    def test_kv_value_has_the_contract_fields_and_a_realistic_size(self):
+        p = K.SimPod("probe-a", "u1", "src-1", "ls-src-1", "n", True)
+        v = K.kv_value(p, 5.0, random.Random(1))
+        for key in ("id", "status", "pod", "pod_uid", "node", "boot", "cr_name", "shadow", "active", "published_at", "engine_hint"):
+            self.assertIn(key, v)
+        size = len(json.dumps(v, separators=(",", ":")))
+        self.assertTrue(2000 <= size <= 6000, size)
+
+
+class Control(unittest.TestCase):
+    def ask(self, p, active, epoch):
+        return json.loads(K.control_reply(p, json.dumps({"v": 1, "args": {"active": active, "epoch": epoch}}).encode()))
+
+    def test_same_semantics_as_the_probe(self):
+        p = K.SimPod("p", "u", "s", "c", "n", True)
+        self.assertEqual(self.ask(p, False, 10), {"ok": True, "result": {"active": False, "epoch": 10}})
+        self.assertEqual(self.ask(p, False, 10)["ok"], True)                     # idempotent retry
+        self.assertEqual(self.ask(p, True, 10)["status"], 409)                   # equal epoch, other value
+        self.assertEqual(self.ask(p, True, 9)["status"], 409)                    # stale
+        self.assertEqual(self.ask(p, True, 11)["ok"], True)
+        self.assertFalse(json.loads(K.control_reply(p, b"nope"))["ok"])
+        self.assertEqual(json.loads(K.control_reply(p, b'{"v":1,"args":{"active":1,"epoch":1}}'))["status"], 400)
+
+
+class Sim(unittest.TestCase):
+    def test_running_pods_publish_on_schedule_and_stop_when_deleted(self):
+        c = Clock()
+        sim = K.Simulator(clock=c)
+        sim.apply("ADDED", pod_obj("probe-a", "u1", "ls-a"))
+        sim.apply("ADDED", pod_obj("probe-b", "u2", "ls-b", phase="Pending"))        # not Running yet: not simulated
+        self.assertEqual(list(sim.pods), ["u1"])
+        c.t += 3
+        kv, tel = sim.due()
+        self.assertEqual([k for k, _ in kv], ["ls-a"])
+        self.assertEqual(json.loads(tel[0][1])["source_id"], "src-1")
+        self.assertEqual(sim.due(), ([], []))
+        c.t += 2.1
+        kv, tel = sim.due()
+        self.assertEqual((len(kv), len(tel)), (1, 1))
+        sim.apply("DELETED", pod_obj("probe-a", "u1", "ls-a"))
+        c.t += 10
+        self.assertEqual(sim.due(), ([], []))
+
+    def test_inactive_pod_keeps_state_but_sends_no_telemetry_and_terminating_stops(self):
+        c = Clock()
+        sim = K.Simulator(clock=c)
+        sim.apply("ADDED", pod_obj("probe-a", "u1", "ls-a", active="false"))
+        c.t += 3
+        kv, tel = sim.due()
+        self.assertEqual((len(kv), len(tel)), (1, 0))
+        sim.apply("MODIFIED", pod_obj("probe-a", "u1", "ls-a", deleting=True))
+        self.assertEqual(sim.pods, {})
+
+    def test_set_active_overrides_the_annotation(self):
+        sim = K.Simulator(clock=Clock())
+        sim.apply("ADDED", pod_obj("probe-a", "u1", "ls-a", active="false"))
+        p = sim.pods["u1"]
+        K.control_reply(p, b'{"v":1,"args":{"active":true,"epoch":5}}')
+        sim.apply("MODIFIED", pod_obj("probe-a", "u1", "ls-a", active="false"))      # the annotation lags behind the verb
+        self.assertTrue(sim.pods["u1"].active)
+
+    def test_shards_partition_the_pods(self):
+        uids = [f"uid-{i}" for i in range(200)]
+        counts = [sum(K.in_shard(u, i, 4) for u in uids) for i in range(4)]
+        self.assertEqual(sum(counts), 200)
+        self.assertTrue(all(c > 20 for c in counts), counts)
+        sims = [K.Simulator(shard=(i, 4), clock=Clock()) for i in range(4)]
+        for u in uids:
+            for s in sims:
+                s.apply("ADDED", pod_obj(f"p-{u}", u, f"ls-{u}"))
+        self.assertEqual(sum(len(s.pods) for s in sims), 200)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class NatsSetup(unittest.TestCase):
+    def test_stream_specs_follow_the_design(self):
+        from si_loadgen.natssetup import seconds, stream_specs
+        streams = {"telemetry": {"maxAge": "10m", "maxBytes": 1073741824}, "events": {"maxAge": "1h", "maxBytes": 268435456}, "kvStateShadow": {"maxBytes": 1},
+                   "kvState": {"ttl": "90s", "maxBytes": 2}, "kvResults": {"maxBytes": 3}}
+        specs = stream_specs(streams)
+        self.assertEqual(specs["TELEMETRY"]["max_age"], 600)
+        self.assertEqual(specs["EVENTS"]["max_age"], 3600)
+        self.assertEqual(specs["SOURCE_STATE"]["ttl"], 90)
+        self.assertEqual(set(specs), {"TELEMETRY", "EVENTS", "SOURCE_STATE_SHADOW", "SOURCE_STATE", "C14_RESULTS"})
+        self.assertEqual(seconds("2h"), 7200)
+        with self.assertRaises(ValueError):
+            seconds("10")
+
+
+class PgCaps(unittest.TestCase):
+    def test_summarize_and_a_real_http_burst_against_a_stub_that_sheds_load(self):
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from si_loadgen import pgcaps
+        gate = threading.BoundedSemaphore(3)
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if gate.acquire(blocking=False):
+                    time.sleep(0.01)
+                    gate.release()
+                    self.send_response(200)
+                else:
+                    self.send_response(503)
+                    self.send_header("Retry-After", "1")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        url = f"http://127.0.0.1:{srv.server_address[1]}/x"
+        with ThreadPoolExecutor(max_workers=20) as ex:
+            results = list(ex.map(lambda i: pgcaps.fire(url), range(200)))
+        figures = pgcaps.summarize(results, [{"alarm-service-api": 2}, {"alarm-service-api": 3}], cap=3, pool_timeout_s=5, concurrency=20, idle_after={"alarm-service-api": 1})
+        self.assertEqual((figures["peak_per_pod"], figures["hung"], figures["requests"]), (3.0, 0, 200))
+        self.assertTrue(figures["idle_returns_to_min"])
+        self.assertTrue({s for s, _ in results} <= {200, 503})
+        self.assertEqual(figures["count_503"], sum(1 for s, _ in results if s == 503))
+        bad = pgcaps.summarize([(0, 40.0), (200, 0.1)], [{"a": 4}], cap=3, pool_timeout_s=5, concurrency=40)
+        self.assertEqual((bad["hung"], bad["peak_per_pod"]), (1, 4.0))

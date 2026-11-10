@@ -25,8 +25,8 @@ def main(argv: list[str] | None = None) -> int:
         cr.setdefault("metadata", {}).setdefault("name", "ls-example")
         mbps, basis = basis_mbps(cr["spec"], None, None, cfg.model)
         resources, _ = desired_resources(cr["spec"], mbps, 0, cfg.model)
-        listen = ("node", cfg.listener_port_lo) if classify(cr["spec"]) == "listener-host" else None
-        pod = PodBuilder(Templates(cfg.template_dir), cfg.model).render(cr, image=cfg.default_image or "example/probe-worker:0", version="0", resources=resources,
+        listen = ("node", cfg.listener_port_lo) if classify(cr["spec"], cfg.test_inputs) == "listener-host" else None
+        pod = PodBuilder(Templates(cfg.template_dir), cfg.model, test_inputs=cfg.test_inputs).render(cr, image=cfg.default_image or "example/probe-worker:0", version="0", resources=resources,
                                                                         sized_mbps=mbps, basis=basis, active=True, record=False, listen=listen)
         print(json.dumps(pod, indent=2))
         return 0

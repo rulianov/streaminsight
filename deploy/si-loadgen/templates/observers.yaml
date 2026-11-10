@@ -1,0 +1,91 @@
+{{- $ns := .Values.namespaces.bench }}
+{{- if .Values.nodeprobe.enabled }}
+{{- /* c14-nodeprobe: hostPID + read-only hostPath, AppArmor Unconfined, CAP_SYS_PTRACE only (smaps_rollup of the shims; cycle 11 saw `ptrace read` denials otherwise). Reads, never writes. */}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: { name: c14-nodeprobe, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+spec:
+  selector: { matchLabels: { app: c14-nodeprobe } }
+  template:
+    metadata: { labels: { app: c14-nodeprobe, {{ include "c14.flowInfra" . }} } }
+    spec:
+      {{- include "c14.common" . | nindent 6 }}
+      serviceAccountName: c14-nodeprobe
+      automountServiceAccountToken: true
+      hostPID: true
+      nodeSelector: { kubernetes.io/hostname: {{ .Values.node | quote }} }
+      securityContext: { seccompProfile: { type: RuntimeDefault }, appArmorProfile: { type: Unconfined } }
+      containers:
+        - name: nodeprobe
+          image: {{ required "images.loadgen is required" .Values.images.loadgen | quote }}
+          args: ["nodeprobe"]
+          env:
+            - { name: C14_NATS_URL, value: {{ include "c14.natsUrl" . | quote }} }
+            - { name: C14_PROC, value: /proc }
+            - { name: C14_CGROUP, value: /host/sys/fs/cgroup }
+            - { name: C14_ROOTFS, value: /host/root }
+            - { name: C14_DBDIR, value: /host/db }
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL], add: [SYS_PTRACE] }
+          resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 256Mi } }
+          volumeMounts:
+            - { name: cgroup, mountPath: /host/sys/fs/cgroup, readOnly: true }
+            - { name: root, mountPath: /host/root, readOnly: true }
+            - { name: db, mountPath: /host/db, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: cgroup, hostPath: { path: /sys/fs/cgroup, type: Directory } }
+        - { name: root, hostPath: { path: /, type: Directory } }
+        - { name: db, hostPath: { path: {{ .Values.nodeprobe.dbDir | quote }}, type: Directory } }
+        - { name: tmp, emptyDir: { sizeLimit: 8Mi } }
+{{- end }}
+{{- if .Values.collector.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: c14-results, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: {{ .Values.collector.resultsSize }} } }
+  {{- if .Values.collector.storageClass }}
+  storageClassName: {{ .Values.collector.storageClass | quote }}
+  {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: c14-collector, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: c14-collector } }
+  template:
+    metadata: { labels: { app: c14-collector, {{ include "c14.flowInfra" . }}, c14-pg: "ro" } }
+    spec:
+      {{- include "c14.common" . | nindent 6 }}
+      serviceAccountName: c14-collector
+      automountServiceAccountToken: true
+      securityContext:
+        {{- include "c14.podSecurity" . | nindent 8 }}
+        fsGroup: {{ .Values.runAsUser }}
+      containers:
+        - name: collector
+          image: {{ required "images.loadgen is required" .Values.images.loadgen | quote }}
+          args: ["collect"]
+          env:
+            - { name: C14_NATS_URL, value: {{ include "c14.natsUrl" . | quote }} }
+            - { name: C14_RESULTS, value: /results/c14.jsonl }
+            {{- $parts := list }}
+            {{- range $k, $v := .Values.collector.scrape }}{{ $parts = append $parts (printf "%s=%s" $k $v) }}{{ end }}
+            - { name: C14_SCRAPE, value: {{ join "," $parts | quote }} }
+          securityContext: {{- include "c14.containerSecurity" . | nindent 12 }}
+          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 1Gi } }
+          volumeMounts:
+            - { name: results, mountPath: /results }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: results, persistentVolumeClaim: { claimName: c14-results } }
+        - { name: tmp, emptyDir: { sizeLimit: 16Mi } }
+{{- end }}

@@ -261,7 +261,7 @@ class Rig:
         self.kv = KvCache(self.clock)
         self.messenger = FakeMessenger()
         self.metrics = Metrics()
-        self.builder = PodBuilder(Templates(self.cfg.template_dir), self.cfg.model, NS, True)
+        self.builder = PodBuilder(Templates(self.cfg.template_dir), self.cfg.model, NS, True, test_inputs=self.cfg.test_inputs)
         self.events = Recorder(self.kube, NS, "test", self.cfg.events_per_cr_s, 1000, self.metrics, self.clock)
         self.rec = self.new_reconciler()
         for node in ("tsanalyzer",):

@@ -26,6 +26,7 @@ from .log import log
 from .manager import ProbeManager
 from .restart import container_restart, pod_replaced, record_exit, restart_message
 from .store import Identity, ProbeStore, SafeMeta
+from .testinput import PacerSupervisor
 from .watchdog import Watchdog
 
 KV_MAX_BYTES = 64 * 1024
@@ -58,6 +59,7 @@ class Runtime:
         self.manager: ProbeManager | None = None
         self.commands: Commands | None = None
         self.watchdog: Watchdog | None = None
+        self.pacer: PacerSupervisor | None = None
         self._last_signature: tuple | None = None
         self._last_state_at = 0.0
         self._helpers: list[threading.Thread] = []
@@ -76,6 +78,9 @@ class Runtime:
         self.worker.on_recording_done = self.manager.on_recording_done
         self.store.status_provider = lambda: (self.worker.snapshot or {}).get("status", "unknown")
         self.commands = Commands(self.manager, self.worker, cfg.source_id, self.state_value, lambda: self.bus.max_payload)
+        if cfg.test_input is not None:                       # 1.2.0 gated file:// input: the pacer first, so the receiver finds a stream
+            self.pacer = PacerSupervisor(cfg.test_input)
+            self.pacer.start()
         self.worker.start()                                  # receiving starts before NATS is reachable
         self.bus.start()
         self.watchdog = Watchdog(s.run_dir, {"supervisor": self._check_supervisor, "bus": self._check_bus}, stall_s=s.watchdog_stall_s)
@@ -195,6 +200,8 @@ class Runtime:
                       "publisher_drops": self.bus.drops, "probe_meta_failures": self.store.meta_failures,
                       "analysis_failures": self.manager.analysis_failures if self.manager else 0,
                       "cgroup": cgroup.read(self.cfg.settings.cgroup_root)})
+        if self.pacer is not None:
+            state["test_pacer"] = self.pacer.state()
         return state
 
     def encode_state(self, state: dict[str, Any]) -> bytes:
@@ -264,6 +271,8 @@ class Runtime:
         if self.worker is not None:
             self.worker.stop()
             self.worker.join(timeout=20)
+        if self.pacer is not None:
+            self.pacer.stop()
         self.publish_state(stopped=True)
         self.bus.stop(drain_s=20.0)
         log("probe.stopped")

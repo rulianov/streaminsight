@@ -159,6 +159,12 @@ rules:
     verbs: ["get"]
 ```
 
+Built in this cycle (the coder's version, `deploy/si-loadgen/platform/`, replaces the YAML above where they differ): `00-priorityclass.yaml`, `10-namespaces.yaml`, `20-quotas.yaml.tpl`
+(envsubst: `POD_QUOTA`, `CPU_QUOTA`, `MEM_QUOTA` from G0), `30-rbac.yaml`. **Addition to A1 (not in the design):** ClusterRole `si-c14-guard-read` (pods and nodes get/list/watch,
+cluster-wide, READ ONLY) bound to ServiceAccount `c14-guard`: the guard must see every pod of the node (restarts, OOM kills, evictions, Pending of real pods, the 225/235 ceiling), and
+no namespaced Role can give that. The operator's ClusterRole is named `source-controller-si-c14` with bindings `source-controller-si-c14-bench` (the `si-c14-cp` binding is not
+needed: both namespaces are served by the same ServiceAccount `c14-operator` of `si-c14-bench`). `si-c14-metrics-reader` also allows `/readyz` (the guard's apiserver health rule).
+
 Plus the bench operator's ClusterRole/Binding (nodes get/list/watch; `metrics.k8s.io` pods list), identical in rules to
 `source-controller-<ns>` from `deploy/source-controller/templates/rbac.yaml`, named `source-controller-si-c14-bench` / `-si-c14-cp`, and the
 `si-c14-metrics-reader` binding for the collector ServiceAccount. All carry `streaminsight.io/bench=c14`; L3 deletes them.
@@ -167,6 +173,16 @@ Plus the bench operator's ClusterRole/Binding (nodes get/list/watch; `metrics.k8
 
 No edit proposed. (Optional, main session's choice: under "Workflow", one line "Scale benchmarks run only in `si-c14-*` namespaces under the
 in-cluster guard; see docs/cycle14-scale-benchmark.md 2.")
+
+## 5b. Deviations from the design that the plan text may need (cycle 14 implementation)
+
+- Bench pod template: the design says "exactly three changes"; there are four (the fourth: labels `streaminsight.io/bench=c14` and `streaminsight.io/bench-role=workload`, needed by the
+  label-scoped teardown). `tests/cycle14/test_charts.py` pins the diff.
+- Env names of alarm-service 1.1.0 follow its existing prefix: `AL_DB_POOL_MAX`, `AL_DB_POOL_TIMEOUT_S`, `AL_HTTP_MAX_INFLIGHT` (the design wrote `AS_`); metrics-service keeps `MS_`.
+- metrics-service role budget: 30 = api 3 x (6 + 1) + writer 3 x (1 + 1) + migrate Job 1 + the two CronJobs 1 each (the design's "Job 2" slack is used by the CronJobs). alarm-service: 27 <= 28.
+  The proposed `connectionLimit` values of section 3 stand (28 and 30).
+- Pacer CPU in Python: measured about 4 % of a core at 5 Mb/s, 8 % at 20 Mb/s and 17 % at 50 Mb/s (macOS, Python 3.15, includes startup), above the design's 1-5 %. The gate subtracts it
+  (G3 `pacer_cpu_cores`), but it is node CPU the real network would not use: the admission rule does not count it (a compiled pacer is the follow-up if G3 shows the node CPU guard bites).
 
 ## 6. `.gitignore`
 

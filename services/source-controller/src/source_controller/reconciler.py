@@ -194,10 +194,10 @@ class Reconciler:
             w.config = (C.C_CONFIG, "False", "RecordNeedsEngineProbe", "streaminsight.io/record=probe needs streaminsight.io/engine=probe; treated as record=legacy")
         cls: str | None = None
         try:
-            cls = classify(spec)
+            cls = classify(spec, self.cfg.test_inputs)
             pod_name(meta["name"], 1)
         except Refused as exc:
-            w.config = (C.C_CONFIG, "False", "Unsupported", str(exc))
+            w.config = (C.C_CONFIG, "False", exc.reason, str(exc))
         want = enabled and cls is not None and (engine == "probe" or shadow)
         if cls == C.CLASS_MULTICAST and want and not self.caches.has_label_node("streaminsight.io/if-media", spec.get("interface", "")):
             # on EVERY pass, not only when the pod is created (cluster test F-13): the condition must stay visible while the pod is Unschedulable

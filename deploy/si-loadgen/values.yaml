@@ -1,0 +1,103 @@
+# Cycle 14 benchmark infrastructure (design docs/cycle14-scale-benchmark.md 3). Install ONLY with `-n si-c14-bench` after platform/ (approval A1):
+#   helm upgrade --install si-c14 deploy/si-loadgen -n si-c14-bench --set images.loadgen=<ecr>/streaminsight/si-loadgen:<tag> ... (tests/cycle14/05-setup.sh)
+images:
+  loadgen: ""                    # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-loadgen:<semver>-<sha7>      (required)
+  sourceController: ""           # .../source-controller:1.1.0-<sha7>                                                      (required)
+  probe: ""                      # .../probe-worker:1.2.0-<sha7>-bench   (the -bench variant; default probe image of the bench operator) (required)
+  nats: nats:2.15.2-alpine       # pinned like deploy/platform/nats (server 2.15.2)
+  pullPolicy: IfNotPresent
+
+namespaces: { bench: si-c14-bench, cp: si-c14-cp }
+runAsUser: 10001
+node: tsanalyzer
+
+# Where the bench operator works: si-c14-bench (stages P D S R C1, real pods) or si-c14-cp (stages C2-C4, kwok fake nodes). Switch with --set operator.targetNamespace=si-c14-cp.
+operator:
+  replicas: 1                    # 2 for the failover check of C2
+  targetNamespace: si-c14-bench
+  resources:
+    requests: { cpu: 200m, memory: 384Mi }
+    limits: { memory: 2Gi }      # 2,000-5,000 sources: caches about 2 KB per CR and 10 KB per pod
+  config:                        # config.json of the bench operator (keys as deploy/source-controller values `config`)
+    testInputs: true
+    leaseName: c14-operator
+    apparmorUnconfined: true
+    shadowDefault: true
+    workers: 8
+    resyncS: 600
+
+nats:
+  jetstreamSize: 4Gi             # emptyDir sizeLimit; the guard HOLDs at 75 %, ABORTs at 90 %
+  resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 2Gi } }
+  streams:
+    telemetry: { maxAge: 10m, maxBytes: 1073741824 }
+    events: { maxAge: 1h, maxBytes: 268435456 }
+    kvStateShadow: { maxBytes: 268435456 }
+    kvState: { ttl: 90s, maxBytes: 268435456 }
+    kvResults: { maxBytes: 67108864 }
+
+probeSettings:                   # ConfigMap probe-worker-settings of the bench namespaces (the production one is never touched)
+  testInputs: true               # PROBE_TEST_INPUTS=1: ONLY here
+  stateIntervalSeconds: 2
+  rcvbufBytes: 134217728
+  tsAnalysisUrl: ""              # no analysis service in the bench
+  catalogUrl: ""
+mediaPvc: { size: 1Gi, storageClass: "" }
+
+guard:
+  enabled: true
+  intervalSeconds: 5
+  a5: false                      # true only inside the approved 235-pod window
+  testPodsAbove: ""              # G1 only: lower the pod ABORT threshold to this value (baseline + 3) to prove the guard trips
+  deadlineEpoch: ""              # global deadline (epoch s) the guard and the reaper both read; set by the run script
+  sharedNatsUrl: nats://nats.streaminsight-data.svc:4222         # READ ONLY (KV get of the 13 real sources)
+  sharedNatsMonitor: http://nats.streaminsight-data.svc:8222
+  resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
+reaper: { enabled: true, schedule: "*/2 * * * *" }
+nodeprobe:
+  enabled: true
+  dbDir: /var/lib/rancher/k3s/server/db
+collector:
+  enabled: true
+  resultsSize: 2Gi
+  storageClass: ""               # default class (NFS)
+  scrape:                        # name -> url, read-only metrics endpoints
+    apiserver: https://kubernetes.default.svc/metrics
+    natsBenchVarz: http://c14-nats.si-c14-bench.svc:8222/varz
+    natsBenchJsz: http://c14-nats.si-c14-bench.svc:8222/jsz?streams=true
+    operator: http://c14-operator.si-c14-bench.svc:8080/metrics
+
+networkPolicy:
+  enabled: true
+  dnsNamespace: kube-system
+  dataNamespace: streaminsight-data
+  apiServerCidrs: ["192.0.2.105/32", "10.43.0.1/32"]            # k3s API server (node IP and the kubernetes Service)
+  apiServerPorts: [6443, 443]
+
+# Stage driver (one Job per stage: --set driver.stage=D20). The plan is the JSON the driver reads at /etc/c14/plan.json.
+driver:
+  stage: ""                      # one stage ("D20") or a comma separated sequence run by ONE in-cluster Job, stopping at the first stage that does not pass ("P,D5,D20,D50")
+  plan:
+    pods_at_g0: 0                # set by the run script from G0
+    allocatable_cpu_m: 88000
+    allocatable_mem: 66571993088
+    nonbench_cpu_m: 0
+    nonbench_mem: 0
+    quota_pods: 0
+    a5: false
+    sleep_image: ""
+    stages:
+      P: { mbps: 0 }
+      D5: { mbps: 5 }
+      D20: { mbps: 20 }
+      D50: { mbps: 50 }
+      S: { mbps: 20 }
+      C1: { mbps: 5, enabled_max: 100 }                                  # 1,900 disabled + up to 100 enabled loopback CRs (real pods)
+      C2P: { mbps: 5, namespace: si-c14-cp, fake: true }                 # kwok pilot: 50 pods on one fake node (approval A4)
+      C2: { mbps: 5, namespace: si-c14-cp, fake: true }                  # 2,000 CRs on fake nodes, 10 pods/s
+
+# Generators (replicas 0 until the stage that needs them)
+srtGenerators: { count: 0, listeners: 25, mbps: 20 }            # stage S: at most 4 pods x 25 listeners
+mcast: { enabled: false, groups: "1-50", distinctPorts: false, port: 5000, mbps: 5 }   # stage M (approval A2); hostNetwork, si-bench0 only
+kvsim: { shards: 0 }                                             # stages C2-C4 (approval A4), runs in si-c14-cp, 1 pod per 1,000 simulated sources
+synth: { enabled: false, sources: 2000, seconds: 2100 }          # stage T (approval A6): telemetry synthesizer

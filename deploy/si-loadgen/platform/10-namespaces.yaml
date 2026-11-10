@@ -1,0 +1,12 @@
+# A1. PSA privileged: the probe template uses AppArmor Unconfined; stage M (hostNetwork sender, fixture probes) and the node probe (hostPID, hostPath) need it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: si-c14-bench
+  labels: { streaminsight.io/bench: c14, pod-security.kubernetes.io/enforce: privileged }
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: si-c14-cp
+  labels: { streaminsight.io/bench: c14, pod-security.kubernetes.io/enforce: privileged }

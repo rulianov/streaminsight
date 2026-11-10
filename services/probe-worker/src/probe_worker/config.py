@@ -75,6 +75,8 @@ class Settings:
     run_dir: str = "/run/si-probe"
     watchdog_stall_s: float = 30.0
     cgroup_root: str = "/sys/fs/cgroup"
+    test_inputs: bool = False          # 1.2.0: PROBE_TEST_INPUTS=1 accepts `file://` loopback inputs (bench image only)
+    test_pacer: str = "/opt/si-loadgen/bin/si-pace"
     version: str = __version__
 
     @property
@@ -129,6 +131,8 @@ class Settings:
             run_dir=env.get("PROBE_RUN_DIR") or "/run/si-probe",
             watchdog_stall_s=_number(env, "PROBE_WATCHDOG_STALL_S", 30.0),
             cgroup_root=env.get("PROBE_CGROUP_ROOT") or "/sys/fs/cgroup",
+            test_inputs=_bool(env, "PROBE_TEST_INPUTS", False),
+            test_pacer=env.get("PROBE_TEST_PACER") or "/opt/si-loadgen/bin/si-pace",
         )
 
     def child_settings(self) -> dict[str, Any]:
@@ -147,6 +151,7 @@ class ProbeConfig:
     cr_name: str
     ring_buffer: str
     bind_group_address: bool
+    test_input: Any = None            # 1.2.0: testinput.TestInput for a gated file:// source (legacy["url"] is then the loopback udp url)
 
     @property
     def source_id(self) -> str:
@@ -193,8 +198,17 @@ def load(settings: Settings) -> ProbeConfig:
             raise ConfigError("passphrase file is missing", ("passphrase",)) from None
         if passphrase.endswith("\n"):
             passphrase = passphrase[:-1]
+    test_input = None
     try:
         legacy = spec_to_legacy(spec, passphrase)
+        from .testinput import TestInputError, is_file_url, parse as parse_test_input
+        if is_file_url(legacy["url"]):
+            try:
+                test_input = parse_test_input(legacy["url"], settings.test_inputs, settings.test_pacer)
+            except TestInputError as exc:
+                raise ConfigError(str(exc), exc.fields) from None
+            legacy["url"] = test_input.receiver_url
+            legacy["interface"] = ""
         from dataclasses import asdict as _asdict
         from streamscope.monitor import StreamConfig
         legacy = _asdict(StreamConfig(**legacy))
@@ -203,4 +217,4 @@ def load(settings: Settings) -> ProbeConfig:
     except (TypeError, ValueError, AttributeError) as exc:
         raise ConfigError(f"spec does not map to an input ({type(exc).__name__})", ()) from None
     return ProbeConfig(settings=settings, spec=spec, legacy=legacy, cr_name=settings.source_name or cr_name(source_id),
-                       ring_buffer=ring, bind_group_address=bind)
+                       ring_buffer=ring, bind_group_address=bind, test_input=test_input)
