@@ -25,43 +25,48 @@ class Rule:
     abort_sustain_s: float = 0.0
     hold_sustain_s: float = 0.0
     what: str = ""
+    inclusive: bool = False         # the table says ">=" (pods): the limit itself is already bad
+    critical: bool = False          # unmeasured for longer than the grace period = HOLD (fail closed), never a silent pass
+    max_episodes: int = 0           # > 0: this many separate episodes in one stage = ABORT ("two reconnects in one stage")
 
     def level(self, value: float) -> int:
         def bad(limit: float | None) -> bool:
             if limit is None:
                 return False
-            return value > limit if self.direction == HIGH else value < limit
+            if self.direction == HIGH:
+                return value >= limit if self.inclusive else value > limit
+            return value <= limit if self.inclusive else value < limit
         return 2 if bad(self.abort) else 1 if bad(self.hold) else 0
 
 
 # Section 7 table. Absolute thresholds unless the metric name says "_over_baseline" (the collector subtracts the G0 baseline).
 DEFAULT_RULES: tuple[Rule, ...] = (
-    Rule("node_cpu", "node_cpu_busy_pct", HIGH, 75, 85, abort_sustain_s=30, what="node CPU busy, 60 s average"),
-    Rule("softirq_cpu", "softirq_max_cpu_pct", HIGH, 60, 80, what="softirq share on any one CPU, 30 s"),
+    Rule("node_cpu", "node_cpu_busy_pct", HIGH, 75, 85, abort_sustain_s=30, critical=True, what="node CPU busy, 60 s average"),
+    Rule("softirq_cpu", "softirq_max_cpu_pct", HIGH, 60, 80, critical=True, what="softirq share on any one CPU, 30 s"),
     Rule("psi_cpu", "psi_cpu_some_avg10", HIGH, 20, 40, what="PSI cpu some avg10"),
-    Rule("mem_available", "mem_available_gib", LOW, 12, 8, what="MemAvailable"),
+    Rule("mem_available", "mem_available_gib", LOW, 12, 8, critical=True, what="MemAvailable"),
     Rule("psi_mem", "psi_mem_full_avg10", HIGH, 1, 5, what="PSI memory full avg10"),
-    Rule("rootfs_free_gb", "rootfs_free_gb", LOW, 30, 22, what="root filesystem free (GB)"),
+    Rule("rootfs_free_gb", "rootfs_free_gb", LOW, 30, 22, critical=True, what="root filesystem free (GB)"),
     Rule("rootfs_free_pct", "rootfs_free_pct", LOW, None, 20, what="root filesystem free (percent)"),
-    Rule("pods", "pods_nonterminal", HIGH, 222, 228, what="non-terminal pods on the node (ceiling 225; 235 with A5)"),
-    Rule("real_pod_incident", "real_pod_incidents", HIGH, None, 0, what="a real pod restarted, was OOM-killed, evicted or Pending"),
-    Rule("real_sources", "real_sources_bad", HIGH, 0, 0, abort_sustain_s=30, what="a real source left running, drops, or lag p99 above 50 ms"),
-    Rule("udp_errors", "udp_errors_over_baseline", HIGH, None, 0, what="node UDP RcvbufErrors/InErrors above the G0 rate, excluding bench sockets"),
-    Rule("pg_backends", "pg_backends", HIGH, 65, 80, what="PostgreSQL client backends (si-pg)"),
-    Rule("shared_nats_growth", "shared_nats_growth_mib", HIGH, 20, 50, what="shared NATS JetStream bytes over baseline"),
-    Rule("shared_nats_reserved", "shared_nats_reserved_mib", HIGH, None, 3040, what="shared NATS reserved storage"),
-    Rule("bench_nats", "bench_nats_pct", HIGH, 75, 90, what="bench NATS store of its emptyDir"),
+    Rule("pods", "pods_nonterminal", HIGH, 222, 228, inclusive=True, critical=True, what="non-terminal pods on the node (ceiling 225; 235 with A5)"),
+    Rule("real_pod_incident", "real_pod_incidents", HIGH, None, 0, critical=True, what="a real pod restarted, was OOM-killed, evicted or Pending"),
+    Rule("real_sources", "real_sources_bad", HIGH, 0, 0, abort_sustain_s=30, max_episodes=2, critical=True, what="a real source left running, drops, or lag p99 above 50 ms"),
+    Rule("udp_errors", "udp_errors_over_baseline", HIGH, None, 0, critical=True, what="node UDP RcvbufErrors/InErrors above the G0 rate, excluding bench sockets"),
+    Rule("pg_backends", "pg_backends", HIGH, 65, 80, critical=True, what="PostgreSQL client backends (si-pg)"),
+    Rule("shared_nats_growth", "shared_nats_growth_mib", HIGH, 20, 50, critical=True, what="shared NATS JetStream bytes over baseline"),
+    Rule("shared_nats_reserved", "shared_nats_reserved_mib", HIGH, None, 3040, critical=True, what="shared NATS reserved storage"),
+    Rule("bench_nats", "bench_nats_pct", HIGH, 75, 90, critical=True, what="bench NATS store of its emptyDir"),
     Rule("api_mut_p99", "api_mutating_p99_s", HIGH, 1.0, 3.0, what="API mutating latency p99, 60 s"),
-    Rule("api_errors", "api_errors_60s", HIGH, None, 5, what="HTTP 429/5xx in 60 s"),
+    Rule("api_errors", "api_errors_60s", HIGH, None, 5, critical=True, what="HTTP 429/5xx in 60 s"),
     Rule("api_list_p99", "api_list_p99_s", HIGH, 5.0, 15.0, what="API LIST latency p99 (namespace scope), 60 s"),
     Rule("k3s_cpu", "k3s_cpu_cores", HIGH, 6, 12, what="k3s server CPU, 2 min average"),
     Rule("kine", "kine_growth_gib", HIGH, 1, 2, what="kine state.db + WAL growth over baseline"),
-    Rule("readyz", "readyz_failures_30s", HIGH, None, 1, what="apiserver /readyz failed twice in 30 s"),
-    Rule("nodeprobe", "nodeprobe_age_s", HIGH, 20, 60, what="the node sampler went silent: the guard is blind"),
+    Rule("readyz", "readyz_failures_30s", HIGH, None, 1, critical=True, what="apiserver /readyz failed twice in 30 s"),
+    Rule("nodeprobe", "nodeprobe_age_s", HIGH, 20, 60, critical=True, what="the node sampler went silent: the guard is blind"),
 )
 
 # The 13 real sources and legacy-core are protected by these rules; the A5 window raises the pod ceiling.
-A5_RULES = {"pods": (222 + 10, 236 - 1)}
+A5_RULES = {"pods": (222 + 10, 236)}          # inclusive: HOLD at >= 232, ABORT at >= 236 (ceiling 235)
 
 
 @dataclass
@@ -74,9 +79,11 @@ class Decision:
 
 class Guard:
     def __init__(self, rules: tuple[Rule, ...] = DEFAULT_RULES, clock: Callable[[], float] = None, resume_clear_s: float = 120.0, max_holds: int = 2,
-                 a5: bool = False) -> None:
+                 a5: bool = False, unmeasured_grace_s: float | None = 30.0) -> None:
+        """`unmeasured_grace_s`: a CRITICAL rule whose metric has been missing for this long is a HOLD ("unmeasured: fail closed"); None switches the rule off (unit tests of one rule)."""
         import time
         self.clock = clock or time.monotonic
+        self.unmeasured_grace_s = unmeasured_grace_s
         self.rules = tuple(self._a5(r) for r in rules) if a5 else rules
         self.resume_clear_s, self.max_holds = resume_clear_s, max_holds
         self.state = "run"
@@ -84,17 +91,21 @@ class Guard:
         self.aborted_reason: list[str] = []
         self._since: dict[tuple[str, int], float] = {}
         self._clear_since: float | None = None
+        self._episodes: dict[str, int] = {}                 # rule name -> separate episodes (rising edges) in this stage
+        self._active: dict[str, bool] = {}
 
     @staticmethod
     def _a5(rule: Rule) -> Rule:
         if rule.name == "pods":
-            return Rule(rule.name, rule.metric, rule.direction, 232, 235, what="non-terminal pods (A5 window: ceiling 235)")
+            hold, abort = A5_RULES["pods"]
+            return Rule(rule.name, rule.metric, rule.direction, hold, abort, inclusive=True, critical=True, what="non-terminal pods (A5 window: ceiling 235)")
         return rule
 
     def stage_start(self) -> None:
         """New stage: the HOLD budget is per stage. An abort is never cleared."""
         if self.state != "abort":
             self.state, self.holds, self._clear_since = "run", 0, None
+        self._episodes, self._active = {}, {}
 
     def _levels(self, sample: Mapping[str, float], now: float) -> tuple[list[str], list[str], list[str]]:
         abort_reasons: list[str] = []
@@ -106,8 +117,21 @@ class Guard:
                 unmeasured.append(rule.metric)
                 for lvl in (1, 2):
                     self._since.pop((rule.name, lvl), None)
+                self._active[rule.name] = False
+                if rule.critical and self.unmeasured_grace_s is not None:
+                    since = self._since.setdefault((rule.name, 0), now)
+                    if now - since >= self.unmeasured_grace_s:
+                        hold_reasons.append(f"{rule.name}: {rule.metric} not measured for {now - since:.0f} s (critical: fail closed)")
                 continue
+            self._since.pop((rule.name, 0), None)
             level = rule.level(value)
+            if rule.max_episodes:
+                if level >= 1 and not self._active.get(rule.name):
+                    self._episodes[rule.name] = self._episodes.get(rule.name, 0) + 1
+                self._active[rule.name] = level >= 1
+                if level >= 1 and self._episodes.get(rule.name, 0) >= rule.max_episodes:
+                    abort_reasons.append(f"{rule.name}: {rule.metric}={value:g}, episode {self._episodes[rule.name]} in this stage (the limit is {rule.max_episodes}: two in one stage abort)")
+                    continue
             for lvl in (1, 2):
                 if level >= lvl:
                     self._since.setdefault((rule.name, lvl), now)

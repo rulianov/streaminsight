@@ -112,5 +112,117 @@ class Loop(unittest.TestCase):
         self.assertTrue(G.heartbeat_stale({"data": {"guard": "not json"}}, 1.0))
 
 
+class Producers(unittest.TestCase):
+    """D2/D3: the measures that had no producer, and the nodeprobe age."""
+
+    def test_nodeprobe_age_counts_from_the_guard_start_until_the_first_sample(self):
+        self.assertEqual(G.nodeprobe_age(100.0, 0.0, 70.0), 30.0)              # never heard: 30 s of silence since the guard started (HOLD at 20, ABORT at 60)
+        self.assertEqual(G.nodeprobe_age(100.0, 95.0, 70.0), 5.0)
+        g = Guard(clock=lambda: 0.0)
+        self.assertEqual(g.evaluate({"nodeprobe_age_s": G.nodeprobe_age(100.0, 0.0, 70.0)}).state, "hold")
+        self.assertEqual(Guard(clock=lambda: 0.0).evaluate({"nodeprobe_age_s": G.nodeprobe_age(100.0, 0.0, 30.0)}).state, "abort")
+
+    def test_bench_nats_pct(self):
+        self.assertEqual(G.bench_nats_pct({"store": 3 * 2**30}, 4 * 2**30), 75.0)
+        self.assertIsNone(G.bench_nats_pct({}, 4 * 2**30))
+        self.assertEqual(G.parse_size_bytes("4Gi"), 4 * 2**30)
+        self.assertEqual(G.parse_size_bytes("512Mi"), 512 * 2**20)
+        self.assertEqual(Guard(clock=lambda: 0.0).evaluate({"bench_nats_pct": 91}).state, "abort")
+        self.assertEqual(Guard(clock=lambda: 0.0).evaluate({"bench_nats_pct": 76}).state, "hold")
+
+    def test_pg_backends_from_the_cnpg_metrics_and_the_current_primary(self):
+        text = '# HELP cnpg_backends_total x\ncnpg_backends_total{datname="a",usename="u"} 12\ncnpg_backends_total{datname="b",usename="v"} 7\nother 1\n'
+        self.assertEqual(G.pg_backends_from_metrics(text), 19)
+        self.assertIsNone(G.pg_backends_from_metrics("other 1\n"))
+        pods = [{"metadata": {"namespace": "streaminsight-data", "name": "si-pg-1", "labels": {"cnpg.io/cluster": "si-pg", "cnpg.io/instanceRole": "replica"}}, "status": {"phase": "Running", "podIP": "10.0.0.1"}},
+                {"metadata": {"namespace": "streaminsight-data", "name": "si-pg-2", "labels": {"cnpg.io/cluster": "si-pg", "cnpg.io/instanceRole": "primary"}}, "status": {"phase": "Running", "podIP": "10.0.0.2"}},
+                {"metadata": {"namespace": "other", "name": "x", "labels": {"cnpg.io/cluster": "si-pg", "cnpg.io/instanceRole": "primary"}}, "status": {"phase": "Running", "podIP": "10.9.9.9"}}]
+        self.assertEqual(G.cnpg_primary_ip(pods, "streaminsight-data", "si-pg"), "10.0.0.2")       # si-pg-2 is the primary after a failover, not the hard-coded si-pg-1
+        self.assertIsNone(G.cnpg_primary_ip(pods[:1], "streaminsight-data", "si-pg"))
+        self.assertEqual(Guard(clock=lambda: 0.0).evaluate({"pg_backends": 66}).state, "hold")
+        self.assertEqual(Guard(clock=lambda: 0.0).evaluate({"pg_backends": 81}).state, "abort")
+
+    def test_udp_errors_over_baseline_with_a_given_g0_window(self):
+        m = G.UdpErrorMonitor(baseline_per_60s=3)
+        self.assertIsNone(m.observe(0, {"foo": 1}))                                      # no node sample yet: unmeasured
+        self.assertEqual(m.observe(0, {"udp_rcvbuf_errors": 100, "udp_in_errors": 100}), 0)
+        self.assertEqual(m.observe(30, {"udp_rcvbuf_errors": 102, "udp_in_errors": 102}), 1)      # 4 in the window minus the G0 window of 3
+        self.assertEqual(m.observe(60, {"udp_rcvbuf_errors": 100, "udp_in_errors": 103}), 0)      # 3 in the window: at the baseline, not over
+        self.assertGreater(m.observe(90, {"udp_rcvbuf_errors": 120, "udp_in_errors": 103}), 0)
+
+    def test_udp_errors_exclude_the_benchs_own_sockets(self):
+        m = G.UdpErrorMonitor(baseline_per_60s=0)
+        m.observe(0, {"udp_rcvbuf_errors": 10, "udp_in_errors": 10, "udp_bench_drops_total": 0})
+        self.assertEqual(m.observe(10, {"udp_rcvbuf_errors": 510, "udp_in_errors": 510, "udp_bench_drops_total": 1000}), 0)      # all bench drops
+        self.assertEqual(m.observe(20, {"udp_rcvbuf_errors": 515, "udp_in_errors": 515, "udp_bench_drops_total": 1000}), 10)    # 5+5 not explained by the bench: a real socket
+
+    def test_udp_errors_learn_the_baseline_during_the_first_minutes(self):
+        m = G.UdpErrorMonitor(learn_s=300)
+        m.observe(0, {"udp_rcvbuf_errors": 0, "udp_in_errors": 0})
+        self.assertEqual(m.observe(100, {"udp_rcvbuf_errors": 4, "udp_in_errors": 0}), 0)         # learning: measured, 0
+        self.assertEqual(m.observe(299, {"udp_rcvbuf_errors": 4, "udp_in_errors": 0}), 0)
+        self.assertEqual(m.observe(360, {"udp_rcvbuf_errors": 4, "udp_in_errors": 0}), 0)         # 4 was the worst window at G0
+        self.assertEqual(m.observe(400, {"udp_rcvbuf_errors": 30, "udp_in_errors": 0}), 22)       # 26 in 60 s, 4 are baseline
+
+
+class RealSources(unittest.TestCase):
+    def test_socket_drops_are_baselined_at_the_first_observation(self):
+        w = G.RealSourceWatcher()
+        states = {"a": {"status": "running", "metrics": {"socket_drops": 500}}, "b": {"status": "running", "metrics": {"socket_drops": 0}}}
+        self.assertEqual(w.observe(states), 0)                                          # drops already at G0: not an incident
+        self.assertEqual(w.observe(states), 0)
+        states["a"] = {"status": "running", "metrics": {"socket_drops": 501}}
+        self.assertEqual(w.observe(states), 1)                                          # new drops
+        self.assertEqual(w.observe({**states, "b": {"status": "stopped"}}), 2)          # b left running
+
+    def test_legacy_core_live_to_non_live_counts(self):
+        w = G.RealSourceWatcher()
+        live = {"streams": [{"id": "x", "status": "running"}, {"id": "y", "status": "running"}, {"id": "z", "status": "reconnecting"}]}
+        self.assertEqual(w.observe({}, live), 0)
+        self.assertEqual(w.observe({}, live), 0)
+        down = {"streams": [{"id": "x", "status": "running"}, {"id": "y", "status": "reconnecting"}, {"id": "z", "status": "running"}]}
+        self.assertEqual(w.observe({}, down), 1)                                         # y went live -> non-live; z going the other way is fine
+        self.assertEqual(w.observe({}, {"streams": []}), 0)                              # a missing stream is not 'non-live' (the list may be empty during a restart)
+
+    def test_evicted_pods_already_present_at_g0_are_not_incidents(self):
+        w = G.RealPodWatcher(clock=lambda: 0.0)
+        old = pod("streaminsight-ingest", "old-evicted", phase="Failed", reason="Evicted")
+        self.assertEqual(w.observe([old]), 0)
+        self.assertEqual(w.observe([old]), 0)
+        self.assertEqual(w.observe([old, pod("streaminsight-ingest", "new-evicted", phase="Failed", reason="Evicted")]), 1)
+
+
+class StageBudget(unittest.TestCase):
+    def test_a_stage_start_resets_the_hold_and_episode_budget_at_the_next_tick(self):
+        c = [0.0]
+        loop = G.GuardLoop(lambda: {"real_sources_bad": 1}, lambda d: None, lambda r: None, guard=Guard(clock=lambda: c[0]))
+        self.assertEqual(loop.tick().state, "hold")                                        # episode 1
+        loop.collect = lambda: {"real_sources_bad": 0}
+        c[0] = 10
+        loop.tick()
+        loop.stage_started()
+        loop.collect = lambda: {"real_sources_bad": 1}
+        c[0] = 20
+        self.assertEqual(loop.tick().state, "hold")                                        # episode 1 of the NEXT stage, not the second of the same one
+        self.assertEqual(loop.guard.holds, 1)
+
+
+class L1Retry(unittest.TestCase):
+    def test_l1_is_marked_done_only_after_it_succeeded_and_is_retried(self):
+        calls, published = [], []
+
+        def l1(reason):
+            calls.append(reason)
+            if len(calls) < 3:
+                raise RuntimeError("apiserver unreachable")
+        loop = G.GuardLoop(lambda: {"real_pod_incidents": 1}, published.append, l1, guard=Guard(clock=lambda: 0.0))
+        for _ in range(4):
+            loop.tick()
+        self.assertEqual(len(calls), 3)                                                  # two failures, one success, then no more calls
+        self.assertTrue(loop.l1_done)
+        self.assertIn("apiserver unreachable", published[0]["l1_error"])
+        self.assertNotIn("l1_error", published[2])
+
+
 if __name__ == "__main__":
     unittest.main()

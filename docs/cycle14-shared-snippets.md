@@ -162,7 +162,8 @@ rules:
 Built in this cycle (the coder's version, `deploy/si-loadgen/platform/`, replaces the YAML above where they differ): `00-priorityclass.yaml`, `10-namespaces.yaml`, `20-quotas.yaml.tpl`
 (envsubst: `POD_QUOTA`, `CPU_QUOTA`, `MEM_QUOTA` from G0), `30-rbac.yaml`. **Addition to A1 (not in the design):** ClusterRole `si-c14-guard-read` (pods and nodes get/list/watch,
 cluster-wide, READ ONLY) bound to ServiceAccount `c14-guard`: the guard must see every pod of the node (restarts, OOM kills, evictions, Pending of real pods, the 225/235 ceiling), and
-no namespaced Role can give that. The operator's ClusterRole is named `source-controller-si-c14` with bindings `source-controller-si-c14-bench` (the `si-c14-cp` binding is not
+no namespaced Role can give that. **Round 3 adds one rule to the same ClusterRole:** `services/proxy` `get` for the Service `legacy-core` only (names `legacy-core` and `legacy-core:80`; [unverified: which spelling the apiserver authorises]),
+the guard's read of legacy-core `GET /api/status` ("a stream goes from live to non-live") through the apiserver service proxy, so no network path into `streaminsight-ingest` is needed. The operator's ClusterRole is named `source-controller-si-c14` with bindings `source-controller-si-c14-bench` (the `si-c14-cp` binding is not
 needed: both namespaces are served by the same ServiceAccount `c14-operator` of `si-c14-bench`). `si-c14-metrics-reader` also allows `/readyz` (the guard's apiserver health rule).
 
 Plus the bench operator's ClusterRole/Binding (nodes get/list/watch; `metrics.k8s.io` pods list), identical in rules to

@@ -5,12 +5,17 @@ Pure parts (tested): `summarize`. The HTTP and PostgreSQL I/O are small shells a
 from __future__ import annotations
 
 import json
+import os
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Iterable
+
+
+RO_OPTIONS = "-c default_transaction_read_only=on -c statement_timeout=3000"          # the monitoring session can only read pg_stat_activity
 
 
 def fire(url: str, timeout: float = 30.0) -> tuple[int, float]:
@@ -40,20 +45,30 @@ def summarize(results: Iterable[tuple[int, float]], samples: Iterable[dict[str, 
 
 def pg_counts(pg_url: str, app_like: str) -> dict[str, int]:                        # pragma: no cover (needs PostgreSQL)
     import psycopg
-    with psycopg.connect(pg_url, autocommit=True, connect_timeout=5) as conn:
+    with psycopg.connect(pg_url, autocommit=True, connect_timeout=5, options=RO_OPTIONS, application_name="c14-pgcaps-ro") as conn:
         rows = conn.execute("SELECT application_name, count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND application_name LIKE %s GROUP BY 1", (app_like,)).fetchall()
     return {r[0]: int(r[1]) for r in rows}
 
 
+def pg_total(pg_url: str) -> int:                                                  # pragma: no cover (needs PostgreSQL)
+    """Every client backend of the server (all roles): the G10 'server total peak' (< 65)."""
+    import psycopg
+    with psycopg.connect(pg_url, autocommit=True, connect_timeout=5, options=RO_OPTIONS, application_name="c14-pgcaps-ro") as conn:
+        return int(conn.execute("SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND pid <> pg_backend_pid()").fetchone()[0])
+
+
 def run(base_url: str, paths: list[str], pg_url: str, app_like: str, cap: int, pool_timeout_s: float, requests: int = 1000, concurrency: int = 40, pods: int = 1,
-        idle_wait_s: float = 150.0, sampler: Callable[[], dict[str, int]] | None = None) -> dict[str, Any]:       # pragma: no cover (cluster)
+        idle_wait_s: float = 150.0, sampler: Callable[[], dict[str, int]] | None = None, total: Callable[[], int] | None = None) -> dict[str, Any]:       # pragma: no cover (cluster)
     sample = sampler or (lambda: pg_counts(pg_url, app_like))
+    count_all = total or (lambda: pg_total(pg_url))
     samples: list[dict[str, int]] = []
+    totals: list[int] = []
     stop = threading.Event()
 
     def watch() -> None:
         while not stop.is_set():
             samples.append(sample())
+            totals.append(count_all())
             time.sleep(0.5)
     t = threading.Thread(target=watch, daemon=True)
     t.start()
@@ -62,7 +77,9 @@ def run(base_url: str, paths: list[str], pg_url: str, app_like: str, cap: int, p
     stop.set()
     t.join()
     time.sleep(idle_wait_s)                                 # max_idle 120 s: the pool shrinks back to min_size
-    return summarize(results, samples, cap, pool_timeout_s, concurrency, pods, idle_after=sample())
+    out = summarize(results, samples, cap, pool_timeout_s, concurrency, pods, idle_after=sample())
+    out["server_total_peak"] = max(totals, default=None)
+    return out
 
 
 def main(argv: list[str]) -> int:                           # pragma: no cover
@@ -70,12 +87,16 @@ def main(argv: list[str]) -> int:                           # pragma: no cover
     ap = argparse.ArgumentParser(prog="pgcaps")
     ap.add_argument("--url", required=True)
     ap.add_argument("--paths", required=True, help="comma separated request paths")
-    ap.add_argument("--pg-url", required=True)
+    ap.add_argument("--pg-url", default=os.environ.get("C14_PG_URL"), help="read-only monitoring URI (a pg_monitor role); default: env C14_PG_URL (the collector pod gets it from collector.pgMonitorSecret)")
     ap.add_argument("--app-like", required=True)
     ap.add_argument("--cap", type=int, required=True)
     ap.add_argument("--pool-timeout", type=float, default=5.0)
     ap.add_argument("--requests", type=int, default=1000)
     ap.add_argument("--concurrency", type=int, default=40)
+    ap.add_argument("--pods", type=int, default=1)
     a = ap.parse_args(argv)
-    print(json.dumps(run(a.url, a.paths.split(","), a.pg_url, a.app_like, a.cap, a.pool_timeout, a.requests, a.concurrency)))
+    if not a.pg_url:
+        print("pgcaps: no --pg-url and C14_PG_URL is not set (collector.pgMonitorSecret)", file=sys.stderr)
+        return 2
+    print(json.dumps(run(a.url, a.paths.split(","), a.pg_url, a.app_like, a.cap, a.pool_timeout, a.requests, a.concurrency, a.pods)))
     return 0

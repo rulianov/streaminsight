@@ -68,6 +68,16 @@ class Sizing(unittest.TestCase):
         self.assertIn("memory", why)                        # 60 pods x 490 MiB: the 50 Mb/s memory rule bites first
         self.assertTrue(D.admit(120, 20, small, 100, a5=True)[0])
 
+    def test_quota_counts_the_infrastructure_pods_too(self):
+        """D11: the ResourceQuota `pods` of si-c14-bench is H + 6 (05-setup.sh) because it counts the 6 infra pods; the driver must apply the same rule."""
+        h = D.headroom(100)                                                   # 225 - 100 - 6 = 119
+        budget = D.NodeBudget(88000, 62 * GIB, 20000, 5 * GIB, h + D.INFRA_PODS)
+        self.assertTrue(D.admit(h, 5, budget, 100)[0])                        # H workload pods + 6 infra = the quota exactly
+        small = D.NodeBudget(88000, 62 * GIB, 20000, 5 * GIB, h)              # a quota of only H (the old setup) would refuse the last 6 pods the driver wanted
+        ok, why = D.admit(h, 5, small, 100)
+        self.assertFalse(ok)
+        self.assertIn("quota", why)
+
     def test_step_lists_and_holds(self):
         self.assertEqual(D.steps_for("D20", 119), [10, 50, 100, 119])
         self.assertEqual(D.steps_for("D20", 60), [10, 50, 60])

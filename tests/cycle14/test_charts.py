@@ -178,25 +178,47 @@ class Kwok(unittest.TestCase):
             self.assertIn("UNVERIFIED", f.read_text(), f.name)
 
     def test_objects_are_labelled_and_the_controller_is_confined(self):
+        import yaml
         objs = [d for f in self.files() for d in docs(f.read_text())]
-        self.assertEqual({o["kind"] for o in objs}, {"CustomResourceDefinition", "ServiceAccount", "ClusterRole", "ClusterRoleBinding", "Deployment", "Stage"})
+        self.assertEqual({o["kind"] for o in objs}, {"CustomResourceDefinition", "ServiceAccount", "ClusterRole", "ClusterRoleBinding", "ConfigMap", "Deployment", "Stage"})
         for o in objs:
             self.assertEqual(o["metadata"]["labels"]["streaminsight.io/bench"], "c14", f"{o['kind']}/{o['metadata']['name']}")
-            if o["kind"] in ("ServiceAccount", "Deployment"):
+            if o["kind"] in ("ServiceAccount", "Deployment", "ConfigMap"):
                 self.assertEqual(o["metadata"]["namespace"], "si-c14-cp")
         dep = next(o for o in objs if o["kind"] == "Deployment")
         self.assertEqual(dep["metadata"]["name"], "kwok-controller")
         args = dep["spec"]["template"]["spec"]["containers"][0]["args"]
-        self.assertIn("--manage-all-nodes=false", args)
-        self.assertIn("--manage-nodes-with-annotation-selector=kwok.x-k8s.io/node=fake", args)
+        self.assertIn("--config=/root/.kwok/kwok.yaml", args)                           # options from the KwokConfiguration file, like upstream v0.8.0
+        cm = next(o for o in objs if o["kind"] == "ConfigMap")
+        conf = yaml.safe_load(cm["data"]["kwok.yaml"])["options"]
+        self.assertIs(conf["manageAllNodes"], False)
+        self.assertEqual(conf["manageNodesWithAnnotationSelector"], "kwok.x-k8s.io/node=fake")
+        self.assertEqual(conf["enableCRDs"], ["Stage"])
         self.assertEqual(dep["spec"]["template"]["spec"]["containers"][0]["image"], "registry.k8s.io/kwok/kwok:v0.8.0")
         self.assertFalse(dep["spec"]["template"]["spec"].get("tolerations"), "the controller must never run on a fake node")
         stages = {o["metadata"]["name"] for o in objs if o["kind"] == "Stage"}
-        self.assertEqual(stages, {"node-initialize", "node-heartbeat", "pod-ready", "pod-delete"})
+        self.assertEqual(stages, {"node-heartbeat-with-lease", "node-initialize", "pod-complete", "pod-delete", "pod-ready"})            # the upstream v0.8.0 stage-fast names
         role = next(o for o in objs if o["kind"] == "ClusterRole")
         for rule in role["rules"]:
             self.assertNotIn("secrets", rule["resources"])
             self.assertNotIn("*", rule["verbs"])
+            self.assertNotIn("*", rule["resources"])
+
+    def test_cluster_role_is_no_broader_than_upstream_v0_8_0(self):
+        """D6: nodes get/list/watch only (fake nodes are created by kubectl apply), nodes/status patch/update, no FlowSchema, kwok CRD rules read-only."""
+        objs = [d for f in self.files() for d in docs(f.read_text())]
+        rules = next(o for o in objs if o["kind"] == "ClusterRole")["rules"]
+        by = {(r["apiGroups"][0], res): set(r["verbs"]) for r in rules for res in r["resources"]}
+        self.assertEqual(by[("", "nodes")], {"get", "list", "watch"})
+        self.assertEqual(by[("", "nodes/status")], {"patch", "update"})
+        self.assertEqual(by[("", "pods/status")], {"patch", "update"})
+        self.assertEqual(by[("", "pods")], {"delete", "get", "list", "patch", "update", "watch"})
+        self.assertEqual(by[("kwok.x-k8s.io", "stages")], {"get", "list", "watch"})
+        self.assertEqual(by[("coordination.k8s.io", "leases")], {"create", "get", "list", "patch", "update", "watch"})
+        self.assertNotIn("FlowSchema", {o["kind"] for o in objs})
+        for r in rules:
+            for res in r["resources"]:
+                self.assertNotIn(res, ("secrets", "configmaps", "deployments", "namespaces"))
 
     def test_the_fake_node_matches_what_the_cp_pod_template_tolerates(self):
         import yaml

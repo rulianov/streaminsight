@@ -292,6 +292,16 @@ def g8(rows: list[dict], merge: dict | None = None) -> dict:
     return clean(out)
 
 
+def g10(rows: list[dict], merge: dict | None = None) -> dict:
+    """G10: the per-release figures of `si_loadgen pgcaps` (merge: releases, server_total_peak, window) plus the scratch writer's lag p99 over the burst window from the collector's scrapes."""
+    m = merge or {}
+    out: dict = {"releases": m.get("releases"), "server_total_peak": m.get("server_total_peak")}
+    lo, hi = (m.get("window") or [None, None])
+    if lo is not None:
+        out["writer_lag_during_burst_s"] = hist(rows, "metricswriter", "metrics_writer_lag_seconds", lo, hi)
+    return clean(out)
+
+
 PLAN_6_4 = {"samples_1s_bytes_per_source_hour": 300.0 * 3600, "nats_bytes_per_source_hour": 1250.0 * 3600}       # plan 6.4: about 300 B per samples_1s row, 1.25 KB/s TELEMETRY per source
 
 
@@ -393,6 +403,8 @@ def main(argv: list[str]) -> int:
         out = g8(rows, merge)
     elif a.gate == "G9":
         out = g9(rows)
+    elif a.gate == "G10":
+        out = g10(rows, merge)
     elif a.gate == "G11":
         out = g11(rows, merge)
     elif a.gate == "G12":

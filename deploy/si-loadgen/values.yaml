@@ -50,6 +50,7 @@ guard:
   a5: false                      # true only inside the approved 235-pod window
   testPodsAbove: ""              # G1 only: lower the pod ABORT threshold to this value (baseline + 3) to prove the guard trips
   deadlineEpoch: ""              # global deadline (epoch s) the guard and the reaper both read; set by the run script
+  udpBaselinePer60s: ""          # UDP errors (RcvbufErrors + InErrors, bench sockets excluded) in 60 s at G0; empty = the guard learns the worst 60 s window of its first 5 minutes
   sharedNatsUrl: nats://nats.streaminsight-data.svc:4222         # READ ONLY (KV get of the 13 real sources)
   sharedNatsMonitor: http://nats.streaminsight-data.svc:8222
   resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
@@ -57,10 +58,12 @@ reaper: { enabled: true, schedule: "*/2 * * * *" }
 nodeprobe:
   enabled: true
   dbDir: /var/lib/rancher/k3s/server/db
+  benchUdpPorts: "5000-5300"      # UDP ports reserved for the bench (stage M INADDR_ANY runs): drops of sockets on these ports (and on 239.255.14.0/24) are not 'real' UDP errors; 00-g0 checks the node has no listener there
 collector:
   enabled: true
   resultsSize: 2Gi
   storageClass: ""               # default class (NFS)
+  pgMonitorSecret: ""            # G10: name of a Secret (key `uri`) with a read-only pg_monitor role URI; exposed to the collector pod as C14_PG_URL (pgcaps samples pg_stat_activity with it)
   scrape:                        # name -> url, read-only metrics endpoints
     apiserver: https://kubernetes.default.svc/metrics
     natsBenchVarz: http://c14-nats.si-c14-bench.svc:8222/varz

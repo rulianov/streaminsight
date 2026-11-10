@@ -158,5 +158,48 @@ class InflightLimit(unittest.TestCase):
         self.assertIn(b"alarms_api_http_rejected_inflight_total", http_call(port, "GET", "/metrics")[2])
 
 
+@needs_pg
+class Readiness(unittest.TestCase):
+    """D4: a busy pool is not an unready pod; a database that is down is."""
+
+    def _serve(self, store):
+        cfg = Config.from_env({"AL_DB_URL": "x", "AL_LEGACY_URL": "", "AL_NATS_URL": "", "AL_HTTP_MAX_INFLIGHT": "0"})
+        httpd, port = serve(make_handler(make_context(cfg, store)))
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        return port
+
+    def test_readyz_is_200_and_prompt_while_every_connection_is_borrowed(self):
+        store, app = pooled_store(1, timeout=5.0)
+        self.addCleanup(drop, store)
+        port = self._serve(store)
+        self.assertEqual(http_call(port, "GET", "/readyz")[0], 200)
+        hold, release = threading.Event(), threading.Event()
+
+        def hog():
+            with store._conn() as c:
+                c.execute("SELECT 1")
+                hold.set()
+                release.wait(10)
+        t = threading.Thread(target=hog)
+        t.start()
+        self.assertTrue(hold.wait(5))
+        started = time.time()
+        status, _, body = http_call(port, "GET", "/readyz")
+        elapsed = time.time() - started
+        timeouts = store.timeouts
+        release.set()
+        t.join()
+        self.assertEqual((status, json.loads(body)), (200, {"status": "ready"}))
+        self.assertLess(elapsed, 1.0)                                     # no 5 s wait on the pool, no PoolTimeout counted
+        self.assertEqual(timeouts, 0)
+
+    def test_readyz_is_503_when_the_database_does_not_answer(self):
+        store = PgStore("postgresql://nobody@127.0.0.1:1/none", pool_max=2, pool_timeout_s=1.0, connect_timeout=1)
+        self.addCleanup(store.close)
+        port = self._serve(store)
+        self.assertEqual(http_call(port, "GET", "/readyz")[0], 503)
+        self.assertFalse(store.timeouts)
+
+
 if __name__ == "__main__":
     unittest.main()

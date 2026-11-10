@@ -199,5 +199,43 @@ class WriterCap(unittest.TestCase):
         applier.reset()
 
 
+@needs_pg
+class Readiness(unittest.TestCase):
+    """D4: a busy pool is not an unready pod; a database that is down is."""
+
+    def test_readyz_is_200_and_prompt_while_every_connection_is_borrowed(self):
+        store, app = capped_store(1, timeout=5.0)
+        self.addCleanup(drop, store)
+        httpd, port = serve(make_ctx(store))
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        self.assertEqual(call(port, "/readyz")[0], 200)
+        hold, release = threading.Event(), threading.Event()
+
+        def hog():
+            with store._conn() as c:
+                c.execute("SELECT 1")
+                hold.set()
+                release.wait(10)
+        t = threading.Thread(target=hog)
+        t.start()
+        self.assertTrue(hold.wait(5))
+        started = time.time()
+        status, _, body = call(port, "/readyz")
+        elapsed = time.time() - started
+        timeouts = store.timeouts
+        release.set()
+        t.join()
+        self.assertEqual((status, json.loads(body)), (200, {"status": "ready"}))
+        self.assertLess(elapsed, 1.0)
+        self.assertEqual(timeouts, 0)
+
+    def test_readyz_is_503_when_the_database_does_not_answer(self):
+        store = PgStore("postgresql://nobody@127.0.0.1:1/none", pool_size=0, pool_max=2, pool_timeout_s=1.0, connect_timeout=1)
+        self.addCleanup(store.close_pool)
+        httpd, port = serve(make_ctx(store))
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        self.assertEqual(call(port, "/readyz")[0], 503)
+
+
 if __name__ == "__main__":
     unittest.main()

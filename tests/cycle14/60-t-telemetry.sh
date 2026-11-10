@@ -5,12 +5,11 @@ approve_all A1 A6
 [ "$(guard_state)" = run ] || { echo "guard state is '$(guard_state)': not starting" >&2; exit 2; }
 : "${C14_METRICS_DB_SECRET:?name of the Secret with the scratch metrics role URI (created by the main session, never read here)}"
 echo "scratch writer: metrics-service 1.1.0, schema c14bench_metrics, NATS = bench NATS (MS_NATS_URL), pool cap 3"
-helm --kubeconfig="$KUBECONFIG_PATH" upgrade --install c14-metrics "$ROOT/deploy/metrics-service" -n "$NSB" \
+scratch_release c14-metrics "$ROOT/deploy/metrics-service" metrics-service-migrate \
   --set "image.repository=$ECR_REGISTRY/streaminsight/metrics-service" --set "image.tag=${C14_TAG_METRICS:?}" --set database.schema=c14bench_metrics \
   --set "database.secretName=$C14_METRICS_DB_SECRET" --set config.natsUrl="nats://c14-nats.$NSB.svc:4222" --set config.legacyUrl= --set config.probeUrl= \
-  --set autoscaling.enabled=false --set api.replicaCount=1 --set rollup.enabled=false --set partitions.enabled=false --set route.enabled=false \
-  --set-string podAnnotations.streaminsight/bench=c14 >/dev/null && ok "scratch metrics-service installed" || { bad "helm"; finish; exit 1; }
-KB label pods -l app.kubernetes.io/instance=c14-metrics streaminsight.io/bench=c14 streaminsight.io/bench-role=workload c14-pg=rw --overwrite >/dev/null
+  --set autoscaling.enabled=false --set api.replicaCount=1 --set api.podDisruptionBudget.enabled=false --set rollup.enabled=false --set partitions.enabled=false --set route.enabled=false \
+  && ok "scratch metrics-service applied (every object labelled streaminsight.io/bench=c14, priorityClass si-bench)" || { bad "scratch metrics-service (render, label, migrate, apply)"; finish; exit 1; }
 SOURCES=2000; SECONDS_T=2100
 T0="$(date +%s)"
 helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set synth.enabled=true --set "synth.sources=$SOURCES" --set "synth.seconds=$SECONDS_T" \

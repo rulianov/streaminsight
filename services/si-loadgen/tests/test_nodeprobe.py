@@ -95,3 +95,37 @@ class PodCgroups(unittest.TestCase):
         s = N.pod_cgroup_sample([pod, pod])
         self.assertEqual((s["memory_current"], s["memory_peak"], s["sock"], s["cpu_usage_usec"], s["nr_throttled"]), (2000, 4000, 100, 10000, 4))
         self.assertEqual(N.pod_cgroups(root, "nope"), [])
+
+
+UDP = """  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops
+  100: 0100000E:1388 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 5001 2 ffff 7
+  101: 010EFFEF:1388 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 5002 2 ffff 11
+  102: 00000000:1389 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 5003 2 ffff 5
+  103: 00000000:2710 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 5004 2 ffff 40
+"""
+
+
+class UdpSockets(unittest.TestCase):
+    def test_parse_and_classify(self):
+        socks = N.parse_proc_udp(UDP)
+        self.assertEqual(socks[0], ("0100000E", 5000, 5001, 7))
+        ports = N.parse_port_ranges("5000-5300")
+        self.assertEqual([N.is_bench_udp_socket(a, p, ports) for a, p, _, _ in socks], [True, True, True, False])
+        self.assertTrue(N.is_bench_udp_socket("010EFFEF", 9999, []))             # 239.255.14.1 whatever the port
+        self.assertFalse(N.is_bench_udp_socket("0100000E", 5000, []))
+        self.assertEqual(N.parse_port_ranges(""), [])
+
+    def test_bench_drops_are_cumulative_and_survive_a_closed_socket(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        os.makedirs(f"{d.name}/net")
+        s = N.NodeSampler(proc=d.name, root_fs=d.name, db_dir=d.name)
+
+        def total(text):
+            open(f"{d.name}/net/udp", "w").write(text)
+            return s._bench_udp_drops()
+        self.assertEqual(total(UDP), 7 + 11 + 5)                                  # the real socket on port 10000 (40 drops) is not counted
+        self.assertEqual(total(UDP.replace("ffff 7", "ffff 9")), 25)              # +2 on one bench socket
+        lines = UDP.split("\n")
+        self.assertEqual(total(lines[0] + "\n" + lines[3] + "\n"), 25)            # two bench sockets closed: the total never goes down
+        self.assertEqual(total(UDP.replace("ffff 5", "ffff 8")), 25 + 7 + 11 + 3)  # reopened sockets are new sockets (their drops count again), +3 on the one that stayed

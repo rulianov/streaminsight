@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -128,6 +129,8 @@ class PgStore:
         self.url, self.schema, self.id_base, self.producer, self.connect_timeout = url, schema, int(id_base), producer, connect_timeout
         self.pool_max, self.pool_timeout_s, self.app_name = int(pool_max), float(pool_timeout_s), app_name
         self.timeouts = 0
+        self.borrowed = 0                                 # connections lent out of the capped pool right now (readiness: busy is not down)
+        self._borrow_lock = threading.Lock()
         self.pool: Any = None
         if self.pool_max > 0:
             from psycopg_pool import ConnectionPool
@@ -143,7 +146,13 @@ class PgStore:
             from psycopg_pool import PoolTimeout
             try:
                 with self.pool.connection(timeout=self.pool_timeout_s) as conn:
-                    yield conn
+                    with self._borrow_lock:
+                        self.borrowed += 1
+                    try:
+                        yield conn
+                    finally:
+                        with self._borrow_lock:
+                            self.borrowed = max(0, self.borrowed - 1)
             except PoolTimeout:
                 self.timeouts += 1
                 raise
@@ -187,6 +196,25 @@ class PgStore:
     def ping(self) -> None:
         with self._conn() as conn:
             conn.execute("SELECT 1 FROM alarms LIMIT 1")
+
+    def ready(self, wait_s: float = 1.0) -> bool:
+        """Readiness: True when the database answers, AND when every connection of the capped pool is lent out (`borrowed` >= the cap), now or after waiting `wait_s`: a busy pool is a
+        working pod (taking it out of the Service because it is busy would push its load onto the others). A database that does not answer raises psycopg.Error (a PoolTimeout while
+        the pool is NOT at its cap too: -> 503). Never counts a PoolTimeout in `timeouts`."""
+        if self.pool is not None:
+            from psycopg_pool import PoolTimeout
+            if self.borrowed >= self.pool_max:
+                return True
+            try:
+                with self.pool.connection(timeout=wait_s) as conn:
+                    conn.execute("SELECT 1 FROM alarms LIMIT 1")
+            except PoolTimeout:
+                if self.borrowed >= self.pool_max:
+                    return True
+                raise
+            return True
+        self.ping()
+        return True
 
     # ------------------------------------------------------------------ query building (legacy store.py:616-637)
     @staticmethod

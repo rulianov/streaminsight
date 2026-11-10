@@ -76,4 +76,24 @@ prep_cp() {             # prep_cp <fake-nodes> <kvsim-shards>: the bench operato
 prep_bench() {          # the bench operator back on the real node's namespace (stages P D S R C1), no kvsim
   helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set operator.targetNamespace="$NSB" --set kvsim.shards=0 --set operator.replicas=1 >/dev/null
 }
+scratch_release() {   # scratch_release <name> <chart-dir> <migrate-job-name> <helm template args...>: the bench way to run a production chart (stage C4, T, G10): render, label EVERY object
+  # (scratch/label.py: bench label, bench-role workload, c14-pg rw, priorityClass si-bench, explicit bench namespace), apply the migrate Job first (labelled: the NetworkPolicy lets only
+  # c14-pg pods reach PostgreSQL), then the rest. No `helm install`: nothing of the release is unlabelled, so teardown L1 (Deployments, Jobs, CronJobs, pods by label) and L2 cover all of it.
+  local name="$1" chart="$2" job="$3" label="$ROOT/deploy/si-loadgen/scratch/label.py"; shift 3
+  need_yaml
+  helm template "$name" "$chart" -n "$NSB" "$@" > "$LOCAL/$name-rendered.yaml" || { echo "helm template $name failed" >&2; return 1; }
+  python3 "$label" --only-kind Job < "$LOCAL/$name-rendered.yaml" > "$LOCAL/$name-job.yaml" && python3 "$label" --skip-kind Job < "$LOCAL/$name-rendered.yaml" > "$LOCAL/$name-rest.yaml" || { echo "label.py refused the rendered chart $name" >&2; return 1; }
+  KB delete job -l "streaminsight.io/bench=c14" --field-selector "metadata.name=$job" --ignore-not-found --wait=true >/dev/null 2>&1       # our own, labelled earlier run of the migrate Job (immutable template)
+  K apply -f "$LOCAL/$name-job.yaml" >/dev/null && KB wait --for=condition=complete "job/$job" --timeout=300s >/dev/null || { echo "migrate Job $job of $name did not complete" >&2; return 1; }
+  K apply -f "$LOCAL/$name-rest.yaml" >/dev/null
+}
+PGNS="${C14_PG_NS:-streaminsight-data}"; PGCLUSTER="${C14_PG_CLUSTER:-si-pg}"
+pg_primary() {      # the CURRENT CNPG primary pod of the shared cluster (label cnpg.io/instanceRole=primary), never a hard-coded si-pg-1: after a failover the primary is another pod
+  K -n "$PGNS" get pods -l "cnpg.io/cluster=$PGCLUSTER,cnpg.io/instanceRole=primary" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null
+}
+pg_ro() {           # pg_ro <database> <sql>: a READ-ONLY query on the primary. The session is the in-pod superuser over the local socket (the instance manager's own path, no Secret is read) but it is
+  # forced read-only (default_transaction_read_only) with a 10 s statement timeout: it cannot change anything. Prints nothing and fails when there is no primary.
+  local pod; pod="$(pg_primary)"; [ -n "$pod" ] || return 1
+  K -n "$PGNS" exec "$pod" -c postgres -- env PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=10000" psql -U postgres -d "$1" -Atc "$2" 2>/dev/null
+}
 g_lower() { echo "$1" | tr 'A-Z' 'a-z'; }

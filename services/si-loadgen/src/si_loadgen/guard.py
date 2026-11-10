@@ -95,6 +95,7 @@ class RealPodWatcher:
         self.pending_since: dict[str, float] = {}
         self.pending_grace_s, self.clock = pending_grace_s, clock
         self.known_pending: set[str] = set()
+        self.known_evicted: set[str] = set()                # Evicted pods already there at G0 stay in the API for days: not an incident of this run
 
     @staticmethod
     def _restarts(pod: Mapping[str, Any]) -> int:
@@ -107,6 +108,7 @@ class RealPodWatcher:
         if self.baseline is None:
             self.baseline = {self._key(p): self._restarts(p) for p in real}
             self.known_pending = {self._key(p) for p in real if (p.get("status") or {}).get("phase") == "Pending"}
+            self.known_evicted = {self._key(p) for p in real if (p.get("status") or {}).get("reason") == "Evicted"}
             return 0
         incidents = 0
         for p in real:
@@ -119,7 +121,7 @@ class RealPodWatcher:
             for c in status.get("containerStatuses", []) or []:
                 if ((c.get("lastState") or {}).get("terminated") or {}).get("reason") == "OOMKilled" and key in self.baseline and c.get("restartCount", 0) > 0:
                     pass                                    # counted through the restart delta above
-            if status.get("reason") == "Evicted" or status.get("phase") == "Failed" and status.get("reason") == "Evicted":
+            if status.get("reason") == "Evicted" and key not in self.known_evicted:
                 incidents += 1
             if status.get("phase") == "Pending" and key not in self.known_pending:
                 since = self.pending_since.setdefault(key, now)
@@ -147,6 +149,45 @@ def real_sources_bad(states: Mapping[str, Mapping[str, Any]], baseline_running: 
     return bad
 
 
+class RealSourceWatcher:
+    """`real_sources_bad` with the socket drops BASELINED at the first observation of each source (a real source that already had drops at G0 is not an incident; only new drops
+    count) and the legacy-core `/api/status` rule (a stream that was live (`running`) and is not any more counts). `observe` returns the number of bad sources in this sample."""
+
+    def __init__(self, lag_p99_limit_ms: float = 50.0) -> None:
+        self.lag_limit = lag_p99_limit_ms
+        self.running0: set[str] | None = None
+        self.drops0: dict[str, float] = {}
+        self.legacy_live: set[str] | None = None
+
+    def observe(self, states: Mapping[str, Mapping[str, Any]], legacy: Mapping[str, Any] | None = None) -> int:
+        if self.running0 is None:
+            self.running0 = {k for k, v in states.items() if v.get("status") == "running"}
+        bad = 0
+        for sid, value in states.items():
+            metrics = value.get("metrics") or {}
+            drops = float(metrics.get("socket_drops") or 0)
+            base = self.drops0.setdefault(sid, drops)
+            if sid in self.running0 and value.get("status") != "running":
+                bad += 1
+            elif drops - base > 0 or (metrics.get("receiver_lag_ms") or 0) > self.lag_limit:
+                bad += 1
+        if legacy is not None:
+            bad += self.legacy(legacy)
+        return bad
+
+    def legacy(self, status_doc: Mapping[str, Any]) -> int:
+        """-> streams that went from live to non-live since the first successful read of legacy-core `/api/status` ({"streams": [{"id", "status": "running"|...}]})."""
+        live = {}
+        for item in status_doc.get("streams") or []:
+            key = str(item.get("id") or item.get("name") or "")
+            if key:
+                live[key] = item.get("status") == "running"
+        if self.legacy_live is None:
+            self.legacy_live = {k for k, v in live.items() if v}
+            return 0
+        return sum(1 for k in self.legacy_live if k in live and not live[k])
+
+
 def count_nonterminal_pods(pods: Iterable[Mapping[str, Any]], node: str) -> int:
     return sum(1 for p in pods if (p.get("spec") or {}).get("nodeName") == node and (p.get("status") or {}).get("phase") not in ("Succeeded", "Failed"))
 
@@ -158,10 +199,95 @@ def shared_nats_growth(jsz: Mapping[str, Any], baseline_bytes: int | None) -> tu
     return (used - baseline_bytes) / 2**20 if baseline_bytes is not None else 0.0, reserved / 2**20
 
 
+# ---------------------------------------------------------------------------------------------------------------------------- D2 producers
+def nodeprobe_age(now: float, last_at: float, started_at: float) -> float:
+    """Seconds since the last node sample; measured from the guard's own start while none has ever arrived, so a probe that never reports is 'blind' after 20 s / 60 s."""
+    return now - (last_at if last_at else started_at)
+
+
+def bench_nats_pct(jsz: Mapping[str, Any], limit_bytes: float) -> float | None:
+    """Bench NATS JetStream bytes stored as a percent of its emptyDir limit (`/jsz` of the bench NATS; None when the document has no store figure)."""
+    used = jsz.get("store")
+    if used is None:
+        used = jsz.get("storage")
+    if used is None or limit_bytes <= 0:
+        return None
+    return 100.0 * float(used) / limit_bytes
+
+
+def parse_size_bytes(text: str) -> float:
+    """'4Gi' / '512Mi' / '1073741824' -> bytes (the chart's nats.jetstreamSize)."""
+    units = {"Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40, "K": 1e3, "M": 1e6, "G": 1e9, "T": 1e12}
+    text = text.strip()
+    for u in sorted(units, key=len, reverse=True):
+        if text.endswith(u):
+            return float(text[:-len(u)]) * units[u]
+    return float(text)
+
+
+def pg_backends_from_metrics(text: str) -> float | None:
+    """Sum of `cnpg_backends_total` (client backends per database and user) from the instance manager's :9187/metrics (no credentials). None when the family is absent."""
+    values = [v for n, _, v in parse_prom(text) if n == "cnpg_backends_total"]
+    return sum(values) if values else None
+
+
+def cnpg_primary_ip(pods: Iterable[Mapping[str, Any]], namespace: str, cluster: str) -> str | None:
+    """The CURRENT primary of the CNPG cluster from the pod list (label `cnpg.io/instanceRole=primary`, never a hard-coded `<cluster>-1`)."""
+    for p in pods:
+        meta = p.get("metadata") or {}
+        labels = meta.get("labels") or {}
+        if meta.get("namespace") == namespace and labels.get("cnpg.io/cluster") == cluster and labels.get("cnpg.io/instanceRole") == "primary" \
+                and (p.get("status") or {}).get("phase") == "Running":
+            return (p.get("status") or {}).get("podIP") or None
+    return None
+
+
+def pg_backends_from_url(url: str) -> float | None:                  # pragma: no cover (needs PostgreSQL)
+    """Read-only count of client backends over a monitoring role (C14_PG_URL: a role that can read pg_stat_activity: pg_monitor), a single short connection per call."""
+    import psycopg
+    with psycopg.connect(url, autocommit=True, connect_timeout=5, options="-c default_transaction_read_only=on -c statement_timeout=3000", application_name="c14-guard-ro") as conn:
+        row = conn.execute("SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()").fetchone()
+    return float(row[0]) if row else None
+
+
+class UdpErrorMonitor:
+    """`udp_errors_over_baseline`: node UDP errors (RcvbufErrors + InErrors, nodeprobe, cumulative) minus the errors of the BENCH's own sockets (nodeprobe `udp_bench_drops_total`),
+    over a 60 s window, minus what the same window held at G0. The G0 figure is `baseline_per_60s` (env C14_UDP_BASELINE_PER_60S from the G0 record) or, when none is given, the
+    worst 60 s window seen during the first `learn_s` seconds after the guard started (the node is quiet then). While learning the metric is 0.0 (measured, not over).
+    Returns None until the first node sample arrives (unmeasured: the guard holds, fail closed)."""
+
+    def __init__(self, window_s: float = 60.0, learn_s: float = 300.0, baseline_per_60s: float | None = None) -> None:
+        self.window_s, self.learn_s = window_s, learn_s
+        self.baseline = baseline_per_60s
+        self.hist: list[tuple[float, float]] = []
+        self.t0: float | None = None
+        self.worst = 0.0
+
+    def observe(self, now: float, sample: Mapping[str, Any]) -> float | None:
+        if "udp_rcvbuf_errors" not in sample and "udp_in_errors" not in sample:
+            return None
+        total = float(sample.get("udp_rcvbuf_errors", 0)) + float(sample.get("udp_in_errors", 0)) - float(sample.get("udp_bench_drops_total", 0))
+        if self.t0 is None:
+            self.t0 = now
+        self.hist.append((now, total))
+        while len(self.hist) > 1 and now - self.hist[1][0] >= self.window_s:
+            self.hist.pop(0)
+        delta = max(0.0, total - self.hist[0][1])
+        if self.baseline is not None:
+            return max(0.0, delta - self.baseline)
+        if now - self.t0 < self.learn_s:
+            self.worst = max(self.worst, delta)
+            return 0.0
+        return max(0.0, delta - self.worst)
+
+
 # ---------------------------------------------------------------------------------------------------------------------------- the verdict document
-def verdict_document(decision: Decision, now: float, sample: Mapping[str, float]) -> dict[str, Any]:
-    return {"state": decision.state, "reasons": decision.reasons, "holds": decision.holds, "heartbeat": now, "unmeasured": decision.unmeasured,
-            "sample": {k: round(v, 3) if isinstance(v, float) else v for k, v in sample.items() if k in {r.metric for r in DEFAULT_RULES}}}
+def verdict_document(decision: Decision, now: float, sample: Mapping[str, float], l1_error: str = "") -> dict[str, Any]:
+    doc = {"state": decision.state, "reasons": decision.reasons, "holds": decision.holds, "heartbeat": now, "unmeasured": decision.unmeasured,
+           "sample": {k: round(v, 3) if isinstance(v, float) else v for k, v in sample.items() if k in {r.metric for r in DEFAULT_RULES}}}
+    if l1_error:
+        doc["l1_error"] = l1_error
+    return doc
 
 
 def heartbeat_stale(doc_or_cm: Mapping[str, Any], now: float, limit_s: float = HEARTBEAT_STALE_S) -> bool:
@@ -184,24 +310,41 @@ class GuardLoop:
         self.baseline = dict(baseline or {})
         self.set_settled = set_settled
         self.l1_done = False
+        self.l1_error = ""
+        self.l1_attempts = 0
         self.settled = False
+        self._new_stage = False
+
+    def stage_started(self) -> None:
+        """Called (from any thread) when the driver announces `stage.start`: the HOLD budget and the source-episode count are per stage; applied at the start of the next tick."""
+        self._new_stage = True
 
     def tick(self) -> Decision:
+        if self._new_stage:
+            self._new_stage = False
+            self.guard.stage_start()
         sample = self.collect()
         decision = self.guard.evaluate(sample)
         if decision.state == "abort" and not self.l1_done:
-            self.l1_done = True
-            self.l1("; ".join(decision.reasons))
+            self.l1_attempts += 1
+            try:
+                self.l1("; ".join(decision.reasons))
+                self.l1_done, self.l1_error = True, ""               # done only after L1 SUCCEEDED; a failed L1 is retried on the next tick (every 5 s) and shown in the verdict
+            except Exception as exc:                                  # noqa: BLE001
+                self.l1_error = f"{type(exc).__name__}: {str(exc)[:200]} (attempt {self.l1_attempts})"
         if decision.state == "abort" and self.l1_done and not self.settled and self.baseline and at_baseline(sample, self.baseline, pods_extra=6):
             self.settled = True
             self.set_settled()
-        self.publish(verdict_document(decision, self.clock(), sample))
+        self.publish(verdict_document(decision, self.clock(), sample, self.l1_error))
         return decision
 
 
 def run(interval_s: float = 5.0) -> int:                       # pragma: no cover (cluster only: wires the real collectors)
-    """In-cluster loop. Environment: C14_NATS_URL (bench NATS), C14_NODE, C14_SHARED_NATS_URL / C14_SHARED_NATS_MON (read-only), C14_PG_URL (optional, read-only counts),
-    C14_A5=1 (235-pod window), C14_DEADLINE (epoch seconds, the global deadline the reaper also reads)."""
+    """In-cluster loop. Environment: C14_NATS_URL (bench NATS), C14_NATS_MON (bench NATS monitoring, default http://c14-nats.<bench>.svc:8222) and C14_NATS_STORE_BYTES (its emptyDir
+    limit, default 4Gi), C14_NODE, C14_SHARED_NATS_URL / C14_SHARED_NATS_MON (read-only), PostgreSQL backends: C14_PG_URL (optional, a pg_monitor role, read-only session) else the
+    `cnpg_backends_total` of the CURRENT CNPG primary (pod list, :9187, no credentials; C14_PG_NS / C14_PG_CLUSTER), legacy-core `/api/status` through the apiserver service proxy
+    (C14_LEGACY_STATUS_PATH), C14_UDP_BASELINE_PER_60S (G0 UDP error window), C14_A5=1 (235-pod window), C14_DEADLINE (epoch seconds, the global deadline the reaper also reads).
+    A CRITICAL measure that cannot be produced is simply absent from the sample: the guard HOLDs on it after 30 s (thresholds.Guard, fail closed)."""
     import asyncio
     import os
     import urllib.request
@@ -224,10 +367,25 @@ def run(interval_s: float = 5.0) -> int:                       # pragma: no cove
         async def on_node(msg: Any) -> None:
             latest["doc"], latest["at"] = json.loads(msg.data), time.time()
         await nc.subscribe("c14.node.sample", cb=on_node)
+
+        async def on_driver(msg: Any) -> None:                     # the HOLD budget and the real-source episode count are per STAGE
+            try:
+                if json.loads(msg.data).get("event") == "stage.start":
+                    guard.stage_started()
+            except (ValueError, NameError):                        # NameError: a stage.start before the loop object exists (start-up)
+                pass
+        await nc.subscribe("c14.driver.event", cb=on_driver)
         shared = None
         if os.environ.get("C14_SHARED_NATS_URL"):
             shared = await nats.connect(os.environ["C14_SHARED_NATS_URL"], connect_timeout=5, max_reconnect_attempts=-1, name="c14-guard-ro")   # read-only use: KV get only
-        watcher, state = RealPodWatcher(), {"apiserver": "", "prev_at": 0.0, "api": {}, "nats_base": None, "running0": None, "pg": 0}
+        started = time.time()
+        watcher, sources = RealPodWatcher(), RealSourceWatcher()
+        state = {"apiserver": "", "prev_at": 0.0, "api": {}, "nats_base": None, "legacy": None, "legacy_at": 0.0}
+        udp = UdpErrorMonitor(baseline_per_60s=float(os.environ["C14_UDP_BASELINE_PER_60S"]) if os.environ.get("C14_UDP_BASELINE_PER_60S") else None)
+        bench_mon = os.environ.get("C14_NATS_MON") or f"http://c14-nats.{bench_ns}.svc:8222"
+        bench_limit = parse_size_bytes(os.environ.get("C14_NATS_STORE_BYTES", "4Gi"))
+        pg_ns, pg_cluster, pg_url = os.environ.get("C14_PG_NS", "streaminsight-data"), os.environ.get("C14_PG_CLUSTER", "si-pg"), os.environ.get("C14_PG_URL")
+        legacy_path = os.environ.get("C14_LEGACY_STATUS_PATH", "/api/v1/namespaces/streaminsight-ingest/services/legacy-core:80/proxy/api/status")
 
         def kube_part() -> dict[str, float]:
             out: dict[str, float] = {}
@@ -249,6 +407,28 @@ def run(interval_s: float = 5.0) -> int:                       # pragma: no cove
                 out["readyz_failures_30s"] = 0
             except KubeError:
                 out["readyz_failures_30s"] = 2
+            try:                                                  # bench NATS store against its emptyDir (HOLD 75 %, ABORT 90 %)
+                pct = bench_nats_pct(json.loads(urllib.request.urlopen(bench_mon.rstrip("/") + "/jsz", timeout=5).read()), bench_limit)
+                if pct is not None:
+                    out["bench_nats_pct"] = pct
+            except Exception:                                  # noqa: BLE001  (absent = unmeasured = HOLD after the grace period)
+                pass
+            try:                                                  # PostgreSQL client backends: read-only, the bench's own monitoring path
+                backends = pg_backends_from_url(pg_url) if pg_url else None
+                if backends is None and not pg_url:
+                    ip = cnpg_primary_ip(pods, pg_ns, pg_cluster)
+                    if ip:
+                        backends = pg_backends_from_metrics(urllib.request.urlopen(f"http://{ip}:9187/metrics", timeout=5).read().decode())
+                if backends is not None:
+                    out["pg_backends"] = backends
+            except Exception:                                  # noqa: BLE001
+                pass
+            if now - state["legacy_at"] >= 10:                    # legacy-core /api/status (about 66 KB): every 10 s
+                state["legacy_at"] = now
+                try:
+                    state["legacy"] = json.loads(api.request("GET", legacy_path, raw=True, timeout=5))
+                except Exception:                              # noqa: BLE001
+                    pass
             mon = os.environ.get("C14_SHARED_NATS_MON")
             if mon:
                 try:
@@ -275,16 +455,17 @@ def run(interval_s: float = 5.0) -> int:                       # pragma: no cove
                         states[f"{bucket}/{key}"] = json.loads(entry.value)
                 except Exception:                                  # noqa: BLE001
                     continue
-            if state["running0"] is None:
-                state["running0"] = {k for k, v in states.items() if v.get("status") == "running"}
-            return float(real_sources_bad(states, state["running0"]))
+            return float(sources.observe(states, state["legacy"]))
 
         async def collect() -> dict[str, float]:
             sample: dict[str, float] = {}
             doc = latest["doc"]
-            sample["nodeprobe_age_s"] = time.time() - latest["at"] if latest["at"] else 0.0
+            sample["nodeprobe_age_s"] = nodeprobe_age(time.time(), latest["at"], started)
             if doc:
                 sample.update({k: v for k, v in doc.items() if isinstance(v, (int, float)) and not isinstance(v, bool)})
+                over = udp.observe(time.time(), doc)
+                if over is not None:
+                    sample["udp_errors_over_baseline"] = over
             try:
                 sample.update(await loop.run_in_executor(None, kube_part))
             except Exception:                                      # noqa: BLE001  (the API being slow is itself measured by the latency rules)

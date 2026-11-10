@@ -1,5 +1,5 @@
-"""Cycle 14 code-tester review: regression tests for the harness fixes, and `expectedFailure` tests that pin the DEFECTS reported to the coder (they flip to "unexpected success"
-when the coder fixes them: then delete the decorator). No cluster, no network."""
+"""Cycle 14 code-tester review: regression tests for the harness fixes and the tests that pin the DEFECTS reported to the coder (D1-D3 were `expectedFailure` until coder round 3 fixed
+them; round 3 adds the tests of D4-D11 in `test_round3.py`). No cluster, no network."""
 from __future__ import annotations
 
 import re
@@ -67,15 +67,13 @@ class HarnessFixes(unittest.TestCase):
 
 
 class ReportedDefects(unittest.TestCase):
-    """Each test states the DESIGN; it currently fails; see the tester report."""
+    """Each test states the DESIGN (the defects D1-D3 reported by the code tester, fixed in coder round 3; the decorators `expectedFailure` are gone)."""
 
-    @unittest.expectedFailure
     def test_D1_pod_thresholds_are_inclusive_222_hold_228_abort(self):
         from si_loadgen.thresholds import Guard
         self.assertEqual(Guard(clock=lambda: 0.0).evaluate({"pods_nonterminal": 222}).state, "hold")        # design 7: ">= 222"
         self.assertEqual(Guard(clock=lambda: 0.0).evaluate({"pods_nonterminal": 228}).state, "abort")       # design 7: ">= 228"
 
-    @unittest.expectedFailure
     def test_D2_every_guard_rule_has_a_producer(self):
         """pg_backends, bench_nats_pct and udp_errors_over_baseline are never put into the guard sample: three rules of design 7 never evaluate (silently 'unmeasured')."""
         from si_loadgen.thresholds import DEFAULT_RULES
@@ -83,7 +81,6 @@ class ReportedDefects(unittest.TestCase):
         missing = [r.metric for r in DEFAULT_RULES if not re.search(r'["\']' + re.escape(r.metric) + r'["\']', producers)]
         self.assertEqual(missing, [])
 
-    @unittest.expectedFailure
     def test_D3_a_guard_that_never_hears_the_node_probe_is_not_blind(self):
         """nodeprobe_age_s is 0.0 while no node sample has ever arrived, so the 'guard is blind' rule (20 s / 60 s) can never fire at start-up."""
         text = (SRC / "si_loadgen" / "guard.py").read_text()

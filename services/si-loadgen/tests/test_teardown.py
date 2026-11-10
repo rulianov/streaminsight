@@ -80,6 +80,20 @@ class L1L2(unittest.TestCase):
         self.assertEqual(api.objs[("configmaps", B, "c14-guard")]["data"]["state"], "aborted")
         self.assertIn(("pods", "streaminsight-ingest", "probe-real"), api.objs)
 
+    def test_l1_stops_scratch_deployments_jobs_and_cronjobs(self):
+        """D5: the scratch alarm/metrics releases are labelled by scratch/label.py (bench label + bench-role workload on the object and its template)."""
+        api = world()
+        api.add("deployments", B, "alarm-service-api", {**LBL, ROLE_LABEL: WORKLOAD}, {"replicas": 1})
+        api.add("cronjobs", B, "metrics-service-rollup", {**LBL, ROLE_LABEL: WORKLOAD})
+        api.add("jobs", B, "metrics-service-migrate", {**LBL, ROLE_LABEL: WORKLOAD})
+        api.add("cronjobs", B, "someone-elses-cron", {})
+        td = Teardown(BenchGuardKube(api), sleep=lambda s: None)
+        td.l1("x")
+        self.assertEqual(api.objs[("deployments", B, "alarm-service-api")]["spec"]["replicas"], 0)
+        self.assertNotIn(("cronjobs", B, "metrics-service-rollup"), api.objs)
+        self.assertNotIn(("jobs", B, "metrics-service-migrate"), api.objs)
+        self.assertIn(("cronjobs", B, "someone-elses-cron"), api.objs)
+
     def test_l1_is_idempotent(self):
         api = world()
         td = Teardown(BenchGuardKube(api), sleep=lambda s: None)

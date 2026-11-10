@@ -1,6 +1,8 @@
 {{- $ns := .Values.namespaces.bench }}
 {{- if .Values.nodeprobe.enabled }}
-{{- /* c14-nodeprobe: hostPID + read-only hostPath, AppArmor Unconfined, CAP_SYS_PTRACE only (smaps_rollup of the shims; cycle 11 saw `ptrace read` denials otherwise). Reads, never writes. */}}
+{{- /* c14-nodeprobe: hostPID + hostNetwork (the host's /proc/net/snmp, /proc/net/udp: UDP errors of the NODE, not of the pod), read-only hostPath of ONLY the cgroup tree and the k3s datastore
+        directory (root filesystem free space is read from that mount), AppArmor Unconfined, ALL capabilities dropped (no SYS_PTRACE: nothing it reads needs it; /proc/stat, meminfo,
+        pressure, net/*, <pid>/stat and statm are world readable). Reads, never writes. The host root is NOT mounted. */}}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata: { name: c14-nodeprobe, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
@@ -13,6 +15,8 @@ spec:
       serviceAccountName: c14-nodeprobe
       automountServiceAccountToken: true
       hostPID: true
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
       nodeSelector: { kubernetes.io/hostname: {{ .Values.node | quote }} }
       securityContext: { seccompProfile: { type: RuntimeDefault }, appArmorProfile: { type: Unconfined } }
       containers:
@@ -23,22 +27,21 @@ spec:
             - { name: C14_NATS_URL, value: {{ include "c14.natsUrl" . | quote }} }
             - { name: C14_PROC, value: /proc }
             - { name: C14_CGROUP, value: /host/sys/fs/cgroup }
-            - { name: C14_ROOTFS, value: /host/root }
+            - { name: C14_ROOTFS, value: /host/db }        # statvfs of the datastore mount = the filesystem k3s writes to (the root filesystem on this node: checked by 00-g0)
             - { name: C14_DBDIR, value: /host/db }
+            - { name: C14_BENCH_UDP_PORTS, value: {{ .Values.nodeprobe.benchUdpPorts | quote }} }
           securityContext:
             runAsUser: 0
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
-            capabilities: { drop: [ALL], add: [SYS_PTRACE] }
+            capabilities: { drop: [ALL] }
           resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 256Mi } }
           volumeMounts:
             - { name: cgroup, mountPath: /host/sys/fs/cgroup, readOnly: true }
-            - { name: root, mountPath: /host/root, readOnly: true }
             - { name: db, mountPath: /host/db, readOnly: true }
             - { name: tmp, mountPath: /tmp }
       volumes:
         - { name: cgroup, hostPath: { path: /sys/fs/cgroup, type: Directory } }
-        - { name: root, hostPath: { path: /, type: Directory } }
         - { name: db, hostPath: { path: {{ .Values.nodeprobe.dbDir | quote }}, type: Directory } }
         - { name: tmp, emptyDir: { sizeLimit: 8Mi } }
 {{- end }}
@@ -77,6 +80,10 @@ spec:
           env:
             - { name: C14_NATS_URL, value: {{ include "c14.natsUrl" . | quote }} }
             - { name: C14_RESULTS, value: /results/c14.jsonl }
+            {{- if .Values.collector.pgMonitorSecret }}
+            - name: C14_PG_URL                     # G10 (si_loadgen pgcaps): a READ-ONLY monitoring role (pg_monitor); a Secret the main session created, never read by the scripts
+              valueFrom: { secretKeyRef: { name: {{ .Values.collector.pgMonitorSecret | quote }}, key: uri } }
+            {{- end }}
             {{- $parts := list }}
             {{- range $k, $v := .Values.collector.scrape }}{{ $parts = append $parts (printf "%s=%s" $k $v) }}{{ end }}
             {{- if .Values.scratchMetricsWriter.enabled }}{{ $parts = append $parts (printf "metricswriter=http://c14-ms-writer.%s.svc:%d/metrics" $ns (int .Values.scratchMetricsWriter.port)) }}{{ end }}

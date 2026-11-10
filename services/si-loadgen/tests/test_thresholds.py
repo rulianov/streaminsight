@@ -17,7 +17,8 @@ def guard(**kw):
 
 
 OK = {"node_cpu_busy_pct": 40, "mem_available_gib": 40, "pods_nonterminal": 150, "real_pod_incidents": 0, "real_sources_bad": 0, "rootfs_free_gb": 80,
-      "rootfs_free_pct": 60, "api_mutating_p99_s": 0.1, "pg_backends": 30}
+      "rootfs_free_pct": 60, "api_mutating_p99_s": 0.1, "pg_backends": 30, "softirq_max_cpu_pct": 5, "udp_errors_over_baseline": 0, "shared_nats_growth_mib": 0,
+      "shared_nats_reserved_mib": 2000, "bench_nats_pct": 10, "api_errors_60s": 0, "readyz_failures_30s": 0, "nodeprobe_age_s": 1}
 
 
 class Rules(unittest.TestCase):
@@ -119,6 +120,82 @@ class Rules(unittest.TestCase):
         self.assertTrue(at_baseline({"node_cpu_busy_pct": 32, "mem_available_gib": 39, "pods_nonterminal": 106}, base, pods_extra=6))
         self.assertFalse(at_baseline({"node_cpu_busy_pct": 32, "mem_available_gib": 35, "pods_nonterminal": 100}, base))
         self.assertFalse(at_baseline({"node_cpu_busy_pct": 32}, base))
+
+    def test_pod_thresholds_are_inclusive(self):
+        """design 7: HOLD at >= 222, ABORT at >= 228 (>= 232 / >= 236 with A5); 221 and 227 are still fine."""
+        for value, state in ((221, "run"), (222, "hold"), (227, "hold"), (228, "abort")):
+            self.assertEqual(guard()[1].evaluate({**OK, "pods_nonterminal": value}).state, state, value)
+        for value, state in ((231, "run"), (232, "hold"), (235, "hold"), (236, "abort")):
+            self.assertEqual(guard(a5=True)[1].evaluate({**OK, "pods_nonterminal": value}).state, state, value)
+
+    def test_a_critical_metric_that_stays_unmeasured_holds_after_the_grace_period(self):
+        c, g = guard()
+        sample = {k: v for k, v in OK.items() if k != "pg_backends"}
+        self.assertEqual(g.evaluate(sample).state, "run")               # inside the grace period
+        c.t = 29
+        self.assertEqual(g.evaluate(sample).state, "run")
+        c.t = 31
+        d = g.evaluate(sample)
+        self.assertEqual(d.state, "hold")
+        self.assertIn("pg_backends", d.reasons[0])
+        self.assertIn("fail closed", d.reasons[0])
+        c.t = 40
+        self.assertEqual(g.evaluate(OK).state, "hold")                  # measured again: the normal 2 min clear period applies
+        c.t = 170
+        self.assertEqual(g.evaluate(OK).state, "run")
+
+    def test_a_metric_that_flickers_does_not_start_the_fail_closed_clock_early(self):
+        c, g = guard()
+        no_pg = {k: v for k, v in OK.items() if k != "pg_backends"}
+        g.evaluate(no_pg)
+        c.t = 20
+        g.evaluate(OK)
+        c.t = 40
+        self.assertEqual(g.evaluate(no_pg).state, "run")                # the clock restarted at 40
+        c.t = 69
+        self.assertEqual(g.evaluate(no_pg).state, "run")
+        c.t = 71
+        self.assertEqual(g.evaluate(no_pg).state, "hold")
+
+    def test_a_non_critical_metric_unmeasured_is_only_a_warning(self):
+        c, g = guard()
+        c.t = 500
+        d = g.evaluate(OK)
+        self.assertEqual(d.state, "run")
+        self.assertIn("psi_cpu_some_avg10", d.unmeasured)
+
+    def test_every_rule_the_table_calls_critical_is_flagged(self):
+        crit = {r.name for r in DEFAULT_RULES if r.critical}
+        for name in ("pg_backends", "bench_nats", "udp_errors", "pods", "nodeprobe", "real_sources", "real_pod_incident"):
+            self.assertIn(name, crit)
+
+    def test_two_real_source_episodes_in_one_stage_abort(self):
+        c, g = guard()
+        bad = {**OK, "real_sources_bad": 1}
+        self.assertEqual(g.evaluate(bad).state, "hold")                 # episode 1: a normal reconnect, a HOLD
+        c.t = 10
+        self.assertEqual(g.evaluate(OK).state, "hold")
+        c.t = 20
+        d = g.evaluate(bad)                                             # episode 2 inside the same stage: ABORT at once (not after 30 s)
+        self.assertEqual(d.state, "abort")
+        self.assertIn("two in one stage", d.reasons[0])
+
+    def test_episode_budget_is_per_stage_and_a_long_episode_is_one_episode(self):
+        c, g = guard()
+        bad = {**OK, "real_sources_bad": 1}
+        for t in (0, 5, 10, 15):
+            c.t = t
+            self.assertEqual(g.evaluate(bad).state, "hold")             # one long episode (still inside the 30 s sustain)
+        c.t = 20
+        g.evaluate(OK)
+        g.stage_start()
+        c.t = 30
+        self.assertEqual(g.evaluate(bad).state, "hold")                 # first episode of the next stage
+
+    def test_unmeasured_fail_closed_can_be_switched_off_for_one_rule_tests(self):
+        c, g = guard(unmeasured_grace_s=None)
+        c.t = 1000
+        self.assertEqual(g.evaluate({"node_cpu_busy_pct": 10}).state, "run")
 
 
 if __name__ == "__main__":

@@ -46,7 +46,7 @@ def make_handler(ingest: Ingest, store: Any, clock: Any = time.time) -> type[Bas
                 self._json({"status": "ok" if ok else "stalled"}, 200 if ok else 503)
             elif path == "/readyz":         # the database answers and the subscription is up
                 try:
-                    store.ping()
+                    store.ready()
                     ok = ingest.subscribed
                 except psycopg.Error:
                     ok = False

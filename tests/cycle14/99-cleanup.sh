@@ -29,6 +29,7 @@ level1() {
     K get ns "$ns" >/dev/null 2>&1 || { echo "  namespace $ns does not exist: nothing to do"; continue; }
     if [ "$ns" = "$NSB" ] && K -n "$ns" get deploy c14-operator >/dev/null 2>&1; then say "scale deploy/c14-operator to 0 (no make-before-break while pods go)"; [ "$EXEC" = yes ] && K -n "$ns" scale deploy c14-operator --replicas=0 >/dev/null; fi
     for d in $(list "$ns" deploy "$BENCH_SEL,streaminsight.io/bench-role=workload"); do say "scale deploy/$d to 0 -n $ns"; [ "$EXEC" = yes ] && K -n "$ns" scale deploy "$d" --replicas=0 >/dev/null; done
+    for c in $(list "$ns" cronjobs "$BENCH_SEL,streaminsight.io/bench-role=workload"); do del cronjob "$ns" "$c"; done       # a scratch CronJob would start new Jobs after the stop
     for j in $(list "$ns" jobs "$BENCH_SEL,streaminsight.io/bench-role=workload"); do del job "$ns" "$j"; done
     for p in $(list "$ns" pods "$BENCH_SEL,streaminsight.io/bench-role=workload"); do del pod "$ns" "$p"; done       # pods before CRs: no replacement starts
     [ "$ns" = "$NSB" ] && [ "$EXEC" = yes ] && K -n "$ns" patch cm c14-guard --type merge -p '{"data":{"state":"stopped"}}' >/dev/null 2>&1
@@ -37,9 +38,21 @@ level1() {
   for ns in "$NSB" "$NSC"; do left="$(list "$ns" pods "$BENCH_SEL,streaminsight.io/bench-role=workload" | wc -l | tr -d ' ')"; [ "$EXEC" = yes ] && { [ "$left" = 0 ] && ok "$ns: 0 workload pods" || bad "$ns: $left workload pods left (deleting, re-run)"; } || echo "  $ns: $left workload pod(s) would be deleted"; done
 }
 
+schemas_present() {     # read-only: the allow-listed scratch schemas that exist on the CURRENT primary (databases metrics, alarms, health); empty when none or when the primary cannot be read
+  for db in metrics alarms health; do pg_ro "$db" "select nspname from pg_namespace where nspname in ('c14bench_metrics','c14bench_alarms','hs14scratch')"; done | sort -u
+}
+
 level2() {
   echo "== L2 bench data"
   if [ "$EXEC" = yes ]; then
+    # A6 is checked BEFORE anything is deleted: when scratch schemas exist (or cannot be listed) and A6 is not approved, L2 stops here instead of ending half done
+    if [ "${C14_APPROVED_A6:-}" != yes ]; then
+      PRESENT="$(schemas_present)"
+      if [ -n "$PRESENT" ] || [ -z "$(pg_primary)" ]; then
+        echo "REFUSED: L2 would leave scratch schema(s) in the shared PostgreSQL (${PRESENT:-primary not readable}) and A6 is not approved. Nothing was deleted. Set C14_APPROVED_A6=yes ONLY after the user approved packet A6, or delete the schemas first." >&2
+        exit 3
+      fi
+    fi
     [ -s "$LOCAL/c14.jsonl" ] || { fetch_results; [ -s "$LOCAL/c14.jsonl" ] || { echo "REFUSED: the results are not copied to $LOCAL/c14.jsonl (the collector is gone or empty). Re-run after fetching, or set C14_NO_RESULTS=yes to delete anyway." >&2; [ "${C14_NO_RESULTS:-}" = yes ] || return 1; }; }
   else echo "  (L2 --execute first copies the collector's results to $LOCAL/c14.jsonl)"; fi
   for ns in "$NSB" "$NSC"; do
@@ -54,13 +67,13 @@ level2() {
   done
   for rel in c14-metrics c14-alarm; do helm --kubeconfig="$KUBECONFIG_PATH" -n "$NSB" status "$rel" >/dev/null 2>&1 && { say "helm uninstall $rel -n $NSB (scratch release)"; [ "$EXEC" = yes ] && helm --kubeconfig="$KUBECONFIG_PATH" -n "$NSB" uninstall "$rel" >/dev/null; }; done
   helm --kubeconfig="$KUBECONFIG_PATH" -n "$NSB" status "$RELEASE" >/dev/null 2>&1 && { say "helm uninstall $RELEASE -n $NSB (bench chart: NATS, guard, collector, reaper, nodeprobe)"; [ "$EXEC" = yes ] && helm --kubeconfig="$KUBECONFIG_PATH" -n "$NSB" uninstall "$RELEASE" >/dev/null; }
-  # schemas: only from the allow-list, only with A6 (shared PostgreSQL)
-  for s in $SCHEMAS; do say "DROP SCHEMA IF EXISTS \"$s\" CASCADE (shared PostgreSQL, allow-listed name)"; done
+  # schemas: only from the allow-list, only with A6 (shared PostgreSQL); the primary is resolved NOW (never a hard-coded si-pg-1)
+  for s in $SCHEMAS; do say "DROP SCHEMA IF EXISTS \"$s\" CASCADE (shared PostgreSQL primary, allow-listed name)"; done
   if [ "$EXEC" = yes ]; then
-    approve A6 "DROP SCHEMA of the three allow-listed scratch schemas in shared PostgreSQL"
+    PRIMARY="$(pg_primary)"; [ -n "$PRIMARY" ] || { bad "no CNPG primary found: schemas NOT dropped"; return 1; }
     for s in $SCHEMAS; do
       case "$s" in c14bench_metrics|c14bench_alarms|hs14scratch) ;; *) echo "REFUSED schema $s" >&2; continue;; esac
-      for db in metrics alarms health; do K -n streaminsight-data exec si-pg-1 -c postgres -- psql -U postgres -d "$db" -v ON_ERROR_STOP=1 -c "DROP SCHEMA IF EXISTS \"$s\" CASCADE" >/dev/null 2>&1; done
+      for db in metrics alarms health; do K -n "$PGNS" exec "$PRIMARY" -c postgres -- psql -U postgres -d "$db" -v ON_ERROR_STOP=1 -c "DROP SCHEMA IF EXISTS \"$s\" CASCADE" >/dev/null 2>&1; done
     done
   fi
 }

@@ -15,6 +15,12 @@ rules:
   - apiGroups: [""]
     resources: [pods, nodes]
     verbs: [get, list, watch]
+  # legacy-core GET /api/status through the apiserver service proxy (the guard's "live -> non-live" rule); read-only, that one Service only.
+  # [unverified: the resourceName of a services/proxy request is "<name>:<port>"; both spellings are listed]
+  - apiGroups: [""]
+    resources: [services/proxy]
+    resourceNames: [legacy-core, "legacy-core:80"]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

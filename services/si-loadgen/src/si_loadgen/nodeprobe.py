@@ -1,4 +1,5 @@
-"""c14-nodeprobe: node and cgroup measures from /proc and /sys (hostPID, read-only hostPath), every 5 s, published to the bench NATS as one JSON document per sample.
+"""c14-nodeprobe: node and cgroup measures from /proc and /sys (hostPID + hostNetwork, read-only hostPath of the cgroup tree and the k3s datastore directory), every 5 s, published to the
+bench NATS as one JSON document per sample. No SYS_PTRACE and no mount of the host root: everything read here is world-readable (/proc/stat, meminfo, pressure, net/*, <pid>/stat).
 
 All parsers take TEXT (testable, no host access); `NodeSampler` keeps the previous counters to turn them into rates. The host mounts are read only; nothing is written.
 """
@@ -89,6 +90,40 @@ def parse_snmp_udp(text: str) -> dict[str, int]:
     return dict(zip(lines[0].split()[1:], (int(x) for x in lines[1].split()[1:])))
 
 
+BENCH_GROUP_SUFFIX = "0EFFEF"          # 239.255.14.x as /proc prints it (host byte order hex): xx0EFFEF
+
+
+def parse_proc_udp(text: str) -> list[tuple[str, int, int, int]]:
+    """/proc/net/udp (and udp6) -> [(local address hex, local port, inode, drops)]; the drops column is the socket's own receive-buffer drop counter."""
+    out = []
+    for line in text.splitlines()[1:]:
+        cols = line.split()
+        if len(cols) < 13:
+            continue
+        addr, _, port = cols[1].rpartition(":")
+        try:
+            out.append((addr, int(port, 16), int(cols[9]), int(cols[12])))
+        except ValueError:
+            continue
+    return out
+
+
+def parse_port_ranges(text: str) -> list[range]:
+    """'5000-5300,6000' -> [range(5000, 5301), range(6000, 6001)]"""
+    out = []
+    for part in (text or "").split(","):
+        part = part.strip()
+        if part:
+            lo, _, hi = part.partition("-")
+            out.append(range(int(lo), int(hi or lo) + 1))
+    return out
+
+
+def is_bench_udp_socket(addr: str, port: int, bench_ports: list[range]) -> bool:
+    """A socket is the bench's own when it is bound to a bench group (239.255.14.0/24) or to a port reserved for the bench (stage M, INADDR_ANY runs)."""
+    return (len(addr) == 8 and addr.upper().endswith(BENCH_GROUP_SUFFIX)) or any(port in r for r in bench_ports)
+
+
 def parse_softnet(text: str) -> dict[str, int]:
     """/proc/net/softnet_stat: hex columns per CPU: processed, dropped, time_squeeze. Summed over CPUs."""
     processed = dropped = squeeze = 0
@@ -143,13 +178,29 @@ class NodeSampler:
     """One `sample()` call = one document. `proc` and `sys_cgroup` are the (host) mount points; `clock` is injectable."""
 
     def __init__(self, proc: str = "/proc", cgroup_root: str = "/sys/fs/cgroup", root_fs: str = "/", db_dir: str = "/var/lib/rancher/k3s/server/db",
-                 clock: Callable[[], float] = time.time, k3s_comm: str = "k3s-server") -> None:
+                 clock: Callable[[], float] = time.time, k3s_comm: str = "k3s-server", bench_udp_ports: str = "5000-5300") -> None:
         self.proc, self.cgroup_root, self.root_fs, self.db_dir, self.clock, self.k3s_comm = proc, cgroup_root, root_fs, db_dir, clock, k3s_comm
+        self.bench_ports = parse_port_ranges(bench_udp_ports)
+        self._udp_drops: dict[int, int] = {}              # socket inode -> its last drops figure (bench sockets only)
+        self._bench_drops_total = 0
         self._prev: dict[str, Any] | None = None
         self._cpu_hist: deque[tuple[float, float]] = deque()
         self._k3s_hist: deque[tuple[float, float]] = deque()
         self._k3s_pid: int | None = None
         self._db_base: int | None = None
+
+    def _bench_udp_drops(self) -> int:
+        """Cumulative drops of the bench's OWN UDP sockets (monotonic: a closed socket keeps what it had counted): the guard subtracts it from the node's UDP errors, so only drops of
+        sockets that are not the bench's (the real receivers) are 'over baseline'. Needs the host network namespace (hostNetwork) to see the host's sockets."""
+        seen: dict[int, int] = {}
+        for name in ("udp", "udp6"):
+            for addr, port, inode, drops in parse_proc_udp(_read(f"{self.proc}/net/{name}")):
+                if is_bench_udp_socket(addr, port, self.bench_ports):
+                    seen[inode] = drops
+        for inode, drops in seen.items():
+            self._bench_drops_total += max(0, drops - self._udp_drops.get(inode, 0))
+        self._udp_drops = seen
+        return self._bench_drops_total
 
     def find_k3s(self) -> int | None:
         try:
@@ -195,6 +246,7 @@ class NodeSampler:
         out["udp_in_datagrams"] = udp.get("InDatagrams", 0)
         out["udp_rcvbuf_errors"] = udp.get("RcvbufErrors", 0)
         out["udp_in_errors"] = udp.get("InErrors", 0)
+        out["udp_bench_drops_total"] = self._bench_udp_drops()
         out.update({f"softnet_{k}": v for k, v in parse_softnet(_read(f"{self.proc}/net/softnet_stat")).items()})
         out["nfs_mounts"] = count_nfs_mounts(_read(f"{self.proc}/self/mountinfo"))
         # k3s server CPU (2 min average) and the datastore
@@ -269,7 +321,8 @@ def run(nats_url: str, interval_s: float = 5.0, subject: str = "c14.node.sample"
     async def main() -> None:
         nc = await nats.connect(nats_url, connect_timeout=5, max_reconnect_attempts=-1, name="c14-nodeprobe")
         sampler = NodeSampler(proc=os.environ.get("C14_PROC", "/proc"), cgroup_root=os.environ.get("C14_CGROUP", "/sys/fs/cgroup"),
-                              root_fs=os.environ.get("C14_ROOTFS", "/"), db_dir=os.environ.get("C14_DBDIR", "/var/lib/rancher/k3s/server/db"))
+                              root_fs=os.environ.get("C14_ROOTFS", "/"), db_dir=os.environ.get("C14_DBDIR", "/var/lib/rancher/k3s/server/db"),
+                              bench_udp_ports=os.environ.get("C14_BENCH_UDP_PORTS", "5000-5300"))
         from .kubeapi import KubeApi
         from . import BENCH_NAMESPACES
         api = KubeApi()

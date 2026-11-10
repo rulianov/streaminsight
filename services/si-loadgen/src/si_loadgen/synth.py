@@ -23,9 +23,44 @@ def sample_message(source_id: str, seq: int, ts: float, boot: str, rng: random.R
     return json.dumps(env, separators=(",", ":")).encode(), f"probe/synth/{boot}/s/{seq}"
 
 
-def refuse_shared(url: str) -> None:
+SHARED_NATS_NAMES = ("nats.streaminsight-data.svc", "nats.streaminsight-data.svc.cluster.local")
+
+
+def _resolve(host: str) -> set[str]:
+    import socket
+    try:
+        return {info[4][0] for info in socket.getaddrinfo(host, None)}
+    except OSError:
+        return set()
+
+
+def refuse_shared(url: str, resolve: Any = _resolve, extra_ips: str | None = None) -> None:
+    """Refuse the shared NATS however it is spelled: its name (`streaminsight-data`), ANY IP literal that is not loopback or an allow-listed bench address (the ClusterIP or pod IP of the
+    shared service would get past a name check), the IPs of `C14_SHARED_NATS_IPS`, or a host name that resolves to an address the shared service names resolve to."""
+    import ipaddress
+    import os
+    from urllib.parse import urlparse
     if SHARED_NATS_HINT in url:
         raise SystemExit(f"refusing to publish synthetic telemetry to {url}: that is the shared NATS (the bench uses its own)")
+    host = (urlparse(url if "://" in url else "nats://" + url).hostname or "").strip("[]")
+    allow = {x.strip() for x in os.environ.get("C14_BENCH_NATS_IPS", "").split(",") if x.strip()}
+    shared_ips = {x.strip() for x in (extra_ips if extra_ips is not None else os.environ.get("C14_SHARED_NATS_IPS", "")).split(",") if x.strip()}
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if str(ip) in shared_ips:
+            raise SystemExit(f"refusing {url}: {ip} is an address of the shared NATS")
+        if not ip.is_loopback and str(ip) not in allow:
+            raise SystemExit(f"refusing {url}: a bare IP address ({ip}) could be the shared NATS service or pod; use the bench service name (c14-nats.si-c14-bench.svc) or list it in C14_BENCH_NATS_IPS")
+        return
+    mine = resolve(host)
+    if mine & shared_ips:
+        raise SystemExit(f"refusing {url}: {host} resolves to an address of the shared NATS")
+    theirs = set().union(*(resolve(n) for n in SHARED_NATS_NAMES)) if mine else set()
+    if mine & theirs:
+        raise SystemExit(f"refusing {url}: {host} resolves to the same address as the shared NATS service")
 
 
 async def load(url: str, sources: int, seconds: float, rate: float = 1.0, prefix: str = "c14-", report_every: int = 60,

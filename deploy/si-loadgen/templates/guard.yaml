@@ -18,7 +18,7 @@ spec:
   strategy: { type: Recreate }
   selector: { matchLabels: { app: c14-guard } }
   template:
-    metadata: { labels: { app: c14-guard, {{ include "c14.flowInfra" . }}, c14-shared-nats: "ro" } }
+    metadata: { labels: { app: c14-guard, {{ include "c14.flowInfra" . }}, c14-shared-nats: "ro", c14-pg: "ro" } }
     spec:
       {{- include "c14.common" . | nindent 6 }}
       serviceAccountName: c14-guard
@@ -33,6 +33,11 @@ spec:
             - { name: C14_NODE, value: {{ .Values.node | quote }} }
             - { name: C14_SHARED_NATS_URL, value: {{ .Values.guard.sharedNatsUrl | quote }} }
             - { name: C14_SHARED_NATS_MON, value: {{ .Values.guard.sharedNatsMonitor | quote }} }
+            - { name: C14_NATS_STORE_BYTES, value: {{ .Values.nats.jetstreamSize | quote }} }
+            - { name: C14_PG_NS, value: {{ .Values.networkPolicy.dataNamespace | quote }} }
+            {{- if .Values.guard.udpBaselinePer60s }}
+            - { name: C14_UDP_BASELINE_PER_60S, value: {{ .Values.guard.udpBaselinePer60s | quote }} }
+            {{- end }}
             {{- if .Values.guard.testPodsAbove }}
             - { name: C14_TEST_PODS_ABOVE, value: {{ .Values.guard.testPodsAbove | quote }} }
             {{- end }}

@@ -9,7 +9,8 @@ if [ "$AFTER_L3" = no ]; then
 fi
 LEFT_OUT="$(K get pods,deploy,sts,job,cronjob,svc,pvc,cm,livesources.streaminsight.io -A -l streaminsight.io/bench=c14 -o json 2>/dev/null | jq --arg a "$NSB" --arg b "$NSC" '[.items[]|select(.metadata.namespace!=$a and .metadata.namespace!=$b)]|length')"
 PODS_NOW="$(K get pods -A --field-selector "spec.nodeName=$NODE" -o json | jq '[.items[]|select(.status.phase!="Succeeded" and .status.phase!="Failed")]|length')"
-SCHEMAS_LEFT="$(for db in metrics alarms health; do K -n streaminsight-data exec si-pg-1 -c postgres -- psql -U postgres -d "$db" -Atc "select nspname from pg_namespace where nspname like 'c14bench_%' or nspname='hs14scratch'" 2>/dev/null; done | sort -u | jq -R . | jq -s .)"
+# every database query below is READ-ONLY (pg_ro in common.sh: read-only session on the CURRENT CNPG primary; nothing is written, no Secret is read)
+SCHEMAS_LEFT="$(for db in metrics alarms health; do pg_ro "$db" "select nspname from pg_namespace where nspname like 'c14bench_%' or nspname='hs14scratch'"; done | sort -u | jq -R . | jq -s .)"
 NATS_GONE=true; K -n "$NSB" get deploy c14-nats >/dev/null 2>&1 && NATS_GONE=false
 FREE="$(node_sh "df -BG --output=avail / | tail -1 | tr -dc 0-9" 2>/dev/null || echo 0)"
 MEMAV="$(node_sh "awk '/MemAvailable/ {printf \"%.2f\", \$2/1048576}' /proc/meminfo" 2>/dev/null)"
@@ -33,7 +34,7 @@ jq -n --argjson out "${LEFT_OUT:-0}" --argjson schemas "${SCHEMAS_LEFT:-[]}" --a
 # G12 measured part (compared with the G0 baseline): restarts/OOMs/evictions of NON-bench pods, shared NATS bytes, c14 ids in the real tables, notifier delivery rows
 NB_NOW="$(K get pods -A -o json | jq -c '[.items[]|select((.metadata.labels["streaminsight.io/bench"]//"")!="c14")] | {restarts:([.[].status.containerStatuses[]?.restartCount]|add//0), ooms:([.[].status.containerStatuses[]?|select(.lastState.terminated.reason=="OOMKilled")]|length), evicted:([.[]|select(.status.reason=="Evicted")]|length)}' 2>/dev/null)"
 NATS_NOW="$(K get --raw "/api/v1/namespaces/streaminsight-data/services/nats:8222/proxy/jsz" 2>/dev/null | jq '.store//empty' 2>/dev/null)"
-pgq() { K -n streaminsight-data exec si-pg-1 -c postgres -- psql -U postgres -d "$1" -Atc "$2" 2>/dev/null; }
+pgq() { pg_ro "$1" "$2"; }
 IDS_METRICS="$(pgq metrics "select count(*) from public.sources where source_id like 'c14%'")"; IDS_ALARMS="$(pgq alarms "select count(*) from public.alarms where stream_id like 'c14%'")"
 NOTIFY_ROWS="$(pgq "${C14_NOTIFY_DB:-notify}" "select count(*) from deliveries where body like '%c14%' or subject like '%c14%'")"
 jq -n --argjson g0 "$(jq -c '.nonbench//null' "$LOCAL/g0.json")" --argjson now "${NB_NOW:-null}" --arg nats0 "$(g0 .shared_nats_store_bytes)" --arg nats1 "${NATS_NOW:-}" \

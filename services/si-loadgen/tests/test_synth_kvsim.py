@@ -33,6 +33,20 @@ class Shapes(unittest.TestCase):
             refuse_shared("nats://nats.streaminsight-data.svc:4222")
         refuse_shared("nats://c14-nats.si-c14-bench.svc:4222")
 
+    def test_shared_nats_is_refused_by_ip_too(self):
+        for url in ("nats://10.43.12.34:4222", "10.42.0.77:4222", "nats://[fd00::5]:4222"):
+            with self.assertRaises(SystemExit, msg=url):
+                refuse_shared(url, resolve=lambda h: set())                       # a bare non-loopback IP could be the shared service or pod
+        refuse_shared("nats://127.0.0.1:4222", resolve=lambda h: set())
+        with self.assertRaises(SystemExit):
+            refuse_shared("nats://10.43.12.34:4222", extra_ips="10.43.12.34")
+        with self.assertRaises(SystemExit):
+            refuse_shared("nats://alias.example:4222", resolve=lambda h: {"10.43.0.9"}, extra_ips="10.43.0.9")        # a name that resolves to a listed shared address
+        shared = {"nats.streaminsight-data.svc": {"10.43.0.9"}, "nats.streaminsight-data.svc.cluster.local": {"10.43.0.9"}, "a-cname": {"10.43.0.9"}, "c14-nats.si-c14-bench.svc": {"10.43.7.7"}}
+        with self.assertRaises(SystemExit):
+            refuse_shared("nats://a-cname:4222", resolve=lambda h: shared.get(h, set()), extra_ips="")                # same address as the shared service names
+        refuse_shared("nats://c14-nats.si-c14-bench.svc:4222", resolve=lambda h: shared.get(h, set()), extra_ips="")
+
     def test_kv_value_has_the_contract_fields_and_a_realistic_size(self):
         p = K.SimPod("probe-a", "u1", "src-1", "ls-src-1", "n", True)
         v = K.kv_value(p, 5.0, random.Random(1))

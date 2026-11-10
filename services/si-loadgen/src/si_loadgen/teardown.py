@@ -60,6 +60,9 @@ class Teardown:
             for dep in self.kube.list("deployments", ns, f"{ROLE_LABEL}={WORKLOAD}"):
                 self.kube.patch("deployments", ns, dep["metadata"]["name"], {"spec": {"replicas": 0}})
                 result["scaled"] += 1
+            for cron in self.kube.list("cronjobs", ns, f"{ROLE_LABEL}={WORKLOAD}"):          # a scratch CronJob would start new Jobs after the stop
+                self.kube.delete("cronjobs", ns, cron["metadata"]["name"])
+                result["scaled"] += 1
             for job in self.kube.list("jobs", ns, f"{ROLE_LABEL}={WORKLOAD}"):
                 self.kube.delete("jobs", ns, job["metadata"]["name"])
             result["pods"] += self.kube.delete_all("pods", ns, f"{ROLE_LABEL}={WORKLOAD}", per_second=50.0, grace_s=5)

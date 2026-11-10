@@ -199,7 +199,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._json({"status": "ok"})
             elif path == "/readyz":
                 try:
-                    ctx.store.ping()
+                    ctx.store.ready()          # a fully borrowed pool is BUSY, not unready
                 except psycopg.Error as exc:
                     self._json({"status": "unavailable", "error": str(exc).strip()[:200]}, 503)
                 else:

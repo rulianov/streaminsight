@@ -69,8 +69,8 @@ def admit(step_pods: int, mbps: float, budget: NodeBudget, pods_nonbench: int, a
         return (step_pods <= 5100), ("" if step_pods <= 5100 else "cp quota 5,100 pods")
     if step_pods + pods_nonbench + INFRA_PODS > ceiling(a5):
         return False, f"pod ceiling {ceiling(a5)}: {step_pods} + {pods_nonbench} + {INFRA_PODS} infra"
-    if step_pods > budget.quota_pods:
-        return False, f"quota pods {budget.quota_pods}"
+    if step_pods + INFRA_PODS > budget.quota_pods:           # the namespace quota counts EVERY non-terminal pod of si-c14-bench, the bench infrastructure pods included
+        return False, f"quota pods {budget.quota_pods}: {step_pods} + {INFRA_PODS} infra"
     cpu, mem = pod_requests(mbps, ring_s)
     if step_pods * cpu + extra_cpu_m > budget.cpu_budget_m():
         return False, f"CPU requests {step_pods * cpu + extra_cpu_m}m > budget {budget.cpu_budget_m()}m"
