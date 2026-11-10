@@ -458,3 +458,7 @@ Rollback of the code changes: probe-worker 1.2.0 and source-controller 1.1.0 are
 - [PostgreSQL 17 statistics views](https://www.postgresql.org/docs/17/monitoring-stats.html): session existence, user and database visible to every role.
 - [CNPG 1.28 monitoring](https://cloudnative-pg.io/docs/1.28/monitoring/) (port 9187, no TLS by default), [CNPG default monitoring queries](https://github.com/cloudnative-pg/cloudnative-pg/blob/main/config/manager/default-monitoring.yaml) (`backends` by usename, datname, application_name, state).
 - [k3s resource profiling](https://docs.k3s.io/reference/resource-profiling) (server CPU is the limit; from the plan).
+
+## Decisions (2026-11-09)
+
+The user approved A1, A2, A4 and A6 (namespaces/quotas/PriorityClass/bench roles/ECR repos incl. teardown; temporary `si-bench0` dummy interface; kwok fake nodes; ~3 GB scratch rows in shared PostgreSQL for under 1 h). A3, A5 and A7 are not yet approved. Run window: after cycle 15's 24 h shadow window and its switch decisions.
