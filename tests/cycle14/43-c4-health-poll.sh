@@ -20,8 +20,8 @@ helm template c14-hs "$ROOT/deploy/health-service" -n "$NSB" -f "$ROOT/deploy/si
   --set "image.repository=$ECR_REGISTRY/streaminsight/health-service" --set "image.tag=$C14_TAG_HS" --set "database.secretName=$C14_HS_DB_SECRET" > "$LOCAL/hs-rendered.yaml" || { bad "helm template c14-hs"; finish; exit 1; }
 python3 "$LABEL" --only-kind Job < "$LOCAL/hs-rendered.yaml" > "$LOCAL/hs-job.yaml" && python3 "$LABEL" --skip-kind Job < "$LOCAL/hs-rendered.yaml" > "$LOCAL/hs-rest.yaml" || { bad "label.py refused the rendered chart"; finish; exit 1; }
 KB delete job -l "streaminsight.io/bench=c14,app.kubernetes.io/component=migrate" --ignore-not-found --wait=true >/dev/null 2>&1
-KB apply -f "$LOCAL/hs-job.yaml" >/dev/null && KB wait --for=condition=complete job/c14-hs-migrate --timeout=300s >/dev/null && ok "schema hs14scratch migrated" || { bad "health-service migrate Job"; finish; exit 1; }
-KB apply -f "$LOCAL/hs-rest.yaml" >/dev/null && ok "scratch c14-hs applied at 0 replicas" || { bad "apply c14-hs"; finish; exit 1; }
+K apply -f "$LOCAL/hs-job.yaml" >/dev/null && KB wait --for=condition=complete job/c14-hs-migrate --timeout=300s >/dev/null && ok "schema hs14scratch migrated" || { bad "health-service migrate Job"; finish; exit 1; }
+K apply -f "$LOCAL/hs-rest.yaml" >/dev/null && ok "scratch c14-hs applied at 0 replicas" || { bad "apply c14-hs"; finish; exit 1; }
 [ "$(KB get deploy c14-hs -o jsonpath='{.spec.replicas}')" = 0 ] && ok "c14-hs starts at 0 replicas" || bad "c14-hs replicas are not 0"
 run_stage C4 || { bad "driver start"; finish; exit 1; }
 wait_stage C4 6600 || echo "(driver for C4 not finished within the wait: the guard and the reaper keep watching)"

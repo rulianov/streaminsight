@@ -21,7 +21,7 @@ PRIO="$(KB get pod c14-g1-prio -o jsonpath='{.spec.priority}')"; [ "$PRIO" = "-1
 QH="$(KB get resourcequota c14-ceiling -o jsonpath='{.spec.hard.pods}')"; ok "quota hard.pods = $QH (H = $(g0 .H))"
 [ "$QH" -le $(( $(g0 .H) + 10 )) ] && ok "quota never above H (+10 only under A5)" || bad "quota $QH above H"
 echo "== network policy"
-KB run c14-nettest --image="$SLEEP_IMG" --labels="streaminsight.io/bench=c14,streaminsight.io/bench-role=workload" --restart=Never --command -- sleep 120 >/dev/null 2>&1
+KB run c14-nettest --image="$SLEEP_IMG" --labels="streaminsight.io/bench=c14,streaminsight.io/bench-role=workload" --restart=Never --overrides='{"spec":{"priorityClassName":"si-bench"}}' --command -- sleep 120 >/dev/null 2>&1
 wait_for 60 "nettest Running" bash -c "kubectl --kubeconfig='$KUBECONFIG_PATH' -n $NSB get pod c14-nettest -o json | jq -e '.status.phase==\"Running\"'"
 for target in 192.0.2.159:80 1.1.1.1:443; do
   if KB exec c14-nettest -- python -c "import socket,sys; h,p=sys.argv[1].split(':'); s=socket.create_connection((h,int(p)),3)" "$target" >/dev/null 2>&1; then bad "egress to $target is NOT blocked"; else ok "egress to $target blocked"; fi

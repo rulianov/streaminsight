@@ -10,6 +10,7 @@ NSB="${C14_NS_BENCH:-si-c14-bench}"; NSC="${C14_NS_CP:-si-c14-cp}"
 CDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; ROOT="$(cd "$CDIR/../.." && pwd)"
 LOCAL="$CDIR/.local"; mkdir -p "$LOCAL"
 KUBECONFIG_PATH="${C14_KUBECONFIG:-$HOME/.kube/k3s.yaml}"
+for _ns in "$NSB" "$NSC"; do case "$_ns" in si-c14-*) ;; *) echo "refusing to run: namespace '$_ns' is not a si-c14-* bench namespace (C14_NS_BENCH / C14_NS_CP)" >&2; exit 2;; esac; done
 NODE="${C14_NODE:-tsanalyzer}"; NODE_SSH="${C14_NODE_SSH:-rulianov@192.0.2.105}"
 ECR_REGISTRY="${C14_ECR_REGISTRY:-}"      # <account-id>.dkr.ecr.us-east-1.amazonaws.com (set by the tester; never a credential)
 RELEASE="${C14_RELEASE:-si-c14}"
@@ -52,7 +53,7 @@ fetch_results() { KB exec deploy/c14-collector -- cat /results/c14.jsonl > "$LOC
 guard_state() { KB get cm c14-guard -o jsonpath='{.data.state}' 2>/dev/null; }
 run_stage() {     # run_stage <STAGE>: starts the in-cluster driver Job and returns; progress = guard_state / kubectl logs job/c14-driver-<stage>
   local st="$1" lc; lc="$(echo "$st" | tr 'A-Z,' 'a-z-')"
-  KB delete job "c14-driver-$lc" -l streaminsight.io/bench=c14 --ignore-not-found --wait=true >/dev/null 2>&1       # a Job template is immutable: a re-run of a stage starts from a fresh Job (our own, labelled)
+  KB delete jobs -l streaminsight.io/bench=c14 --field-selector "metadata.name=c14-driver-$lc" --ignore-not-found --wait=true >/dev/null 2>&1       # a Job template is immutable: a re-run of a stage starts from a fresh Job (our own, labelled; kubectl refuses NAME together with -l, hence the field selector)
   # shellcheck disable=SC2046
   helm --kubeconfig="$KUBECONFIG_PATH" upgrade --install "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set-string "driver.stage=${st//,/\\,}" >/dev/null || return 1
   echo "driver job c14-driver-$lc started (in-cluster); follow: kubectl -n $NSB logs -f job/c14-driver-$lc"

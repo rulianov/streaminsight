@@ -32,6 +32,8 @@ def label(doc: dict) -> dict:
             raise Refused(f"cluster-scoped {kind}/{meta.get('name')} is not allowed")
     elif ns is not None and ns not in NAMESPACES:
         raise Refused(f"{kind}/{meta.get('name')} is in namespace {ns!r}, not a bench namespace")
+    if kind not in CLUSTER_KINDS and ns is None:
+        meta["namespace"] = NAMESPACES[0]          # explicit: the caller applies WITHOUT -n (objects of si-c14-cp sit in the same file; kubectl refuses -n X with an object of namespace Y)
     meta.setdefault("labels", {}).update(BENCH)
     templ = None
     if kind in TEMPLATED:
