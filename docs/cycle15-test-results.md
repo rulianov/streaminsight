@@ -51,3 +51,31 @@ G4, G9, 10b, G17, G10, G19 NOT run. In-image unit tests (G1): `tests.test_vendor
 | G16 | 6 pass, 0 fail | **0 failed requests** in 720 (helm upgrade), 600 (rollout restart), 600 (helm rollback); was 1 / 4 / 4 |
 | G18 | 8 pass, 0 fail | main health-service peak 81m / 106Mi over 60 samples (3 pods), node-agent 18m / 22Mi, /api/status p95 4 ms; scale part is real now: 2,000 LiveSource stubs created (CRD accepted), no pods created, scratch /api/status p95 57 ms with 2,000 sources (scratch pods peak 208m / 127Mi under the load) |
 | D-6 | PASS | `rcvbuf_bytes` equal to legacy's on 13 of 13 streams |
+
+# Round 3 (tester/deployer, 2026-11-09 23:40 to 2026-11-10 01:00 UTC): fresh scratch, health-service 1.0.1-6cb7613, main release rev 2 unchanged
+
+Scratch `si-c15-scratch` (with KV NODE_STATE_C15 / SOURCE_STATE_C15 and schema hs15scratch) was deleted with the user's approval and re-created with `scratch.sh`; main release, node-agent, ts-analysis, the 13 LiveSources untouched.
+
+| Gate | Result | Note |
+|---|---|---|
+| G0 | 23 pass, 0 fail | run twice (fresh scratch; again immediately before G4): notifier enabled channels = 0 both times (`/api/notifications` settings.channels is `[]`) |
+| G3 | 10 pass, 0 fail | load1 check REWRITTEN (see below); everything else unchanged and passing |
+| G4 | 3 pass, 0 fail | `G4_APPROVED=yes`, notifier had 0 channels. Node RcvbufErrors delta 9997; ONE KERNEL_UDP_DROPS from health-service on `si.v1.health.shadow.event` with count 9997 (equal to the delta); nothing from health-service on `si.v1.health.event`. legacy-core's sampler (via legacy-bridge-events) published its own KERNEL_UDP_DROPS (9997) on `si.v1.health.event`: expected, not delivered (0 channels) |
+| G5 | 12 pass, 0 fail | on a FRESH schema (round 2's two failures were the second run on a used schema) |
+| G6 | 6 pass, 0 fail | FULL 1 h, 718 samples main vs legacy-core: order equal, key sets equal, id/name/url/enabled/status equal in >= 99 %; scratch CR stubs: disabled / restarting / order. Ran while G4 and G10/G19 ran |
+| G9 | 3 pass, but NOT a 24 h result | see "G9 / 10b / G17" |
+| G10 | 4 pass, 0 fail | with the live notification-service image `1.0.3-5527ae3` as the scratch notifier only (scratch schema c15notify, own Lease/Secret, test mode redirect to a mock webhook in si-c15-scratch, no internet egress): shadow -> not notified; live -> HIGH_CPU notified exactly once; back to shadow -> nothing new; leader killed during a live burst -> 0 duplicates. First attempt failed because the cycle 10 mock manifest hard-codes namespace `si-c10-scratch` (kubectl refused, nothing was created in c10); fixed in the harness |
+| G11 | 22 pass, 0 fail | see below. SIGTERM takeover 5 s and 2 s, kill -9 takeover 5 s, epoch increases, per-node HIGH_CPU and HIGH_CPU_OK exactly once across each failover, 0 duplicate/missing outbox ids, UDP burst reported once with count 500 |
+| G19 | 3 pass, 0 fail | HOST_REBOOT text in America/New_York, then UTC after the scratch notifier switched, then last known zone with the notifier down (the Python tracebacks in its log are the expected connection-refused while the notifier is down) |
+| 10b, G17 | NOT RUN | preconditions not met: the 24 h side-by-side comparison does not exist yet (below) |
+
+## Harness changes (tests/cycle15)
+- `03-g3-values.sh` load1: the old check compared the agent's sample (up to 5 s old) with legacy-core's value read at another instant, on a node whose load1 moves 0.3-5 points per 5 s (trace seen: 8.54, 13.70 x5, 13.01 x5, 12.21 x5, 11.71 x5, 11.09). It now runs a read-only 1 s trace of the node's own `/proc/loadavg` (22 s, one ssh) around the reads and requires (a) the agent's value, at its own `.value.at`, within 0.1 of the node's min/max over +/-5 s of that time, and (b) legacy-core's value within 0.1 of the node's min/max over the 12 s before its read. The tolerance is therefore 0.1 plus however much the node's own load moved in that window (not a fixed 0.1 against an instant). Result: agent 13.70 (node range 13.70), legacy 13.01 (in range): pass.
+- G11 `jq: parse error`: root cause found. `listen_bg` captured the driver's stdout including the trailer line `-- listen: 0 passed, 0 failed`, so the capture file was `[ ... ]` followed by a non-JSON line; jq printed the first array's result and then the parse error, so the old "exactly once" counts were computed correctly but sloppily. `common.sh` `listen_bg` now drops `^-- ` lines. G11 is stricter: the capture must be one valid non-empty JSON array (a parse error is a FAIL, never an empty count that could pass), counts are per (node, code), HIGH_CPU_OK is also required exactly once, duplicates are checked in both the Nats-Msg-Id and the envelope id and a missing id counts as a defect, and the burst's message count must equal the injected 500.
+- G9: the same trailer broke `json.load` (fixed the same way); a quoting bug in its final echo (`\"`) fixed.
+- G10: mock webhook manifest rewritten to the scratch namespace by `sed` (the cycle 10 file is not edited).
+- 10b: the bridge release lives in `streaminsight-ingest` (helm list), the script used `-n $STG`; changed to `$ING`. Not run.
+
+## G9 / 10b / G17: why not run
+- The health-service main release has published in shadow since 2026-11-09 15:54 UTC (rev 1, 1.0.0), and 1.0.1 (rev 2) since about 20:25 UTC. At 00:10 UTC the shadow had run 8 h 16 min on the feed, 3 h 45 min on 1.0.1. The 24 h window ends 2026-11-10 15:54 UTC at the earliest (11-11 about 20:25 UTC if the 24 h must be on 1.0.1).
+- What the EVENTS stream holds over the last 48 h: on `si.v1.health.shadow.event` two events, NIC_DOWN `enp1s0f1` at 15:54:48 (health-service sees the host network namespace; legacy-core in its pod netns cannot, a known and accepted data difference, G2) and the KERNEL_UDP_DROPS of G4; on `si.v1.health.event` (legacy bridge) one event, the same G4 KERNEL_UDP_DROPS. The G9 run (`HOURS=8.2`) therefore compares 1 hour with 1 event per side and passes, but it proves almost nothing: the only common event was deliberately injected. A natural 24 h with some real events is not yet there. Note for the user: when the shadow goes live, the NIC_DOWN for `enp1s0f1` would notify once (the interface really is down) while the legacy sampler never reported it.

@@ -8,7 +8,7 @@ source "$(dirname "$0")/common.sh"
 echo "== G10"
 C10="$ROOT/tests/cycle10"
 KC create configmap mock-webhook-src --from-file=server.py="$C10/mock-webhook/server.py" --dry-run=client -o yaml | KC apply -f - >/dev/null
-IMAGE="$NT_IMAGE" envsubst < "$C10/mock-webhook/mock-webhook.yaml" | KC apply -f - >/dev/null
+IMAGE="$NT_IMAGE" envsubst < "$C10/mock-webhook/mock-webhook.yaml" | sed "s/si-c10-scratch/$SCR/g; s/cycle10-scratch/cycle15-scratch/g" | KC apply -f - >/dev/null
 helm upgrade --install notification-service-c15 "$ROOT/deploy/notification-service" -n "$SCR" -f "$CDIR/scratch-notifier-values.yaml" \
   --set "image.repository=${NT_IMAGE%:*}" --set "image.tag=${NT_IMAGE##*:}" --wait --timeout 5m >/dev/null
 wait_for 90 "scratch notifier leader" test -n "$(KC get lease notification-service-c15 -o jsonpath='{.spec.holderIdentity}' 2>/dev/null)"

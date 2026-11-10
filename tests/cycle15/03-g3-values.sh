@@ -15,7 +15,17 @@ BT="$(node_sh "awk '/^btime/ {print \$2}' /proc/stat")"; jqchk "boot_time within
 H="$(drv_json get url="http://legacy-core.$ING.svc/api/health?range=300")"
 jqchk "CPU within 5 points of legacy-core's" "{\"a\": $(jq .value.cpu.percent <<<"$B"), \"l\": $(jq .body.cpu.percent <<<"$H")}" '(.a-.l)|fabs < 5'
 jqchk "memory within 1 point of legacy-core's" "{\"a\": $(jq .value.memory.used_percent <<<"$B"), \"l\": $(jq .body.memory.used_percent <<<"$H")}" '(.a-.l)|fabs < 1'
-jqchk "load1 within 0.1 of legacy-core's" "{\"a\": $(jq '.value.cpu.load[0]' <<<"$B"), \"l\": $(jq '.body.cpu.load[0]' <<<"$H")}" '(.a-.l)|fabs < 0.1'
+# Round 3: load1 compared against the node's OWN load1 TRACE (1 s resolution, read-only ssh, started before the agent and legacy values are read), not an instantaneous value. The agent's value is
+# the agent's own sample at `.value.at` (up to 5 s old) and legacy-core's sampler has its own phase, so each is compared with the node's load1 over the matching window, with a tolerance of
+# 0.1 PLUS the node's own load1 range over that window (proportional to how fast the node's load is changing).
+LTRACE="$LOCAL/g3-load-trace.txt"; ( node_sh "for i in \$(seq 1 22); do echo \$(date +%s.%N) \$(cut -d' ' -f1 /proc/loadavg); sleep 1; done" > "$LTRACE" 2>/dev/null ) & LPID=$!
+sleep 7
+LB="$(drv_json kv-get bucket=NODE_STATE key=$NODE)"; LH="$(drv_json get url="http://legacy-core.$ING.svc/api/health?range=300")"; LT="$(date +%s)"
+wait $LPID
+LA="$(jq .value.cpu.load[0] <<<"$LB")"; LAT="$(jq .value.at <<<"$LB")"; LL="$(jq '.body.cpu.load[0]' <<<"$LH")"
+echo "load1: agent $LA at $LAT, legacy $LL; node trace $(wc -l < "$LTRACE") points: $(awk '{printf "%s ", $2}' "$LTRACE")"
+check "load1: agent's value within 0.1 + (node's own load1 range within +/-5 s of the sample time) of the node's" bash -c "awk -v v=$LA -v at=$LAT 'NR>0 && \$1>=at-5 && \$1<=at+5 {n++; if(min==\"\"||\$2<min)min=\$2; if(max==\"\"||\$2>max)max=\$2} END{tol=0.1+(max-min); lo=min-0.1; hi=max+0.1; print \"agent\",v,\"node range\",min,max,\"n\",n; exit !(n>=5 && v>=lo && v<=hi)}' $LTRACE"
+check "load1: legacy-core's value within 0.1 of the node's load1 range over the 5 s before its read" bash -c "awk -v v=$LL -v lt=$LT 'NR>0 && \$1>=lt-12 && \$1<=lt+1 {n++; if(min==\"\"||\$2<min)min=\$2; if(max==\"\"||\$2>max)max=\$2} END{print \"legacy\",v,\"node range\",min,max,\"n\",n; exit !(n>=5 && v>=min-0.1 && v<=max+0.1)}' $LTRACE"
 NA="$(jq -r '.value.interfaces[]|select(.name=="bond0")|.rx_bytes' <<<"$A")"; NB="$(jq -r '.value.interfaces[]|select(.name=="bond0")|.rx_bytes' <<<"$B")"
 check "bond0 rx_bytes is monotonic" test "$NB" -ge "$NA"
 # D-7: the two windows are NOT aligned (the agent samples every 5 s, the node was read at its own moments): compare RATES, each over its own timestamps (agent: `at` of the two values).

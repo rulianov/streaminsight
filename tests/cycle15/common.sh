@@ -50,7 +50,7 @@ hs() { api "http://$REL.$SCR.svc$1"; }
 mainapi() { api "http://$MAIN.$ING.svc$1"; }
 node_sh() { ssh -o BatchMode=yes -o ConnectTimeout=8 "$NODE_SSH" "$@"; }         # READ-ONLY commands on the k3s node only (cat /proc/..., journalctl -k); never a write
 listen_bg() {    # listen_bg <file> <seconds> <subjects>: capture events into <file> in the background
-  ( drv_bg listen "subjects=$3" "seconds=$2" > "$1" 2>/dev/null ) &
+  ( drv_bg listen "subjects=$3" "seconds=$2" 2>/dev/null | grep -v '^-- ' > "$1" ) &    # the driver's "-- listen: 0 passed, 0 failed" trailer is dropped: the file is ONE JSON array (round 3: it caused the jq parse errors in G11)
 }
 codes_in() { jq -r '.[]|.env.data.code' "$1" 2>/dev/null | sort | tr '\n' ' ' | sed 's/ $//'; }          # sorted event codes of a listen capture
 

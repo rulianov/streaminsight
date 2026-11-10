@@ -7,6 +7,11 @@ echo "== G11"
 RUNS="${RUNS:-3}"
 SUBJ="si.v1.health.c15.shadow.event"
 wait_for 60 "a leader" test -n "$(leader)"
+# Round 3 rigor: a capture must be ONE valid, non-empty JSON array (a parse error is a FAIL, never an empty count), counts are per (node, code), duplicates are looked for in BOTH the
+# JetStream Nats-Msg-Id and the envelope id, and the resolved event (HIGH_CPU_OK) must also appear exactly once (a re-fire after failover would add a second HIGH_CPU or HIGH_CPU_OK).
+capvalid() { jq -e 'type=="array" and length>0' "$1" >/dev/null 2>&1; }
+ncode() { jq --arg n "$2" --arg c "$3" '[.[]|select(.env.data.node==$n and .env.data.code==$c)]|length' "$1" 2>/dev/null; }      # prints nothing on a parse error
+dups() { jq '([.[].msg_id]|length - (unique|length)) + ([.[].env.id]|length - (unique|length)) + ([.[]|select(.msg_id==null)]|length)' "$1" 2>/dev/null; }   # duplicates + missing ids
 for run in $(seq 1 "$RUNS"); do
   mode=$([[ $((run % 2)) == 1 ]] && echo term || echo kill)
   node="c15-lead-$run"; f="$LOCAL/g11-$run.json"
@@ -20,13 +25,18 @@ for run in $(seq 1 "$RUNS"); do
   if [[ $mode == term ]]; then check "run $run SIGTERM: standby leads within 5 s (+1 s polling)" test "$took" -le 6; else check "run $run kill -9: takeover within 20 s (+2 s polling)" test "$took" -le 22; fi
   check "run $run: the epoch increased" bash -c "(( $(epoch) > ${E0:-0} ))"
   wait; sleep 5
-  C="$(jq '[.[]|select(.env.data.code=="HIGH_CPU")]|length' "$f")"; check "run $run: HIGH_CPU raised exactly once across the failover (no re-fire)" test "$C" = 1
-  D="$(jq '[.[].msg_id]|length - (unique|length)' "$f")"; check "run $run: no outbox id published twice" test "$D" = 0
+  check "run $run: capture is one valid non-empty JSON array ($(jq length "$f" 2>/dev/null) events)" capvalid "$f"
+  C="$(ncode "$f" "$node" HIGH_CPU)"; check "run $run: HIGH_CPU for $node raised exactly once across the failover (no re-fire; got '${C}')" test "$C" = 1
+  C="$(ncode "$f" "$node" HIGH_CPU_OK)"; check "run $run: HIGH_CPU_OK for $node exactly once (got '${C}')" test "$C" = 1
+  D="$(dups "$f")"; check "run $run: no outbox id (Nats-Msg-Id or envelope id) published twice, none missing (got '${D}')" test "$D" = 0
   wait_for 60 "2 ready pods" bash -c "[[ \$(kubectl -n $SCR get deploy $REL -o jsonpath='{.status.readyReplicas}') == 2 ]]"
 done
 echo "== counter burst across a failover is reported once"
 f="$LOCAL/g11-burst.json"; listen_bg "$f" 60 "$SUBJ"; sleep 3
 drv_bg play scenario=udp node=c15-burst n=12 interval=2 >/dev/null 2>&1 &
 sleep 6; kill_pod "$(leader)"; wait; sleep 5
-C="$(jq '[.[]|select(.env.data.code=="KERNEL_UDP_DROPS")]|length' "$f")"; check "the UDP burst gave exactly one KERNEL_UDP_DROPS" test "$C" = 1
+check "burst capture is one valid non-empty JSON array" capvalid "$f"
+C="$(ncode "$f" c15-burst KERNEL_UDP_DROPS)"; check "the UDP burst gave exactly one KERNEL_UDP_DROPS for c15-burst (got '${C}')" test "$C" = 1
+check "burst: the reported count equals the injected drops (message 'dropped 500')" bash -c "jq -e '[.[]|select(.env.data.node==\"c15-burst\" and .env.data.code==\"KERNEL_UDP_DROPS\")|.env.data.message|test(\"dropped 500 UDP\")]|all' '$f'"
+D="$(dups "$f")"; check "burst: no outbox id published twice (got '${D}')" test "$D" = 0
 finish

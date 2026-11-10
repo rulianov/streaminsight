@@ -5,9 +5,9 @@
 source "$(dirname "$0")/common.sh"
 echo "== G9"
 HOURS="${HOURS:-24}"
-drv_bg events-window "subjects=si.v1.health.event,si.v1.health.shadow.event" "hours=$HOURS" > "$LOCAL/g9-window.json"
+drv_bg events-window "subjects=si.v1.health.event,si.v1.health.shadow.event" "hours=$HOURS" | grep -v '^-- ' > "$LOCAL/g9-window.json"     # the driver's "-- ..." trailer line is dropped (round 3: it broke json.load)
 KC cp "$LOCAL/g9-window.json" si15-drv:/tmp/g9-window.json >/dev/null 2>&1
 drv g9-compare file=/tmp/g9-window.json
 check "the notifier subscribes to exactly si.v1.health.event" bash -c "kubectl -n $STG get deploy notification-service -o json | jq -e '.spec.template.spec.containers[0].env[]|select(.name==\"NT_HEALTH_SUBJECT\")|.value==\"si.v1.health.event\"'"
-echo "legacy events in the window: $(jq '[.[]|select(.subject==\"si.v1.health.event\")]|length' "$LOCAL/g9-window.json"), shadow: $(jq '[.[]|select(.subject==\"si.v1.health.shadow.event\")]|length' "$LOCAL/g9-window.json")"
+echo "legacy events in the window: $(jq '[.[]|select(.subject=="si.v1.health.event")]|length' "$LOCAL/g9-window.json"), shadow: $(jq '[.[]|select(.subject=="si.v1.health.shadow.event")]|length' "$LOCAL/g9-window.json")"
 finish
