@@ -302,7 +302,12 @@ def run(interval_s: float = 5.0) -> int:                       # pragma: no cove
                 pass
         teardown = Teardown(kube, log=lambda *a, **k: print(json.dumps({"teardown": a, **k}), flush=True))
         holder: dict[str, dict[str, float]] = {"sample": {}}
-        guard = GuardLoop(lambda: holder["sample"], publish, teardown.l1, Guard(a5=a5))
+        rules = DEFAULT_RULES
+        test_pods = os.environ.get("C14_TEST_PODS_ABOVE")             # G1 self-test: the pod ABORT threshold is lowered to baseline + 3 (the gate script sets it)
+        if test_pods:
+            from dataclasses import replace
+            rules = tuple(replace(r, hold=None, abort=float(test_pods)) if r.name == "pods" else r for r in rules)
+        guard = GuardLoop(lambda: holder["sample"], publish, teardown.l1, Guard(rules, a5=a5 and not test_pods))
         while True:
             holder["sample"] = await collect()                      # async collection, then the (blocking: API calls on abort) tick on a thread
             await loop.run_in_executor(None, guard.tick)

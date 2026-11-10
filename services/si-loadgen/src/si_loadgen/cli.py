@@ -8,7 +8,7 @@ import time
 
 from . import __version__
 
-COMMANDS = ("pace", "assets", "mcast-tx", "srt-gen", "kvsim", "synth", "drive", "guard", "collect", "nodeprobe", "reap", "version")
+COMMANDS = ("pace", "assets", "mcast-tx", "srt-gen", "kvsim", "synth", "drive", "guard", "collect", "nodeprobe", "reap", "nats-setup", "pgcaps", "version")
 
 
 def _env(name: str, default: str | None = None) -> str:
@@ -59,17 +59,22 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "drive":
         from .drive import ClusterEnv, NodeBudget, headroom, run_stage, steps_for
         from .kubeapi import BenchGuardKube, KubeApi
-        stage = _env("STAGE")
         plan = json.load(open(_env("C14_PLAN", "/etc/c14/plan.json")))
-        cfg = plan["stages"][stage]
         h = headroom(int(plan["pods_at_g0"]), plan.get("a5", False))
         budget = NodeBudget(int(plan["allocatable_cpu_m"]), int(plan["allocatable_mem"]), int(plan["nonbench_cpu_m"]), int(plan["nonbench_mem"]), int(plan["quota_pods"]))
         kube = BenchGuardKube(KubeApi())
-        kind = "sleep" if stage == "P" else "d"
-        env = ClusterEnv(kube, "si-c14-bench", kind, int(cfg.get("mbps", 0)), plan.get("sleep_image", ""))
-        result = run_stage(stage, cfg.get("steps") or steps_for(stage, h), float(cfg.get("mbps", 0)), env, budget, int(plan["pods_at_g0"]), plan.get("a5", False))
-        print(json.dumps(result.__dict__, default=str))
-        return 0 if result.status == "pass" else 1
+        code = 0
+        for stage in [s for s in _env("STAGE").split(",") if s]:
+            cfg = plan["stages"][stage]
+            ns = cfg.get("namespace", "si-c14-bench")
+            env = ClusterEnv(kube, ns, "sleep" if stage == "P" else "d", int(cfg.get("mbps", 0)), plan.get("sleep_image", ""), enabled_max=cfg.get("enabled_max"))
+            result = run_stage(stage, cfg.get("steps") or steps_for(stage, h), float(cfg.get("mbps", 0)), env, budget, int(plan["pods_at_g0"]), plan.get("a5", False),
+                               fake=bool(cfg.get("fake")))
+            print(json.dumps(result.__dict__, default=str), flush=True)
+            if result.status != "pass":
+                code = 1
+                break                                           # a failed or aborted stage ends the sequence (the guard has already run L1)
+        return code
     if cmd == "guard":
         from .guard import run
         return run()
@@ -80,6 +85,15 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "nodeprobe":
         from .nodeprobe import run
         return run(_env("C14_NATS_URL"))
+    if cmd == "pgcaps":
+        from .pgcaps import main as pgcaps
+        return pgcaps(args)
+    if cmd == "nats-setup":
+        import asyncio
+        from .natssetup import setup
+        streams = json.loads(_env("C14_STREAMS"))
+        print(json.dumps(asyncio.run(setup(_env("C14_NATS_URL"), streams))))
+        return 0
     if cmd == "reap":
         from .kubeapi import BenchGuardKube, KubeApi
         from .reap import main_json, run_once

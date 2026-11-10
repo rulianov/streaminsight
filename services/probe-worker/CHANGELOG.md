@@ -5,7 +5,7 @@
   `file:///opt/si-loadgen/ts/<n>.ts?realtime=1&mbps=<n>` starts the pacer (`PROBE_TEST_PACER`, default `/opt/si-loadgen/bin/si-pace`, present only in the `-bench` image) as a
   supervised child that sends the stream at its real rate to `127.0.0.1:<free port>`; the UNMODIFIED receiver child gets `udp://127.0.0.1:<port>`. Without the env, with a
   path outside `/opt/si-loadgen/ts/`, without `realtime=1`, or without the pacer binary, `file://` is a `ConfigError` naming the field (exit 2): production cannot use it.
-  KV state gains `test_pacer {pid, restarts, mbps}` only for such pods. The pacer is restarted after 1 s if it exits and is stopped with the pod.
+  KV state gains `test_pacer {pid, restarts, mbps, cpu_s}` only for such pods (`cpu_s` = the pacer's utime+stime, so the benchmark can subtract it from the pod cgroup's CPU). The pacer is restarted after 1 s if it exits and is stopped with the pod.
 - `-bench` image variant: `prepare-context.sh --bench` adds the si-loadgen pacer and the TS assets (`Dockerfile` stage `bench`); the default stage (production) is unchanged.
 - Default behaviour (env unset, no file:// url) is unchanged; the 1.1.0 tests pass untouched.
 

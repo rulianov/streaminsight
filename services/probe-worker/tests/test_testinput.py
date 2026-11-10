@@ -130,7 +130,9 @@ class Supervisor(unittest.TestCase):
             time.sleep(0.02)
         self.assertEqual(sup.restarts, 1)
         self.assertEqual(len(procs), 2)
-        self.assertEqual(sup.state(), {"pid": 4242, "restarts": 1, "mbps": 20.0})
+        state = sup.state()
+        self.assertEqual({k: state[k] for k in ("pid", "restarts", "mbps")}, {"pid": 4242, "restarts": 1, "mbps": 20.0})
+        self.assertIn("cpu_s", state)                            # None here: pid 4242 is not a real process
         sup.stop()
         self.assertTrue(procs[1][1].terminated)
 

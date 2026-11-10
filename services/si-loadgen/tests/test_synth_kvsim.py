@@ -108,3 +108,56 @@ class Sim(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NatsSetup(unittest.TestCase):
+    def test_stream_specs_follow_the_design(self):
+        from si_loadgen.natssetup import seconds, stream_specs
+        streams = {"telemetry": {"maxAge": "10m", "maxBytes": 1073741824}, "events": {"maxAge": "1h", "maxBytes": 268435456}, "kvStateShadow": {"maxBytes": 1},
+                   "kvState": {"ttl": "90s", "maxBytes": 2}, "kvResults": {"maxBytes": 3}}
+        specs = stream_specs(streams)
+        self.assertEqual(specs["TELEMETRY"]["max_age"], 600)
+        self.assertEqual(specs["EVENTS"]["max_age"], 3600)
+        self.assertEqual(specs["SOURCE_STATE"]["ttl"], 90)
+        self.assertEqual(set(specs), {"TELEMETRY", "EVENTS", "SOURCE_STATE_SHADOW", "SOURCE_STATE", "C14_RESULTS"})
+        self.assertEqual(seconds("2h"), 7200)
+        with self.assertRaises(ValueError):
+            seconds("10")
+
+
+class PgCaps(unittest.TestCase):
+    def test_summarize_and_a_real_http_burst_against_a_stub_that_sheds_load(self):
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from si_loadgen import pgcaps
+        gate = threading.BoundedSemaphore(3)
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if gate.acquire(blocking=False):
+                    time.sleep(0.01)
+                    gate.release()
+                    self.send_response(200)
+                else:
+                    self.send_response(503)
+                    self.send_header("Retry-After", "1")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        url = f"http://127.0.0.1:{srv.server_address[1]}/x"
+        with ThreadPoolExecutor(max_workers=20) as ex:
+            results = list(ex.map(lambda i: pgcaps.fire(url), range(200)))
+        figures = pgcaps.summarize(results, [{"alarm-service-api": 2}, {"alarm-service-api": 3}], cap=3, pool_timeout_s=5, concurrency=20, idle_after={"alarm-service-api": 1})
+        self.assertEqual((figures["peak_per_pod"], figures["hung"], figures["requests"]), (3.0, 0, 200))
+        self.assertTrue(figures["idle_returns_to_min"])
+        self.assertTrue({s for s, _ in results} <= {200, 503})
+        self.assertEqual(figures["count_503"], sum(1 for s, _ in results if s == 503))
+        bad = pgcaps.summarize([(0, 40.0), (200, 0.1)], [{"a": 4}], cap=3, pool_timeout_s=5, concurrency=40)
+        self.assertEqual((bad["hung"], bad["peak_per_pod"]), (1, 4.0))

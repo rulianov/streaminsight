@@ -1,0 +1,107 @@
+{{- /* D3: a private bench operator = the unmodified source-controller image, its own Lease, the bench NATS, the probe template of deploy/si-loadgen/bench-templates. */}}
+{{- $ns := .Values.namespaces.bench }}
+{{- $target := .Values.operator.targetNamespace }}
+{{- if not (has $target (list .Values.namespaces.bench .Values.namespaces.cp)) }}{{ fail "operator.targetNamespace must be a bench namespace" }}{{ end }}
+{{- $tpl := ternary "cp" "bench" (eq $target .Values.namespaces.cp) }}
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: c14-operator-config, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+data:
+  config.json: |
+{{ .Values.operator.config | toPrettyJson | indent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: c14-operator-templates, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+data:
+  pod-template.yaml: |
+{{ .Files.Get (printf "bench-templates/%s/pod-template.yaml" $tpl) | indent 4 }}
+  pod-variants.yaml: |
+{{ .Files.Get (printf "bench-templates/%s/pod-variants.yaml" $tpl) | indent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata: { name: c14-operator, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+spec:
+  selector: { app: c14-operator }
+  ports: [{ name: http, port: 8080, targetPort: 8080 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: c14-operator, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+spec:
+  replicas: {{ .Values.operator.replicas }}
+  strategy: { type: RollingUpdate, rollingUpdate: { maxSurge: 1, maxUnavailable: 1 } }
+  selector: { matchLabels: { app: c14-operator } }
+  template:
+    metadata:
+      labels: { app: c14-operator, {{ include "c14.flowInfra" . }} }
+      annotations:
+        checksum/config: {{ .Values.operator.config | toJson | sha256sum }}
+        checksum/templates: {{ .Files.Get (printf "bench-templates/%s/pod-template.yaml" $tpl) | sha256sum }}
+    spec:
+      {{- include "c14.common" . | nindent 6 }}
+      serviceAccountName: c14-operator
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 20
+      securityContext: {{- include "c14.podSecurity" . | nindent 8 }}
+      containers:
+        - name: operator
+          image: {{ required "images.sourceController is required" .Values.images.sourceController | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          args: ["run"]
+          ports: [{ name: http, containerPort: 8080 }]
+          env:
+            - { name: SC_CONFIG_FILE, value: /etc/source-controller/config.json }
+            - { name: SC_NAMESPACE, value: {{ $target | quote }} }
+            - { name: SC_SELF_NAMESPACE, value: {{ $ns | quote }} }
+            - { name: SC_DEFAULT_IMAGE, value: {{ required "images.probe is required" .Values.images.probe | quote }} }
+            - { name: SC_NATS_URL, value: {{ include "c14.natsUrl" . | quote }} }
+            - { name: SC_TEMPLATE_DIR, value: /bench-templates }
+            - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+          securityContext: {{- include "c14.containerSecurity" . | nindent 12 }}
+          livenessProbe: { httpGet: { path: /healthz, port: http }, initialDelaySeconds: 20, periodSeconds: 15, timeoutSeconds: 3, failureThreshold: 6 }
+          readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 10, timeoutSeconds: 3 }
+          resources: {{- toYaml .Values.operator.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/source-controller, readOnly: true }
+            - { name: templates, mountPath: /bench-templates, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: config, configMap: { name: c14-operator-config } }
+        - { name: templates, configMap: { name: c14-operator-templates } }
+        - { name: tmp, emptyDir: { sizeLimit: 32Mi } }
+{{- /* what every probe pod of the bench namespaces mounts or reads: settings (PROBE_TEST_INPUTS only here), the si-media claim, the NATS of the bench */}}
+{{- range $n := list .Values.namespaces.bench .Values.namespaces.cp }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: probe-worker-settings, namespace: {{ $n }}, labels: { {{ include "c14.flow" $ }} } }
+data:
+  PROBE_NATS_URL: {{ include "c14.natsUrl" $ | quote }}
+  PROBE_SHADOW: "true"
+  PROBE_ACTIVE: "true"
+  PROBE_STATE_INTERVAL_S: {{ $.Values.probeSettings.stateIntervalSeconds | quote }}
+  PROBE_RCVBUF_BYTES: {{ int64 $.Values.probeSettings.rcvbufBytes | quote }}
+  PROBE_SRT_RECEIVER: auto
+  PROBE_CAPTURE_DIR: /var/lib/streamscope/captures
+  PROBE_THUMBNAIL_SLOTS: "4"
+  PROBE_TS_ANALYSIS_URL: {{ $.Values.probeSettings.tsAnalysisUrl | quote }}
+  PROBE_CATALOG_URL: {{ $.Values.probeSettings.catalogUrl | quote }}
+  PROBE_RING_DIR: /var/lib/si-ring
+  PROBE_SUPERVISOR: process
+  {{- if $.Values.probeSettings.testInputs }}
+  PROBE_TEST_INPUTS: "1"
+  PROBE_TEST_PACER: /opt/si-loadgen/bin/si-pace
+  {{- end }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: si-media, namespace: {{ $n }}, labels: { {{ include "c14.flow" $ }} } }
+spec:
+  accessModes: [ReadWriteMany]
+  resources: { requests: { storage: {{ $.Values.mediaPvc.size }} } }
+  {{- if $.Values.mediaPvc.storageClass }}
+  storageClassName: {{ $.Values.mediaPvc.storageClass | quote }}
+  {{- end }}
+{{- end }}

@@ -1,0 +1,48 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- /* Egress of every bench pod: DNS, the bench namespaces, the kube-apiserver. NOT the internet, NOT 192.0.2.159, NOT other namespaces. Pods labelled c14-pg=ro or
+        c14-shared-nats=ro may additionally reach PostgreSQL / the shared NATS (the guard's read-only access, the scratch services of G10 and stage T). */}}
+{{- range $n := list .Values.namespaces.bench .Values.namespaces.cp }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: c14-egress, namespace: {{ $n }}, labels: { {{ include "c14.flow" $ }} } }
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $.Values.networkPolicy.dnsNamespace }} } } }]
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - to:
+        - namespaceSelector: { matchLabels: { streaminsight.io/bench: c14 } }
+    {{- with $.Values.networkPolicy.apiServerCidrs }}
+    - to:
+        {{- range . }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
+      ports:
+        {{- range $.Values.networkPolicy.apiServerPorts }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: c14-egress-data, namespace: {{ $n }}, labels: { {{ include "c14.flow" $ }} } }
+spec:
+  podSelector: { matchExpressions: [{ key: c14-pg, operator: In, values: ["ro", "rw"] }] }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $.Values.networkPolicy.dataNamespace }} } } }]
+      ports: [{ protocol: TCP, port: 5432 }, { protocol: TCP, port: 9187 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: c14-egress-shared-nats, namespace: {{ $n }}, labels: { {{ include "c14.flow" $ }} } }
+spec:
+  podSelector: { matchLabels: { c14-shared-nats: ro } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $.Values.networkPolicy.dataNamespace }} } } }]
+      ports: [{ protocol: TCP, port: 4222 }, { protocol: TCP, port: 8222 }]
+{{- end }}
+{{- end }}

@@ -118,7 +118,7 @@ class Stage(unittest.TestCase):
         self.assertEqual((r.status, r.steps_done, r.top_admitted), ("pass", [10, 20], 20))
         self.assertEqual(env.populations, [10, 20, 0])
         self.assertEqual(env.l1, [])
-        self.assertEqual([e["event"] for e in env.events if e["event"].startswith("step")], ["step.start", "step.done", "step.start", "step.done"])
+        self.assertEqual([e["event"] for e in env.events if e["event"].startswith("step")], ["step.start", "step.ready", "step.done", "step.start", "step.ready", "step.done"])
 
     def test_inadmissible_step_is_skipped_and_the_last_admitted_is_the_top(self):
         env = Fake()
@@ -158,3 +158,31 @@ class Stage(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Fake2(unittest.TestCase):
+    def test_fake_node_stages_are_bounded_by_the_cp_quota_not_the_node(self):
+        self.assertTrue(D.admit(2000, 5, BUDGET, 200, fake=True)[0])
+        self.assertFalse(D.admit(5101, 5, BUDGET, 0, fake=True)[0])
+        self.assertFalse(D.admit(2000, 5, BUDGET, 200)[0])                  # the same population on the real node is refused
+        self.assertEqual(D.steps_for("C2", 119), [2000])
+        self.assertEqual(D.steps_for("C2P", 119), [50])
+        self.assertEqual(D.hold_seconds("C2", 2000, True), 1800)
+
+    def test_c1_enabled_cap_counts_disabled_crs_as_ready(self):
+        class Api:
+            def __init__(self):
+                self.created = []
+
+            def list(self, kind, ns, sel=""):
+                return []
+
+            def create(self, kind, ns, body):
+                self.created.append(body)
+
+        kube = Api()
+        env = D.ClusterEnv(kube, "si-c14-bench", "d", 5, enabled_max=3)
+        env.bucket = D.TokenBucket(1000, 1000)
+        env.set_population(5)
+        flags = [c["spec"]["enabled"] for c in kube.created]
+        self.assertEqual(flags, [True, True, True, False, False])

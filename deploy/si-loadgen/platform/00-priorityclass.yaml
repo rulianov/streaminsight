@@ -1,0 +1,8 @@
+# A1. Bench pods never preempt real pods and are preempted first (design D4).
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: { name: si-bench, labels: { streaminsight.io/bench: c14 } }
+value: -1000
+preemptionPolicy: Never
+globalDefault: false
+description: "cycle 14 benchmark pods: never preempt, always preempted first"

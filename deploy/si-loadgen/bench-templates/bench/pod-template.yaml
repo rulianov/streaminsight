@@ -1,0 +1,91 @@
+# The per-source probe Pod (docs/cycle12-probe-worker.md section 9.2). NOT a Helm template: tests/cycle12/fixture/fixture.py renders it (cycle 12) and
+# the cycle 13 operator reuses it unchanged, so the probe sees the same annotations, env and mounts either way.
+#
+# Placeholders are the strings @NAME@ ... (replaced as whole values). This file is the `cni` base: normal pod network, memory ring, no passphrase.
+# deploy/probe-worker/pod-variants.yaml holds the three patches the renderer applies on top (multicast-host, disk-ring, passphrase).
+# One container, no Service, no readiness probe (nothing selects probe pods), no ServiceAccount token, no capabilities.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "@NAME@"
+  namespace: si-c14-bench
+  labels:
+    app.kubernetes.io/name: probe-worker
+    streaminsight.io/bench: c14
+    streaminsight.io/bench-role: workload
+    app.kubernetes.io/version: "@VERSION@"
+    streaminsight.io/source-key: "@SOURCE_KEY@"
+    streaminsight.io/probe-class: "@CLASS@"
+    streaminsight.io/fixture: cycle12
+  annotations:
+    streaminsight.io/spec: "@SPEC_JSON@"
+    streaminsight.io/source-name: "@CR_NAME@"
+    streaminsight.io/spec-generation: "@GENERATION@"
+  ownerReferences:
+    - apiVersion: streaminsight.io/v1alpha1
+      kind: LiveSource
+      name: "@CR_NAME@"
+      uid: "@CR_UID@"
+      controller: false
+      blockOwnerDeletion: false
+spec:
+  restartPolicy: Always
+  priorityClassName: si-bench
+  terminationGracePeriodSeconds: 90        # D4: stop receiver, flush a recording, publish `stopped`, drain NATS (<= 20 s)
+  automountServiceAccountToken: false
+  serviceAccountName: probe-worker         # no Role, no RoleBinding
+  enableServiceLinks: false                # no env var per Service in the namespace
+  tolerations:                             # plan 5.6: leave an unreachable node after 30 s
+    - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 30 }
+    - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 30 }
+  securityContext:
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    fsGroupChangePolicy: OnRootMismatch    # never walk the whole si-media subPath (thousands of captures) at every pod start
+    runAsNonRoot: true
+    seccompProfile: { type: RuntimeDefault }
+    appArmorProfile: { type: Unconfined }  # the k3s value (plan 10.5)
+  containers:
+    - name: probe
+      image: "@IMAGE@"
+      imagePullPolicy: IfNotPresent
+      envFrom:
+        - configMapRef: { name: probe-worker-settings }
+      env:
+        - { name: PROBE_SOURCE_NAME, valueFrom: { fieldRef: { fieldPath: "metadata.annotations['streaminsight.io/source-name']" } } }
+        - { name: POD_NAME, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+        - { name: POD_UID, valueFrom: { fieldRef: { fieldPath: metadata.uid } } }
+        - { name: NODE_NAME, valueFrom: { fieldRef: { fieldPath: spec.nodeName } } }
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }      # SO_TIMESTAMPNS, SO_RXQ_OVFL, IP_ADD_MEMBERSHIP, SO_RCVBUF need none (design 0; gate R1 proves it)
+      resources:                           # no CPU limit (plan 5.4); the memory limit adds the receive queue and the thumbnail decode
+        requests: { cpu: "@CPU@", memory: "@MEM_REQUEST@" }
+        limits: { memory: "@MEM_LIMIT@" }
+      livenessProbe:                       # backstop of the in-process watchdog: the heartbeat file must be fresh
+        exec:
+          command: ["/bin/sh", "-c", "test $(( $(date +%s) - $(stat -c %Y /run/si-probe/heartbeat) )) -lt 60"]
+        initialDelaySeconds: 30
+        periodSeconds: 30
+        timeoutSeconds: 5
+        failureThreshold: 2
+      volumeMounts:
+        - { name: config, mountPath: /etc/si-probe, readOnly: true }
+        - { name: captures, mountPath: /var/lib/streamscope/captures, subPath: captures }
+        - { name: slots, mountPath: /var/lib/streamscope/captures/.thumbnail-slots }
+        - { name: run, mountPath: /run/si-probe }
+        - { name: tmp, mountPath: /tmp }
+  volumes:
+    - name: config
+      projected:
+        defaultMode: 0440
+        sources:
+          - downwardAPI:
+              items:
+                - { path: spec.json, fieldRef: { fieldPath: "metadata.annotations['streaminsight.io/spec']" } }
+    - { name: captures, persistentVolumeClaim: { claimName: si-media } }
+    - { name: slots, hostPath: { path: /var/lib/streaminsight/thumbnail-slots, type: Directory } }   # created by probe-worker-node (not DirectoryOrCreate)
+    - { name: run, emptyDir: { medium: Memory, sizeLimit: 1Mi } }
+    - { name: tmp, emptyDir: { sizeLimit: 64Mi } }

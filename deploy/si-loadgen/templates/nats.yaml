@@ -1,0 +1,81 @@
+{{- /* D2: a private bench NATS; JetStream on an emptyDir with a size limit (never the shared NATS, never a PVC). */}}
+{{- $ns := .Values.namespaces.bench }}
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: c14-nats-config, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+data:
+  nats.conf: |
+    port: 4222
+    http: 8222
+    server_name: c14-nats
+    max_payload: 8MB
+    jetstream {
+      store_dir: /data
+      max_file_store: {{ .Values.nats.jetstreamSize | replace "Gi" "GB" | replace "Mi" "MB" }}
+      max_memory_store: 256MB
+    }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: c14-nats, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+spec:
+  selector: { app: c14-nats }
+  ports:
+    - { name: client, port: 4222, targetPort: 4222 }
+    - { name: monitor, port: 8222, targetPort: 8222 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: c14-nats, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: c14-nats } }
+  template:
+    metadata: { labels: { app: c14-nats, {{ include "c14.flowInfra" . }} } }
+    spec:
+      {{- include "c14.common" . | nindent 6 }}
+      automountServiceAccountToken: false
+      securityContext: {{- include "c14.podSecurity" . | nindent 8 }}
+      containers:
+        - name: nats
+          image: {{ .Values.images.nats | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          args: ["-c", "/etc/nats/nats.conf"]
+          ports: [{ name: client, containerPort: 4222 }, { name: monitor, containerPort: 8222 }]
+          securityContext: {{- include "c14.containerSecurity" . | nindent 12 }}
+          readinessProbe: { httpGet: { path: /healthz, port: monitor }, periodSeconds: 5 }
+          resources: {{- toYaml .Values.nats.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/nats, readOnly: true }
+            - { name: data, mountPath: /data }
+      volumes:
+        - { name: config, configMap: { name: c14-nats-config } }
+        - { name: data, emptyDir: { sizeLimit: {{ .Values.nats.jetstreamSize }} } }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: c14-nats-setup
+  namespace: {{ $ns }}
+  labels: { {{ include "c14.flowInfra" . }} }
+  annotations: { helm.sh/hook: post-install, helm.sh/hook-delete-policy: before-hook-creation }
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata: { labels: { {{ include "c14.flowInfra" . }} } }
+    spec:
+      {{- include "c14.common" . | nindent 6 }}
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext: {{- include "c14.podSecurity" . | nindent 8 }}
+      containers:
+        - name: setup
+          image: {{ required "images.loadgen is required" .Values.images.loadgen | quote }}
+          args: ["nats-setup"]
+          env:
+            - { name: C14_NATS_URL, value: {{ include "c14.natsUrl" . | quote }} }
+            - { name: C14_STREAMS, value: {{ .Values.nats.streams | toJson | quote }} }
+          securityContext: {{- include "c14.containerSecurity" . | nindent 12 }}
+          resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }

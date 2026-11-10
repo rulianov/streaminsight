@@ -1,0 +1,77 @@
+{{- $ns := .Values.namespaces.bench }}
+{{- if .Values.guard.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: c14-guard, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+data:
+  state: run
+  reason: ""
+  {{- if .Values.guard.deadlineEpoch }}
+  deadline: {{ .Values.guard.deadlineEpoch | quote }}
+  {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: c14-guard, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: c14-guard } }
+  template:
+    metadata: { labels: { app: c14-guard, {{ include "c14.flowInfra" . }}, c14-shared-nats: "ro" } }
+    spec:
+      {{- include "c14.common" . | nindent 6 }}
+      serviceAccountName: c14-guard
+      automountServiceAccountToken: true
+      securityContext: {{- include "c14.podSecurity" . | nindent 8 }}
+      containers:
+        - name: guard
+          image: {{ required "images.loadgen is required" .Values.images.loadgen | quote }}
+          args: ["guard"]
+          env:
+            - { name: C14_NATS_URL, value: {{ include "c14.natsUrl" . | quote }} }
+            - { name: C14_NODE, value: {{ .Values.node | quote }} }
+            - { name: C14_SHARED_NATS_URL, value: {{ .Values.guard.sharedNatsUrl | quote }} }
+            - { name: C14_SHARED_NATS_MON, value: {{ .Values.guard.sharedNatsMonitor | quote }} }
+            {{- if .Values.guard.testPodsAbove }}
+            - { name: C14_TEST_PODS_ABOVE, value: {{ .Values.guard.testPodsAbove | quote }} }
+            {{- end }}
+            {{- if .Values.guard.a5 }}
+            - { name: C14_A5, value: "1" }
+            {{- end }}
+          securityContext: {{- include "c14.containerSecurity" . | nindent 12 }}
+          resources: {{- toYaml .Values.guard.resources | nindent 12 }}
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: { sizeLimit: 16Mi } }]
+{{- end }}
+{{- if .Values.reaper.enabled }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: { name: c14-reaper, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+spec:
+  schedule: {{ .Values.reaper.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 100
+      template:
+        metadata: { labels: { {{ include "c14.flowInfra" . }} } }
+        spec:
+          {{- include "c14.common" . | nindent 10 }}
+          restartPolicy: Never
+          serviceAccountName: c14-reaper
+          automountServiceAccountToken: true
+          securityContext: {{- include "c14.podSecurity" . | nindent 12 }}
+          containers:
+            - name: reaper
+              image: {{ required "images.loadgen is required" .Values.images.loadgen | quote }}
+              args: ["reap"]
+              securityContext: {{- include "c14.containerSecurity" . | nindent 16 }}
+              resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { memory: 128Mi } }
+              volumeMounts: [{ name: tmp, mountPath: /tmp }]
+          volumes: [{ name: tmp, emptyDir: { sizeLimit: 8Mi } }]
+{{- end }}

@@ -1,0 +1,170 @@
+{{- $ns := .Values.namespaces.bench }}
+{{- if .Values.driver.stage }}
+{{- /* one Job per stage: helm upgrade --set driver.stage=D20; the plan comes from values (the run script fills pods_at_g0 and the budget from G0) */}}
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: c14-plan, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+data:
+  plan.json: {{ .Values.driver.plan | toJson | quote }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: { name: {{ printf "c14-driver-%s" (lower (.Values.driver.stage | replace "," "-")) }}, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata: { labels: { {{ include "c14.flowInfra" . }} } }
+    spec:
+      {{- include "c14.common" . | nindent 6 }}
+      restartPolicy: Never
+      serviceAccountName: c14-driver
+      automountServiceAccountToken: true
+      securityContext: {{- include "c14.podSecurity" . | nindent 8 }}
+      containers:
+        - name: driver
+          image: {{ required "images.loadgen is required" .Values.images.loadgen | quote }}
+          args: ["drive"]
+          env:
+            - { name: STAGE, value: {{ .Values.driver.stage | quote }} }
+            - { name: C14_PLAN, value: /etc/c14/plan.json }
+          securityContext: {{- include "c14.containerSecurity" . | nindent 12 }}
+          resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 256Mi } }
+          volumeMounts: [{ name: plan, mountPath: /etc/c14, readOnly: true }, { name: tmp, mountPath: /tmp }]
+      volumes:
+        - { name: plan, configMap: { name: c14-plan } }
+        - { name: tmp, emptyDir: { sizeLimit: 8Mi } }
+{{- end }}
+{{- /* stage S: SRT listener generators, 25 listeners per pod, one ClusterIP Service each */}}
+{{- range $k := until (int .Values.srtGenerators.count) }}
+---
+apiVersion: v1
+kind: Service
+metadata: { name: {{ printf "c14-gen-srt-%d" $k }}, namespace: {{ $ns }}, labels: { {{ include "c14.flowWorkload" $ }} } }
+spec:
+  selector: { app: {{ printf "c14-gen-srt-%d" $k }} }
+  ports:
+    {{- range $i := until (int $.Values.srtGenerators.listeners) }}
+    - { name: {{ printf "srt%d" $i }}, port: {{ add 9000 $i }}, targetPort: {{ add 9000 $i }}, protocol: UDP }
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: {{ printf "c14-gen-srt-%d" $k }}, namespace: {{ $ns }}, labels: { {{ include "c14.flowWorkload" $ }} } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: {{ printf "c14-gen-srt-%d" $k }} } }
+  template:
+    metadata: { labels: { app: {{ printf "c14-gen-srt-%d" $k }}, {{ include "c14.flowWorkload" $ }} } }
+    spec:
+      {{- include "c14.common" $ | nindent 6 }}
+      automountServiceAccountToken: false
+      securityContext: {{- include "c14.podSecurity" $ | nindent 8 }}
+      containers:
+        - name: gen
+          image: {{ required "images.loadgen is required" $.Values.images.loadgen | quote }}
+          args: ["srt-gen"]
+          env:
+            - { name: C14_ASSET, value: {{ printf "/opt/si-loadgen/ts/%d.ts" (int $.Values.srtGenerators.mbps) | quote }} }
+            - { name: C14_MBPS, value: {{ $.Values.srtGenerators.mbps | quote }} }
+            - { name: C14_LISTENERS, value: {{ $.Values.srtGenerators.listeners | quote }} }
+          securityContext: {{- include "c14.containerSecurity" $ | nindent 12 }}
+          resources: { requests: { cpu: {{ printf "%dm" (add 100 (mul 80 (int $.Values.srtGenerators.listeners))) | quote }}, memory: 256Mi }, limits: { memory: 1Gi } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: { sizeLimit: 16Mi } }]
+{{- end }}
+{{- if .Values.mcast.enabled }}
+{{- /* stage M (approval A2): hostNetwork sender on the dummy interface si-bench0 ONLY (mcast.py refuses anything else). NET_RAW for SO_BINDTODEVICE. */}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: c14-mcast-tx, namespace: {{ $ns }}, labels: { {{ include "c14.flowWorkload" . }} } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: c14-mcast-tx } }
+  template:
+    metadata: { labels: { app: c14-mcast-tx, {{ include "c14.flowWorkload" . }} } }
+    spec:
+      {{- include "c14.common" . | nindent 6 }}
+      automountServiceAccountToken: false
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector: { kubernetes.io/hostname: {{ .Values.node | quote }} }
+      securityContext: { seccompProfile: { type: RuntimeDefault }, appArmorProfile: { type: Unconfined } }
+      containers:
+        - name: tx
+          image: {{ required "images.loadgen is required" .Values.images.loadgen | quote }}
+          args: ["mcast-tx"]
+          env:
+            - { name: C14_ASSET, value: {{ printf "/opt/si-loadgen/ts/%d.ts" (int .Values.mcast.mbps) | quote }} }
+            - { name: C14_GROUPS, value: {{ .Values.mcast.groups | quote }} }
+            - { name: C14_PORT, value: {{ .Values.mcast.port | quote }} }
+            - { name: C14_DISTINCT_PORTS, value: {{ ternary "1" "0" .Values.mcast.distinctPorts | quote }} }
+            - { name: C14_MBPS, value: {{ .Values.mcast.mbps | quote }} }
+          securityContext:
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL], add: [NET_RAW] }
+          resources: { requests: { cpu: 500m, memory: 256Mi }, limits: { memory: 1Gi } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: { sizeLimit: 16Mi } }]
+{{- end }}
+{{- /* stages C2-C4 (approval A4): the probe simulator on fake nodes, one pod per 1,000 simulated sources */}}
+{{- range $i := until (int .Values.kvsim.shards) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: {{ printf "c14-kvsim-%d" $i }}, namespace: {{ $.Values.namespaces.cp }}, labels: { {{ include "c14.flowWorkload" $ }} } }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: {{ printf "c14-kvsim-%d" $i }} } }
+  template:
+    metadata: { labels: { app: {{ printf "c14-kvsim-%d" $i }}, {{ include "c14.flowWorkload" $ }} } }
+    spec:
+      {{- include "c14.common" $ | nindent 6 }}
+      serviceAccountName: c14-kvsim
+      automountServiceAccountToken: true
+      securityContext: {{- include "c14.podSecurity" $ | nindent 8 }}
+      containers:
+        - name: kvsim
+          image: {{ required "images.loadgen is required" $.Values.images.loadgen | quote }}
+          args: ["kvsim"]
+          env:
+            - { name: C14_NATS_URL, value: {{ include "c14.natsUrl" $ | quote }} }
+            - { name: C14_NAMESPACE, value: {{ $.Values.namespaces.cp | quote }} }
+            - { name: C14_SHARD, value: {{ printf "%d/%d" $i (int $.Values.kvsim.shards) | quote }} }
+          securityContext: {{- include "c14.containerSecurity" $ | nindent 12 }}
+          resources: { requests: { cpu: 500m, memory: 512Mi }, limits: { memory: 2Gi } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: { sizeLimit: 16Mi } }]
+{{- end }}
+{{- if .Values.synth.enabled }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: { name: c14-synth, namespace: {{ $ns }}, labels: { {{ include "c14.flowWorkload" . }} } }
+spec:
+  backoffLimit: 0
+  template:
+    metadata: { labels: { {{ include "c14.flowWorkload" . }} } }
+    spec:
+      {{- include "c14.common" . | nindent 6 }}
+      restartPolicy: Never
+      serviceAccountName: c14-synth
+      automountServiceAccountToken: false
+      securityContext: {{- include "c14.podSecurity" . | nindent 8 }}
+      containers:
+        - name: synth
+          image: {{ required "images.loadgen is required" .Values.images.loadgen | quote }}
+          args: ["synth"]
+          env:
+            - { name: C14_NATS_URL, value: {{ include "c14.natsUrl" . | quote }} }
+            - { name: C14_SOURCES, value: {{ .Values.synth.sources | quote }} }
+            - { name: C14_SECONDS, value: {{ .Values.synth.seconds | quote }} }
+          securityContext: {{- include "c14.containerSecurity" . | nindent 12 }}
+          resources: { requests: { cpu: 500m, memory: 256Mi }, limits: { memory: 1Gi } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: { sizeLimit: 16Mi } }]
+{{- end }}

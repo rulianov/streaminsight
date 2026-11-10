@@ -56,8 +56,12 @@ class NodeBudget:
         return min(b, self.quota_mem) if self.quota_mem is not None else b
 
 
-def admit(step_pods: int, mbps: float, budget: NodeBudget, pods_nonbench: int, a5: bool = False, ring_s: float = 60.0, extra_cpu_m: int = 0, extra_mem: int = 0) -> tuple[bool, str]:
-    """The admission rule of section 8: bench requests after the step <= min(quota, 0.8 x (allocatable - non-bench requests) - 8 CPU - 8 GiB), and pods <= the ceiling."""
+def admit(step_pods: int, mbps: float, budget: NodeBudget, pods_nonbench: int, a5: bool = False, ring_s: float = 60.0, extra_cpu_m: int = 0, extra_mem: int = 0,
+          fake: bool = False) -> tuple[bool, str]:
+    """The admission rule of section 8: bench requests after the step <= min(quota, 0.8 x (allocatable - non-bench requests) - 8 CPU - 8 GiB), and pods <= the ceiling.
+    `fake`: the pods run on kwok fake nodes (stages C2-C4): they use no node pod slot or resources, so only the namespace quota (5,100) bounds them."""
+    if fake:
+        return (step_pods <= 5100), ("" if step_pods <= 5100 else "cp quota 5,100 pods")
     if step_pods + pods_nonbench + INFRA_PODS > ceiling(a5):
         return False, f"pod ceiling {ceiling(a5)}: {step_pods} + {pods_nonbench} + {INFRA_PODS} infra"
     if step_pods > budget.quota_pods:
@@ -73,13 +77,17 @@ def admit(step_pods: int, mbps: float, budget: NodeBudget, pods_nonbench: int, a
 def steps_for(stage: str, h: int) -> list[int]:
     """Step lists of section 8. The last entry of a density stage is the 'top' (budget limited, resolved by admission, so the list holds H as the upper bound)."""
     table = {"P": [0, 25, 50, 100, min(150, h), h], "D5": [10, 50, 100, 150, h], "D20": [10, 50, 100, h], "D50": [10, 25, 50, h],
-             "S": [10, 50, 100], "C1": [500, 1000, 2000]}
+             "S": [10, 50, 100], "C1": [500, 1000, 2000], "C2P": [50], "C2": [2000]}
     steps = table[stage]
-    return sorted(set(s for s in steps if s <= max(h, 2000 if stage == "C1" else h)))
+    return sorted(set(s for s in steps if s <= max(h, 2000 if stage in ("C1", "C2") else h)))
 
 
 def hold_seconds(stage: str, step: int, last: bool) -> float:
-    """30 min per step, the top step 2 h (D50 1 h); P 10 min; S 30 min; C1 15 min."""
+    """30 min per step, the top step 2 h (D50 1 h); P 10 min; S 30 min; C1 15 min; C2 30 min steady; the C2 pilot 15 min."""
+    if stage == "C2P":
+        return 900.0
+    if stage == "C2":
+        return 1800.0
     if stage == "P":
         return 600.0
     if stage == "C1":
@@ -140,7 +148,7 @@ def planned_seconds(stage: str, steps: list[int], settle_s: float = SETTLE_S) ->
 
 
 def run_stage(stage: str, steps: list[int], mbps: float, env: Env, budget: NodeBudget, pods_nonbench: int, a5: bool = False, tick_s: float = 5.0, settle_s: float = SETTLE_S,
-              ready_timeout_s: float = READY_TIMEOUT_S, holds_by_hold_secs: Callable[[str, int, bool], float] = hold_seconds) -> StageResult:
+              ready_timeout_s: float = READY_TIMEOUT_S, holds_by_hold_secs: Callable[[str, int, bool], float] = hold_seconds, fake: bool = False) -> StageResult:
     result = StageResult(stage)
     started = env.now()
     deadline = started + 1.5 * planned_seconds(stage, steps, settle_s) + len(steps) * ready_timeout_s
@@ -168,7 +176,7 @@ def run_stage(stage: str, steps: list[int], mbps: float, env: Env, budget: NodeB
         return None
 
     for i, n in enumerate(steps):
-        ok, why = admit(n, mbps, budget, pods_nonbench, a5)
+        ok, why = admit(n, mbps, budget, pods_nonbench, a5, fake=fake)
         if not ok and n > 0:
             result.skipped.append((n, why))
             env.record({"event": "step.skipped", "stage": stage, "step": n, "why": why})
@@ -187,6 +195,7 @@ def run_stage(stage: str, steps: list[int], mbps: float, env: Env, budget: NodeB
                 env.teardown_l1("; ".join(result.reasons))
                 return result
             waited += tick_s
+        env.record({"event": "step.ready", "stage": stage, "step": n, "seconds": waited, "t": env.now()})
         last = i == len(steps) - 1
         outcome = watch(settle_s, f"settle {n}") or watch(holds_by_hold_secs(stage, n, last), f"hold {n}")
         if outcome:
@@ -219,8 +228,10 @@ class TokenBucket:
 
 
 class ClusterEnv:                                                    # pragma: no cover (needs a cluster; exercised by tests/cycle14 on the cluster)
-    def __init__(self, kube: Any, namespace: str, kind: str, mbps: int, image: str = "", publish: Callable[[dict[str, Any]], None] | None = None) -> None:
+    def __init__(self, kube: Any, namespace: str, kind: str, mbps: int, image: str = "", publish: Callable[[dict[str, Any]], None] | None = None,
+                 enabled_max: int | None = None) -> None:
         self.kube, self.ns, self.kind, self.mbps, self.image = kube, namespace, kind, mbps, image
+        self.enabled_max = enabled_max                  # C1: only the first N CRs are enabled (1,900 disabled + up to 100 real pods)
         self.bucket = TokenBucket(CREATE_PER_S, 20)
         self.publish = publish or (lambda ev: print(json.dumps(ev), flush=True))
         self.target = 0
@@ -245,14 +256,20 @@ class ClusterEnv:                                                    # pragma: n
             if self.kind == "sleep":
                 self.kube.create("pods", self.ns, sleep_pod(name, self.ns, self.image))
             else:
-                self.kube.create("livesources", self.ns, livesource(name, name, loopback_url(self.mbps), self.ns, position=int(name[-4:]), labels={ROLE_LABEL: WORKLOAD}))
+                idx = int(name[-4:])
+                self.kube.create("livesources", self.ns, livesource(name, name, loopback_url(self.mbps), self.ns, position=idx, labels={ROLE_LABEL: WORKLOAD},
+                                                                    enabled=self.enabled_max is None or idx < self.enabled_max))
         for name in sorted(have - want):
             self.bucket.take()
             self.kube.delete(kind, self.ns, name, grace_s=5)
 
     def ready_count(self) -> int:
         pods = self.kube.list("pods", self.ns)
-        return sum(1 for p in pods if (p.get("status") or {}).get("phase") == "Running" and p["metadata"]["name"].startswith(f"c14-{self.kind}{self.mbps}-" if self.kind == "sleep" else "probe-c14-"))
+        prefix = f"c14-{self.kind}{self.mbps}-" if self.kind == "sleep" else "probe-c14-"
+        running = sum(1 for p in pods if (p.get("status") or {}).get("phase") == "Running" and p["metadata"]["name"].startswith(prefix))
+        if self.kind != "sleep" and self.enabled_max is not None:
+            return running + max(0, self.target - self.enabled_max)      # disabled CRs have no pod: they count as ready
+        return running
 
     def guard(self) -> dict[str, Any]:
         from .kubeapi import KubeError

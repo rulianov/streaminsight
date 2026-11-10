@@ -144,6 +144,19 @@ def run(nats_url: str, out_path: str, scrapes: dict[str, str], interval_s: float
 
         async def on_driver(msg: Any) -> None:
             writer.write("driver", json.loads(msg.data))
+        latest: dict[str, dict[str, Any]] = {}
+
+        async def on_kv(msg: Any) -> None:
+            """KV puts are published on $KV.<bucket>.<key>: keep the latest probe figures per source (the gates read drops, CC errors, receiver lag)."""
+            try:
+                v = json.loads(msg.data)
+            except ValueError:
+                return
+            m = v.get("metrics") or {}
+            latest[msg.subject.rsplit(".", 1)[-1]] = {k: m.get(k) for k in ("bitrate_bps", "cc_errors", "tei_errors", "sync_errors", "socket_drops", "socket_drops_total", "receiver_lag_ms",
+                                                                          "receiver_cpu_percent", "receiver_rss_bytes")} | {"status": v.get("status"), "pacer": (v.get("test_pacer") or {}).get("restarts"),
+                                                                          "pacer_cpu_s": (v.get("test_pacer") or {}).get("cpu_s"), "at": v.get("published_at")}
+        await nc.subscribe("$KV.SOURCE_STATE_SHADOW.>", cb=on_kv)
         await nc.subscribe("c14.node.sample", cb=on_node)
         await nc.subscribe("c14.driver.event", cb=on_driver)
         token = None
@@ -162,6 +175,7 @@ def run(nats_url: str, out_path: str, scrapes: dict[str, str], interval_s: float
                         writer.write("scrape", json.loads(text), name)
                 except Exception as exc:                  # noqa: BLE001
                     writer.write("scrape_error", str(exc)[:200], name)
+            writer.write("probes", dict(latest))
             await asyncio.sleep(interval_s)
     asyncio.run(main())
     return 0

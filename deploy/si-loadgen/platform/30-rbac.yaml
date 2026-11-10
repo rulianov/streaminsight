@@ -1,0 +1,48 @@
+# A1. Cluster-scoped RBAC of the bench. Read-only except the namespaced Roles in the chart. The bench operator's rules are identical to `source-controller-<ns>`
+# (deploy/source-controller/templates/rbac.yaml): nodes get/list/watch and metrics.k8s.io pods list.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: si-c14-metrics-reader, labels: { streaminsight.io/bench: c14 } }
+rules:
+  - nonResourceURLs: ["/metrics", "/readyz"]
+    verbs: ["get"]
+---
+# The guard must see EVERY pod of the node (restarts, OOM kills, evictions, Pending of real pods) and count them for the 225/235 ceiling: a cluster-wide READ-ONLY pod list.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: si-c14-guard-read, labels: { streaminsight.io/bench: c14 } }
+rules:
+  - apiGroups: [""]
+    resources: [pods, nodes]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: source-controller-si-c14, labels: { streaminsight.io/bench: c14 } }
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: source-controller-si-c14-bench, labels: { streaminsight.io/bench: c14 } }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: source-controller-si-c14 }
+subjects: [{ kind: ServiceAccount, name: c14-operator, namespace: si-c14-bench }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: si-c14-guard-read, labels: { streaminsight.io/bench: c14 } }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: si-c14-guard-read }
+subjects: [{ kind: ServiceAccount, name: c14-guard, namespace: si-c14-bench }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: si-c14-metrics-reader, labels: { streaminsight.io/bench: c14 } }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: si-c14-metrics-reader }
+subjects:
+  - { kind: ServiceAccount, name: c14-collector, namespace: si-c14-bench }
+  - { kind: ServiceAccount, name: c14-guard, namespace: si-c14-bench }

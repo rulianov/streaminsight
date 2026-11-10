@@ -125,5 +125,17 @@ class PacerSupervisor:
             except Exception:                                   # noqa: BLE001
                 proc.kill()
 
+    def cpu_seconds(self, proc_root: str = "/proc") -> float | None:
+        """utime + stime of the pacer (its pod cgroup also counts it, so the benchmark subtracts it from the pod's CPU)."""
+        pid = self.pid
+        if pid is None:
+            return None
+        try:
+            text = Path(f"{proc_root}/{pid}/stat").read_text()
+            rest = text[text.rindex(")") + 2:].split()
+            return (int(rest[11]) + int(rest[12])) / float(os.sysconf("SC_CLK_TCK"))
+        except (OSError, ValueError, IndexError, AttributeError):
+            return None
+
     def state(self) -> dict[str, Any]:
-        return {"pid": self.pid, "restarts": self.restarts, "mbps": self.input.mbps}
+        return {"pid": self.pid, "restarts": self.restarts, "mbps": self.input.mbps, "cpu_s": self.cpu_seconds()}
