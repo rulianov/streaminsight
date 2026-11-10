@@ -80,7 +80,7 @@ class KubeApi:
     def ns_path(kind: str, ns: str, name: str | None = None) -> str:
         base = {"pods": "/api/v1", "configmaps": "/api/v1", "services": "/api/v1", "persistentvolumeclaims": "/api/v1", "events": "/api/v1",
                 "deployments": "/apis/apps/v1", "statefulsets": "/apis/apps/v1", "jobs": "/apis/batch/v1", "cronjobs": "/apis/batch/v1",
-                "livesources": "/apis/streaminsight.io/v1alpha1", "networkpolicies": "/apis/networking.k8s.io/v1"}[kind]
+                "livesources": "/apis/streaminsight.io/v1alpha1", "proberollouts": "/apis/streaminsight.io/v1alpha1", "networkpolicies": "/apis/networking.k8s.io/v1"}[kind]
         return f"{base}/namespaces/{ns}/{kind}" + (f"/{name}" if name else "")
 
     def list(self, kind: str, ns: str, selector: str = "", limit: int = 0) -> list[dict[str, Any]]:

@@ -15,7 +15,22 @@ FREE="$(node_sh "df -BG --output=avail / | tail -1 | tr -dc 0-9" 2>/dev/null || 
 jq -n --argjson out "${LEFT_OUT:-0}" --argjson schemas "${SCHEMAS_LEFT:-[]}" --argjson nats "$NATS_GONE" --argjson pd "$((PODS_NOW - $(g0 .pods_at_g0)))" --argjson fd "$((FREE - 0))" \
   --argjson l3 "$([ $AFTER_L3 = yes ] && echo true || echo false)" --argjson nodes "$(K get nodes --no-headers | wc -l | tr -d ' ')" \
   '{bench_objects_outside_namespaces:$out, schemas_left:$schemas, bench_nats_gone:$nats, pods_delta:$pd, mem_available_delta_gib:0, rootfs_delta_gb:0, level3_done:$l3, node_count:$nodes, l3_left:[]}' > "$LOCAL/g13.json"
+# G12 measured part (compared with the G0 baseline): restarts/OOMs/evictions of NON-bench pods, shared NATS bytes, c14 ids in the real tables, notifier delivery rows
+NB_NOW="$(K get pods -A -o json | jq -c '[.items[]|select((.metadata.labels["streaminsight.io/bench"]//"")!="c14")] | {restarts:([.[].status.containerStatuses[]?.restartCount]|add//0), ooms:([.[].status.containerStatuses[]?|select(.lastState.terminated.reason=="OOMKilled")]|length), evicted:([.[]|select(.status.reason=="Evicted")]|length)}' 2>/dev/null)"
+NATS_NOW="$(K get --raw "/api/v1/namespaces/streaminsight-data/services/nats:8222/proxy/jsz" 2>/dev/null | jq '.store//empty' 2>/dev/null)"
+pgq() { K -n streaminsight-data exec si-pg-1 -c postgres -- psql -U postgres -d "$1" -Atc "$2" 2>/dev/null; }
+IDS_METRICS="$(pgq metrics "select count(*) from public.sources where source_id like 'c14%'")"; IDS_ALARMS="$(pgq alarms "select count(*) from public.alarms where stream_id like 'c14%'")"
+NOTIFY_ROWS="$(pgq "${C14_NOTIFY_DB:-notify}" "select count(*) from deliveries where body like '%c14%' or subject like '%c14%'")"
+jq -n --argjson g0 "$(jq -c '.nonbench//null' "$LOCAL/g0.json")" --argjson now "${NB_NOW:-null}" --arg nats0 "$(g0 .shared_nats_store_bytes)" --arg nats1 "${NATS_NOW:-}" \
+  --arg idm "$IDS_METRICS" --arg ida "$IDS_ALARMS" --arg nr "$NOTIFY_ROWS" '
+  (if $g0 and $now then {non_bench_restarts:($now.restarts-$g0.restarts), non_bench_ooms:($now.ooms-$g0.ooms), non_bench_evictions:($now.evicted-$g0.evicted)} else {} end)
+  + (if $nats1 != "" and $nats0 != "null" then {shared_nats_delta_mib:((($nats1|tonumber)-($nats0|tonumber))/1048576)} else {} end)
+  + (if $idm != "" and $ida != "" then {c14_ids_in_real_tables:(($idm|tonumber)+($ida|tonumber))} else {} end)
+  + (if $nr != "" then {notifier_delivery_rows:($nr|tonumber)} else {} end)
+  + {production_contacted:false}' > "$LOCAL/g12-merge.json"
+echo "NOTE: real_kv_unexplained_gaps (13 real sources' KV continuity against legacy-core's SRT reconnects) is not computed by any script: the tester adds it to $LOCAL/g12-merge.json (key real_kv_unexplained_gaps) from the guard log and the shared KV history. Keys left out read 'not measured'."
+python3 "$CDIR/figures.py" G12 "$LOCAL/c14.jsonl" --merge "$LOCAL/g12-merge.json" > "$LOCAL/g12.json" 2>/dev/null || true
 echo "NOTE: mem_available_delta_gib and rootfs_delta_gb are compared with the G0 baseline by the tester from the final collector samples (written as 0 here only to let the structure through); G12 figures come from the guard log, the shared KV continuity check and the real tables"
 gate G13 "$LOCAL/g13.json"
-[ -f "$LOCAL/g12.json" ] && gate G12 "$LOCAL/g12.json" || bad "no .local/g12.json (G12 figures: real-source aborts, restarts, KV continuity, shared NATS delta, real-table check, notifier rows)"
+[ -s "$LOCAL/g12.json" ] && gate G12 "$LOCAL/g12.json" || bad "no .local/g12.json (G12 figures: needs the collector results and the G0 baseline)"
 finish

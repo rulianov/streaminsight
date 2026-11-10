@@ -57,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(asyncio.run(load(_env("C14_NATS_URL"), int(_env("C14_SOURCES", "2000")), float(_env("C14_SECONDS", "2100"))))))
         return 0
     if cmd == "drive":
-        from .drive import ClusterEnv, NodeBudget, headroom, run_stage, steps_for
+        from .drive import CR_CAP_C4, ClusterEnv, NodeBudget, headroom, hold_seconds, hs_action, rollout_action, run_stage, steps_for
         from .kubeapi import BenchGuardKube, KubeApi
         plan = json.load(open(_env("C14_PLAN", "/etc/c14/plan.json")))
         h = headroom(int(plan["pods_at_g0"]), plan.get("a5", False))
@@ -67,9 +67,22 @@ def main(argv: list[str] | None = None) -> int:
         for stage in [s for s in _env("STAGE").split(",") if s]:
             cfg = plan["stages"][stage]
             ns = cfg.get("namespace", "si-c14-bench")
-            env = ClusterEnv(kube, ns, "sleep" if stage == "P" else "d", int(cfg.get("mbps", 0)), plan.get("sleep_image", ""), enabled_max=cfg.get("enabled_max"))
+            env = ClusterEnv(kube, ns, "sleep" if stage == "P" else "d", int(cfg.get("mbps", 0)), plan.get("sleep_image", ""), enabled_max=cfg.get("enabled_max"),
+                             cr_cap=CR_CAP_C4 if stage == "C4" else None, hs_namespace=cfg.get("hs_namespace", "si-c14-bench"))
+            action = None
+            if stage in ("C3", "R"):
+                base = plan.get("probe_image") or _env("C14_PROBE_IMAGE")
+                new = cfg.get("rollout_image") or plan.get("rollout_image") or (base + "-c3" if stage == "C3" else "")
+                if not new or new == base:
+                    print(json.dumps({"stage": stage, "status": "refused", "reason": "no distinct rollout image (plan.rollout_image)"}), flush=True)
+                    return 2
+                action = lambda n, watch, reasons, _s=stage, _b=base, _n=new, _e=env: rollout_action(_e, _s, _b, _n, watch, reasons, track_restarts=(_s == "R"))       # noqa: E731
+            elif stage == "C4":
+                action = lambda n, watch, reasons, _e=env: hs_action(_e, "C4", hold_seconds("C4", n, True), watch, reasons)                  # noqa: E731
+            if stage in ("C3", "R"):
+                env.ensure_rollout(plan.get("probe_image") or _env("C14_PROBE_IMAGE"))                  # the object exists before the first pod: the operator reads one image only
             result = run_stage(stage, cfg.get("steps") or steps_for(stage, h), float(cfg.get("mbps", 0)), env, budget, int(plan["pods_at_g0"]), plan.get("a5", False),
-                               fake=bool(cfg.get("fake")))
+                               fake=bool(cfg.get("fake")), hold_action=action)
             print(json.dumps(result.__dict__, default=str), flush=True)
             if result.status != "pass":
                 code = 1

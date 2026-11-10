@@ -51,6 +51,13 @@ def softirq_share_pct(prev: dict[int, dict[str, int]], cur: dict[int, dict[str, 
     return best, cpu
 
 
+def softirq_cores(prev: dict[str, int], cur: dict[str, int], ncpu: int) -> float:
+    """Whole-node softirq time in CPU cores over the interval: softirq jiffies / all jiffies x number of CPUs (stage M: socket-lookup cost per 50 sockets)."""
+    d = {k: cur[k] - prev[k] for k in cur}
+    total = sum(d.values())
+    return ncpu * d["softirq"] / total if total > 0 else 0.0
+
+
 def parse_pressure(text: str) -> dict[str, float]:
     """/proc/pressure/* -> {"some_avg10": x, "full_avg10": y, ...}"""
     out: dict[str, float] = {}
@@ -168,6 +175,7 @@ class NodeSampler:
             out["node_cpu_busy_pct"] = sum(v for _, v in self._cpu_hist) / len(self._cpu_hist)        # 60 s average (guard table)
             out["node_cpu_busy_pct_instant"] = busy
             out["softirq_max_cpu_pct"], out["softirq_cpu"] = share, cpu
+            out["softirq_cores"] = softirq_cores(self._prev["total"], total, max(1, len(per)))
         mem = parse_meminfo(_read(f"{self.proc}/meminfo"))
         if "MemAvailable" in mem:
             out["mem_available_gib"] = mem["MemAvailable"] / 2**30

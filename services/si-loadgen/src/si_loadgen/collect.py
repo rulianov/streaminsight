@@ -15,7 +15,7 @@ from typing import Any, Callable, Iterable
 
 from .guard import parse_prom
 
-KEEP = ("apiserver_request_duration_seconds_bucket", "apiserver_request_total", "apiserver_storage_objects", "apiserver_longrunning_requests", "si_", "metrics_writer_",
+KEEP = ("apiserver_request_duration_seconds_bucket", "apiserver_request_total", "apiserver_response_sizes_sum", "apiserver_response_sizes_count", "apiserver_storage_objects", "apiserver_longrunning_requests", "si_", "metrics_writer_",
         "cnpg_backends_total", "process_cpu_seconds_total", "process_resident_memory_bytes", "notification_", "health_")
 
 
@@ -32,6 +32,35 @@ def scrape(url: str, token: str | None = None, timeout: float = 10.0) -> str:   
         ctx.verify_mode = ssl.CERT_NONE                # in-cluster scrape of the apiserver by service name; the token is the credential, the data is read-only metrics
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
         return resp.read().decode("utf-8", "replace")
+
+
+class GapTracker:
+    """Per-source silence between two telemetry messages (G7: simulated gap per source during C3, real telemetry gap during R). Only CLOSED gaps count (a message arrived after a
+    silence); sources silent right now are reported separately so a source that never resumes is visible, not hidden. `snapshot()` returns the window since the last call."""
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self.clock = clock
+        self.last: dict[str, float] = {}
+        self.worst: dict[str, float] = {}
+
+    def observe(self, source: str, at: float | None = None) -> None:
+        now = self.clock() if at is None else at
+        prev = self.last.get(source)
+        if prev is not None and now - prev > self.worst.get(source, 0.0):
+            self.worst[source] = now - prev
+        self.last[source] = now
+
+    def forget(self, source: str) -> None:
+        self.last.pop(source, None)
+
+    def snapshot(self, reset: bool = True, silent_after_s: float = 5.0) -> dict[str, Any]:
+        now = self.clock()
+        top = sorted(self.worst.items(), key=lambda kv: -kv[1])[:5]
+        out = {"sources": len(self.last), "max_gap_s": top[0][1] if top else 0.0, "gaps_over_5s": sum(1 for g in self.worst.values() if g > 5.0),
+               "worst": [[k, round(v, 3)] for k, v in top], "silent_now": sum(1 for t in self.last.values() if now - t > silent_after_s)}
+        if reset:
+            self.worst = {}
+        return out
 
 
 class JsonlWriter:
@@ -154,9 +183,19 @@ def run(nats_url: str, out_path: str, scrapes: dict[str, str], interval_s: float
                 return
             m = v.get("metrics") or {}
             latest[msg.subject.rsplit(".", 1)[-1]] = {k: m.get(k) for k in ("bitrate_bps", "cc_errors", "tei_errors", "sync_errors", "socket_drops", "socket_drops_total", "receiver_lag_ms",
-                                                                          "receiver_cpu_percent", "receiver_rss_bytes")} | {"status": v.get("status"), "pacer": (v.get("test_pacer") or {}).get("restarts"),
+                                                                          "receiver_cpu_percent", "receiver_rss_bytes")} | {"status": v.get("status"), "id": v.get("id"), "pacer": (v.get("test_pacer") or {}).get("restarts"),
                                                                           "pacer_cpu_s": (v.get("test_pacer") or {}).get("cpu_s"), "at": v.get("published_at")}
+        gaps = GapTracker()
+        prefix = "si.v1.telemetry.sample."
+
+        async def on_tel(msg: Any) -> None:
+            gaps.observe(msg.subject[len(prefix):])
+
+        async def on_guard(msg: Any) -> None:
+            writer.write("guard", json.loads(msg.data))
         await nc.subscribe("$KV.SOURCE_STATE_SHADOW.>", cb=on_kv)
+        await nc.subscribe(prefix + ">", cb=on_tel)
+        await nc.subscribe("c14.guard.decision", cb=on_guard)
         await nc.subscribe("c14.node.sample", cb=on_node)
         await nc.subscribe("c14.driver.event", cb=on_driver)
         token = None
@@ -176,6 +215,7 @@ def run(nats_url: str, out_path: str, scrapes: dict[str, str], interval_s: float
                 except Exception as exc:                  # noqa: BLE001
                     writer.write("scrape_error", str(exc)[:200], name)
             writer.write("probes", dict(latest))
+            writer.write("gaps", gaps.snapshot())
             await asyncio.sleep(interval_s)
     asyncio.run(main())
     return 0

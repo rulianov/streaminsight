@@ -1,0 +1,33 @@
+# Stage C4 (G9): the SCRATCH health-service release `c14-hs` in si-c14-bench, installed by tests/cycle14/43-c4-health-poll.sh through scratch/label.py (never `helm install`: the chart
+# has no common labels). It starts at 0 replicas; the driver scales it to 3 for each 20 min step. Its only job is the 5 s pod/node/LiveSource LIST of kube_poll (HS_KUBE_POLL_S
+# default 5; deviation D3 of cycle 15) against 2,000 and 5,000 pods in si-c14-cp. Own Lease (the release name), schema, bench NATS buckets and subjects: the chart's scratch guard
+# (`hs.validate`) refuses the production names. No route, no PVC, no PDB/HPA, no NetworkPolicy of its own (the bench `c14-egress` policies cover the namespace).
+scratch: true
+replicaCount: 0
+fullnameOverride: c14-hs
+database:
+  schema: hs14scratch
+  secretName: c14-hs-db           # a copy of the health DB Secret (script, never printed), labelled streaminsight.io/bench=c14
+  migrate: true
+config:
+  natsUrl: nats://c14-nats.si-c14-bench.svc:4222
+  kvNodeState: NODE_STATE_C14
+  kvSourceState: SOURCE_STATE_C14
+  kvBridge: SI_LEGACY_BRIDGE_C14
+  eventSubject: shadow
+  eventSubjectShadow: si.v1.health.c14.shadow.event
+  eventSubjectLive: si.v1.health.c14.event
+  ingestNamespace: si-c14-cp
+  appNamespaces: [si-c14-cp]
+  rules: { rmemMaxLow: false, nodeStale: false, sourceUnschedulable: false, serviceCrash: false }
+  notificationUrl: ""
+  alarmUrl: ""
+  analysisUrl: ""
+  registryUrl: ""
+  owners: []
+disks: []
+podDisruptionBudget: { enabled: false }
+autoscaling: { enabled: false }
+networkPolicy: { enabled: false }
+route: { enabled: false }
+dbRoute: { enabled: false }

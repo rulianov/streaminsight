@@ -83,6 +83,7 @@ class Teardown:
         result: dict[str, Any] = {}
         for ns in BENCH_NAMESPACES:
             result[f"livesources.{ns}"] = self.kube.delete_all("livesources", ns, per_second=100.0, grace_s=0)
+            result[f"proberollouts.{ns}"] = self.kube.delete_all("proberollouts", ns, per_second=100.0, grace_s=0)
         for ns in BENCH_NAMESPACES:
             for kind in ("deployments", "statefulsets", "cronjobs", "jobs", "services", "networkpolicies", "persistentvolumeclaims", "configmaps"):
                 if kind == "configmaps" and ns == BENCH_NAMESPACES[0]:
@@ -98,7 +99,7 @@ class Teardown:
     def leftovers(self, include_infra: bool = False) -> list[str]:
         out: list[str] = []
         for ns in BENCH_NAMESPACES:
-            for kind in ("pods", "livesources", "deployments", "jobs", "cronjobs", "services", "persistentvolumeclaims"):
+            for kind in ("pods", "livesources", "proberollouts", "deployments", "jobs", "cronjobs", "services", "persistentvolumeclaims"):
                 sel = "" if include_infra else f"{ROLE_LABEL}={WORKLOAD}"
                 for obj in self.kube.list(kind, ns, sel):
                     if kind == "pods" and (obj.get("status") or {}).get("phase") in ("Succeeded", "Failed") and not include_infra:

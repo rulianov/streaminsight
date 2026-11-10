@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -131,7 +132,146 @@ class Charts(unittest.TestCase):
         self.assertEqual(envs["metrics-service-api"]["MS_HTTP_MAX_INFLIGHT"], "32")
 
 
-SCRIPTS = ["03-node-prep.sh", "05-setup.sh", "10-g1-safety.sh", "20-p-overhead.sh", "30-d-density.sh", "35-m-multicast.sh", "40-c2-pilot.sh", "41-c-controlplane.sh", "45-s-srt.sh",
+@unittest.skipUnless(HELM, "helm not installed")
+class Round2Charts(unittest.TestCase):
+    def test_plan_has_the_new_stages_and_the_probe_image_and_ops_may_manage_proberollouts(self):
+        r = helm_template("si-loadgen", *BASE, "--set-string", "driver.stage=C3", "--set-string", "driver.plan.rollout_image=r/p:1-r2", name="si-c14")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        objs = docs(r.stdout)
+        plan = json.loads([o for o in objs if o["kind"] == "ConfigMap" and o["metadata"]["name"] == "c14-plan"][0]["data"]["plan.json"])
+        self.assertEqual(plan["probe_image"], "r/p:1")
+        self.assertEqual(plan["rollout_image"], "r/p:1-r2")
+        for st in ("C3", "C4", "R"):
+            self.assertIn(st, plan["stages"])
+        self.assertTrue(plan["stages"]["C3"]["fake"] and plan["stages"]["C4"]["fake"] and not plan.get("R", {}).get("fake"))
+        self.assertEqual(plan["stages"]["C4"]["hs_namespace"], "si-c14-bench")
+        ops = [o for o in objs if o["kind"] == "Role" and o["metadata"]["name"] == "c14-ops"]
+        self.assertEqual(len(ops), 2)
+        for role in ops:
+            res = {r for rule in role["rules"] if "streaminsight.io" in rule["apiGroups"] for r in rule["resources"]}
+            self.assertIn("proberollouts", res)
+            verbs = next(rule["verbs"] for rule in role["rules"] if "proberollouts" in rule["resources"])
+            self.assertTrue({"create", "patch", "delete"} <= set(verbs))
+
+    def test_the_scratch_metrics_writer_service_is_optional_labelled_and_scraped(self):
+        off = helm_template("si-loadgen", *BASE, name="si-c14")
+        self.assertNotIn("c14-ms-writer", off.stdout)
+        on = helm_template("si-loadgen", *BASE, "--set", "scratchMetricsWriter.enabled=true", name="si-c14")
+        self.assertEqual(on.returncode, 0, on.stderr)
+        svc = [o for o in docs(on.stdout) if o["kind"] == "Service" and o["metadata"]["name"] == "c14-ms-writer"][0]
+        self.assertEqual(svc["metadata"]["labels"]["streaminsight.io/bench"], "c14")
+        self.assertEqual(svc["spec"]["selector"]["app.kubernetes.io/component"], "writer")
+        col = [o for o in docs(on.stdout) if o["kind"] == "Deployment" and o["metadata"]["name"] == "c14-collector"][0]
+        env = {e["name"]: e.get("value") for e in col["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertIn("metricswriter=http://c14-ms-writer.si-c14-bench.svc:8080/metrics", env["C14_SCRAPE"])
+        self.assertIn("jsz?accounts=true&streams=true", env["C14_SCRAPE"])
+
+
+class Kwok(unittest.TestCase):
+    """The vendored kwok v0.8.0 manifests are hand-written and say so; they stay inside the bench: labelled, controller in si-c14-cp, manages only annotated fake nodes."""
+
+    def files(self):
+        return sorted((SI / "kwok").glob("*.yaml"))
+
+    def test_every_file_is_marked_unverified_until_the_tester_diffs_it_with_upstream(self):
+        for f in self.files() + [SI / "kwok" / "node.yaml.tpl"]:
+            self.assertIn("UNVERIFIED", f.read_text(), f.name)
+
+    def test_objects_are_labelled_and_the_controller_is_confined(self):
+        objs = [d for f in self.files() for d in docs(f.read_text())]
+        self.assertEqual({o["kind"] for o in objs}, {"CustomResourceDefinition", "ServiceAccount", "ClusterRole", "ClusterRoleBinding", "Deployment", "Stage"})
+        for o in objs:
+            self.assertEqual(o["metadata"]["labels"]["streaminsight.io/bench"], "c14", f"{o['kind']}/{o['metadata']['name']}")
+            if o["kind"] in ("ServiceAccount", "Deployment"):
+                self.assertEqual(o["metadata"]["namespace"], "si-c14-cp")
+        dep = next(o for o in objs if o["kind"] == "Deployment")
+        self.assertEqual(dep["metadata"]["name"], "kwok-controller")
+        args = dep["spec"]["template"]["spec"]["containers"][0]["args"]
+        self.assertIn("--manage-all-nodes=false", args)
+        self.assertIn("--manage-nodes-with-annotation-selector=kwok.x-k8s.io/node=fake", args)
+        self.assertEqual(dep["spec"]["template"]["spec"]["containers"][0]["image"], "registry.k8s.io/kwok/kwok:v0.8.0")
+        self.assertFalse(dep["spec"]["template"]["spec"].get("tolerations"), "the controller must never run on a fake node")
+        stages = {o["metadata"]["name"] for o in objs if o["kind"] == "Stage"}
+        self.assertEqual(stages, {"node-initialize", "node-heartbeat", "pod-ready", "pod-delete"})
+        role = next(o for o in objs if o["kind"] == "ClusterRole")
+        for rule in role["rules"]:
+            self.assertNotIn("secrets", rule["resources"])
+            self.assertNotIn("*", rule["verbs"])
+
+    def test_the_fake_node_matches_what_the_cp_pod_template_tolerates(self):
+        import yaml
+        node = yaml.safe_load((SI / "kwok" / "node.yaml.tpl").read_text().replace("${KWOK_NODE}", "c14-kwok-0"))
+        self.assertEqual(node["metadata"]["annotations"]["kwok.x-k8s.io/node"], "fake")
+        self.assertEqual(node["spec"]["taints"][0], {"key": "kwok.x-k8s.io/node", "value": "fake", "effect": "NoSchedule"})
+        self.assertEqual(node["status"]["allocatable"]["pods"], "1100")
+        self.assertEqual(node["metadata"]["labels"]["type"], "kwok")                      # the In-affinity of the cp template and of bare_pod
+        self.assertEqual(node["metadata"]["labels"]["streaminsight.io/bench"], "c14")
+        cp = (SI / "bench-templates" / "cp" / "pod-template.yaml").read_text()
+        self.assertIn("kwok.x-k8s.io/node", cp)
+
+    def test_node_manifest_is_not_picked_up_by_a_directory_apply(self):
+        self.assertEqual([f.name for f in self.files()], ["00-crd-stage.yaml", "10-rbac.yaml", "20-controller.yaml", "30-stage-fast.yaml"])
+
+
+@unittest.skipUnless(HELM, "helm not installed")
+class ScratchHealthService(unittest.TestCase):
+    LABEL = SI / "scratch" / "label.py"
+
+    def render(self):
+        return helm_template("health-service", "-f", str(SI / "scratch" / "hs-values.yaml"), "--set", "image.repository=r/hs", "--set", "image.tag=1.0.0", "--set", "database.secretName=some-secret",
+                             name="c14-hs")
+
+    def label(self, text: str, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(self.LABEL), *args], input=text, capture_output=True, text=True)
+
+    def test_the_values_pass_the_charts_scratch_guard_and_start_at_zero_replicas(self):
+        r = self.render()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        objs = docs(r.stdout)
+        dep = [o for o in objs if o["kind"] == "Deployment"][0]
+        self.assertEqual((dep["metadata"]["name"], dep["spec"]["replicas"]), ("c14-hs", 0))
+        env = {e["name"]: e.get("value") for e in dep["spec"]["template"]["spec"]["containers"][0]["env"]}
+        self.assertEqual(env["HS_NATS_URL"] if "HS_NATS_URL" in env else env.get("NATS_URL"), "nats://c14-nats.si-c14-bench.svc:4222")
+        self.assertEqual(env["HS_KV_NODE_STATE"], "NODE_STATE_C14")
+        self.assertEqual(env["HS_DB_SCHEMA"], "hs14scratch")
+        self.assertNotIn("HorizontalPodAutoscaler", {o["kind"] for o in objs})
+        self.assertNotIn("NetworkPolicy", {o["kind"] for o in objs})
+        self.assertNotIn("HTTPRoute", {o["kind"] for o in objs})
+        self.assertNotIn("kind: Secret", r.stdout)
+
+    def test_the_chart_refuses_the_production_names(self):
+        for args in (["--set", "config.kvNodeState=NODE_STATE"], ["--set", "database.schema=public"], ["--set", "route.enabled=true"]):
+            r = helm_template("health-service", "-f", str(SI / "scratch" / "hs-values.yaml"), "--set", "image.repository=r/hs", "--set", "image.tag=1", *args, name="c14-hs")
+            self.assertNotEqual(r.returncode, 0, args)
+
+    def test_label_py_labels_everything_and_puts_pods_on_the_bench_priority(self):
+        out = self.label(self.render().stdout)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        objs = docs(out.stdout)
+        self.assertGreater(len(objs), 8)
+        for o in objs:
+            self.assertEqual(o["metadata"]["labels"]["streaminsight.io/bench"], "c14", f"{o['kind']}/{o['metadata']['name']}")
+            if o["kind"] in ("Role", "RoleBinding"):
+                self.assertIn(o["metadata"].get("namespace", "si-c14-bench"), ("si-c14-bench", "si-c14-cp"))
+        for o in objs:
+            if o["kind"] in ("Deployment", "Job"):
+                t = o["spec"]["template"]
+                self.assertEqual(t["spec"]["priorityClassName"], "si-bench")
+                self.assertEqual((t["metadata"]["labels"]["streaminsight.io/bench"], t["metadata"]["labels"]["streaminsight.io/bench-role"], t["metadata"]["labels"]["c14-pg"]), ("c14", "workload", "rw"))
+        self.assertEqual({o["kind"] for o in docs(self.label(self.render().stdout, "--only-kind", "Job").stdout)}, {"Job"})
+        self.assertNotIn("Job", {o["kind"] for o in docs(self.label(self.render().stdout, "--skip-kind", "Job").stdout)})
+
+    def test_label_py_refuses_foreign_namespaces_and_cluster_scoped_kinds(self):
+        for bad in ("apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata: {name: x, namespace: streaminsight-ingest}\nrules: []\n",
+                    "apiVersion: v1\nkind: Namespace\nmetadata: {name: x}\n",
+                    "apiVersion: scheduling.k8s.io/v1\nkind: PriorityClass\nmetadata: {name: x}\nvalue: 1\n"):
+            r = self.label(bad)
+            self.assertEqual(r.returncode, 3, bad)
+            self.assertIn("REFUSED", r.stderr)
+            self.assertEqual(r.stdout, "")
+
+
+SCRIPTS = ["03-node-prep.sh", "05-setup.sh", "10-g1-safety.sh", "20-p-overhead.sh", "30-d-density.sh", "35-m-multicast.sh", "40-c2-pilot.sh", "41-c-controlplane.sh", "42-c3-rollout.sh", "43-c4-health-poll.sh", "45-s-srt.sh",
            "50-r-rollout.sh", "60-t-telemetry.sh", "70-g10-pg-caps.sh", "90-final.sh", "run-all.sh"]
 
 
@@ -177,7 +317,8 @@ class ScriptsRefuseWithoutApproval(unittest.TestCase):
         self.assertEqual(self.calls(), "")
 
     def test_a1_alone_does_not_unlock_the_a2_a4_a6_steps(self):
-        for name, extra in (("03-node-prep.sh", "A2"), ("35-m-multicast.sh", "A2"), ("40-c2-pilot.sh", "A4"), ("60-t-telemetry.sh", "A6"), ("70-g10-pg-caps.sh", "A6")):
+        for name, extra in (("03-node-prep.sh", "A2"), ("35-m-multicast.sh", "A2"), ("40-c2-pilot.sh", "A4"), ("42-c3-rollout.sh", "A4"), ("43-c4-health-poll.sh", "A4"),
+                            ("60-t-telemetry.sh", "A6"), ("70-g10-pg-caps.sh", "A6")):
             r = self.run_script(name, C14_APPROVED_A1="yes")
             self.assertEqual(r.returncode, 3, name)
             self.assertIn(f"approval {extra}", r.stderr, name)

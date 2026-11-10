@@ -64,8 +64,11 @@ collector:
   scrape:                        # name -> url, read-only metrics endpoints
     apiserver: https://kubernetes.default.svc/metrics
     natsBenchVarz: http://c14-nats.si-c14-bench.svc:8222/varz
-    natsBenchJsz: http://c14-nats.si-c14-bench.svc:8222/jsz?streams=true
+    natsBenchJsz: http://c14-nats.si-c14-bench.svc:8222/jsz?accounts=true&streams=true
     operator: http://c14-operator.si-c14-bench.svc:8080/metrics
+
+# Scrape targets and Services of the scratch releases (stage T): set by 60-t-telemetry.sh (`--set scratchMetricsWriter.enabled=true`)
+scratchMetricsWriter: { enabled: false, release: c14-metrics, port: 8080 }
 
 networkPolicy:
   enabled: true
@@ -95,6 +98,10 @@ driver:
       C1: { mbps: 5, enabled_max: 100 }                                  # 1,900 disabled + up to 100 enabled loopback CRs (real pods)
       C2P: { mbps: 5, namespace: si-c14-cp, fake: true }                 # kwok pilot: 50 pods on one fake node (approval A4)
       C2: { mbps: 5, namespace: si-c14-cp, fake: true }                  # 2,000 CRs on fake nodes, 10 pods/s
+      C3: { mbps: 5, namespace: si-c14-cp, fake: true }                  # 1,000 CRs on fake nodes, rollout at 5 % + rollback (ProbeRollout `default`; plan.rollout_image, default <probe_image>-c3: kwok pulls nothing)
+      C4: { mbps: 5, namespace: si-c14-cp, fake: true, hs_namespace: si-c14-bench }   # 2,000 CRs + 3,000 bare kwok pods; the scratch c14-hs polls (scaled 0 -> 3 by the driver)
+      R: { mbps: 20, namespace: si-c14-bench }                           # real pods: rollout of min(100, H) probes at 20 Mb/s; plan.rollout_image (a re-tag of the probe image, set by 50-r-rollout.sh)
+    rollout_image: ""            # R (required there) and C3 (optional): the image the rollout moves to; probe_image (the bench chart's images.probe) is the base
 
 # Generators (replicas 0 until the stage that needs them)
 srtGenerators: { count: 0, listeners: 25, mbps: 20 }            # stage S: at most 4 pods x 25 listeners

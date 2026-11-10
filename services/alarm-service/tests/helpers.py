@@ -41,7 +41,7 @@ def raised_env(rid: int, ts: float, stream_id: str = "S1", priority: int = 2, co
     if origin == "legacy":
         data["legacy_id"] = rid
     return json.dumps({"schema": "si.alarm.raised", "v": 1, "id": event_id, "ts": ts, "source_id": stream_id,
-                       "producer": "legacy-bridge@test" if origin == "legacy" else "probe@test", "data": data}).encode()
+                       "producer": "legacy-bridge@test" if origin == "legacy" else "probe-worker@test", "data": data}).encode()
 
 
 def sync_env(from_id: int, to_id: int, upto_id: int, rows: list[list], floor_ts: float = 0.0, window_start_ts: float = 0.0) -> bytes:

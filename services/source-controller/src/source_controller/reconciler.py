@@ -862,6 +862,9 @@ class Reconciler:
                 unsched[key] = unsched.get(key, 0) + 1
         for name in ("si_sources", "si_sources_pending", "si_sources_unschedulable"):
             self.metrics.clear(name)
+        self.metrics.set("si_rollout_in_flight", self.gate.in_flight())             # sources mid-replacement now / most at once since start / all sources (cycle 14 G7)
+        self.metrics.set("si_rollout_in_flight_peak", max(self.gate.peak, self.gate.in_flight()))
+        self.metrics.set("si_rollout_sources", sum(counts.values()))
         unsched.setdefault("none", 0)                                  # the series always exists, so an alert rule never sees "absent"
         for (phase, cls), n in counts.items():
             self.metrics.set("si_sources", n, phase=phase, **{"class": cls})

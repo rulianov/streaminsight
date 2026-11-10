@@ -120,5 +120,29 @@ class WatchEvents(unittest.TestCase):
         self.assertAlmostEqual(tracker.finished(cr["metadata"]["name"]), 0.5)
 
 
+class RolloutGauges(unittest.TestCase):
+    def test_gate_peak_and_fleet_gauges_for_g7(self):
+        from source_controller.rollout import RolloutGate
+        gate = RolloutGate(5)
+        self.assertEqual(gate.peak, 0)
+        for n in ("a", "b", "c"):
+            gate.request(n, 60, None, False, 0)
+        self.assertEqual((gate.in_flight(), gate.peak), (3, 3))
+        gate.release("a")
+        gate.release("b")
+        self.assertEqual((gate.in_flight(), gate.peak), (1, 3))          # the peak is kept
+        gate.request("c", 60, None, False, 0)                              # idempotent: no new slot
+        self.assertEqual(gate.peak, 3)
+
+    def test_census_publishes_in_flight_peak_and_source_count(self):
+        rig = Rig(test_inputs=True)
+        for i in range(3):
+            rig.add(livesource(name=f"ls-x{i}", source_id=f"x{i}", url=FILE_URL))
+        rig.rec.gate.request("x", 3, None, False, 0)
+        rig.rec.census()
+        m = rig.rec.metrics
+        self.assertEqual((m.get("si_rollout_in_flight"), m.get("si_rollout_in_flight_peak"), m.get("si_rollout_sources")), (1, 1, 3))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -164,7 +164,9 @@ def g9_health_d2(d: dict[str, Any]) -> list[Check]:
         s = (d.get("steps") or {}).get(pods)
         out.append(check(s is not None and s.get("list_p99_s") is not None, f"G9 {pods} pods measured: LIST p99 / bytes / k3s CPU delta / c14-hs RSS"))
     s5 = (d.get("steps") or {}).get("5000")
-    if s5 and s5.get("list_p99_s") is not None:
+    if s5 and any(s5.get(k) is None for k in ("list_p99_s", "k3s_cpu_delta_cores", "hs_rss_mib")):
+        out.append((False, "G9 verdict needs list_p99_s, k3s_cpu_delta_cores and hs_rss_mib at 5,000 pods: not measured: " + ", ".join(k for k in ("list_p99_s", "k3s_cpu_delta_cores", "hs_rss_mib") if s5.get(k) is None)))
+    elif s5:
         breach = s5["k3s_cpu_delta_cores"] > 1.0 or s5["list_p99_s"] > 1.0 or s5["hs_rss_mib"] > 400
         out.append((True, "G9 VERDICT: " + ("health-service must switch to watch informers before cycle 16" if breach else "5 s LIST polling is acceptable at 5,000 pods")))
     return out

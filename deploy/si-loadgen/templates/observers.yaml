@@ -79,13 +79,24 @@ spec:
             - { name: C14_RESULTS, value: /results/c14.jsonl }
             {{- $parts := list }}
             {{- range $k, $v := .Values.collector.scrape }}{{ $parts = append $parts (printf "%s=%s" $k $v) }}{{ end }}
+            {{- if .Values.scratchMetricsWriter.enabled }}{{ $parts = append $parts (printf "metricswriter=http://c14-ms-writer.%s.svc:%d/metrics" $ns (int .Values.scratchMetricsWriter.port)) }}{{ end }}
             - { name: C14_SCRAPE, value: {{ join "," $parts | quote }} }
           securityContext: {{- include "c14.containerSecurity" . | nindent 12 }}
-          resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 1Gi } }
+          resources: { requests: { cpu: 150m, memory: 192Mi }, limits: { memory: 1Gi } }      # 2,000 telemetry messages/s through the gap tracker in stage T
           volumeMounts:
             - { name: results, mountPath: /results }
             - { name: tmp, mountPath: /tmp }
       volumes:
         - { name: results, persistentVolumeClaim: { claimName: c14-results } }
         - { name: tmp, emptyDir: { sizeLimit: 16Mi } }
+{{- end }}
+{{- if .Values.scratchMetricsWriter.enabled }}
+{{- /* stage T: a Service in front of the scratch metrics writer's /metrics (the chart has none for the writer) so the collector can scrape the lag histogram */}}
+---
+apiVersion: v1
+kind: Service
+metadata: { name: c14-ms-writer, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
+spec:
+  selector: { app.kubernetes.io/instance: {{ .Values.scratchMetricsWriter.release | quote }}, app.kubernetes.io/component: writer }
+  ports: [{ name: http, port: {{ int .Values.scratchMetricsWriter.port }}, targetPort: {{ int .Values.scratchMetricsWriter.port }} }]
 {{- end }}

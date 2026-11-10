@@ -119,7 +119,7 @@ class NatsSetup(unittest.TestCase):
         self.assertEqual(specs["TELEMETRY"]["max_age"], 600)
         self.assertEqual(specs["EVENTS"]["max_age"], 3600)
         self.assertEqual(specs["SOURCE_STATE"]["ttl"], 90)
-        self.assertEqual(set(specs), {"TELEMETRY", "EVENTS", "SOURCE_STATE_SHADOW", "SOURCE_STATE", "C14_RESULTS"})
+        self.assertEqual(set(specs), {"TELEMETRY", "EVENTS", "SOURCE_STATE_SHADOW", "SOURCE_STATE", "C14_RESULTS", "NODE_STATE_C14", "SOURCE_STATE_C14", "SI_LEGACY_BRIDGE_C14"})
         self.assertEqual(seconds("2h"), 7200)
         with self.assertRaises(ValueError):
             seconds("10")

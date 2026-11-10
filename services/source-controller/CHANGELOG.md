@@ -3,6 +3,7 @@
 ## 1.1.0
 - Cycle 14 (scale benchmark). `config.testInputs` (bool, default **false**): with true, a LiveSource whose url is `file:///<absolute path>` is classified `cni` (no hostNetwork, no ports) so the bench can run probes on the gated loopback test input (probe-worker 1.2.0, `PROBE_TEST_INPUTS=1`); with false it is refused with `ConfigValid=False`, reason `TestInputDisabled`. Every other scheme behaves as in 1.0.5. `classify(spec, test_inputs=False)` and `PodBuilder(..., test_inputs=False)` carry the flag; `Refused` has a `reason`.
 - New metrics: `si_reconcile_e2e_seconds` (histogram: a new LiveSource or a `metadata.generation` change -> the end of the reconcile pass that handled it; the operator's own status patches are not timed) and `si_watch_events_total{kind}` (kopf watch events by cr/pod/node/rollout).
+- New gauges `si_rollout_in_flight`, `si_rollout_in_flight_peak` (`RolloutGate.peak`) and `si_rollout_sources`, set in the 15 s census (cycle 14 G7: never more than 5 % of the sources mid-replacement, read from the operator, not a pod poll).
 - Kept: the 1.0.5 Lease release fix. No default behaviour change.
 
 ## 1.0.5

@@ -11,6 +11,7 @@ class RolloutGate:
     def __init__(self, max_percent: float = 5.0) -> None:
         self.max_percent = max_percent
         self.granted: set[str] = set()
+        self.peak = 0                                    # most slots held at once since the process started (cycle 14 G7: never more than 5 % mid-replacement)
         self._lock = threading.Lock()
 
     @staticmethod
@@ -34,6 +35,7 @@ class RolloutGate:
             if len(self.granted) >= self.limit(total):
                 return False, f"rollout slot busy ({len(self.granted)} of {self.limit(total)})"
             self.granted.add(cr_name)
+            self.peak = max(self.peak, len(self.granted))
             return True, ""
 
     def release(self, cr_name: str) -> None:

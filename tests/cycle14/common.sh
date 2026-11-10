@@ -52,6 +52,7 @@ fetch_results() { KB exec deploy/c14-collector -- cat /results/c14.jsonl > "$LOC
 guard_state() { KB get cm c14-guard -o jsonpath='{.data.state}' 2>/dev/null; }
 run_stage() {     # run_stage <STAGE>: starts the in-cluster driver Job and returns; progress = guard_state / kubectl logs job/c14-driver-<stage>
   local st="$1" lc; lc="$(echo "$st" | tr 'A-Z,' 'a-z-')"
+  KB delete job "c14-driver-$lc" -l streaminsight.io/bench=c14 --ignore-not-found --wait=true >/dev/null 2>&1       # a Job template is immutable: a re-run of a stage starts from a fresh Job (our own, labelled)
   # shellcheck disable=SC2046
   helm --kubeconfig="$KUBECONFIG_PATH" upgrade --install "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set-string "driver.stage=${st//,/\\,}" >/dev/null || return 1
   echo "driver job c14-driver-$lc started (in-cluster); follow: kubectl -n $NSB logs -f job/c14-driver-$lc"
@@ -60,3 +61,18 @@ wait_stage() {    # wait_stage <STAGE> <seconds>: waits for the driver Job to fi
   local lc; lc="$(echo "$1" | tr 'A-Z,' 'a-z-')"
   wait_for "$2" "driver job c14-driver-$lc to finish" bash -c "KUBECONFIG_PATH='$KUBECONFIG_PATH'; kubectl --kubeconfig=\"\$KUBECONFIG_PATH\" -n $NSB get job c14-driver-$lc -o json | jq -e '.status.succeeded==1 or .status.failed==1' >/dev/null"
 }
+
+need_yaml() { python3 -c 'import yaml' 2>/dev/null || { echo "PyYAML is required on the workstation (python3 -m pip install pyyaml)" >&2; exit 2; }; }
+ensure_fake_nodes() {   # ensure_fake_nodes <n>: kwok fake nodes c14-kwok-0..n-1 (A4; 1,100 pods each), idempotent; the tpl is vendored in deploy/si-loadgen/kwok/
+  local n="$1" i tpl="$ROOT/deploy/si-loadgen/kwok/node.yaml.tpl"
+  [ -f "$tpl" ] || { echo "missing $tpl" >&2; return 1; }
+  for ((i=0; i<n; i++)); do KWOK_NODE="c14-kwok-$i" envsubst '${KWOK_NODE}' < "$tpl" | K apply -f - >/dev/null || return 1; done
+}
+prep_cp() {             # prep_cp <fake-nodes> <kvsim-shards>: the bench operator works in si-c14-cp, one kvsim pod per 1,000 simulated sources
+  ensure_fake_nodes "$1" || return 1
+  helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set operator.targetNamespace="$NSC" --set kvsim.shards="$2" --set operator.replicas=1 >/dev/null
+}
+prep_bench() {          # the bench operator back on the real node's namespace (stages P D S R C1), no kvsim
+  helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set operator.targetNamespace="$NSB" --set kvsim.shards=0 --set operator.replicas=1 >/dev/null
+}
+g_lower() { echo "$1" | tr 'A-Z' 'a-z'; }

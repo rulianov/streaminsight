@@ -1,0 +1,23 @@
+# kwok controller identity (A4). HAND-WRITTEN, UNVERIFIED (see 00-crd-stage.yaml). Cluster-wide verbs are limited to what a node/pod simulator needs: it manages ONLY nodes annotated
+# kwok.x-k8s.io/node=fake (controller args) and the pods bound to them.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: kwok-controller, namespace: si-c14-cp, labels: { app.kubernetes.io/part-of: streaminsight-bench, streaminsight.io/bench: c14 } }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: si-c14-kwok-controller, labels: { app.kubernetes.io/part-of: streaminsight-bench, streaminsight.io/bench: c14 } }
+rules:
+  - { apiGroups: [""], resources: [nodes], verbs: [create, get, list, watch, patch, update, delete] }
+  - { apiGroups: [""], resources: [nodes/status], verbs: [patch, update] }
+  - { apiGroups: [""], resources: [pods], verbs: [get, list, watch, patch, update, delete] }
+  - { apiGroups: [""], resources: [pods/status], verbs: [patch, update] }
+  - { apiGroups: [""], resources: [events], verbs: [create, patch, update] }
+  - { apiGroups: [coordination.k8s.io], resources: [leases], verbs: [create, get, update, patch, delete] }
+  - { apiGroups: [kwok.x-k8s.io], resources: [stages], verbs: [get, list, watch] }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: si-c14-kwok-controller, labels: { app.kubernetes.io/part-of: streaminsight-bench, streaminsight.io/bench: c14 } }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: si-c14-kwok-controller }
+subjects: [{ kind: ServiceAccount, name: kwok-controller, namespace: si-c14-cp }]

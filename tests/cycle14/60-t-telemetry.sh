@@ -11,10 +11,28 @@ helm --kubeconfig="$KUBECONFIG_PATH" upgrade --install c14-metrics "$ROOT/deploy
   --set autoscaling.enabled=false --set api.replicaCount=1 --set rollup.enabled=false --set partitions.enabled=false --set route.enabled=false \
   --set-string podAnnotations.streaminsight/bench=c14 >/dev/null && ok "scratch metrics-service installed" || { bad "helm"; finish; exit 1; }
 KB label pods -l app.kubernetes.io/instance=c14-metrics streaminsight.io/bench=c14 streaminsight.io/bench-role=workload c14-pg=rw --overwrite >/dev/null
-helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set synth.enabled=true >/dev/null
-echo "5 min warm + 30 min; the writer lag comes from the scratch writer's /metrics (metrics_writer_lag_seconds)"
-sleep 2100
+SOURCES=2000; SECONDS_T=2100
+T0="$(date +%s)"
+helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set synth.enabled=true --set "synth.sources=$SOURCES" --set "synth.seconds=$SECONDS_T" \
+  --set scratchMetricsWriter.enabled=true --set scratchMetricsWriter.release=c14-metrics >/dev/null || { bad "helm"; finish; exit 1; }
+echo "5 min warm + 30 min; the writer lag comes from the scratch writer's /metrics (c14-ms-writer Service, scraped by the collector), the NATS bytes from the bench /jsz"
+for ((i=0; i<SECONDS_T+60; i+=30)); do [ "$(guard_state)" = run ] || { bad "guard left run: stopping"; break; }; sleep 30; done
+T1="$(date +%s)"
+wait_for 300 "synthesizer finished" bash -c "kubectl --kubeconfig='$KUBECONFIG_PATH' -n $NSB get job c14-synth -o json | jq -e '.status.succeeded==1' >/dev/null"
+SENT="$(KB logs job/c14-synth 2>/dev/null | tail -1 | jq -r '.sent//empty' 2>/dev/null)"
+# rows and relation size from INSIDE the scratch writer pod (its own DB role; the URI is never printed): the schema is the scratch one
+MEAS="$(KB exec deploy/metrics-service-writer -- python - <<'PY' 2>/dev/null
+import json, os, psycopg
+c = psycopg.connect(os.environ["MS_DB_URL"])
+c.execute("set search_path to c14bench_metrics")
+rows = c.execute("select count(*) from samples_1s").fetchone()[0]
+size = c.execute("select coalesce(sum(pg_total_relation_size(c.oid)), 0) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'c14bench_metrics' and c.relkind = 'r' and c.relname like 'samples_1s%'").fetchone()[0]
+print(json.dumps({"rows_stored": rows, "samples_1s_bytes": int(size)}))
+PY
+)"
+[ -n "$MEAS" ] || MEAS='{}'
+jq -n --argjson t0 "$T0" --argjson t1 "$T1" --argjson src "$SOURCES" --argjson sec "$SECONDS_T" --argjson sent "${SENT:-0}" --argjson m "$MEAS" '{window:[($t0+300),$t1], sources:$src, seconds:$sec} + (if $sent>0 then {sent:$sent} else {} end) + $m' > "$LOCAL/t-merge.json"
 fetch_results
-python3 "$CDIR/figures.py" G8 "$LOCAL/c14.jsonl" > "$LOCAL/g8.json" 2>/dev/null && gate G8 "$LOCAL/g8.json"
-python3 "$CDIR/figures.py" G11 "$LOCAL/c14.jsonl" > "$LOCAL/g11.json" 2>/dev/null && gate G11 "$LOCAL/g11.json"
+python3 "$CDIR/figures.py" G8 "$LOCAL/c14.jsonl" --merge "$LOCAL/t-merge.json" > "$LOCAL/g8.json" 2>/dev/null && gate G8 "$LOCAL/g8.json" || bad "no G8 figures"
+python3 "$CDIR/figures.py" G11 "$LOCAL/c14.jsonl" --merge "$LOCAL/t-merge.json" > "$LOCAL/g11.json" 2>/dev/null && gate G11 "$LOCAL/g11.json" || bad "no G11 figures"
 finish

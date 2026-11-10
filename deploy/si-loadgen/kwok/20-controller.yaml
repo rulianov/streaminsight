@@ -1,0 +1,36 @@
+# kwok controller Deployment in si-c14-cp (A4). HAND-WRITTEN from the kwok in-cluster docs, UNVERIFIED (see 00-crd-stage.yaml). The image tag is pinned to v0.8.0; the tester pins the digest
+# after the first pull (`crictl`/ECR mirror) and writes it here. It manages ONLY nodes carrying the annotation kwok.x-k8s.io/node=fake (never the real node: `--manage-all-nodes=false`).
+# bench-role infra: teardown L1 keeps it alive so fake pods can still be deleted; L2 removes it. It never runs on a fake node (no toleration for the kwok taint).
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: kwok-controller, namespace: si-c14-cp, labels: { app.kubernetes.io/part-of: streaminsight-bench, streaminsight.io/bench: c14, streaminsight.io/bench-role: infra } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: kwok-controller } }
+  template:
+    metadata: { labels: { app: kwok-controller, app.kubernetes.io/part-of: streaminsight-bench, streaminsight.io/bench: c14, streaminsight.io/bench-role: infra } }
+    spec:
+      priorityClassName: si-bench
+      serviceAccountName: kwok-controller
+      enableServiceLinks: false
+      nodeSelector: { kubernetes.io/hostname: tsanalyzer }
+      containers:
+        - name: kwok-controller
+          image: registry.k8s.io/kwok/kwok:v0.8.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - --manage-all-nodes=false
+            - --manage-nodes-with-annotation-selector=kwok.x-k8s.io/node=fake
+            - --manage-nodes-with-label-selector=
+            - --disregard-status-with-annotation-selector=kwok.x-k8s.io/status=custom
+            - --disregard-status-with-label-selector=
+            - --node-ip=$(POD_IP)
+            - --node-name=kwok-controller.si-c14-cp.svc
+            - --node-port=10247
+            - --cidr=10.0.0.1/24
+            - --node-lease-duration-seconds=40
+          env:
+            - { name: POD_IP, valueFrom: { fieldRef: { fieldPath: status.podIP } } }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, seccompProfile: { type: RuntimeDefault } }
+          resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 2Gi } }          # 5,000 fake pods: the controller keeps one cache entry per pod

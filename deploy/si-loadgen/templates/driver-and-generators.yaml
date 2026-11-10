@@ -5,7 +5,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata: { name: c14-plan, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
 data:
-  plan.json: {{ .Values.driver.plan | toJson | quote }}
+  plan.json: {{ merge (dict "probe_image" .Values.images.probe) .Values.driver.plan | toJson | quote }}
 ---
 apiVersion: batch/v1
 kind: Job

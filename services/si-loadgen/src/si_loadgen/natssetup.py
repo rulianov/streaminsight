@@ -25,6 +25,10 @@ def stream_specs(streams: dict[str, Any]) -> dict[str, dict[str, Any]]:
         "SOURCE_STATE_SHADOW": {"kind": "kv", "history": 1, "max_bytes": int(streams["kvStateShadow"]["maxBytes"])},
         "SOURCE_STATE": {"kind": "kv", "history": 1, "ttl": seconds(streams["kvState"]["ttl"]), "max_bytes": int(streams["kvState"]["maxBytes"])},
         "C14_RESULTS": {"kind": "kv", "history": 1, "max_bytes": int(streams["kvResults"]["maxBytes"])},
+        # the scratch health-service of stage C4 (chart refuses its own release on the production bucket names)
+        "NODE_STATE_C14": {"kind": "kv", "history": 1, "max_bytes": 16 * 2**20},
+        "SOURCE_STATE_C14": {"kind": "kv", "history": 1, "max_bytes": 16 * 2**20},
+        "SI_LEGACY_BRIDGE_C14": {"kind": "kv", "history": 1, "max_bytes": 16 * 2**20},
     }
 
 

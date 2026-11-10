@@ -294,7 +294,14 @@ def run(interval_s: float = 5.0) -> int:                       # pragma: no cove
                 sample["real_sources_bad"] = bad
             return sample
 
+        last_pub: dict[str, Any] = {"key": None}
+
         def publish(doc: dict[str, Any]) -> None:
+            key = (doc.get("state"), tuple(doc.get("reasons") or ()))
+            if key != last_pub["key"]:                    # a decision CHANGE goes to the collector (G12 counts aborts by cause from the JSONL)
+                last_pub["key"] = key
+                asyncio.run_coroutine_threadsafe(nc.publish("c14.guard.decision", json.dumps({"state": doc["state"], "reasons": doc.get("reasons"), "holds": doc.get("holds"),
+                                                                                              "sample": doc.get("sample")}).encode()), loop)
             try:
                 api.request("PATCH", api.ns_path("configmaps", bench_ns, GUARD_CM), {"data": {"guard": json.dumps(doc), "state": "run" if doc["state"] != "abort" else "aborted"}},
                             content_type="application/merge-patch+json")

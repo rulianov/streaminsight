@@ -1,0 +1,77 @@
+# kwok "fast" stages: nodes become Ready at once, pods become Running at once and are removed at once when deleted. HAND-WRITTEN from the kwok docs, UNVERIFIED (see 00-crd-stage.yaml):
+# the template functions (Now, NodeIPWith, PodIPWith, YAML) and the selector syntax are those of kwok v0.5+; the tester diffs against `stage-fast.yaml` of the v0.8.0 release and keeps upstream.
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata: { name: node-initialize, labels: { streaminsight.io/bench: c14 } }
+spec:
+  resourceRef: { apiGroup: v1, kind: Node }
+  selector:
+    matchExpressions:
+      - { key: .status.conditions, operator: DoesNotExist }
+  next:
+    statusTemplate: |
+      {{ $now := Now }}
+      conditions:
+      - { lastHeartbeatTime: {{ $now | Quote }}, lastTransitionTime: {{ $now | Quote }}, message: kubelet is posting ready status, reason: KubeletReady, status: "True", type: Ready }
+      - { lastHeartbeatTime: {{ $now | Quote }}, lastTransitionTime: {{ $now | Quote }}, message: kubelet has sufficient memory available, reason: KubeletHasSufficientMemory, status: "False", type: MemoryPressure }
+      - { lastHeartbeatTime: {{ $now | Quote }}, lastTransitionTime: {{ $now | Quote }}, message: kubelet has no disk pressure, reason: KubeletHasNoDiskPressure, status: "False", type: DiskPressure }
+      - { lastHeartbeatTime: {{ $now | Quote }}, lastTransitionTime: {{ $now | Quote }}, message: kubelet has sufficient PID available, reason: KubeletHasSufficientPID, status: "False", type: PIDPressure }
+      - { lastHeartbeatTime: {{ $now | Quote }}, lastTransitionTime: {{ $now | Quote }}, message: RouteController created a route, reason: RouteCreated, status: "False", type: NetworkUnavailable }
+      addresses:
+      - { address: {{ NodeIPWith .metadata.name | Quote }}, type: InternalIP }
+      - { address: {{ .metadata.name | Quote }}, type: Hostname }
+      daemonEndpoints: { kubeletEndpoint: { Port: 10247 } }
+---
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata: { name: node-heartbeat, labels: { streaminsight.io/bench: c14 } }
+spec:
+  resourceRef: { apiGroup: v1, kind: Node }
+  selector:
+    matchExpressions:
+      - { key: '.status.conditions.[] | select( .type == "Ready" ) | .status', operator: In, values: ["True"] }
+  delay: { durationMilliseconds: 20000, jitterDurationMilliseconds: 25000 }
+  next:
+    statusTemplate: |
+      {{ $now := Now }}
+      {{ $lastTransitionTime := or .metadata.creationTimestamp ( $now ) }}
+      conditions:
+      - { lastHeartbeatTime: {{ $now | Quote }}, lastTransitionTime: {{ $lastTransitionTime | Quote }}, message: kubelet is posting ready status, reason: KubeletReady, status: "True", type: Ready }
+---
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata: { name: pod-ready, labels: { streaminsight.io/bench: c14 } }
+spec:
+  resourceRef: { apiGroup: v1, kind: Pod }
+  selector:
+    matchExpressions:
+      - { key: .metadata.deletionTimestamp, operator: DoesNotExist }
+      - { key: .status.phase, operator: NotIn, values: [Running, Succeeded, Failed] }
+  next:
+    statusTemplate: |
+      {{ $now := Now }}
+      conditions:
+      - { lastProbeTime: null, lastTransitionTime: {{ $now | Quote }}, status: "True", type: Initialized }
+      - { lastProbeTime: null, lastTransitionTime: {{ $now | Quote }}, status: "True", type: Ready }
+      - { lastProbeTime: null, lastTransitionTime: {{ $now | Quote }}, status: "True", type: ContainersReady }
+      - { lastProbeTime: null, lastTransitionTime: {{ $now | Quote }}, status: "True", type: PodScheduled }
+      containerStatuses:
+      {{ range .spec.containers }}
+      - { image: {{ .image | Quote }}, name: {{ .name | Quote }}, ready: true, restartCount: 0, started: true, state: { running: { startedAt: {{ $now | Quote }} } } }
+      {{ end }}
+      hostIP: {{ NodeIPWith .spec.nodeName | Quote }}
+      podIP: {{ PodIPWith .spec.nodeName ( or .spec.hostNetwork false ) ( or .metadata.uid "" ) ( or .metadata.name "" ) ( or .metadata.namespace "" ) | Quote }}
+      phase: Running
+      startTime: {{ $now | Quote }}
+---
+apiVersion: kwok.x-k8s.io/v1alpha1
+kind: Stage
+metadata: { name: pod-delete, labels: { streaminsight.io/bench: c14 } }
+spec:
+  resourceRef: { apiGroup: v1, kind: Pod }
+  selector:
+    matchExpressions:
+      - { key: .metadata.deletionTimestamp, operator: Exists }
+  next:
+    finalizers: { empty: true }
+    delete: true

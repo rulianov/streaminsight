@@ -45,13 +45,14 @@ level2() {
   for ns in "$NSB" "$NSC"; do
     K get ns "$ns" >/dev/null 2>&1 || continue
     for l in $(list "$ns" livesources "$BENCH_SEL"); do del livesources.streaminsight.io "$ns" "$l"; done
-    for kind in deploy sts cronjob job svc networkpolicy pvc; do for o in $(list "$ns" "$kind" "$BENCH_SEL"); do
+    for l in $(list "$ns" proberollouts.streaminsight.io "$BENCH_SEL"); do del proberollouts.streaminsight.io "$ns" "$l"; done
+    for kind in deploy sts cronjob job svc networkpolicy pvc rolebinding role sa; do for o in $(list "$ns" "$kind" "$BENCH_SEL"); do
       [ "$kind" = pvc ] && [ "$o" = c14-results ] && [ "${C14_KEEP_RESULTS_PVC:-}" = yes ] && continue
       del "$kind" "$ns" "$o"; done; done
     for p in $(list "$ns" pods "$BENCH_SEL"); do del pod "$ns" "$p"; done
     for c in $(list "$ns" cm "$BENCH_SEL"); do [ "$c" = c14-guard ] && continue; del cm "$ns" "$c"; done
   done
-  for rel in c14-metrics c14-alarm c14-hs; do helm --kubeconfig="$KUBECONFIG_PATH" -n "$NSB" status "$rel" >/dev/null 2>&1 && { say "helm uninstall $rel -n $NSB (scratch release)"; [ "$EXEC" = yes ] && helm --kubeconfig="$KUBECONFIG_PATH" -n "$NSB" uninstall "$rel" >/dev/null; }; done
+  for rel in c14-metrics c14-alarm; do helm --kubeconfig="$KUBECONFIG_PATH" -n "$NSB" status "$rel" >/dev/null 2>&1 && { say "helm uninstall $rel -n $NSB (scratch release)"; [ "$EXEC" = yes ] && helm --kubeconfig="$KUBECONFIG_PATH" -n "$NSB" uninstall "$rel" >/dev/null; }; done
   helm --kubeconfig="$KUBECONFIG_PATH" -n "$NSB" status "$RELEASE" >/dev/null 2>&1 && { say "helm uninstall $RELEASE -n $NSB (bench chart: NATS, guard, collector, reaper, nodeprobe)"; [ "$EXEC" = yes ] && helm --kubeconfig="$KUBECONFIG_PATH" -n "$NSB" uninstall "$RELEASE" >/dev/null; }
   # schemas: only from the allow-list, only with A6 (shared PostgreSQL)
   for s in $SCHEMAS; do say "DROP SCHEMA IF EXISTS \"$s\" CASCADE (shared PostgreSQL, allow-listed name)"; done
@@ -70,7 +71,7 @@ level3() {
   [ "$EXEC" = yes ] && approve A1 "L3 teardown of the A1 objects (namespaces, PriorityClass, ClusterRoles, bindings)"
   for n in $(K get nodes -l "type=kwok,$BENCH_SEL" -o name 2>/dev/null); do say "delete $n (kwok fake node; bound fake pods are garbage collected)"; [ "$EXEC" = yes ] && { approve A4 "delete fake nodes"; K delete "$n" --wait=false >/dev/null 2>&1; }; done
   if [ -d "$ROOT/deploy/si-loadgen/kwok" ]; then say "kubectl delete -f deploy/si-loadgen/kwok/ (kwok controller, CRDs, ClusterRole, stage-fast)"; [ "$EXEC" = yes ] && { approve A4 "remove kwok"; K delete -f "$ROOT/deploy/si-loadgen/kwok/" --ignore-not-found >/dev/null 2>&1; }; fi
-  for o in "clusterrolebinding/source-controller-si-c14-bench" "clusterrolebinding/si-c14-guard-read" "clusterrolebinding/si-c14-metrics-reader" "clusterrole/source-controller-si-c14" "clusterrole/si-c14-guard-read" "clusterrole/si-c14-metrics-reader" "priorityclass/si-bench"; do
+  for o in "clusterrolebinding/source-controller-si-c14-bench" "clusterrolebinding/si-c14-guard-read" "clusterrolebinding/si-c14-metrics-reader" "clusterrolebinding/si-c14-kwok-controller" "clusterrolebinding/$NSB-c14-hs-nodes" "clusterrole/source-controller-si-c14" "clusterrole/si-c14-guard-read" "clusterrole/si-c14-metrics-reader" "clusterrole/si-c14-kwok-controller" "clusterrole/$NSB-c14-hs-nodes" "priorityclass/si-bench"; do
     lab="$(K get "$o" -o json 2>/dev/null | jq -r '.metadata.labels["streaminsight.io/bench"]//""')"
     [ "$lab" = c14 ] && { say "delete $o"; [ "$EXEC" = yes ] && K delete "$o" --wait=false >/dev/null 2>&1; } || echo "  $o: absent or not labelled, skipped"
   done

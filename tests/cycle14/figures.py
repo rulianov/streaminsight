@@ -7,8 +7,12 @@
     figures.py G6 <jsonl>                      control plane (C2): time to Running, API p99, k3s CPU p95, reconcile p99, edit-to-action p99
     figures.py G4 <jsonl> --merge <step0.json> adds the stage M runs to the step 0 proof written by 35-m-multicast.sh
 
-G7 (rollout), G8 (telemetry), G9 (health-service D2) and G11 (disk) figures come from scrapes of the scratch releases and are NOT extracted here: exit 2 with a message (the tester
-fills .local/g7.json, g8.json, g9.json, g11.json from the scrapes named in docs/cycle14-implementation.md, section "Open items"). Never a silent pass.
+G7 (C3 rollout and R), G8 (T), G9 (C4), G11 (disk) and G12 (whole run) read driver events, scrapes and `gaps`/`guard` rows of the same JSONL; what only a kubectl exec or a
+script can measure (row counts, relation sizes, restart counts of real pods, shared NATS bytes) comes in with `--merge <json>` (the script that ran the stage writes it). A figure
+that cannot be computed is left out, so the gate reports "not measured": never a silent pass.
+
+    figures.py G4 <jsonl> --merge <step0.json> --runs <runs.json>     the step 0 proof plus the seven runs ({"baseline": [t0, t1], "runs": [{run, name, sockets, bind, distinct_ports, start, end}]})
+    figures.py G7|G8|G9|G11|G12 <jsonl> [--merge <json>]
 """
 from __future__ import annotations
 
@@ -123,8 +127,237 @@ def g6(rows: list[dict]) -> dict:
     return out
 
 
-MANUAL = {"G7": "rollout figures (operator /metrics mid-replacement samples, real telemetry gaps)", "G8": "writer lag and row counts of the scratch writer (/metrics + COUNT(*))",
-          "G9": "health-service D2 LIST latency and k3s CPU delta at 2,000 and 5,000 pods", "G11": "bytes per source per hour from pg_total_relation_size and /jsz"}
+# ---------------------------------------------------------------------------------------------------------------------------- helpers over scrapes and events
+def clean(d: dict) -> dict:
+    """Drop None values: a missing figure must read as 'not measured' in the gate, never as a value."""
+    return {k: v for k, v in d.items() if v is not None}
+
+
+def mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def events(rows: list[dict], stage: str) -> list[tuple[float, dict]]:
+    return [(r["ts"], r["data"]) for r in rows if r.get("kind") == "driver" and r["data"].get("stage") == stage]
+
+
+def last_event(evs: list[tuple[float, dict]], name: str, **match) -> tuple[float, dict] | None:
+    return next(((t, d) for t, d in reversed(evs) if d.get("event") == name and all(d.get(k) == v for k, v in match.items())), None)
+
+
+def scrapes(rows: list[dict], name: str, lo: float | None = None, hi: float | None = None) -> list[dict]:
+    return [r for r in rows if r.get("kind") == "scrape" and r.get("name") == name and (lo is None or r["ts"] >= lo) and (hi is None or r["ts"] <= hi)]
+
+
+def value_at(rows: list[dict], scrape_name: str, metric: str, ts: float, keep=lambda l: True, before: bool = True) -> float | None:
+    """Sum of a metric (over every series that passes `keep`) in the scrape nearest at or before `ts` (or the first at or after it)."""
+    seq = [r for r in rows if r.get("kind") == "scrape" and r.get("name") == scrape_name]
+    pick = next((r for r in reversed(seq) if r["ts"] <= ts), None) if before else next((r for r in seq if r["ts"] >= ts), None)
+    if pick is None:
+        return None
+    vals = [v for n, l, v in pick["data"] if n == metric and keep(l)]
+    return sum(vals) if vals else None
+
+
+def counter_delta(rows: list[dict], scrape_name: str, metric: str, lo: float, hi: float, keep=lambda l: True) -> float | None:
+    a, b = value_at(rows, scrape_name, metric, lo, keep), value_at(rows, scrape_name, metric, hi, keep)
+    return None if a is None or b is None else b - a
+
+
+def gaps_between(rows: list[dict], lo: float, hi: float) -> float | None:
+    vals = [r["data"]["max_gap_s"] for r in rows if r.get("kind") == "gaps" and lo <= r["ts"] <= hi + 20 and "max_gap_s" in r["data"]]
+    return max(vals) if vals else None
+
+
+def jsz_streams(doc: dict) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for acc in doc.get("account_details") or []:
+        for sd in acc.get("stream_detail") or []:
+            out[sd["name"]] = sd.get("state") or {}
+    return out
+
+
+def jsz_at(rows: list[dict], ts: float, stream: str) -> dict | None:
+    seq = [r for r in rows if r.get("kind") == "scrape" and r.get("name") == "natsBenchJsz" and isinstance(r["data"], dict)]
+    pick = next((r for r in reversed(seq) if r["ts"] <= ts), None)
+    return jsz_streams(pick["data"]).get(stream) if pick else None
+
+
+def node_rows(rows: list[dict], lo: float, hi: float) -> list[dict]:
+    return [r["data"] for r in rows if r.get("kind") == "node" and lo <= r["ts"] <= hi]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- G4 (stage M runs 1-7)
+def g4(rows: list[dict], runs_doc: dict, base: dict) -> dict:
+    """Per run: whole-node softirq cores (nodeprobe `softirq_cores`) after a 2 min settle minus the baseline taken before the first run, per 50 sockets; socket drops summed over the
+    run's own probes (source ids `c14-m<run>-<n>`) from the last collector `probes` row; UDP packet rate. `any` and `group` = the mean per-50 cost over the same-port runs."""
+    out = dict(base)
+    def base_of(bl: list | None) -> float | None:
+        return mean([n["softirq_cores"] for n in node_rows(rows, bl[0], bl[1]) if "softirq_cores" in n]) if bl else None
+    base_cores = base_of(runs_doc.get("baseline"))
+    probes = [r for r in rows if r.get("kind") == "probes"]
+    done, per = [], {"any": [], "group": []}
+    for run in runs_doc.get("runs", []):
+        s = node_rows(rows, run["start"] + 120, run["end"])
+        cores = mean([n["softirq_cores"] for n in s if "softirq_cores" in n])
+        rb = base_of(run.get("baseline")) if run.get("baseline") else base_cores         # a run's own baseline = the sender running with no receiver yet
+        net = None if cores is None or rb is None else max(0.0, cores - rb)
+        row = next((p for p in reversed(probes) if p["ts"] <= run["end"] + 20), None)
+        pref = f"c14-m{run['run']}-"
+        mine = [v for k, v in (row["data"] if row else {}).items() if k.startswith(pref) or str(v.get("id") or "").startswith(pref)]       # KV key = source key or id; the value carries the id
+        drops = sum(int(v.get("socket_drops_total") or 0) for v in mine) if mine else None
+        dg = [n["udp_in_datagrams"] for n in s if "udp_in_datagrams" in n]
+        pps = (dg[-1] - dg[0]) / max(1.0, run["end"] - run["start"] - 120) if len(dg) > 1 else None
+        per50 = None if net is None else net * 50.0 / run["sockets"]
+        done.append(clean({"name": run["name"], "sockets": run["sockets"], "bind": run["bind"], "distinct_ports": run.get("distinct_ports"), "socket_drops": drops,
+                           "softirq_cores_net": net, "softirq_core_per_50": per50, "pps": pps, "probes_seen": len(mine)}))
+        if per50 is not None and not run.get("distinct_ports") and run["bind"] in per:
+            per[run["bind"]].append(per50)
+    out["runs"] = done
+    out["baseline_softirq_cores"] = base_cores
+    out["softirq_core_per_50_any"] = mean(per["any"])
+    out["softirq_core_per_50_group"] = mean(per["group"])
+    return clean(out)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- G7 (C3 and R)
+def probe_running(rows: list[dict], source_prefix: str, mbps: float) -> bool:
+    """Step 0 of stage M: the last collector `probes` row shows a source whose id starts with `source_prefix`, `running`, at the right bitrate (within 15 %)."""
+    row = next((r for r in reversed(rows) if r.get("kind") == "probes"), None)
+    for k, v in (row["data"] if row else {}).items():
+        if (k.startswith(source_prefix) or str(v.get("id") or "").startswith(source_prefix)) and v.get("status") == "running" and v.get("bitrate_bps"):
+            return abs(float(v["bitrate_bps"]) - mbps * 1e6) <= 0.15 * mbps * 1e6
+    return False
+
+
+def mid_replacement_pct(rows: list[dict], hi: float) -> float | None:
+    """Peak share of sources mid-replacement from the operator's gauges (si_rollout_in_flight_peak / si_rollout_sources, source-controller 1.1.0): exact, not a pod poll."""
+    peak = value_at(rows, "operator", "si_rollout_in_flight_peak", hi + 20)
+    total = value_at(rows, "operator", "si_rollout_sources", hi + 20)
+    return None if peak is None or not total else 100.0 * peak / total
+
+
+def g7_stage(rows: list[dict], stage: str) -> dict | None:
+    evs = events(rows, stage)
+    start = last_event(evs, "rollout.start")
+    if start is None:
+        return None
+    ro, rb = last_event(evs, "rollout.done"), last_event(evs, "rollback.done")
+    end = (rb or ro or start)[0]
+    return {"start": start[0], "end": end, "rollout_s": ro[1]["seconds"] if ro else None, "rollback_s": rb[1]["seconds"] if rb else None,
+            "gap": gaps_between(rows, start[0], end), "pct": mid_replacement_pct(rows, end)}
+
+
+def g7(rows: list[dict], merge: dict | None = None) -> dict:
+    merge = merge or {}
+    out: dict = {}
+    c3 = g7_stage(rows, "C3")
+    if c3:
+        out["c3"] = clean({"rollout_minutes": None if c3["rollout_s"] is None else c3["rollout_s"] / 60.0, "rollback_minutes": None if c3["rollback_s"] is None else c3["rollback_s"] / 60.0,
+                           "max_gap_s": c3["gap"], "max_percent_mid_replacement": c3["pct"]})
+    real = g7_stage(rows, "R")
+    if real:
+        rs = last_event(events(rows, "R"), "restarts")
+        out["real"] = clean({"completed": real["rollout_s"] is not None, "rollback_completed": real["rollback_s"] is not None, "max_telemetry_gap_s": real["gap"],
+                             "container_restarts": rs[1]["total"] if rs else merge.get("r_container_restarts"), "max_percent_mid_replacement": real["pct"]})
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- G8 (T), G11 (disk)
+def g8(rows: list[dict], merge: dict | None = None) -> dict:
+    """Writer lag p99/max of the scratch metrics writer over the T window, rows stored against sources x seconds, NATS bytes per message and KV puts per second."""
+    m = merge or {}
+    lo, hi = (m.get("window") or [None, None])
+    out: dict = {}
+    if lo is not None:
+        out["writer_lag_p99_s"] = hist(rows, "metricswriter", "metrics_writer_lag_seconds", lo, hi)
+        peaks = [v for r in scrapes(rows, "metricswriter", lo, hi) for n, l, v in r["data"] if n == "metrics_writer_lag_seconds_max"]
+        out["writer_lag_max_s"] = max(peaks) if peaks else None
+        stored = m.get("rows_stored")
+        if stored is None:
+            stored = counter_delta(rows, "metricswriter", "metrics_writer_rows_total", lo, hi, lambda l: l.get("table") == "samples_1s")
+        out["rows_stored"] = None if stored is None else int(stored)
+        if m.get("sent"):
+            out["rows_expected"] = int(m["sent"])                      # what the synthesizer says it sent (its last log line)
+        elif m.get("sources") and m.get("seconds"):
+            out["rows_expected"] = int(m["sources"]) * int(m["seconds"])
+        tel_hi, tel_lo = jsz_at(rows, hi, "TELEMETRY"), jsz_at(rows, lo, "TELEMETRY")
+        if tel_hi and tel_hi.get("messages"):
+            out["bytes_per_message"] = tel_hi["bytes"] / tel_hi["messages"]
+        kv_hi, kv_lo = jsz_at(rows, hi, "KV_SOURCE_STATE_SHADOW"), jsz_at(rows, lo, "KV_SOURCE_STATE_SHADOW")
+        if kv_hi and kv_lo and hi > lo:
+            out["kv_puts_per_s"] = (kv_hi.get("last_seq", 0) - kv_lo.get("last_seq", 0)) / (hi - lo)
+        if tel_hi and tel_lo:
+            out["telemetry_messages_in_window"] = tel_hi.get("last_seq", 0) - tel_lo.get("last_seq", 0)
+    return clean(out)
+
+
+PLAN_6_4 = {"samples_1s_bytes_per_source_hour": 300.0 * 3600, "nats_bytes_per_source_hour": 1250.0 * 3600}       # plan 6.4: about 300 B per samples_1s row, 1.25 KB/s TELEMETRY per source
+
+
+def g11(rows: list[dict], merge: dict | None = None) -> dict:
+    m = merge or {}
+    out: dict = {"plan": dict(PLAN_6_4)}
+    sources, seconds = m.get("sources"), m.get("seconds")
+    if sources and seconds:
+        hours = seconds / 3600.0
+        if m.get("samples_1s_bytes") is not None:
+            out["samples_1s_bytes_per_source_hour"] = m["samples_1s_bytes"] / sources / hours
+        f8 = g8(rows, m)
+        if f8.get("bytes_per_message") and f8.get("telemetry_messages_in_window") is not None:
+            out["nats_bytes_per_source_hour"] = f8["bytes_per_message"] * f8["telemetry_messages_in_window"] / sources / hours
+    return clean(out)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- G9 (C4)
+def g9(rows: list[dict]) -> dict:
+    """Per C4 step (2,000 and 5,000 pods): k3s CPU with the 3-replica poll minus the baseline before it (nodeprobe 2 min average), LIST pods p99 and mean response bytes from the
+    apiserver scrapes over the poll window, and the c14-hs pods' own memory (anon) and CPU from the cgroup samples."""
+    evs = events(rows, "C4")
+    wins = C.stage_windows(rows).get("C4", [])
+    steps: dict = {}
+    pods_list = lambda l: l.get("verb") == "LIST" and l.get("resource") == "pods"                      # noqa: E731
+    for w in wins:
+        on = next((t for t, d in evs if d.get("event") == "hs.scale" and d.get("replicas") == 3 and w["start"] <= t <= w["end"]), None)
+        if on is None:
+            continue
+        base = mean([n["k3s_cpu_cores"] for n in node_rows(rows, on - 120, on) if "k3s_cpu_cores" in n])
+        steady = node_rows(rows, on + 150, w["end"])
+        k3s = mean([n["k3s_cpu_cores"] for n in steady if "k3s_cpu_cores" in n])
+        sizes = counter_delta(rows, "apiserver", "apiserver_response_sizes_sum", on, w["end"], pods_list)
+        count = counter_delta(rows, "apiserver", "apiserver_response_sizes_count", on, w["end"], pods_list)
+        rss, cpu = [], []
+        for n in steady:
+            for name, p in (n.get("pods") or {}).items():
+                if name.startswith("c14-hs-"):
+                    rss.append(p.get("anon", p.get("memory_current", 0)))
+        first, last = (steady[0], steady[-1]) if len(steady) > 1 else (None, None)
+        if first and last and last["ts"] > first["ts"]:
+            for name, p in (last.get("pods") or {}).items():
+                q = (first.get("pods") or {}).get(name)
+                if name.startswith("c14-hs-") and q:
+                    cpu.append((p["cpu_usage_usec"] - q["cpu_usage_usec"]) / 1e6 / (last["ts"] - first["ts"]))
+        steps[str(w["step"])] = clean({"list_p99_s": hist(rows, "apiserver", "apiserver_request_duration_seconds", on, w["end"], pods_list),
+                                       "response_bytes_mean": None if not count else (sizes or 0.0) / count,
+                                       "k3s_cpu_delta_cores": None if k3s is None or base is None else k3s - base,
+                                       "hs_rss_mib": max(rss) / 2**20 if rss else None, "hs_cpu_cores_per_pod": mean(cpu)})
+    return {"steps": steps}
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- G12 (whole run)
+REAL_RULES = ("real_pod_incident", "real_sources")
+
+
+def g12(rows: list[dict], merge: dict | None = None) -> dict:
+    """Aborts caused by real-source criteria from the guard's published decisions; the rest are comparisons against the G0 baseline written by 90-final.sh."""
+    m = merge or {}
+    guards = [r["data"] for r in rows if r.get("kind") == "guard"]
+    aborts = [g for g in guards if g.get("state") == "abort"]
+    out = {"real_source_aborts": sum(1 for g in aborts if any(str(x).startswith(REAL_RULES) for x in g.get("reasons") or [])) if guards else None, "aborts_total": len(aborts) if guards else None}
+    for key in ("non_bench_restarts", "non_bench_ooms", "non_bench_evictions", "real_kv_unexplained_gaps", "shared_nats_delta_mib", "c14_ids_in_real_tables", "notifier_delivery_rows",
+                "production_contacted"):
+        out[key] = m.get(key)
+    return clean(out)
 
 
 def main(argv: list[str]) -> int:
@@ -133,13 +366,17 @@ def main(argv: list[str]) -> int:
     ap.add_argument("jsonl")
     ap.add_argument("--stage")
     ap.add_argument("--merge")
+    ap.add_argument("--runs")
+    ap.add_argument("--source-prefix")
+    ap.add_argument("--mbps", type=float, default=5.0)
     a = ap.parse_args(argv)
-    if a.gate in MANUAL:
-        print(f"figures for {a.gate} are not extracted automatically: {MANUAL[a.gate]}", file=sys.stderr)
-        return 2
+    if a.gate == "PROBE_RUNNING":                                  # exit 0 when the probe shows running at the right bitrate (35-m-multicast.sh step 0)
+        return 0 if probe_running(rows_of(a.jsonl) if os.path.exists(a.jsonl) else [], a.source_prefix or "", a.mbps) else 1
+    merge = json.load(open(a.merge)) if a.merge and os.path.exists(a.merge) else {}
     if a.gate == "G4":
-        base = json.load(open(a.merge)) if a.merge else {}
-        print(json.dumps(base))
+        rows = rows_of(a.jsonl) if os.path.exists(a.jsonl) else []
+        runs_doc = json.load(open(a.runs)) if a.runs and os.path.exists(a.runs) else {}
+        print(json.dumps(g4(rows, runs_doc, merge) if runs_doc else merge))
         return 0
     rows = rows_of(a.jsonl)
     if a.gate == "G2":
@@ -150,6 +387,16 @@ def main(argv: list[str]) -> int:
         out = g5(rows)
     elif a.gate == "G6":
         out = g6(rows)
+    elif a.gate == "G7":
+        out = g7(rows, merge)
+    elif a.gate == "G8":
+        out = g8(rows, merge)
+    elif a.gate == "G9":
+        out = g9(rows)
+    elif a.gate == "G11":
+        out = g11(rows, merge)
+    elif a.gate == "G12":
+        out = g12(rows, merge)
     else:
         print(f"unknown gate {a.gate}", file=sys.stderr)
         return 2
