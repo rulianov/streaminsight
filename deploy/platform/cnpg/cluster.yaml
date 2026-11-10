@@ -59,6 +59,16 @@ spec:
         login: true
         passwordSecret:
           name: metrics-db-credentials
+      - name: notify            # cycle 10; password Secret created by deploy/notification-service/db-init.sh
+        ensure: present
+        login: true
+        passwordSecret:
+          name: notify-db-credentials
+      - name: health            # cycle 15; password Secret created by deploy/health-service/db-init.sh
+        ensure: present
+        login: true
+        passwordSecret:
+          name: health-db-credentials
   postgresql:
     parameters:
       max_wal_size: "1GB"
