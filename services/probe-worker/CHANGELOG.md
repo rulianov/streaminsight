@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.0
+- Cycle 14 (scale benchmark): gated `file://` loopback test input. With `PROBE_TEST_INPUTS=1` (set only in the bench `probe-worker-settings` ConfigMap) a LiveSource url
+  `file:///opt/si-loadgen/ts/<n>.ts?realtime=1&mbps=<n>` starts the pacer (`PROBE_TEST_PACER`, default `/opt/si-loadgen/bin/si-pace`, present only in the `-bench` image) as a
+  supervised child that sends the stream at its real rate to `127.0.0.1:<free port>`; the UNMODIFIED receiver child gets `udp://127.0.0.1:<port>`. Without the env, with a
+  path outside `/opt/si-loadgen/ts/`, without `realtime=1`, or without the pacer binary, `file://` is a `ConfigError` naming the field (exit 2): production cannot use it.
+  KV state gains `test_pacer {pid, restarts, mbps}` only for such pods. The pacer is restarted after 1 s if it exits and is stopped with the pod.
+- `-bench` image variant: `prepare-context.sh --bench` adds the si-loadgen pacer and the TS assets (`Dockerfile` stage `bench`); the default stage (production) is unchanged.
+- Default behaviour (env unset, no file:// url) is unchanged; the 1.1.0 tests pass untouched.
+
 ## 1.1.0
 - Additive for the cycle 13 source-controller (`docs/cycle13-source-controller.md` 4.3, 10). 1.0.x behaviour is unchanged when nothing addresses the new
   paths: a pod without the `active` annotation file keeps `PROBE_ACTIVE`, and the KV value only gains one key.

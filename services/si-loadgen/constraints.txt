@@ -1,0 +1,4 @@
+# Pins for the si-loadgen image build (test tooling; same versions as the services that already run on the node).
+nats-py==2.16.0
+psycopg==3.2.13
+psycopg-binary==3.2.13

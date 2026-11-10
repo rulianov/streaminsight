@@ -1,0 +1,3 @@
+#!/bin/sh
+# probe-worker -bench image: the pacer entry point PROBE_TEST_PACER points at. Arguments: --file <ts> --mbps <n> --dest host:port
+PYTHONPATH="/opt/si-loadgen/src${PYTHONPATH:+:$PYTHONPATH}" exec python -m si_loadgen pace "$@"

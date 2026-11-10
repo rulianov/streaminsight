@@ -1,0 +1,167 @@
+"""c14-collector: writes everything measured into one JSONL stream (`/results/c14-<run>.jsonl`, a PVC) and a per-stage summary into the bench NATS KV C14_RESULTS.
+
+Sources: node/pod samples from c14-nodeprobe (bench NATS `c14.node.sample`), driver events (`c14.driver.event`), and scrapes every 15 s of text endpoints
+(operator /metrics, apiserver /metrics (ClusterRole si-c14-metrics-reader), bench NATS /varz /jsz, CNPG :9187). Scrapes keep only the metric families listed in KEEP so the file stays
+small. `summarize()` (pure, tested) turns a JSONL file into the per-stage figures the gates read; tests/cycle14/report.py builds the capacity table from the same function.
+"""
+from __future__ import annotations
+
+import json
+import math
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from .guard import parse_prom
+
+KEEP = ("apiserver_request_duration_seconds_bucket", "apiserver_request_total", "apiserver_storage_objects", "apiserver_longrunning_requests", "si_", "metrics_writer_",
+        "cnpg_backends_total", "process_cpu_seconds_total", "process_resident_memory_bytes", "notification_", "health_")
+
+
+def keep_families(text: str, prefixes: tuple[str, ...] = KEEP) -> list[list[Any]]:
+    return [[n, l, v] for n, l, v in parse_prom(text) if n.startswith(prefixes)]
+
+
+def scrape(url: str, token: str | None = None, timeout: float = 10.0) -> str:             # pragma: no cover (network)
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})
+    import ssl
+    ctx = ssl.create_default_context() if url.startswith("https") else None
+    if ctx is not None:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE                # in-cluster scrape of the apiserver by service name; the token is the credential, the data is read-only metrics
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        return resp.read().decode("utf-8", "replace")
+
+
+class JsonlWriter:
+    def __init__(self, path: str, clock: Callable[[], float] = time.time) -> None:
+        self.path, self.clock = path, clock
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.handle = open(path, "a", buffering=1)
+
+    def write(self, kind: str, data: Any, name: str = "") -> None:
+        self.handle.write(json.dumps({"ts": self.clock(), "kind": kind, "name": name, "data": data}, separators=(",", ":")) + "\n")
+
+    def close(self) -> None:
+        self.handle.close()
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- summaries
+def percentile(values: list[float], q: float) -> float | None:
+    if not values:
+        return None
+    v = sorted(values)
+    return v[min(len(v) - 1, max(0, math.ceil(q * len(v)) - 1))]
+
+
+def read_jsonl(path: str) -> Iterable[dict[str, Any]]:
+    with open(path) as handle:
+        for line in handle:
+            line = line.strip()
+            if line:
+                try:
+                    yield json.loads(line)
+                except ValueError:
+                    continue
+
+
+def stage_windows(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """{stage: [{step, start, end}]} from driver events (step.start / step.done)."""
+    windows: dict[str, list[dict[str, Any]]] = {}
+    open_steps: dict[tuple[str, int], float] = {}
+    for r in rows:
+        if r.get("kind") != "driver":
+            continue
+        e = r["data"]
+        if e.get("event") == "step.start":
+            open_steps[(e["stage"], e["step"])] = r["ts"]
+        elif e.get("event") == "step.done" and (e["stage"], e["step"]) in open_steps:
+            windows.setdefault(e["stage"], []).append({"step": e["step"], "start": open_steps.pop((e["stage"], e["step"])), "end": r["ts"]})
+    return windows
+
+
+def summarize(rows: list[dict[str, Any]], settle_s: float = 300.0) -> dict[str, Any]:
+    """Per stage and step: node CPU/mem p50/p95/max, softirq max, memory used per pod (slope input), k3s CPU, and per-pod cgroup figures (p95 CPU cores, memory_current max,
+    sock p99) over the hold window (after the settle). Everything is derived from nodeprobe samples (kind `node`)."""
+    nodes = [r for r in rows if r.get("kind") == "node"]
+    out: dict[str, Any] = {}
+    for stage, steps in stage_windows(rows).items():
+        res = []
+        for w in steps:
+            lo, hi = w["start"] + settle_s, w["end"]
+            samples = [r["data"] for r in nodes if lo <= r["ts"] <= hi]
+            figure: dict[str, Any] = {"step": w["step"], "samples": len(samples)}
+            for key in ("node_cpu_busy_pct_instant", "softirq_max_cpu_pct", "k3s_cpu_cores", "mem_available_gib", "psi_cpu_some_avg10"):
+                vals = [s[key] for s in samples if key in s]
+                if vals:
+                    figure[key] = {"p50": percentile(vals, 0.5), "p95": percentile(vals, 0.95), "max": max(vals)}
+            pods: dict[str, list[dict[str, Any]]] = {}
+            for s in samples:
+                for name, p in (s.get("pods") or {}).items():
+                    pods.setdefault(name, []).append(p)
+            if pods:
+                per_pod_cpu, per_pod_mem, socks = [], [], []
+                for series in pods.values():
+                    if len(series) > 1:
+                        dt = (samples[-1]["ts"] - samples[0]["ts"]) or 1.0
+                        per_pod_cpu.append((series[-1]["cpu_usage_usec"] - series[0]["cpu_usage_usec"]) / 1e6 / dt)
+                    per_pod_mem.append(max(p["memory_current"] for p in series))
+                    socks += [p["sock"] for p in series]
+                figure["pod_cpu_cores"] = {"p50": percentile(per_pod_cpu, 0.5), "p95": percentile(per_pod_cpu, 0.95), "max": max(per_pod_cpu, default=None)}
+                figure["pod_memory_current"] = {"p50": percentile(per_pod_mem, 0.5), "p95": percentile(per_pod_mem, 0.95), "max": max(per_pod_mem)}
+                figure["pod_sock_p99"] = percentile(socks, 0.99)
+                figure["pods_measured"] = len(pods)
+            res.append(figure)
+        out[stage] = res
+    return out
+
+
+def memory_slope_mb_per_pod(points: list[tuple[int, float]], bench_rss_per_pod_mb: float = 0.0) -> float | None:
+    """Least-squares slope of (node used memory in MB) against pod count, minus the pods' own RSS: the per-pod overhead of gate G2 (<= 25 MB)."""
+    n = len(points)
+    if n < 2:
+        return None
+    mx = sum(p for p, _ in points) / n
+    my = sum(m for _, m in points) / n
+    den = sum((p - mx) ** 2 for p, _ in points)
+    if den == 0:
+        return None
+    return sum((p - mx) * (m - my) for p, m in points) / den - bench_rss_per_pod_mb
+
+
+def run(nats_url: str, out_path: str, scrapes: dict[str, str], interval_s: float = 15.0) -> int:      # pragma: no cover (cluster only)
+    import asyncio
+
+    import nats
+    writer = JsonlWriter(out_path)
+
+    async def main() -> None:
+        nc = await nats.connect(nats_url, connect_timeout=5, max_reconnect_attempts=-1, name="c14-collector")
+
+        async def on_node(msg: Any) -> None:
+            writer.write("node", json.loads(msg.data))
+
+        async def on_driver(msg: Any) -> None:
+            writer.write("driver", json.loads(msg.data))
+        await nc.subscribe("c14.node.sample", cb=on_node)
+        await nc.subscribe("c14.driver.event", cb=on_driver)
+        token = None
+        try:
+            token = open("/var/run/secrets/kubernetes.io/serviceaccount/token").read().strip()
+        except OSError:
+            pass
+        loop = asyncio.get_running_loop()
+        while True:
+            for name, url in scrapes.items():
+                try:
+                    text = await loop.run_in_executor(None, scrape, url, token if "kubernetes" in url or "6443" in url or "/metrics" in url else None)
+                    if url.endswith("/metrics") or "metrics" in url:
+                        writer.write("scrape", keep_families(text), name)
+                    else:
+                        writer.write("scrape", json.loads(text), name)
+                except Exception as exc:                  # noqa: BLE001
+                    writer.write("scrape_error", str(exc)[:200], name)
+            await asyncio.sleep(interval_s)
+    asyncio.run(main())
+    return 0

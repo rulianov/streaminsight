@@ -1,0 +1,17 @@
+# probe-worker -bench variant (cycle 14, TEST ONLY). = the production probe-worker image + the si-loadgen pacer and the TS assets.
+# The production Dockerfile and image are unchanged. Build AFTER the production image, with Kaniko, from the context made by
+#   services/probe-worker/prepare-context.sh --bench   (that script renames this file to Dockerfile in the bench context)
+#   --build-arg PROD_IMAGE=<account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker:<semver>-<sha7>
+# and tag it <semver>-<sha7>-bench. Nothing here is reachable unless PROBE_TEST_INPUTS=1 (bench ConfigMap only) and the CR url is file://.
+ARG PROD_IMAGE
+FROM ${PROD_IMAGE}
+USER root
+WORKDIR /opt/si-loadgen
+COPY si-loadgen/src ./src
+COPY si-loadgen/bin ./bin
+RUN chmod 0755 /opt/si-loadgen/bin/si-pace \
+ && PYTHONPATH=/opt/si-loadgen/src python -m si_loadgen assets --out /opt/si-loadgen/ts --profiles 5,20,50 \
+ && PYTHONPATH=/opt/si-loadgen/src python -m si_loadgen pace --self-test \
+ && chmod -R a+rX /opt/si-loadgen
+USER 10001
+LABEL streaminsight.bench="c14" org.opencontainers.image.title="probe-worker-bench"
