@@ -16,6 +16,11 @@ database:
   secretKey: uri
   schema: public
   migrate: true               # pre-install/pre-upgrade hook Job: `python -m alarm_service migrate` (idempotent, expand-only)
+  # Cycle 14 (1.1.0): HARD cap of PostgreSQL connections per pod (psycopg_pool). 0 = unpooled (1.0.x behaviour; not recommended).
+  # Worst case = api.poolMax x (replicas at the HPA maximum + 1 surge) + ingest.poolMax x (replicas + 1 surge) + 2 (migrate Job) and it must not
+  # exceed roleBudget (helm template fails otherwise). roleBudget is also the proposed CNPG connectionLimit of role `alarms`.
+  roleBudget: 28
+  poolTimeoutSeconds: 5       # a request that cannot get a connection within this answers 503 + Retry-After: 1
 
 # --- Application settings (env AL_*) --------------------------------------------------------------------------
 config:
@@ -39,6 +44,8 @@ config:
 api:
   replicaCount: 2             # only used when autoscaling.enabled=false (otherwise the HPA owns replicas)
   httpPort: 8080
+  poolMax: 3                  # PostgreSQL connections per API pod (AL_DB_POOL_MAX)
+  maxInflight: 32             # concurrent requests per pod; above it 503 at once (AL_HTTP_MAX_INFLIGHT, 0 = unlimited)
   service:
     port: 80
   # No child processes: the container runtime's default AppArmor profile is enough. Toggle kept for clusters/profiles that need it.
@@ -65,6 +72,7 @@ autoscaling:
 ingest:
   replicaCount: 1
   httpPort: 8080
+  poolMax: 2                  # PostgreSQL connections per ingest pod (cursor + batch; AL_DB_POOL_MAX)
   appArmorUnconfined: false
   resources:
     requests: { cpu: "50m", memory: 128Mi }

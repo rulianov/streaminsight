@@ -42,6 +42,7 @@ config:
     memorySupervisorMiB: 0
     memoryLimitHeadroomMiB: 512  # 256 kernel receive queue + 256 thumbnail decode
     defaultBitrateMbps: 20
+  testInputs: false              # cycle 14 (1.1.0): true accepts `file://` LiveSource urls (loopback test input, class cni); the real release keeps false (ConfigValid=False TestInputDisabled). Only the bench operator (deploy/si-loadgen) sets true.
   apparmorUnconfined: true       # the PROBE pods the operator creates in streaminsight-ingest (PSA privileged): the k3s value of plan 10.5; not the operator's own pod
   maxMemoryLimit: 8Gi            # user decision: 8 GiB per pod covers about 100 Mb/s at 60 s capture
   maxNodeFraction: 0.5

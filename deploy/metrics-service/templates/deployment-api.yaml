@@ -1,3 +1,4 @@
+{{- $_ := include "ms.dbBudget" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -41,6 +42,9 @@ spec:
             - { name: MS_LEGACY_FALLBACK, value: {{ .Values.config.legacyFallback | quote }} }
             - { name: MS_PROBE_URL, value: {{ .Values.config.probeUrl | quote }} }
             - { name: MS_DB_POOL, value: {{ .Values.config.dbPool | quote }} }
+            - { name: MS_DB_POOL_MAX, value: {{ .Values.api.poolMax | quote }} }
+            - { name: MS_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | quote }} }
+            - { name: MS_HTTP_MAX_INFLIGHT, value: {{ .Values.api.maxInflight | quote }} }
           securityContext: {{- include "ms.containerSecurityContext" (dict "ctx" . "unconfined" .Values.api.appArmorUnconfined) | nindent 12 }}
           readinessProbe:       # NATS, legacy-core and probe-gateway are never readiness conditions. The database is one only when the pod cannot
                                 # answer without it: with the DB-down fallback on the pod stays an endpoint so that the Service can still deliver

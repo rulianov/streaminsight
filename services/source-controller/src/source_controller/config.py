@@ -32,6 +32,7 @@ class Config:
     pod_identity: str = field(default_factory=socket.gethostname)
     default_image: str = ""                            # used when no ProbeRollout object exists
     template_dir: str = "/opt/source-controller/templates"
+    test_inputs: bool = False                          # cycle 14: `file://` loopback test inputs (class cni); production keeps false
     apparmor_unconfined: bool = True                   # k3s value (plan 10.5)
     shadow_default: bool = True                        # annotation streaminsight.io/shadow absent
     nats_url: str = "nats://nats.streaminsight-data.svc:4222"

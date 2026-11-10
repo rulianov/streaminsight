@@ -18,6 +18,7 @@ from . import consts as C
 from . import podview as pv
 from .caches import Caches
 from .config import Config
+from .e2e import E2eTracker
 from .events import Recorder
 from .health import Health
 from .shutdown import Shutdown
@@ -48,7 +49,8 @@ def prime(kube: KubeApi, caches: Caches, cfg: Config) -> None:
         caches.synced[key] = True
 
 
-def build_registry(caches: Caches, queue: WorkQueue, loop: asyncio.AbstractEventLoop, cfg: Config) -> Any:
+def build_registry(caches: Caches, queue: WorkQueue, loop: asyncio.AbstractEventLoop, cfg: Config, metrics: Metrics | None = None,
+                   e2e: E2eTracker | None = None) -> Any:
     import kopf
     registry = kopf.OperatorRegistry()
 
@@ -102,16 +104,26 @@ def build_registry(caches: Caches, queue: WorkQueue, loop: asyncio.AbstractEvent
 
     def handler(kind: str):
         async def on_event(event: dict[str, Any], **_: Any) -> None:
+            if metrics is not None:
+                metrics.inc("si_watch_events_total", kind=kind)
+            if e2e is not None and kind == "cr" and event.get("type") != "ERROR":
+                name = pv.name(event["object"])
+                if event.get("type") == "DELETED":
+                    e2e.gone(name)
+                else:
+                    e2e.seen(name, (event["object"].get("metadata") or {}).get("generation"))
             if event.get("type") == "DELETED":
                 remove(kind, event["object"])
             elif event.get("type") != "ERROR":
                 upsert(kind, event["object"])
         return on_event
 
-    kopf.on.event(C.GROUP, C.VERSION, C.PLURAL, registry=registry)(handler("cr"))
-    kopf.on.event("", "v1", "pods", labels={C.L_MANAGED_BY: C.MANAGED_BY}, registry=registry)(handler("pod"))
-    kopf.on.event("", "v1", "nodes", registry=registry)(handler("node"))
-    kopf.on.event(C.GROUP, C.VERSION, C.ROLLOUT_PLURAL, registry=registry)(handler("rollout"))
+    handlers = {kind: handler(kind) for kind in ("cr", "pod", "node", "rollout")}
+    kopf.on.event(C.GROUP, C.VERSION, C.PLURAL, registry=registry)(handlers["cr"])
+    kopf.on.event("", "v1", "pods", labels={C.L_MANAGED_BY: C.MANAGED_BY}, registry=registry)(handlers["pod"])
+    kopf.on.event("", "v1", "nodes", registry=registry)(handlers["node"])
+    kopf.on.event(C.GROUP, C.VERSION, C.ROLLOUT_PLURAL, registry=registry)(handlers["rollout"])
+    registry.si_handlers = handlers                              # unit tests drive the event handlers directly
     return registry
 
 
@@ -122,6 +134,9 @@ async def run(cfg: Config) -> int:
     shutdown = Shutdown(stop, lambda: elector_ref[0].release() if elector_ref else None)
     shutdown.install(loop)                                       # until kopf starts; kopf then REPLACES it, so it is installed again below
     metrics = Metrics()
+    e2e = E2eTracker(metrics)
+    metrics.describe("si_watch_events_total", "watch events delivered to the operator by kind")
+    metrics.describe("si_reconcile_e2e_seconds", "LiveSource event (new or spec change) to the end of the reconcile pass that handled it")
     health = Health(max_reconcile_s=max(180.0, 3 * cfg.replace_pending_timeout_s / 10))
     serve(cfg.http_port, metrics, health.problems)
     kube = KubeApi()
@@ -141,7 +156,7 @@ async def run(cfg: Config) -> int:
     queue = WorkQueue()
     queue.wake = asyncio.Event()
     nats_hub = NatsHub(cfg.nats_url)
-    builder = PodBuilder(Templates(cfg.template_dir), cfg.model, cfg.namespace, cfg.apparmor_unconfined)
+    builder = PodBuilder(Templates(cfg.template_dir), cfg.model, cfg.namespace, cfg.apparmor_unconfined, test_inputs=cfg.test_inputs)
     events = Recorder(kube, cfg.namespace, cfg.pod_identity, cfg.events_per_cr_s, cfg.rate_events, metrics)
     messenger = nats_hub.messenger(loop)
     rec = Reconciler(cfg, kube, caches, sizer, kv, messenger, builder, metrics, events)
@@ -164,6 +179,7 @@ async def run(cfg: Config) -> int:
                 return rec.reconcile(key)
             finally:
                 health.end(key)
+                e2e.finished(key)
         return await loop.run_in_executor(pool, run)
 
     def on_error(key: str, exc: Exception) -> None:
@@ -227,7 +243,7 @@ async def run(cfg: Config) -> int:
              asyncio.create_task(nats_hub.watch(KV_SHADOW, ingest.on_entry, stop)), asyncio.create_task(nats_hub.watch(KV_PRIMARY, ingest.on_entry, stop))]
     tasks += [asyncio.create_task(run_worker(queue, handle, stop, on_error)) for _ in range(cfg.workers)]
     import kopf
-    registry = build_registry(caches, queue, loop, cfg)
+    registry = build_registry(caches, queue, loop, cfg, metrics, e2e)
     kopf_ready = asyncio.Event()
     kopf_task = asyncio.create_task(kopf.operator(registry=registry, namespaces=[cfg.namespace], standalone=True, clusterwide=False,
                                                   liveness_endpoint=None, stop_flag=stop, ready_flag=kopf_ready))

@@ -2,6 +2,8 @@
 (design 1.1): text columns COLLATE "C" (SQLite BINARY order), truncating bucket arithmetic, explicit tie-breaking ORDER BYs.
 
 One short-lived connection per operation (autocommit; explicit transactions where several statements must be atomic).
+1.1.0: with `pool_max` > 0 the connections come from ONE bounded psycopg_pool pool per process instead (hard cap per pod, design
+docs/cycle14-scale-benchmark.md 11.2); `pool_max` = 0 keeps the 1.0.x connection-per-operation behaviour (unit tests, tools).
 """
 from __future__ import annotations
 
@@ -112,20 +114,62 @@ def acked_event(action: str, count: int, by: str | None, producer: str, ids: lis
 
 
 class PgStore:
+    """`pool_max` > 0: hard cap of server connections per process (lazy, min 1, recycled after `max_lifetime_s`, closed after `max_idle_s`);
+    a caller that cannot get one within `pool_timeout_s` gets psycopg_pool.PoolTimeout (an OperationalError; the API answers 503 + Retry-After).
+    application_name = `app_name` (api / ingest) so pg_stat_activity shows who holds what."""
+
     def __init__(self, url: str, schema: str = "public", id_base: int = 1_000_000_000, producer: str = "alarm-service@0",
-                 connect_timeout: int = 5) -> None:
+                 connect_timeout: int = 5, pool_max: int = 0, pool_timeout_s: float = 5.0, app_name: str = "alarm-service",
+                 max_idle_s: float = 120.0, max_lifetime_s: float = 1800.0) -> None:
         if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", schema):
             raise ValueError(f"invalid schema {schema!r}")
+        if pool_max < 0:
+            raise ValueError("pool_max must be >= 0")
         self.url, self.schema, self.id_base, self.producer, self.connect_timeout = url, schema, int(id_base), producer, connect_timeout
+        self.pool_max, self.pool_timeout_s, self.app_name = int(pool_max), float(pool_timeout_s), app_name
+        self.timeouts = 0
+        self.pool: Any = None
+        if self.pool_max > 0:
+            from psycopg_pool import ConnectionPool
+            self.pool = ConnectionPool(url, min_size=1, max_size=self.pool_max, timeout=self.pool_timeout_s, max_idle=max_idle_s,
+                                       max_lifetime=max_lifetime_s, name=app_name, check=ConnectionPool.check_connection, open=False,
+                                       kwargs={"autocommit": True, "connect_timeout": connect_timeout, "application_name": app_name,
+                                               "options": f"-c search_path={schema}"})
+            self.pool.open(wait=False)
 
     @contextmanager
     def _conn(self) -> Iterator[psycopg.Connection]:
+        if self.pool is not None:
+            from psycopg_pool import PoolTimeout
+            try:
+                with self.pool.connection(timeout=self.pool_timeout_s) as conn:
+                    yield conn
+            except PoolTimeout:
+                self.timeouts += 1
+                raise
+            return
         conn = psycopg.connect(self.url, connect_timeout=self.connect_timeout, autocommit=True,
                                options=f"-c search_path={self.schema}")
         try:
             yield conn
         finally:
             conn.close()
+
+    def pool_stats(self) -> dict[str, int]:
+        """size = open connections, in_use = borrowed, max = the cap, waiting = callers queued, timeouts = PoolTimeouts so far."""
+        if self.pool is None:
+            return {"size": 0, "in_use": 0, "max": 0, "waiting": 0, "timeouts": self.timeouts}
+        s = self.pool.get_stats()
+        size, avail = int(s.get("pool_size", 0)), int(s.get("pool_available", 0))
+        return {"size": size, "in_use": max(0, size - avail), "max": int(s.get("pool_max", 0)),
+                "waiting": int(s.get("requests_waiting", 0)), "timeouts": self.timeouts}
+
+    def close(self) -> None:
+        if self.pool is not None:
+            try:
+                self.pool.close(timeout=5)
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------ schema / health
     def migrate(self) -> int:

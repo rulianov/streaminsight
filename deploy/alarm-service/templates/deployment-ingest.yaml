@@ -39,6 +39,8 @@ spec:
             - { name: AL_ANTI_ENTROPY_MAX_LAG, value: {{ .Values.config.antiEntropyMaxLag | quote }} }
             - { name: AL_BATCH_MAX, value: {{ .Values.config.batchMax | quote }} }
             - { name: AL_BATCH_MS, value: {{ .Values.config.batchMs | quote }} }
+            - { name: AL_DB_POOL_MAX, value: {{ .Values.ingest.poolMax | quote }} }
+            - { name: AL_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | quote }} }
           securityContext: {{- include "al.containerSecurityContext" (dict "ctx" . "unconfined" .Values.ingest.appArmorUnconfined) | nindent 12 }}
           readinessProbe:       # database reachable and the ordered consumer subscribed
             httpGet: { path: /readyz, port: http }

@@ -1,3 +1,4 @@
+{{- $_ := include "al.dbBudget" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,6 +40,9 @@ spec:
             - { name: AL_HTTP_PORT, value: {{ .Values.api.httpPort | quote }} }
             - { name: AL_LEGACY_URL, value: {{ .Values.config.legacyUrl | quote }} }
             - { name: AL_LEGACY_FALLBACK, value: {{ .Values.config.legacyFallback | quote }} }
+            - { name: AL_DB_POOL_MAX, value: {{ .Values.api.poolMax | quote }} }
+            - { name: AL_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | quote }} }
+            - { name: AL_HTTP_MAX_INFLIGHT, value: {{ .Values.api.maxInflight | quote }} }
           securityContext: {{- include "al.containerSecurityContext" (dict "ctx" . "unconfined" .Values.api.appArmorUnconfined) | nindent 12 }}
           readinessProbe:       # the database only: NATS and legacy-core are never readiness conditions
             httpGet: { path: /readyz, port: http }

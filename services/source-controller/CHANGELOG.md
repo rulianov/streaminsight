@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0
+- Cycle 14 (scale benchmark). `config.testInputs` (bool, default **false**): with true, a LiveSource whose url is `file:///<absolute path>` is classified `cni` (no hostNetwork, no ports) so the bench can run probes on the gated loopback test input (probe-worker 1.2.0, `PROBE_TEST_INPUTS=1`); with false it is refused with `ConfigValid=False`, reason `TestInputDisabled`. Every other scheme behaves as in 1.0.5. `classify(spec, test_inputs=False)` and `PodBuilder(..., test_inputs=False)` carry the flag; `Refused` has a `reason`.
+- New metrics: `si_reconcile_e2e_seconds` (histogram: a new LiveSource or a `metadata.generation` change -> the end of the reconcile pass that handled it; the operator's own status patches are not timed) and `si_watch_events_total{kind}` (kopf watch events by cr/pod/node/rollout).
+- Kept: the 1.0.5 Lease release fix. No default behaviour change.
+
 ## 1.0.5
 - F-10 follow-up (real cause of the 7-10 s standby delay after `lease.released`): `release()` wrote `renewTime = _stamp(0)` = epoch 0 exactly. The `kubernetes` client turns the MicroTime string into a datetime and back with `isoformat()`, which drops a zero fraction (`1970-01-01T00:00:00+00:00`); the API server answers 422 to a MicroTime without six fraction digits, and `except KubeError: pass` swallowed it, so the Lease kept the old holder until it expired. Same bug and fix as health-service 1.0.1.
 - Fix: `_stamp` never emits a zero fraction; `acquireTime` is normalised the same way (it comes back from a read without fraction when the microsecond is 0, and a renewal would fail too); the release `renewTime` is now one hour in the past; a 409 (renewal in flight) is retried with a fresh read (3 attempts); `release()` returns a bool and logs `lease.released` or `lease.release_failed` with the HTTP status. The shutdown coordinator's own line is now `shutdown.release_done ok= seconds=` (it used to claim `lease.released` whatever happened).

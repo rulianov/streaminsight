@@ -16,6 +16,13 @@ database:
   secretKey: uri
   schema: public              # the scratch pipeline of gate G9 uses another schema in the same database (msscratch)
   migrate: true               # pre-install/pre-upgrade hook Job: `python -m metrics_service migrate` (idempotent, expand-only)
+  # Cycle 14 (1.1.0): HARD cap of PostgreSQL connections per pod (psycopg_pool; every connection of the API and writer processes, including the writer's
+  # persistent applier session). 0 = uncapped (1.0.x behaviour; not recommended).
+  # Worst case = api.poolMax x (replicas at the HPA maximum + 1 surge) + writer.poolMax x (replicas + 1 surge) + 1 (migrate Job) + 1 per enabled CronJob
+  # (rollup, partitions: one plain connection each); it must not exceed roleBudget (helm template fails otherwise). roleBudget is also the proposed
+  # CNPG connectionLimit of role `metrics`.
+  roleBudget: 30
+  poolTimeoutSeconds: 5       # no connection within this: 503 + Retry-After: 1
 
 # --- Application settings (env MS_*) --------------------------------------------------------------------------
 config:
@@ -48,6 +55,8 @@ config:
 api:
   replicaCount: 2             # only used when autoscaling.enabled=false (otherwise the HPA owns replicas)
   httpPort: 8080
+  poolMax: 3                  # PostgreSQL connections per API pod (MS_DB_POOL_MAX); config.dbPool (idle read pool) is then unused
+  maxInflight: 32             # concurrent requests per pod; above it 503 at once (MS_HTTP_MAX_INFLIGHT, 0 = unlimited)
   service:
     port: 80
   appArmorUnconfined: false   # no child processes: the default AppArmor profile is enough
@@ -73,6 +82,7 @@ autoscaling:                  # API only. The writer is NOT autoscaled (user dec
 writer:
   replicaCount: 1
   httpPort: 8080
+  poolMax: 3                  # applier session + anti-entropy + partitions (MS_DB_POOL_MAX)
   appArmorUnconfined: false
   resources:
     requests: { cpu: "200m", memory: 256Mi }

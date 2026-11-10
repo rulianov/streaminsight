@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+- Cycle 14: hard PostgreSQL connection cap per pod. `AL_DB_POOL_MAX` (default 0 = unpooled, the 1.0.x behaviour; the chart sets 3 for the API and 2 for the
+  ingest) switches `PgStore` to one bounded `psycopg_pool` pool per process (lazy, min 1, `max_idle` 120 s, `max_lifetime` 1800 s, `application_name`
+  `alarm-service-api` / `-ingest`). `AL_DB_POOL_TIMEOUT_S` (5): a request that cannot get a connection in time answers **503 `{"error": "database busy; try again"}`
+  with `Retry-After: 1`** (not the legacy fallback: busy is not down), counted in `alarms_api_db_pool_timeouts_total`.
+- `AL_HTTP_MAX_INFLIGHT` (32): at most that many concurrent API requests per pod (health, readiness and metrics excepted); above it 503 + `Retry-After: 1` at once.
+- Pool gauges `db_pool_size`, `db_pool_in_use`, `db_pool_waiting`. No schema change, no route change.
+
 ## 1.0.0
 - First extraction (migration cycle 7) of the alarm read API of the monolith (baseline `1eab3b9`, v0.14.0): `GET /api/alarms/list|summary|timeline|facets`
   and `GET /api/alarms`, same JSON bytes, status codes and error texts (unit test `test_handlers_match_legacy` compares the baseline `ApiHandler` + `Store`

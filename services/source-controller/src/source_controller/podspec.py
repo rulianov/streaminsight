@@ -25,11 +25,22 @@ MBB_SUFFIX = "-b"
 class Refused(Exception):
     """The spec cannot run on a probe (reason is shown in ConfigValid / status.reason). Never a value, only field names and classes."""
 
+    def __init__(self, message: str, reason: str = "Unsupported") -> None:
+        super().__init__(message)
+        self.reason = reason
 
-def classify(spec: Mapping[str, Any]) -> str:
-    """udp/rtp Class D with an interface -> multicast-host; srt/rist caller -> cni; srt/rist listener and unicast UDP -> listener-host."""
+
+def classify(spec: Mapping[str, Any], test_inputs: bool = False) -> str:
+    """udp/rtp Class D with an interface -> multicast-host; srt/rist caller -> cni; srt/rist listener and unicast UDP -> listener-host.
+    `file://` (cycle 14 loopback test input, probe-worker PROBE_TEST_INPUTS=1) -> cni, only with `test_inputs`; otherwise refused with reason TestInputDisabled."""
     url = urlsplit(str(spec.get("url", "")))
     scheme = url.scheme.lower()
+    if scheme == "file":
+        if not test_inputs:
+            raise Refused("file:// inputs are test inputs and config.testInputs is false", "TestInputDisabled")
+        if not url.path.startswith("/") or url.netloc:
+            raise Refused("file:// input needs an absolute path and no host")
+        return C.CLASS_CNI
     mode = (spec.get("link") or {}).get("mode", "caller")
     if scheme in ("udp", "rtp"):
         try:
@@ -108,8 +119,9 @@ class Templates:
 
 class PodBuilder:
     def __init__(self, templates: Templates, model: Model, namespace: str = "streaminsight-ingest", apparmor_unconfined: bool = True,
-                 termination_grace_s: int = 90) -> None:
+                 termination_grace_s: int = 90, test_inputs: bool = False) -> None:
         self.templates, self.model, self.namespace = templates, model, namespace
+        self.test_inputs = test_inputs
         self.apparmor_unconfined, self.termination_grace_s = apparmor_unconfined, termination_grace_s
 
     def render(self, cr: Mapping[str, Any], *, image: str, version: str, resources: Resources, sized_mbps: int, basis: str,
@@ -119,7 +131,7 @@ class PodBuilder:
         resizePolicy NotRequired for cpu and memory, PROBE_SHADOW / PROBE_ACTIVE env, the `active` file in the config projection, the
         operator annotations, and for listener-host the allocated node and port."""
         spec, meta = cr["spec"], cr["metadata"]
-        probe_class = classify(spec)
+        probe_class = classify(spec, self.test_inputs)
         disk = spec.get("ringBuffer") == "disk"
         pod_spec_doc: dict[str, Any] = dict(spec)
         if probe_class == C.CLASS_LISTENER:

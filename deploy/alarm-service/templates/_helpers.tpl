@@ -35,6 +35,18 @@ runAsUser: {{ .Values.runAsUser }}
 runAsGroup: {{ .Values.runAsUser }}
 seccompProfile: { type: RuntimeDefault }
 {{- end -}}
+{{/* Worst-case PostgreSQL connections of this release (HPA maximum + 1 surge pod per Deployment + the migrate Job); fails the render above the role budget. */}}
+{{- define "al.dbBudget" -}}
+{{- $apiReplicas := ternary (int .Values.autoscaling.maxReplicas) (int .Values.api.replicaCount) (.Values.autoscaling.enabled) -}}
+{{- $job := ternary 2 0 (.Values.database.migrate | default false) -}}
+{{- $api := mul (int .Values.api.poolMax) (add $apiReplicas 1) -}}
+{{- $ingest := mul (int .Values.ingest.poolMax) (add (int .Values.ingest.replicaCount) 1) -}}
+{{- $total := add $api $ingest $job -}}
+{{- if and (gt (int .Values.api.poolMax) 0) (gt $total (int .Values.database.roleBudget)) -}}
+{{- fail (printf "alarm-service worst-case PostgreSQL connections %d (api %d + ingest %d + migrate Job %d) exceed database.roleBudget %d" $total $api $ingest $job (int .Values.database.roleBudget)) -}}
+{{- end -}}
+{{- $total -}}
+{{- end -}}
 {{/* env shared by every container (API, ingest, migrate) */}}
 {{- define "al.env" -}}
 - name: AL_DB_URL

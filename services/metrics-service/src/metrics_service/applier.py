@@ -154,8 +154,12 @@ class Applier:
     def reset(self) -> None:
         """After a database error: forget the connection and every cache."""
         if self.conn is not None:
+            release = getattr(self.store, "release", None)
             try:
-                self.conn.close()
+                if release is not None:
+                    release(self.conn)             # pooled mode: the session goes back to the capped pool (closed)
+                else:
+                    self.conn.close()
             except Exception:
                 pass
         self.conn = None

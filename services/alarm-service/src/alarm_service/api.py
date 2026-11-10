@@ -15,6 +15,7 @@ from http.server import ThreadingHTTPServer
 from typing import Any
 
 import psycopg
+import psycopg_pool
 from streamscope.app import ApiHandler
 
 from . import report
@@ -96,7 +97,14 @@ def ack_filters(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+BUSY = {"error": "database busy; try again"}
+OPEN_PATHS = ("/healthz", "/readyz", "/metrics")
+
+
 def make_handler(ctx: Context) -> type[ApiHandler]:
+    limit = ctx.cfg.http_max_inflight
+    inflight = threading.BoundedSemaphore(limit) if limit > 0 else None
+
     class Handler(ApiHandler):
         server_version = "alarm-service"
         manager = ctx.manager
@@ -120,9 +128,26 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             self.send_header("X-Served-By", SERVED_BY)
             super().end_headers()
 
+        def _busy(self, error: dict[str, str]) -> None:
+            body = json.dumps(error, separators=(",", ":")).encode()
+            self._send(body, "application/json", 503, {"Cache-Control": "no-store", "Retry-After": "1"})
+
         def _guard(self, fn: Any, caught: tuple[type[BaseException], ...]) -> None:
-            started, self._status = time.time(), 0
             path = self.path.split("?", 1)[0]
+            if inflight is None or path in OPEN_PATHS:
+                self._guarded(fn, caught, path)
+            elif inflight.acquire(blocking=False):
+                try:
+                    self._guarded(fn, caught, path)
+                finally:
+                    inflight.release()
+            else:
+                self._status = 503
+                ctx.metrics.inc("http_rejected_inflight_total")
+                self._busy({"error": "too many requests in flight; try again"})
+
+        def _guarded(self, fn: Any, caught: tuple[type[BaseException], ...], path: str) -> None:
+            started, self._status = time.time(), 0
             try:
                 fn()
             except caught as exc:
@@ -130,6 +155,9 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             except LegacyUnavailable as exc:
                 log("legacy.unavailable", level="warning", error=str(exc)[:200])
                 self._json({"error": "legacy-core unavailable"}, 502)
+            except psycopg_pool.PoolTimeout:
+                ctx.metrics.inc("db_pool_timeouts_total")
+                self._busy(BUSY)
             except psycopg.Error as exc:
                 log("db.error", level="error", error=str(exc).strip()[:300])
                 ctx.metrics.inc("db_errors_total")
@@ -180,6 +208,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 else:
                     self._json({"status": "ready"})
             elif path == "/metrics":
+                self._pool_gauges()
                 self._send(ctx.metrics.render().encode(), "text/plain; version=0.0.4")
             elif path in ("/api/alarms/list", "/api/alarms/summary", "/api/alarms/timeline"):
                 self._json(self._alarm_report(path.rsplit("/", 1)[-1], query))
@@ -201,6 +230,14 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._report(query)
             else:
                 self.send_error(404)        # the monolith falls through to its static handler: plain 404
+
+        def _pool_gauges(self) -> None:
+            stats = getattr(ctx.store, "pool_stats", None)
+            if stats is None:
+                return
+            s = stats()
+            for key in ("size", "in_use", "waiting", "max"):
+                ctx.metrics.set(f"db_pool_{key}", s[key])
 
         def _v1_list(self, query: dict[str, str]) -> None:
             filters = list_filters(query)

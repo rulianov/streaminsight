@@ -1,3 +1,16 @@
+{{/* Worst-case PostgreSQL connections of this release (HPA maximum + 1 surge pod per Deployment, the migrate Job, one per enabled CronJob); fails the render above the role budget. */}}
+{{- define "ms.dbBudget" -}}
+{{- $apiReplicas := ternary (int .Values.autoscaling.maxReplicas) (int .Values.api.replicaCount) (.Values.autoscaling.enabled) -}}
+{{- $job := ternary 1 0 (.Values.database.migrate | default false) -}}
+{{- $cron := add (ternary 1 0 (.Values.rollup.enabled | default false)) (ternary 1 0 (.Values.partitions.enabled | default false)) -}}
+{{- $api := mul (int .Values.api.poolMax) (add $apiReplicas 1) -}}
+{{- $writer := mul (int .Values.writer.poolMax) (add (int .Values.writer.replicaCount) 1) -}}
+{{- $total := add $api $writer $job $cron -}}
+{{- if and (gt (int .Values.api.poolMax) 0) (gt $total (int .Values.database.roleBudget)) -}}
+{{- fail (printf "metrics-service worst-case PostgreSQL connections %d (api %d + writer %d + migrate Job %d + CronJobs %d) exceed database.roleBudget %d" $total $api $writer $job $cron (int .Values.database.roleBudget)) -}}
+{{- end -}}
+{{- $total -}}
+{{- end -}}
 {{- define "ms.labels" -}}
 app.kubernetes.io/name: metrics-service
 app.kubernetes.io/instance: {{ .Release.Name }}

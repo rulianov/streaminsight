@@ -17,7 +17,9 @@ def main(argv: list[str] | None = None) -> int:
     cfg = Config.from_env()
     cfg.require_db()
     from .store import PgStore
-    store = PgStore(cfg.db_url, cfg.db_schema, cfg.id_base, producer=f"alarm-service@{cfg.version}")
+    pooled = role in ("api", "ingest") and cfg.db_pool_max > 0        # migrate keeps one plain connection
+    store = PgStore(cfg.db_url, cfg.db_schema, cfg.id_base, producer=f"alarm-service@{cfg.version}",
+                    pool_max=cfg.db_pool_max if pooled else 0, pool_timeout_s=cfg.db_pool_timeout_s, app_name=f"alarm-service-{role}")
     if role == "migrate":
         log("migrate.done", schema_version=store.migrate(), schema=cfg.db_schema, id_base=cfg.id_base)
         return 0

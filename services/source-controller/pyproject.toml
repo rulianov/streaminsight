@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "source-controller"
-version = "1.0.5"
+version = "1.1.0"
 description = "StreamInsight source-controller: the LiveSource operator. One probe Pod per live source, proactive in-place resize (pods/resize), make-before-break replacement, listener port allocation, ProbeRollout pacing, Lease leader election; kopf only dispatches watch events into a level-triggered work queue"
 requires-python = ">=3.11"
 dependencies = ["kopf>=1.37,<2", "kubernetes>=31,<38", "nats-py>=2.9,<3", "PyYAML>=6,<7"]
