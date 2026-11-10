@@ -28,7 +28,7 @@ Scope: image builds and pushes only (user approval A1 incl. bench ECR repos). No
 Not run: the DB-backed tests of alarm-service and metrics-service (need PostgreSQL), -bench image tests.
 
 ## CPU impact
-Node CPU (kubectl top) was 5 % before, 6-10 % of 88-100 core-equivalents... i.e. 4.9 to 9.1 cores of the node during/after builds; builds took 10 to 70 s each. No gate was running. No lasting effect.
+Node CPU (kubectl top) rose from 4.9 cores (5 %) to 5.5-9.1 cores (6-10 %) after the builds; builds took 10 to 70 s each. No gate was running. No lasting effect.
 
 ## Side effects
 ECR repo created (si-loadgen), 6 image tags pushed, 6 completed Kaniko Jobs in streaminsight-build (TTL as per template), local gitignored `build-context/`. Nothing deployed, nothing else touched.
