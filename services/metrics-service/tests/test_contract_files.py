@@ -70,6 +70,8 @@ class Contracts(unittest.TestCase):
             self.assertNotEqual(schema_check(m, consumer), [], m)
 
     def test_bridge_schemas_exist_for_every_message_kind(self):
+        if not (ROOT / "services" / "legacy-bridge").is_dir():
+            self.skipTest("services/legacy-bridge is not in this tree (in-image run)")
         for kind in ("sample", "pid", "srt", "sync"):
             self.assertTrue((ROOT / "services" / "legacy-bridge" / "api" / "events" / f"telemetry.{kind}.schema.json").exists())
 
