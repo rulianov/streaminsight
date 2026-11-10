@@ -39,7 +39,6 @@ class N1UdpMonitor(unittest.TestCase):
         m.observe(0, S(0, 0, 0))
         self.assertEqual(m.observe(5, S(250, 250, 100)), 300.0)       # 100 bench (x2 = 200 of 250+250=500) leaves 300 = 150 foreign x2
 
-    @unittest.expectedFailure
     def test_the_grace_after_a_bench_close_is_bounded(self):
         m = G.UdpErrorMonitor(baseline_per_60s=0.0)
         m.observe(0, S(0, 0, 0))
@@ -48,7 +47,6 @@ class N1UdpMonitor(unittest.TestCase):
         # a foreign burst 40 s after the close MUST be seen (the grace is 10 s)
         self.assertGreater(m.observe(50, S(210, 210, 0)), 0.0)
 
-    @unittest.expectedFailure
     def test_foreign_drops_long_after_a_bench_socket_closed_are_detected(self):
         """N1-b (NEW, round 4): `bench < _bench_max` stays true for as long as the bench total is below its old peak, so the grace is renewed on EVERY sample and the monitor
         absorbs every later node-counter rise as 'close noise': after ANY bench socket closes, real (non-bench) UDP drops are invisible until the bench total passes its old maximum.
@@ -62,6 +60,14 @@ class N1UdpMonitor(unittest.TestCase):
             f = max(0, (t - 60) * 2)
             v = m.observe(t, S(100 + f, 100 + f, 0))
         self.assertGreater(v, 0.0)
+
+    def test_bench_socket_drops_after_a_close_stay_invisible_but_foreign_ones_do_not(self):
+        m = G.UdpErrorMonitor(baseline_per_60s=0.0)
+        m.observe(0, S(0, 0, 0))
+        m.observe(5, S(100, 100, 100))
+        m.observe(10, S(100, 100, 0))                                 # close
+        for t in range(15, 200, 5):                                   # a remaining bench socket drops 10/s: bench-only, never over
+            self.assertEqual(m.observe(t, S(100 + 10 * (t - 15), 100 + 10 * (t - 15), 10 * (t - 15))), 0.0)
 
     def test_counter_reset_is_not_a_false_abort(self):
         m = G.UdpErrorMonitor(baseline_per_60s=0.0)
@@ -294,16 +300,18 @@ class N5G10Script(unittest.TestCase):
     def test_synth_is_enabled_bounded_and_switched_off_after_the_gate(self):
         self.assertIn("synth.enabled=true", self.text)
         self.assertIn("synth.seconds=", self.text)
-        self.assertLess(self.text.index("gate G10"), self.text.index("synth.enabled=false"))
+        self.assertLess(self.text.index("gate G10"), self.text.rindex("synth.enabled=false"))
 
     def test_unmeasured_writer_lag_fails_the_run(self):
         self.assertIn("writer_lag_during_burst_s != null", self.text)
 
-    @unittest.expectedFailure
     def test_synth_is_switched_off_on_every_exit_path(self):
         """N5-b (NEW, low): after `synth.enabled=true` the script has early `exit 1` paths (collector/alarm/metrics deployment not ready) and no `trap`, so the switch-off and the
         scale-to-0 at the end are skipped on failure or Ctrl-C. The Job is bounded by synth.seconds (1500 s) so the leak is limited, but the requested trap is missing."""
         self.assertIn("trap ", self.text)
+        self.assertRegex(self.text, r"trap '?cleanup[^\n]*EXIT")
+        self.assertIn("synth.enabled=false", self.text.split("cleanup()")[1].split("\ntrap ")[0])
+        self.assertIn("--replicas=0", self.text.split("cleanup()")[1].split("\ntrap ")[0])
 
 
 if __name__ == "__main__":

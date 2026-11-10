@@ -277,9 +277,9 @@ class UdpErrorMonitor:
         bench = float(sample.get("udp_bench_drops_total", 0))
         if not (math.isfinite(node) and math.isfinite(bench)):
             return None
-        if bench < self._bench_max:                       # a bench socket closed: its drops left the sum, and its last drops (< 5 s) never reached it. Keep the ratchet and absorb the node
-            self._grace_until = now + self.BENCH_CLOSE_GRACE_S      # counter's rise for a short grace instead of reporting it as a foreign drop
-        self._bench_max = max(self._bench_max, bench)
+        if bench < self._bench_max:                       # EDGE: the bench total FELL (a bench socket closed): its drops left the sum and its last drops (< 5 s) never reached it. Arm the grace once
+            self._grace_until = now + self.BENCH_CLOSE_GRACE_S      # and absorb the node counter's rise for it; the ratchet follows the new total, so later bench or foreign drops are visible
+        self._bench_max = bench
         total = node - 2.0 * self._bench_max - self._absorbed
         if self._last_total is not None and total > self._last_total and now <= self._grace_until:
             self._absorbed += total - self._last_total
