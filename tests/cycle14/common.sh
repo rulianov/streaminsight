@@ -55,7 +55,7 @@ run_stage() {     # run_stage <STAGE>: starts the in-cluster driver Job and retu
   local st="$1" lc; lc="$(echo "$st" | tr 'A-Z,' 'a-z-')"
   KB delete jobs -l streaminsight.io/bench=c14 --field-selector "metadata.name=c14-driver-$lc" --ignore-not-found --wait=true >/dev/null 2>&1       # a Job template is immutable: a re-run of a stage starts from a fresh Job (our own, labelled; kubectl refuses NAME together with -l, hence the field selector)
   # shellcheck disable=SC2046
-  helm --kubeconfig="$KUBECONFIG_PATH" upgrade --install "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set-string "driver.stage=${st//,/\\,}" >/dev/null || return 1
+  helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts --install "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set-string "driver.stage=${st//,/\\,}" >/dev/null || return 1
   echo "driver job c14-driver-$lc started (in-cluster); follow: kubectl -n $NSB logs -f job/c14-driver-$lc"
 }
 wait_stage() {    # wait_stage <STAGE> <seconds>: waits for the driver Job to finish (bounded)
@@ -71,10 +71,10 @@ ensure_fake_nodes() {   # ensure_fake_nodes <n>: kwok fake nodes c14-kwok-0..n-1
 }
 prep_cp() {             # prep_cp <fake-nodes> <kvsim-shards>: the bench operator works in si-c14-cp, one kvsim pod per 1,000 simulated sources
   ensure_fake_nodes "$1" || return 1
-  helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set operator.targetNamespace="$NSC" --set kvsim.shards="$2" --set operator.replicas=1 >/dev/null
+  helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set operator.targetNamespace="$NSC" --set kvsim.shards="$2" --set operator.replicas=1 >/dev/null
 }
 prep_bench() {          # the bench operator back on the real node's namespace (stages P D S R C1), no kvsim
-  helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set operator.targetNamespace="$NSB" --set kvsim.shards=0 --set operator.replicas=1 >/dev/null
+  helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set operator.targetNamespace="$NSB" --set kvsim.shards=0 --set operator.replicas=1 >/dev/null
 }
 scratch_release() {   # scratch_release <name> <chart-dir> <migrate-job-name> <helm template args...>: the bench way to run a production chart (stage C4, T, G10): render, label EVERY object
   # (scratch/label.py: bench label, bench-role workload, c14-pg rw, priorityClass si-bench, explicit bench namespace), apply the migrate Job first (labelled: the NetworkPolicy lets only

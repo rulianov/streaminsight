@@ -12,7 +12,7 @@ scratch_release c14-metrics "$ROOT/deploy/metrics-service" metrics-service-migra
   && ok "scratch metrics-service applied (every object labelled streaminsight.io/bench=c14, priorityClass si-bench)" || { bad "scratch metrics-service (render, label, migrate, apply)"; finish; exit 1; }
 SOURCES=2000; SECONDS_T=2100
 T0="$(date +%s)"
-helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set synth.enabled=true --set "synth.sources=$SOURCES" --set "synth.seconds=$SECONDS_T" \
+helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set synth.enabled=true --set "synth.sources=$SOURCES" --set "synth.seconds=$SECONDS_T" \
   --set scratchMetricsWriter.enabled=true --set scratchMetricsWriter.release=c14-metrics >/dev/null || { bad "helm"; finish; exit 1; }
 echo "5 min warm + 30 min; the writer lag comes from the scratch writer's /metrics (c14-ms-writer Service, scraped by the collector), the NATS bytes from the bench /jsz"
 for ((i=0; i<SECONDS_T+60; i+=30)); do [ "$(guard_state)" = run ] || { bad "guard left run: stopping"; break; }; sleep 30; done

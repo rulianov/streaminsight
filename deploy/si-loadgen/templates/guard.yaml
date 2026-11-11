@@ -1,11 +1,13 @@
 {{- $ns := .Values.namespaces.bench }}
 {{- if .Values.guard.enabled }}
+{{- /* state and reason are written at runtime by the guard and the reaper: a helm upgrade must keep what is there (an aborted run stays aborted), so read it back */}}
+{{- $old := (lookup "v1" "ConfigMap" $ns "c14-guard").data | default dict }}
 apiVersion: v1
 kind: ConfigMap
 metadata: { name: c14-guard, namespace: {{ $ns }}, labels: { {{ include "c14.flowInfra" . }} } }
 data:
-  state: run
-  reason: ""
+  state: {{ $old.state | default "run" | quote }}
+  reason: {{ $old.reason | default "" | quote }}
   {{- if .Values.guard.deadlineEpoch }}
   deadline: {{ .Values.guard.deadlineEpoch | quote }}
   {{- end }}

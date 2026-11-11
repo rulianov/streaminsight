@@ -31,7 +31,7 @@ cleanup() {      # idempotent; runs on every exit path (early exit, INT, TERM, n
   if [ "$CLEANED" = 0 ]; then
     CLEANED=1
     if [ "$SYNTH_ON" = 1 ]; then
-      helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set synth.enabled=false >/dev/null 2>&1 || echo "could not switch the synth off (helm upgrade)" >&2
+      helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set synth.enabled=false >/dev/null 2>&1 || echo "could not switch the synth off (helm upgrade)" >&2
       KB scale deploy alarm-service-api alarm-service-ingest metrics-service-api metrics-service-writer --replicas=0 >/dev/null 2>&1 || true
     fi
   fi
@@ -42,7 +42,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 # the collector scrapes the scratch writer's /metrics (lag histogram) through c14-ms-writer; the synth (about 200 sources, a modest writer feed) runs for the whole burst so metrics_writer_lag_seconds moves (G10 needs it measured); it also needs the monitoring role URI as C14_PG_URL
 SYNTH_ON=1
-helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set scratchMetricsWriter.enabled=true --set scratchMetricsWriter.release=c14-metrics \
+helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set scratchMetricsWriter.enabled=true --set scratchMetricsWriter.release=c14-metrics \
   --set "collector.pgMonitorSecret=$C14_PG_MONITOR_SECRET" --set synth.enabled=true --set "synth.sources=${C14_G10_SYNTH_SOURCES:-200}" --set "synth.seconds=${C14_G10_SYNTH_SECONDS:-1500}" >/dev/null || { bad "helm upgrade (collector monitoring secret, writer Service)"; finish; exit 1; }
 KB rollout status deploy/c14-collector --timeout=180s >/dev/null 2>&1 || { bad "collector did not roll out"; finish; exit 1; }
 for d in alarm-service-api metrics-service-api metrics-service-writer; do KB rollout status "deploy/$d" --timeout=240s >/dev/null 2>&1 && ok "$d ready" || { bad "$d not ready"; finish; exit 1; }; done
@@ -67,7 +67,7 @@ if [ -f "$LOCAL/g10-merge.json" ]; then
     jq -e '.writer_lag_during_burst_s != null' "$LOCAL/g10.json" >/dev/null 2>&1 || bad "G10 writer lag not measured (no metrics_writer_lag_seconds observations during the burst: is the synth feeding the scratch writer?)"
     gate G10 "$LOCAL/g10.json"; } || bad "no G10 figures (collector results missing)"
 fi
-helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set synth.enabled=false >/dev/null 2>&1 || bad "could not switch the synth off (helm upgrade)"
+helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set synth.enabled=false >/dev/null 2>&1 || bad "could not switch the synth off (helm upgrade)"
 KB scale deploy alarm-service-api alarm-service-ingest metrics-service-api metrics-service-writer --replicas=0 >/dev/null 2>&1
 CLEANED=1
 finish

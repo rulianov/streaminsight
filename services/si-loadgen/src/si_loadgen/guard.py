@@ -451,10 +451,10 @@ def run(interval_s: float = 5.0) -> int:                       # pragma: no cove
             if mon:
                 try:
                     jsz = json.loads(urllib.request.urlopen(mon.rstrip("/") + "/jsz", timeout=5).read())
-                    used = int(jsz.get("store", 0))
+                    used = int(jsz.get("store") or jsz.get("storage") or 0)      # nats-server 2.10+ reports `storage` / `reserved_storage`
                     if state["nats_base"] is None:
                         state["nats_base"] = used
-                    growth, reserved = shared_nats_growth({"store": used, "reserved_store": jsz.get("reserved_store", 0)}, state["nats_base"])
+                    growth, reserved = shared_nats_growth(jsz, state["nats_base"])
                     out["shared_nats_growth_mib"], out["shared_nats_reserved_mib"] = growth, reserved
                 except Exception:                                  # noqa: BLE001
                     pass

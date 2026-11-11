@@ -82,6 +82,8 @@ class Real(unittest.TestCase):
     def test_counts_and_nats(self):
         pods = [pod("a", "1"), pod("a", "2", phase="Succeeded"), pod("a", "3", node="other"), pod("b", "4", phase="Pending")]
         self.assertEqual(G.count_nonterminal_pods(pods, "tsanalyzer"), 2)
+        growth, reserved = G.shared_nats_growth({"storage": 52 * 2**20, "reserved_storage": 3000 * 2**20}, 50 * 2**20)    # the field names of the live nats-server /jsz
+        self.assertEqual((growth, reserved), (2.0, 3000.0))
         growth, reserved = G.shared_nats_growth({"store": 52 * 2**20, "reserved_store": 3000 * 2**20}, 50 * 2**20)
         self.assertEqual((growth, reserved), (2.0, 3000.0))
 

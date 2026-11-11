@@ -9,7 +9,7 @@ approve A1 "stage R creates ProbeRollout default in si-c14-bench and up to 100 p
 : "${C14_ROLLOUT_IMAGE:?set the re-tagged probe image for the rollout}"
 [ "$(guard_state)" = run ] || { echo "guard state is '$(guard_state)': not starting" >&2; exit 2; }
 prep_bench || { bad "operator back on $NSB"; finish; exit 1; }
-helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set-string "driver.plan.rollout_image=$C14_ROLLOUT_IMAGE" >/dev/null || { bad "helm"; finish; exit 1; }
+helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set-string "driver.plan.rollout_image=$C14_ROLLOUT_IMAGE" >/dev/null || { bad "helm"; finish; exit 1; }
 wait_for 120 "operator ready" bash -c "kubectl --kubeconfig='$KUBECONFIG_PATH' -n $NSB get deploy c14-operator -o json | jq -e '.status.readyReplicas==1' >/dev/null"
 echo "rollout (base image) -> $C14_ROLLOUT_IMAGE and back, driven in-cluster (stage R)"
 run_stage R || { bad "driver start"; finish; exit 1; }

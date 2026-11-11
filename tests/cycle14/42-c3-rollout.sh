@@ -11,7 +11,7 @@ approve_all A1 A4
 [ "$(K get node c14-kwok-0 -o name 2>/dev/null)" ] || { echo "no fake node: run 40-c2-pilot.sh first" >&2; exit 2; }
 prep_cp 2 1 || { bad "prepare the control-plane namespace (fake nodes, operator in $NSC, kvsim)"; finish; exit 1; }
 if [ -n "${C14_C3_ROLLOUT_IMAGE:-}" ]; then
-  helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set-string "driver.plan.rollout_image=$C14_C3_ROLLOUT_IMAGE" >/dev/null || { bad "helm"; finish; exit 1; }
+  helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set-string "driver.plan.rollout_image=$C14_C3_ROLLOUT_IMAGE" >/dev/null || { bad "helm"; finish; exit 1; }
 fi
 wait_for 120 "operator ready" bash -c "kubectl --kubeconfig='$KUBECONFIG_PATH' -n $NSB get deploy c14-operator -o json | jq -e '.status.readyReplicas==1' >/dev/null"
 run_stage C3 || { bad "driver start"; finish; exit 1; }

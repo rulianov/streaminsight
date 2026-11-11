@@ -12,7 +12,7 @@ K apply -f "$ROOT/deploy/si-loadgen/platform/00-priorityclass.yaml" -f "$ROOT/de
 POD_QUOTA="$POD_Q" CPU_QUOTA="$CPU_Q" MEM_QUOTA="${MEM_Q}Gi" envsubst < "$ROOT/deploy/si-loadgen/platform/20-quotas.yaml.tpl" | K apply -f - || bad "quota apply"
 K apply -f "$ROOT/deploy/si-loadgen/platform/30-rbac.yaml" || bad "rbac apply"
 # shellcheck disable=SC2046
-helm --kubeconfig="$KUBECONFIG_PATH" upgrade --install "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" $(images "$C14_TAG_LOADGEN" "$C14_TAG_SC" "$C14_TAG_PROBE") \
+helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts --install "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" $(images "$C14_TAG_LOADGEN" "$C14_TAG_SC" "$C14_TAG_PROBE") \
   --set "node=$NODE" --set "driver.plan.pods_at_g0=$(g0 .pods_at_g0)" --set "driver.plan.nonbench_cpu_m=$(g0 .nonbench_cpu_m)" --set "driver.plan.nonbench_mem=$(g0 .nonbench_mem)" \
   --set "driver.plan.allocatable_cpu_m=$(g0 .allocatable_cpu_m)" --set "driver.plan.allocatable_mem=$(g0 .allocatable_mem)" --set "driver.plan.quota_pods=$POD_Q" \
   --set "driver.plan.sleep_image=$ECR_REGISTRY/streaminsight/si-loadgen:$C14_TAG_LOADGEN" --set "guard.deadlineEpoch=$(( $(date +%s) + ${C14_DEADLINE_H:-72} * 3600 ))" && ok "bench chart installed" || bad "helm install"

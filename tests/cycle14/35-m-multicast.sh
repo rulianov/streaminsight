@@ -18,11 +18,11 @@ IMG="$ECR_REGISTRY/streaminsight/probe-worker:$C14_TAG_PROBE"
 H="$(g0 .H)"; MR="python3 $CDIR/mrun.py"
 guard_ok() { [ "$(guard_state)" = run ]; }
 tx_set() {      # tx_set <groups> <distinct-ports true|false>: the sender Deployment for this run, the operator stays at 0
-  helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set operator.replicas=0 --set mcast.enabled=true --set "mcast.groups=$1" --set "mcast.distinctPorts=$2" >/dev/null || return 1
+  helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set operator.replicas=0 --set mcast.enabled=true --set "mcast.groups=$1" --set "mcast.distinctPorts=$2" >/dev/null || return 1
   KB rollout restart deploy/c14-mcast-tx >/dev/null 2>&1
   wait_for 120 "sender ready" bash -c "kubectl --kubeconfig='$KUBECONFIG_PATH' -n $NSB get deploy c14-mcast-tx -o json | jq -e '.status.readyReplicas==1 and .status.unavailableReplicas==null' >/dev/null"
 }
-tx_off() { helm --kubeconfig="$KUBECONFIG_PATH" upgrade "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set operator.replicas=0 --set mcast.enabled=false >/dev/null; }
+tx_off() { helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" --reuse-values --set operator.replicas=0 --set mcast.enabled=false >/dev/null; }
 run_objects() { # run_objects <n>: CRs, then pods rendered with the created CRs' uids; waits for all pods Running
   local n="$1" want="$2"
   $MR crs --run "$n" --h "$H" | KB apply -f - >/dev/null || return 1
