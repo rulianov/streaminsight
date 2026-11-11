@@ -241,7 +241,7 @@ Baselines are taken at G0 over 30 min (mean and p99 of each measure); thresholds
 
 ## 8. Staged plan
 
-Order is chosen so each stage needs only what earlier stages proved, and the risk grows step by step. Every step: create -> wait until all bench pods Running and probes `running` (timeout 10 min) -> 5 min settle -> hold -> record -> next. Admission rule for each step: `bench requests (CPU, memory) after the step <= min(quota, 0.8 x (node allocatable - non-bench requests at G0) - 8 CPU - 2 GiB)` (the memory margin was 8 GiB in the first design; user decision 2026-11-11) and pods <= ceiling; otherwise the step is skipped and the stage's top step is the last admitted one.
+Order is chosen so each stage needs only what earlier stages proved, and the risk grows step by step. Every step: create -> wait until all bench pods Running and probes `running` (timeout 10 min) -> 5 min settle -> hold -> record -> next. Admission rule for each step: `bench requests (CPU, memory) after the step <= min(quota, 0.8 x (node allocatable - non-bench requests at G0) - 8 CPU - 8 GiB)` and pods <= ceiling; otherwise the step is skipped and the stage's top step is the last admitted one.
 
 | Stage | What | Steps | Hold | Needs | Unattended? |
 |---|---|---|---|---|---|
