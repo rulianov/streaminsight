@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -406,7 +407,7 @@ async def events_window(subjects: list[str], hours: float) -> list[dict[str, Any
                 try:
                     env = json.loads(m.data)
                     d = env.get("data", {})
-                    out.append({"subject": m.subject, "ts": env.get("ts"), "code": d.get("code"), "source": d.get("source"), "origin": d.get("origin"), "node": d.get("node"),
+                    out.append({"subject": m.subject, "ts": env.get("ts"), "code": d.get("code"), "source": d.get("source"), "origin": d.get("origin"), "node": d.get("node"), "message": d.get("message"),
                                 "msg_id": (m.headers or {}).get("Nats-Msg-Id")})
                 except ValueError:
                     pass
@@ -414,6 +415,16 @@ async def events_window(subjects: list[str], hours: float) -> list[dict[str, Any
         await sub.unsubscribe()
     await nc.close()
     return out
+
+
+# The node-agent does not watch these interfaces (config.py DEFAULT_NIC_EXCLUDE; legacy-core on the host network sees every pod's veth), so legacy events about them have no shadow counterpart by design.
+NIC_EXCLUDED = re.compile(r"^(lo|veth.*|cni.*|flannel.*|cali.*|vxlan.*|tunl.*|kube-ipvs.*|docker.*)$")
+_NIC_MESSAGE = re.compile(r"^Interface (\S+) ")
+
+
+def on_excluded_nic(event: dict[str, Any]) -> bool:
+    m = _NIC_MESSAGE.match(str(event.get("message") or ""))
+    return bool(m and NIC_EXCLUDED.match(m.group(1)))
 
 
 COUNTER_CODES = {"KERNEL_UDP_DROPS", "KERNEL_BACKLOG_DROPS", "OOM_KILL", "KERNEL_UDP_ERRORS", "NIC_RX_DROPS", "NIC_RX_ERRORS"}
@@ -644,7 +655,7 @@ def main(argv: list[str]) -> int:
     elif cmd == "events-window":
         print(json.dumps(asyncio.run(events_window(kv["subjects"].split(","), float(kv.get("hours", 24))))))
     elif cmd == "g9-compare":
-        legacy = [e for e in json.load(open(kv["file"])) if e["subject"] == "si.v1.health.event" and e.get("origin") != "health-service"]
+        legacy = [e for e in json.load(open(kv["file"])) if e["subject"] == "si.v1.health.event" and e.get("origin") != "health-service" and not on_excluded_nic(e)]
         shadow = [e for e in json.load(open(kv["file"])) if e["subject"] == "si.v1.health.shadow.event"]
         problems, hours = g9_compare(legacy, shadow)
         check(f"G9: {hours} hour(s) compared, {len(legacy)} legacy / {len(shadow)} shadow events", hours > 0)

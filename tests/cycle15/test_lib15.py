@@ -84,6 +84,13 @@ class G9(unittest.TestCase):
     def ev(self, hour, code, n=1):
         return [{"ts": hour * 3600 + 10 * i, "code": code} for i in range(n)]
 
+    def test_events_on_interfaces_the_node_agent_does_not_watch_are_ignored(self):
+        self.assertTrue(lib15.on_excluded_nic({"message": "Interface vethb976e343 is down"}))
+        self.assertTrue(lib15.on_excluded_nic({"message": "Interface cni0 is down"}))
+        self.assertFalse(lib15.on_excluded_nic({"message": "Interface enp1s0f1 is down"}))
+        self.assertFalse(lib15.on_excluded_nic({"message": "High CPU"}))
+        self.assertFalse(lib15.on_excluded_nic({}))
+
     def test_equal_hours_pass_and_counter_events_get_plus_minus_one(self):
         legacy = self.ev(5, "HIGH_CPU") + self.ev(5, "KERNEL_UDP_DROPS", 3) + self.ev(6, "NIC_DOWN")
         shadow = self.ev(5, "HIGH_CPU") + self.ev(5, "KERNEL_UDP_DROPS", 4) + self.ev(6, "NIC_DOWN")
