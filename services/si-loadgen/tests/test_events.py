@@ -43,6 +43,13 @@ class ReduceApiserver(unittest.TestCase):
         self.assertNotIn(("apiserver_request_duration_seconds_bucket", "GET", None), kept)
         self.assertIn(("apiserver_request_total", "GET", "429"), kept)
 
+    def test_histogram_series_are_summed_over_the_labels_the_figures_do_not_use(self):
+        rows = [["apiserver_request_duration_seconds_bucket", {"verb": "LIST", "resource": r, "scope": "namespace", "le": "1", "group": g}, 2] for r in ("pods", "secrets", "cm") for g in ("", "x")]
+        out = [x for x in reduce_apiserver(rows) if x[0].endswith("_bucket")]
+        self.assertEqual(len(out), 2)
+        by_res = {x[1]["resource"]: x[2] for x in out}
+        self.assertEqual(by_res, {"pods": 4.0, "": 8.0})
+
 
 if __name__ == "__main__":
     unittest.main()

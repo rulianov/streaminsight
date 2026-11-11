@@ -23,10 +23,15 @@ def reduce_apiserver(rows: list[list[Any]]) -> list[list[Any]]:
     """The apiserver exposes ~1 MB of histogram series per scrape (every resource x verb x scope x le), 98 % of the results file in the first cluster run. The figures read only the
     mutating-verb and LIST latency, the pods LIST response sizes and the 429/5xx counts: keep exactly those series."""
     out = []
+    hist: dict[tuple[str, str, str, str], float] = {}
     for n, l, v in rows:
         if n == "apiserver_request_duration_seconds_bucket":
             if l.get("verb") not in ("POST", "PUT", "PATCH", "DELETE", "LIST"):
                 continue
+            # the figures filter on verb, and on resource == pods for LIST: sum every other label away (10,000+ series per scrape otherwise)
+            key = (l["verb"], str(l.get("le", "")), str(l.get("scope", "")), "pods" if l.get("resource") == "pods" else "")
+            hist[key] = hist.get(key, 0.0) + float(v)
+            continue
         elif n.startswith("apiserver_response_sizes"):
             if not (l.get("verb") == "LIST" and l.get("resource") == "pods"):
                 continue
@@ -34,6 +39,7 @@ def reduce_apiserver(rows: list[list[Any]]) -> list[list[Any]]:
             if not (str(l.get("code", "")).startswith("5") or l.get("code") == "429"):
                 continue
         out.append([n, l, v])
+    out.extend(["apiserver_request_duration_seconds_bucket", {"verb": k[0], "le": k[1], "scope": k[2], "resource": k[3]}, v] for k, v in hist.items())
     return out
 
 

@@ -3,7 +3,7 @@
 ## 0.1.2
 - Admission memory margin stays 8 GiB (`drive.MEM_MARGIN`). A 2 GiB relaxation was made on 2026-11-11 and reverted the same day: the "48.5 of 61 GiB requested" that justified it was a G0 bug (completed Job pods and bench pods were counted; the real figure is ~22 GiB), fixed in `00-g0`.
 - Driver events now reach the bench NATS: the driver published nothing to `c14.driver.event` (no NATS URL, no publisher), so the collector had no stage windows (every gate figure "not measured") and the guard never reset its per-stage HOLD budgets. New `events.py` (`EventPublisher`: stdout line plus NATS publish, a NATS failure only counts a loss), chart env `C14_NATS_URL` on the driver Job.
-- Collector: the apiserver scrape is reduced to the series the figures read (mutating-verb and LIST histograms, pods LIST sizes, 429/5xx counts). The full scrape was ~1 MB every 15 s, 98 % of a 1 GB results file in 70 min that `fetch_results` could not copy.
+- Collector: the apiserver scrape is reduced to the series the figures read (mutating-verb and LIST histograms summed over every label the figures do not use, pods LIST sizes, 429/5xx counts): ~100 KB per scrape instead of 1.15 MB. The full scrape was ~1 MB every 15 s, 98 % of a 1 GB results file in 70 min that `fetch_results` could not copy.
 
 ## 0.1.1
 - Guard: the shared-NATS reading used `/jsz` fields `store` / `reserved_store`, which the deployed nats-server does not report (`storage` / `reserved_storage`), so `shared_nats_growth_mib` and `shared_nats_reserved_mib` were always 0 and the 20 / 50 MiB HOLD / ABORT rule could never fire. It now reads both spellings (found in the cluster run, G1).
