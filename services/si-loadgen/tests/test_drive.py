@@ -44,8 +44,8 @@ class Fake:
 
 class Sizing(unittest.TestCase):
     def test_headroom_and_ceiling(self):
-        self.assertEqual(D.headroom(100), 119)
-        self.assertEqual(D.headroom(100, a5=True), 129)
+        self.assertEqual(D.headroom(100), 115)
+        self.assertEqual(D.headroom(100, a5=True), 125)
         self.assertEqual(D.headroom(230), 0)
 
     def test_cycle13_request_model(self):
@@ -56,7 +56,7 @@ class Sizing(unittest.TestCase):
 
     def test_admission_follows_ceiling_quota_and_resource_budget(self):
         self.assertTrue(D.admit(50, 20, BUDGET, 100)[0])
-        ok, why = D.admit(119, 20, BUDGET, 100)
+        ok, why = D.admit(115, 20, BUDGET, 100)
         self.assertFalse(ok)
         self.assertIn("quota", why)
         small = D.NodeBudget(88000, 62 * GIB, 20000, 5 * GIB, 500)
@@ -70,7 +70,7 @@ class Sizing(unittest.TestCase):
 
     def test_quota_counts_the_infrastructure_pods_too(self):
         """D11: the ResourceQuota `pods` of si-c14-bench is H + 6 (05-setup.sh) because it counts the 6 infra pods; the driver must apply the same rule."""
-        h = D.headroom(100)                                                   # 225 - 100 - 6 = 119
+        h = D.headroom(100)                                                   # 221 - 100 - 6 = 115
         budget = D.NodeBudget(88000, 62 * GIB, 20000, 5 * GIB, h + D.INFRA_PODS)
         self.assertTrue(D.admit(h, 5, budget, 100)[0])                        # H workload pods + 6 infra = the quota exactly
         small = D.NodeBudget(88000, 62 * GIB, 20000, 5 * GIB, h)              # a quota of only H (the old setup) would refuse the last 6 pods the driver wanted

@@ -16,3 +16,6 @@
   else), `srt-gen` (25 `srt-live-transmit` listeners per pod), `kvsim` (probe simulator for pods on kwok nodes: KV, telemetry, `set_active`), `synth` (telemetry synthesizer, bench NATS
   only), `drive` (stage runner: ceiling, headroom, admission, HOLD/ABORT/deadline), `guard` (thresholds of design section 7, heartbeat, L1 on ABORT), `collect`, `nodeprobe`, `reap`.
 - Safety in code: `BenchGuardKube` refuses every mutation outside `si-c14-bench` / `si-c14-cp` or on an object without `streaminsight.io/bench=c14`; the schema drop is an allow-list.
+
+## 0.1.3
+- Driver pod ceiling 221 (231 with A5), below the guard HOLD at 222: at 225 the top step always tripped HOLD and a third HOLD aborted stage D5.

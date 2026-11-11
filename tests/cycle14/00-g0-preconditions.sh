@@ -4,8 +4,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 echo "== G0: node, pods, H, real sources, daemon sets, NATS, PG, disk, images, no other cycle running"
 check "node $NODE Ready" bash -c "kubectl --kubeconfig='$KUBECONFIG_PATH' get node '$NODE' -o json | jq -e '.status.conditions[]|select(.type==\"Ready\")|.status==\"True\"'"
 PODS="$(K get pods -A --field-selector "spec.nodeName=$NODE" -o json | jq '[.items[]|select(.status.phase!="Succeeded" and .status.phase!="Failed")]|length')"
-H=$((225 - PODS - 6)); [ "$H" -lt 0 ] && H=0
-echo "  non-terminal pods on $NODE: $PODS   H = 225 - $PODS - 6 = $H"
+H=$((221 - PODS - 6)); [ "$H" -lt 0 ] && H=0
+echo "  non-terminal pods on $NODE: $PODS   H = 221 - $PODS - 6 = $H"
 if [ "$H" -ge 50 ]; then ok "H = $H >= 50"; else bad "H = $H < 50: STOP and ask (the density criteria would be mostly extrapolated)"; fi
 REAL_CRS="$(K -n streaminsight-ingest get livesources -o json | jq '.items|length')"
 REAL_RUN="$(K -n streaminsight-ingest get pods -l streaminsight.io/managed-by=source-controller -o json | jq '[.items[]|select(.status.phase=="Running")]|length')"

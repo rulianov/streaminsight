@@ -14,7 +14,7 @@ from typing import Any, Callable, Protocol
 
 from . import BENCH_LABEL, BENCH_VALUE
 
-CEILING, CEILING_A5, INFRA_PODS = 225, 235, 6
+CEILING, CEILING_A5, INFRA_PODS = 221, 231, 6
 MEM_MARGIN = 8 * 2**30      # memory-request margin of the admission rule (design value; the 2 GiB relaxation of 2026-11-11 was based on a G0 that counted completed pods and was reverted)
 SETTLE_S, READY_TIMEOUT_S = 300.0, 600.0
 CREATE_PER_S = 10.0
@@ -32,7 +32,7 @@ def ceiling(a5: bool = False) -> int:
 
 
 def headroom(pods_at_g0: int, a5: bool = False) -> int:
-    """H = 225 - (non-terminal pods at G0) - 6 bench infrastructure pods (235 with A5)."""
+    """H = 221 - (non-terminal pods at G0) - 6 bench infrastructure pods (235 with A5)."""
     return max(0, ceiling(a5) - pods_at_g0 - INFRA_PODS)
 
 
