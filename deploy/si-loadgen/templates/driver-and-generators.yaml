@@ -28,6 +28,7 @@ spec:
           env:
             - { name: STAGE, value: {{ .Values.driver.stage | quote }} }
             - { name: C14_PLAN, value: /etc/c14/plan.json }
+            - { name: C14_NATS_URL, value: {{ include "c14.natsUrl" . | quote }} }
           securityContext: {{- include "c14.containerSecurity" . | nindent 12 }}
           resources: { requests: { cpu: 20m, memory: 64Mi }, limits: { memory: 256Mi } }
           volumeMounts: [{ name: plan, mountPath: /etc/c14, readOnly: true }, { name: tmp, mountPath: /tmp }]

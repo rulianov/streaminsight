@@ -63,12 +63,14 @@ def main(argv: list[str] | None = None) -> int:
         h = headroom(int(plan["pods_at_g0"]), plan.get("a5", False))
         budget = NodeBudget(int(plan["allocatable_cpu_m"]), int(plan["allocatable_mem"]), int(plan["nonbench_cpu_m"]), int(plan["nonbench_mem"]), int(plan["quota_pods"]))
         kube = BenchGuardKube(KubeApi())
+        from .events import EventPublisher
+        publish = EventPublisher(os.environ.get("C14_NATS_URL", ""))        # the collector and the guard read the stage windows from c14.driver.event; the Job log keeps the same lines
         code = 0
         for stage in [s for s in _env("STAGE").split(",") if s]:
             cfg = plan["stages"][stage]
             ns = cfg.get("namespace", "si-c14-bench")
             env = ClusterEnv(kube, ns, "sleep" if stage == "P" else "d", int(cfg.get("mbps", 0)), plan.get("sleep_image", ""), enabled_max=cfg.get("enabled_max"),
-                             cr_cap=CR_CAP_C4 if stage == "C4" else None, hs_namespace=cfg.get("hs_namespace", "si-c14-bench"))
+                             cr_cap=CR_CAP_C4 if stage == "C4" else None, hs_namespace=cfg.get("hs_namespace", "si-c14-bench"), publish=publish)
             action = None
             if stage in ("C3", "R"):
                 base = plan.get("probe_image") or _env("C14_PROBE_IMAGE")
@@ -87,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
             if result.status != "pass":
                 code = 1
                 break                                           # a failed or aborted stage ends the sequence (the guard has already run L1)
+        publish.close()
         return code
     if cmd == "guard":
         from .guard import run

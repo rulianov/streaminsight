@@ -19,6 +19,24 @@ KEEP = ("apiserver_request_duration_seconds_bucket", "apiserver_request_total", 
         "cnpg_backends_total", "process_cpu_seconds_total", "process_resident_memory_bytes", "notification_", "health_")
 
 
+def reduce_apiserver(rows: list[list[Any]]) -> list[list[Any]]:
+    """The apiserver exposes ~1 MB of histogram series per scrape (every resource x verb x scope x le), 98 % of the results file in the first cluster run. The figures read only the
+    mutating-verb and LIST latency, the pods LIST response sizes and the 429/5xx counts: keep exactly those series."""
+    out = []
+    for n, l, v in rows:
+        if n == "apiserver_request_duration_seconds_bucket":
+            if l.get("verb") not in ("POST", "PUT", "PATCH", "DELETE", "LIST"):
+                continue
+        elif n.startswith("apiserver_response_sizes"):
+            if not (l.get("verb") == "LIST" and l.get("resource") == "pods"):
+                continue
+        elif n == "apiserver_request_total":
+            if not (str(l.get("code", "")).startswith("5") or l.get("code") == "429"):
+                continue
+        out.append([n, l, v])
+    return out
+
+
 def keep_families(text: str, prefixes: tuple[str, ...] = KEEP) -> list[list[Any]]:
     return [[n, l, v] for n, l, v in parse_prom(text) if n.startswith(prefixes)]
 
@@ -209,7 +227,8 @@ def run(nats_url: str, out_path: str, scrapes: dict[str, str], interval_s: float
                 try:
                     text = await loop.run_in_executor(None, scrape, url, token if "kubernetes" in url or "6443" in url or "/metrics" in url else None)
                     if url.endswith("/metrics") or "metrics" in url:
-                        writer.write("scrape", keep_families(text), name)
+                        rows = keep_families(text)
+                        writer.write("scrape", reduce_apiserver(rows) if name == "apiserver" else rows, name)
                     else:
                         writer.write("scrape", json.loads(text), name)
                 except Exception as exc:                  # noqa: BLE001
