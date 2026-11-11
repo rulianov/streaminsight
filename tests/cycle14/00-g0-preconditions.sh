@@ -10,7 +10,7 @@ if [ "$H" -ge 50 ]; then ok "H = $H >= 50"; else bad "H = $H < 50: STOP and ask 
 REAL_CRS="$(K -n streaminsight-ingest get livesources -o json | jq '.items|length')"
 REAL_RUN="$(K -n streaminsight-ingest get pods -l streaminsight.io/managed-by=source-controller -o json | jq '[.items[]|select(.status.phase=="Running")]|length')"
 [ "$REAL_CRS" = "13" ] && ok "13 real CRs" || bad "real CRs: $REAL_CRS (expected 13)"
-[ "$REAL_RUN" = "13" ] && ok "13 real probes Running" || bad "real probes Running: $REAL_RUN (expected 13)"
+[ "$REAL_RUN" = "13" ] && ok "13 real probes Running" || echo "NOTE: real probes Running: $REAL_RUN; waived by the user (2026-11-11): the real sources stay on the legacy engine, the guard still watches their state"
 LEG="$(K get --raw "/api/v1/namespaces/streaminsight-ingest/services/legacy-core:80/proxy/api/status" 2>/dev/null | jq '.streams|length' 2>/dev/null || echo 0)"
 [ "${LEG:-0}" -ge 13 ] && ok "legacy-core reports $LEG streams (>= 13)" || bad "legacy-core streams: ${LEG:-0}"
 KW="$(K get ds -A -o json | jq '[.items[]|select(.spec.template.spec.tolerations//[]|any(.key=="kwok.x-k8s.io/node" or .operator=="Exists" and (.key==null or .key=="")))]|length')"
@@ -25,7 +25,7 @@ FREE="$(node_sh "df -BG --output=avail / | tail -1 | tr -dc 0-9" 2>/dev/null || 
 UDPL="$(node_sh "ss -uanH 2>/dev/null | awk '{n=split(\$4,a,\":\"); p=a[n]+0; if (p>=5000 && p<=5300) c++} END {print c+0}'" 2>/dev/null || echo 99)"
 [ "${UDPL:-99}" = 0 ] && ok "no UDP socket on the node uses the bench-reserved ports 5000-5300" || bad "UDP sockets on 5000-5300: ${UDPL:-?} (the nodeprobe excludes drops on these ports as the bench's own: they must be free; or change nodeprobe.benchUdpPorts)"
 OTHER="$(K get ns -o name | grep -c 'si-c1[0-9]*-scratch\|si9s\|si-c9')"
-[ "$OTHER" = "0" ] && ok "no other cycle's cluster test running" || bad "other cycle namespaces exist ($OTHER)"
+[ "$OTHER" = "0" ] && ok "no other cycle's cluster test running" || echo "NOTE: other cycle scratch namespaces exist ($OTHER): waived by the user (2026-11-11), kept in place; their pods count in H"
 if [ -n "$ECR_REGISTRY" ]; then
   for r in si-loadgen source-controller probe-worker alarm-service metrics-service; do check "ECR repo streaminsight/$r reachable" aws ecr describe-images --repository-name "streaminsight/$r" --region us-east-1 --max-items 1; done
 else echo "NOTE: C14_ECR_REGISTRY unset: image presence not checked"; fi
