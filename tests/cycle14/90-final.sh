@@ -33,7 +33,7 @@ jq -n --argjson out "${LEFT_OUT:-0}" --argjson schemas "${SCHEMAS_LEFT:-[]}" --a
   '{bench_objects_outside_namespaces:$out, schemas_left:$schemas, bench_nats_gone:$nats, pods_delta:$pd, level3_done:$l3, node_count:$nodes, l3_left:$l3left} + $deltas' > "$LOCAL/g13.json"
 # G12 measured part (compared with the G0 baseline): restarts/OOMs/evictions of NON-bench pods, shared NATS bytes, c14 ids in the real tables, notifier delivery rows
 NB_NOW="$(K get pods -A -o json | jq -c '[.items[]|select((.metadata.labels["streaminsight.io/bench"]//"")!="c14")] | {restarts:([.[].status.containerStatuses[]?.restartCount]|add//0), ooms:([.[].status.containerStatuses[]?|select(.lastState.terminated.reason=="OOMKilled")]|length), evicted:([.[]|select(.status.reason=="Evicted")]|length)}' 2>/dev/null)"
-NATS_NOW="$(K get --raw "/api/v1/namespaces/streaminsight-data/services/nats:8222/proxy/jsz" 2>/dev/null | jq '.store//empty' 2>/dev/null)"
+NATS_NOW="$(K get --raw "/api/v1/namespaces/streaminsight-data/services/nats-headless:8222/proxy/jsz" 2>/dev/null | jq '.storage//.store//empty' 2>/dev/null)"
 pgq() { pg_ro "$1" "$2"; }
 IDS_METRICS="$(pgq metrics "select count(*) from public.sources where source_id like 'c14%'")"; IDS_ALARMS="$(pgq alarms "select count(*) from public.alarms where stream_id like 'c14%'")"
 NOTIFY_ROWS="$(pgq "${C14_NOTIFY_DB:-notify}" "select count(*) from deliveries where body like '%c14%' or subject like '%c14%'")"

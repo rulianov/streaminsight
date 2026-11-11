@@ -52,7 +52,7 @@ guard:
   deadlineEpoch: ""              # global deadline (epoch s) the guard and the reaper both read; set by the run script
   udpBaselinePer60s: ""          # UDP errors (RcvbufErrors + InErrors, bench sockets excluded) in 60 s at G0; empty = the guard learns the worst 60 s window of its first 5 minutes
   sharedNatsUrl: nats://nats.streaminsight-data.svc:4222         # READ ONLY (KV get of the 13 real sources)
-  sharedNatsMonitor: http://nats.streaminsight-data.svc:8222
+  sharedNatsMonitor: http://nats-headless.streaminsight-data.svc:8222
   resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }
 reaper: { enabled: true, schedule: "*/2 * * * *" }
 nodeprobe:
