@@ -63,7 +63,7 @@ class Sizing(unittest.TestCase):
         ok, why = D.admit(120, 20, small, 100)
         self.assertFalse(ok)
         self.assertIn("ceiling", why)
-        ok, why = D.admit(60, 50, D.NodeBudget(88000, 62 * GIB, 20000, 20 * GIB, 500), 10)
+        ok, why = D.admit(60, 50, D.NodeBudget(88000, 62 * GIB, 20000, 55 * GIB, 500), 10)
         self.assertFalse(ok)
         self.assertIn("memory", why)                        # 60 pods x 490 MiB: the 50 Mb/s memory rule bites first
         self.assertTrue(D.admit(120, 20, small, 100, a5=True)[0])

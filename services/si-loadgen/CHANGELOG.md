@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.1.2
+- Admission memory margin 8 GiB -> 2 GiB (`drive.MEM_MARGIN`; user decision 2026-11-11): the first run's budget was 2.2 GiB because other pods request 48.5 of 61 GiB, so stage P stopped at 25 pods and D5 at 8 of 10 probes. `05-setup.sh` sizes the quota to match (+2 GiB for the infrastructure pods the quota also counts).
 - Driver events now reach the bench NATS: the driver published nothing to `c14.driver.event` (no NATS URL, no publisher), so the collector had no stage windows (every gate figure "not measured") and the guard never reset its per-stage HOLD budgets. New `events.py` (`EventPublisher`: stdout line plus NATS publish, a NATS failure only counts a loss), chart env `C14_NATS_URL` on the driver Job.
 - Collector: the apiserver scrape is reduced to the series the figures read (mutating-verb and LIST histograms, pods LIST sizes, 429/5xx counts). The full scrape was ~1 MB every 15 s, 98 % of a 1 GB results file in 70 min that `fetch_results` could not copy.
 

@@ -15,6 +15,7 @@ from typing import Any, Callable, Protocol
 from . import BENCH_LABEL, BENCH_VALUE
 
 CEILING, CEILING_A5, INFRA_PODS = 225, 235, 6
+MEM_MARGIN = 2 * 2**30      # memory-request margin of the admission rule (design: 8 GiB; user decision 2026-11-11: 2 GiB, because the other pods already request 48.5 of 61 GiB while using far less; bench pods are priority -1000 and any real pod preempts them)
 SETTLE_S, READY_TIMEOUT_S = 300.0, 600.0
 CREATE_PER_S = 10.0
 BARE_PER_S = 20.0                       # C4: the 3,000 extra bare kwok pods
@@ -57,13 +58,13 @@ class NodeBudget:
         return min(b, self.quota_cpu_m) if self.quota_cpu_m is not None else b
 
     def mem_budget(self) -> int:
-        b = int(0.8 * (self.allocatable_mem - self.nonbench_mem)) - 8 * 2**30
+        b = int(0.8 * (self.allocatable_mem - self.nonbench_mem)) - MEM_MARGIN
         return min(b, self.quota_mem) if self.quota_mem is not None else b
 
 
 def admit(step_pods: int, mbps: float, budget: NodeBudget, pods_nonbench: int, a5: bool = False, ring_s: float = 60.0, extra_cpu_m: int = 0, extra_mem: int = 0,
           fake: bool = False) -> tuple[bool, str]:
-    """The admission rule of section 8: bench requests after the step <= min(quota, 0.8 x (allocatable - non-bench requests) - 8 CPU - 8 GiB), and pods <= the ceiling.
+    """The admission rule of section 8: bench requests after the step <= min(quota, 0.8 x (allocatable - non-bench requests) - 8 CPU - MEM_MARGIN (2 GiB)), and pods <= the ceiling.
     `fake`: the pods run on kwok fake nodes (stages C2-C4): they use no node pod slot or resources, so only the namespace quota (5,100) bounds them."""
     if fake:
         return (step_pods <= 5100), ("" if step_pods <= 5100 else "cp quota 5,100 pods")
