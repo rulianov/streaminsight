@@ -5,7 +5,7 @@ approve A1 "density stages create up to H probe pods (LiveSources file://) in si
 [ "${C14_EVALUATE_ONLY:-}" = yes ] || [ "$(guard_state)" = run ] || { echo "guard state is '$(guard_state)': not starting" >&2; exit 2; }
 for st in ${C14_STAGES:-D5 D20 D50}; do
   echo "== stage $st"
-  [ "$(guard_state)" = run ] || { bad "guard state '$(guard_state)' before $st: stopping the block"; break; }
+  [ "${C14_EVALUATE_ONLY:-}" = yes ] || [ "$(guard_state)" = run ] || { bad "guard state '$(guard_state)' before $st: stopping the block"; break; }
   if [ "${C14_EVALUATE_ONLY:-}" != yes ]; then
     run_stage "$st" || { bad "$st driver start"; break; }
     wait_stage "$st" 14400 || echo "(driver for $st not finished within the wait; see the Job logs)"
