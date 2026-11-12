@@ -19,3 +19,6 @@
 
 ## 0.1.3
 - Driver pod ceiling 221 (231 with A5), below the guard HOLD at 222: at 225 the top step always tripped HOLD and a third HOLD aborted stage D5.
+
+## 0.1.4
+- Stage S steps 10 and 50 (D20 measured: 100 pods at 20 Mb/s exhausts node memory; 50 pods held).
