@@ -180,7 +180,7 @@ def planned_seconds(stage: str, steps: list[int], settle_s: float = SETTLE_S) ->
 
 
 def run_stage(stage: str, steps: list[int], mbps: float, env: Env, budget: NodeBudget, pods_nonbench: int, a5: bool = False, tick_s: float = 5.0, settle_s: float = SETTLE_S,
-              ready_timeout_s: float = READY_TIMEOUT_S, holds_by_hold_secs: Callable[[str, int, bool], float] = hold_seconds, fake: bool = False,
+              ready_timeout_s: float = READY_TIMEOUT_S, holds_by_hold_secs: Callable[[str, int, bool], float] = hold_seconds, fake: bool = False, real_cap: int | None = None,
               hold_action: Callable[[int, Callable[[float, str], str | None], list[str]], str | None] | None = None) -> StageResult:
     result = StageResult(stage)
     started = env.now()
@@ -209,7 +209,7 @@ def run_stage(stage: str, steps: list[int], mbps: float, env: Env, budget: NodeB
         return None
 
     for i, n in enumerate(steps):
-        ok, why = admit(n, mbps, budget, pods_nonbench, a5, fake=fake)
+        ok, why = admit(n if real_cap is None else min(n, real_cap), mbps, budget, pods_nonbench, a5, fake=fake)     # C1: only the enabled CRs (real_cap) have pods
         if not ok and n > 0:
             result.skipped.append((n, why))
             env.record({"event": "step.skipped", "stage": stage, "step": n, "why": why})
@@ -242,6 +242,8 @@ def run_stage(stage: str, steps: list[int], mbps: float, env: Env, budget: NodeB
         result.top_admitted = n
         env.record({"event": "step.done", "stage": stage, "step": n, "t": env.now()})
     env.set_population(0)
+    if not result.steps_done and result.skipped and result.status == "pass":
+        result.status = "skipped"                      # nothing ran: not a pass
     env.record({"event": "stage.end", "stage": stage, "status": result.status, "steps_done": result.steps_done, "skipped": result.skipped})
     return result
 

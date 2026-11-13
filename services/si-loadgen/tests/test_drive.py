@@ -136,6 +136,12 @@ class Stage(unittest.TestCase):
         self.assertEqual((r.steps_done, r.top_admitted), ([10], 10))
         self.assertEqual(r.skipped[0][0], 119)
 
+    def test_c1_admits_by_enabled_crs_not_by_the_cr_count(self):
+        env = Fake()
+        r = self.run_stage(env, steps=(500,), real_cap=50)                     # 500 CRs, 50 enabled: only 50 pods count against the ceiling
+        self.assertEqual((r.status, r.steps_done, r.skipped), ("pass", [500], []))
+        self.assertTrue(self.run_stage(Fake(), steps=(500,)).skipped)           # without the cap the CR count is taken as pods and refused
+
     def test_abort_runs_l1_immediately_and_fails_the_stage(self):
         env = Fake(guard_script=lambda t: {"state": "abort", "reasons": ["mem_available_gib=7"]} if t > 30 else {"state": "run"})
         r = self.run_stage(env)

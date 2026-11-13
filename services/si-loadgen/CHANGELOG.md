@@ -25,3 +25,7 @@
 
 ## 0.1.5
 - Stage R rolls out 50 pods (a 100-pod rollout doubles pods during make-before-break and aborted on MemAvailable < 8 GiB, like D20 at 100 pods).
+
+## 0.1.6
+- C1 admits by the enabled CRs (real pods), not the CR count: the 500-CR step was refused against the pod ceiling and the stage reported pass with no step run.
+- A stage whose steps were all skipped now reports `skipped`, not `pass`.

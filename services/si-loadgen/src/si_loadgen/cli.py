@@ -84,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
             if stage in ("C3", "R"):
                 env.ensure_rollout(plan.get("probe_image") or _env("C14_PROBE_IMAGE"))                  # the object exists before the first pod: the operator reads one image only
             result = run_stage(stage, cfg.get("steps") or steps_for(stage, h), float(cfg.get("mbps", 0)), env, budget, int(plan["pods_at_g0"]), plan.get("a5", False),
-                               fake=bool(cfg.get("fake")), hold_action=action)
+                               fake=bool(cfg.get("fake")), real_cap=cfg.get("enabled_max"), hold_action=action)
             print(json.dumps(result.__dict__, default=str), flush=True)
             if result.status != "pass":
                 code = 1
