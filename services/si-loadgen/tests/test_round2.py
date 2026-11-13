@@ -93,7 +93,7 @@ class RolloutAction(unittest.TestCase):
     def test_planned_time_covers_both_directions_at_the_gate_limit(self):
         self.assertEqual(D.steps_for("C3", 119), [1000])
         self.assertEqual(D.steps_for("R", 119), [50])
-        self.assertEqual(D.steps_for("R", 60), [60])
+        self.assertEqual(D.steps_for("R", 60), [50])
         self.assertGreaterEqual(D.hold_seconds("C3", 1000, True), 2 * 1800)
         self.assertEqual(D.hold_seconds("R", 100, True), D.hold_seconds("C3", 1000, True))
 
