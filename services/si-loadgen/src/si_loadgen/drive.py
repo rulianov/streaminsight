@@ -83,7 +83,7 @@ def admit(step_pods: int, mbps: float, budget: NodeBudget, pods_nonbench: int, a
 def steps_for(stage: str, h: int) -> list[int]:
     """Step lists of section 8. The last entry of a density stage is the 'top' (budget limited, resolved by admission, so the list holds H as the upper bound)."""
     table = {"P": [0, 25, 50, 100, min(150, h), h], "D5": [10, 50, 100, 150, h], "D20": [10, 50, 100, h], "D50": [10, 25, 50, h],
-             "S": [10, 50], "C1": [500, 1000, 2000], "C2P": [50], "C2": [2000], "C3": [1000], "C4": [2000, 5000], "R": [min(100, h)]}
+             "S": [10, 50], "C1": [500, 1000, 2000], "C2P": [50], "C2": [2000], "C3": [1000], "C4": [2000, 5000], "R": [min(50, h)]}
     steps = table[stage]
     cap = {"C1": 2000, "C2": 2000, "C3": 1000, "C4": 5000}.get(stage)           # fake-node stages are not bound by the node's headroom
     return sorted(set(s for s in steps if s <= max(h, cap if cap is not None else h)))

@@ -22,3 +22,6 @@
 
 ## 0.1.4
 - Stage S steps 10 and 50 (D20 measured: 100 pods at 20 Mb/s exhausts node memory; 50 pods held).
+
+## 0.1.5
+- Stage R rolls out 50 pods (a 100-pod rollout doubles pods during make-before-break and aborted on MemAvailable < 8 GiB, like D20 at 100 pods).
