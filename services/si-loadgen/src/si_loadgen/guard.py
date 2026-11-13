@@ -332,15 +332,22 @@ class GuardLoop:
         self.l1_attempts = 0
         self.settled = False
         self._new_stage = False
+        self.stage_active = False
 
     def stage_started(self) -> None:
         """Called (from any thread) when the driver announces `stage.start`: the HOLD budget and the source-episode count are per stage; applied at the start of the next tick."""
         self._new_stage = True
+        self.stage_active = True
+
+    def stage_ended(self) -> None:
+        self.stage_active = False
 
     def tick(self) -> Decision:
         if self._new_stage:
             self._new_stage = False
             self.guard.stage_start()
+        elif not self.stage_active and self.guard.holds:
+            self.guard.stage_start()                                 # idle: the per-stage HOLD budget must not add up between stages (it aborted an idle bench after C1)
         sample = self.collect()
         decision = self.guard.evaluate(sample)
         if decision.state == "abort" and not self.l1_done:
@@ -388,8 +395,11 @@ def run(interval_s: float = 5.0) -> int:                       # pragma: no cove
 
         async def on_driver(msg: Any) -> None:                     # the HOLD budget and the real-source episode count are per STAGE
             try:
-                if json.loads(msg.data).get("event") == "stage.start":
+                event = json.loads(msg.data).get("event")
+                if event == "stage.start":
                     guard.stage_started()
+                elif event == "stage.end":
+                    guard.stage_ended()
             except (ValueError, NameError):                        # NameError: a stage.start before the loop object exists (start-up)
                 pass
         await nc.subscribe("c14.driver.event", cb=on_driver)

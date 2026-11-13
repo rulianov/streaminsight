@@ -209,6 +209,18 @@ class StageBudget(unittest.TestCase):
         self.assertEqual(loop.guard.holds, 1)
 
 
+    def test_holds_do_not_add_up_while_no_stage_runs(self):
+        c, bad = [0.0], [1]
+        loop = G.GuardLoop(lambda: {"real_sources_bad": bad[0]}, lambda d: None, lambda r: None, guard=Guard(clock=lambda: c[0]))
+        for i in range(8):                                                               # idle bench: a breach, a clear, a breach ... (3 episodes would abort inside a stage)
+            bad[0] = 1 - bad[0]
+            c[0] += 200
+            self.assertNotEqual(loop.tick().state, "abort")
+        loop.stage_started()
+        loop.stage_ended()
+        loop.tick()
+        self.assertFalse(loop.stage_active)
+
 class L1Retry(unittest.TestCase):
     def test_l1_is_marked_done_only_after_it_succeeded_and_is_retried(self):
         calls, published = [], []

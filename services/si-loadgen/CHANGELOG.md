@@ -29,3 +29,6 @@
 ## 0.1.6
 - C1 admits by the enabled CRs (real pods), not the CR count: the 500-CR step was refused against the pod ceiling and the stage reported pass with no step run.
 - A stage whose steps were all skipped now reports `skipped`, not `pass`.
+
+## 0.1.7
+- Guard: the per-stage HOLD budget no longer adds up while no stage runs (brief IO/PSI spikes aborted an idle bench 7 h after C1); `stage.end` marks the guard idle.
