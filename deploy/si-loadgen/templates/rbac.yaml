@@ -85,6 +85,7 @@ subjects:
   - { kind: ServiceAccount, name: c14-collector, namespace: {{ $ns.bench }} }
   - { kind: ServiceAccount, name: c14-nodeprobe, namespace: {{ $ns.bench }} }
   - { kind: ServiceAccount, name: c14-kvsim, namespace: {{ $ns.bench }} }
+  - { kind: ServiceAccount, name: c14-kvsim, namespace: {{ $ns.cp }} }        # the kvsim shards run in the control-plane namespace
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -99,3 +100,7 @@ kind: RoleBinding
 metadata: { name: c14-operator-lease, namespace: {{ $ns.bench }}, labels: { {{ include "c14.flow" . }} } }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: c14-operator-lease }
 subjects: [{ kind: ServiceAccount, name: c14-operator, namespace: {{ $ns.bench }} }]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: c14-kvsim, namespace: {{ $ns.cp }}, labels: { {{ include "c14.flow" $ }} } }

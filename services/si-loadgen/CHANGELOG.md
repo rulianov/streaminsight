@@ -32,3 +32,6 @@
 
 ## 0.1.7
 - Guard: the per-stage HOLD budget no longer adds up while no stage runs (brief IO/PSI spikes aborted an idle bench 7 h after C1); `stage.end` marks the guard idle.
+
+## chart fix
+- si-loadgen chart: ServiceAccount c14-kvsim in the control-plane namespace (the kvsim shards run there; C2 reached only 65 of 2000 pods without it) and its read binding.
