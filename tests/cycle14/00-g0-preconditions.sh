@@ -13,8 +13,9 @@ REAL_RUN="$(K -n streaminsight-ingest get pods -l streaminsight.io/managed-by=so
 [ "$REAL_RUN" = "13" ] && ok "13 real probes Running" || echo "NOTE: real probes Running: $REAL_RUN; waived by the user (2026-11-11): the real sources stay on the legacy engine, the guard still watches their state"
 LEG="$(K get --raw "/api/v1/namespaces/streaminsight-ingest/services/legacy-core:80/proxy/api/status" 2>/dev/null | jq '.streams|length' 2>/dev/null || echo 0)"
 [ "${LEG:-0}" -ge 13 ] && ok "legacy-core reports $LEG streams (>= 13)" || bad "legacy-core streams: ${LEG:-0}"
-KW="$(K get ds -A -o json | jq '[.items[]|select(.spec.template.spec.tolerations//[]|any(.key=="kwok.x-k8s.io/node" or .operator=="Exists" and (.key==null or .key=="")))]|length')"
-[ "$KW" = "0" ] && ok "no DaemonSet tolerates kwok.x-k8s.io/node (stages C2-C4 possible)" || echo "NOTE: $KW DaemonSet(s) tolerate everything: C2-C4 are SKIPPED, not failed"
+FAKE_LABELS='{"kubernetes.io/os":"kwok-fake","kubernetes.io/arch":"amd64","type":"kwok"}'      # the labels deploy/si-loadgen/kwok/node.yaml.tpl gives a fake node
+KW="$(K get ds -A -o json | jq --argjson fl "$FAKE_LABELS" '[.items[]|select(.spec.template.spec.tolerations//[]|any(.key=="kwok.x-k8s.io/node" or .operator=="Exists" and (.key==null or .key=="")))|select((.spec.template.spec.nodeSelector//{})|to_entries|all(.value==$fl[.key]))]|length')"
+[ "$KW" = "0" ] && ok "no DaemonSet would place a pod on a fake node (they tolerate the taint but select os=linux; fake nodes are labelled kwok-fake): C2-C4 possible" || echo "NOTE: $KW DaemonSet(s) tolerate everything: C2-C4 are SKIPPED, not failed"
 NATS_RES="$(K get --raw "/api/v1/namespaces/streaminsight-data/services/nats-headless:8222/proxy/jsz" 2>/dev/null | jq '(.reserved_storage//.reserved_store//0)/1048576|floor' 2>/dev/null || echo 99999)"
 [ "$NATS_RES" -le 2992 ] && ok "shared NATS reserved $NATS_RES MiB <= 2,992" || bad "shared NATS reserved $NATS_RES MiB"
 PGPRIMARY="$(pg_primary)"; [ -n "$PGPRIMARY" ] && ok "CNPG primary is $PGPRIMARY" || bad "no CNPG primary found (label cnpg.io/instanceRole=primary)"
