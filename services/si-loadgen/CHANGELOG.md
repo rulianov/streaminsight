@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.8
+- Synth (stage T): the JetStream Nats-Msg-Id was `probe/synth/<boot>/s/<seq>` for every source, so with 2,000 sources sharing one boot and sequence the TELEMETRY stream's duplicate suppression discarded every message but the first source's each tick (the writer stored 2,100 rows for one source instead of 4.2 million). The id is now `probe/<source>/<boot>/s/<seq>` as in the real probe-worker (`store.py`). Also fixes kvsim publications, which use the same function.
+
 ## 0.1.2
 - Admission memory margin stays 8 GiB (`drive.MEM_MARGIN`). A 2 GiB relaxation was made on 2026-11-11 and reverted the same day: the "48.5 of 61 GiB requested" that justified it was a G0 bug (completed Job pods and bench pods were counted; the real figure is ~22 GiB), fixed in `00-g0`.
 - Driver events now reach the bench NATS: the driver published nothing to `c14.driver.event` (no NATS URL, no publisher), so the collector had no stage windows (every gate figure "not measured") and the guard never reset its per-stage HOLD budgets. New `events.py` (`EventPublisher`: stdout line plus NATS publish, a NATS failure only counts a loss), chart env `C14_NATS_URL` on the driver Job.

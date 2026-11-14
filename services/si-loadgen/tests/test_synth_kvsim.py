@@ -26,7 +26,7 @@ class Shapes(unittest.TestCase):
         doc = json.loads(body)
         self.assertEqual((doc["schema"], doc["v"], doc["source_id"]), ("si.telemetry.sample", 1, "s1"))
         self.assertEqual(doc["data"]["row"]["ts"], 12.5)
-        self.assertEqual((doc["data"]["shadow"], doc["data"]["active"], mid), (False, True, "probe/synth/b/s/3"))
+        self.assertEqual((doc["data"]["shadow"], doc["data"]["active"], mid), (False, True, "probe/s1/b/s/3"))
 
     def test_shared_nats_is_refused(self):
         with self.assertRaises(SystemExit):

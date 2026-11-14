@@ -1,5 +1,5 @@
 """Telemetry synthesizer (stage T): probe-shaped `si.telemetry.sample` messages for N sources at 1 Hz into the BENCH NATS (never the shared one: the guard checks the URL).
-Shape = docs/cycle12-probe-worker.md 3.1 as in tests/cycle9/d_synth.py; ts = send time so the writer lag is applied_at - ts. Msg-Id probe/synth/<boot>/s/<seq>."""
+Shape = docs/cycle12-probe-worker.md 3.1 as in tests/cycle9/d_synth.py; ts = send time so the writer lag is applied_at - ts. Msg-Id probe/<source>/<boot>/s/<seq> as the real probe (a shared id makes JetStream drop every source but one)."""
 from __future__ import annotations
 
 import json
@@ -20,7 +20,7 @@ def sample_message(source_id: str, seq: int, ts: float, boot: str, rng: random.R
     env = {"schema": "si.telemetry.sample", "v": 1, "id": str(uuid.uuid4()), "ts": ts, "source_id": source_id, "producer": "probe-worker@synth",
            "data": {"origin": "probe", "shadow": shadow, "active": active, "pod": pod, "node": node, "boot": boot, "seq": seq, "status": "running",
                     "row": row, "srt": None, "publisher_drops": 0}}
-    return json.dumps(env, separators=(",", ":")).encode(), f"probe/synth/{boot}/s/{seq}"
+    return json.dumps(env, separators=(",", ":")).encode(), f"probe/{source_id}/{boot}/s/{seq}"
 
 
 SHARED_NATS_NAMES = ("nats.streaminsight-data.svc", "nats.streaminsight-data.svc.cluster.local")

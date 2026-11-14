@@ -20,7 +20,7 @@ T1="$(date +%s)"
 wait_for 300 "synthesizer finished" bash -c "kubectl --kubeconfig='$KUBECONFIG_PATH' -n $NSB get job c14-synth -o json | jq -e '.status.succeeded==1' >/dev/null"
 SENT="$(KB logs job/c14-synth 2>/dev/null | tail -1 | jq -r '.sent//empty' 2>/dev/null)"
 # rows and relation size from INSIDE the scratch writer pod (its own DB role; the URI is never printed): the schema is the scratch one
-MEAS="$(KB exec deploy/metrics-service-writer -- python - <<'PY' 2>/dev/null
+MEAS="$(KB exec -i deploy/metrics-service-writer -- python - <<'PY' 2>/dev/null
 import json, os, psycopg
 c = psycopg.connect(os.environ["MS_DB_URL"])
 c.execute("set search_path to c14bench_metrics")
