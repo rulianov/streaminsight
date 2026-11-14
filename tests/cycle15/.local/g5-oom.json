@@ -1,0 +1,2 @@
+[{"subject": "si.v1.health.c15.shadow.event", "msg_id": "health-service/events/12", "env": {"schema": "si.health.event", "v": 1, "id": "631aa2c2-b48d-5b58-8f8c-fc651dcfbf29", "ts": 1794268082.169981, "source_id": "kernel", "producer": "health-service@1.0.1", "data": {"origin": "health-service", "severity": "critical", "source": "kernel", "code": "OOM_KILL", "message": "c15-oom: Kernel out-of-memory killer terminated 3 process(es)", "node": "c15-oom"}}, "at": 1794268074.4061186}]
+-- listen: 0 passed, 0 failed

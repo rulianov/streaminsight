@@ -18,6 +18,7 @@ for st in $STAGES; do
   esac
   run_stage "$st" || { bad "$st driver start"; break; }
   wait_stage "$st" 10800 || echo "(driver for $st not finished within the wait)"
+  [ "$(KB get job "c14-driver-$(echo "$st" | tr 'A-Z' 'a-z')" -o jsonpath='{.status.failed}' 2>/dev/null)" = 1 ] && { bad "stage $st driver Job failed: not starting later stages"; break; }
 done
 fetch_results
 case " $STAGES " in *" C2 "*) python3 "$CDIR/figures.py" G6 "$LOCAL/c14.jsonl" > "$LOCAL/g6.json" 2>/dev/null && gate G6 "$LOCAL/g6.json" || bad "no G6 figures";; esac

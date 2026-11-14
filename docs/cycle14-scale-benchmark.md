@@ -111,7 +111,7 @@ si-c14-bench (PSA privileged, quota pods=H, priority si-bench)
   c14-gen-srt-*     stage S: SRT listener generators (si-loadgen), each serving 25 streams
   c14-mcast-tx      stage M: multicast sender, hostNetwork, sends on si-bench0 only
   c14-sleep-*       stage P: pods with `sleep` (overhead only)
-si-c14-cp (PSA privileged, quota pods=5,100, cpu/memory quota tiny: kwok pods request 1m/1Mi)
+si-c14-cp (PSA privileged, quota pods=5,100, pod-count quota only: fake pods carry the operator-sized requests but use no real resources)
   kwok-controller   (A4); fake nodes c14-kwok-0..4
   c14-kvsim         simulates N probes for pods on fake nodes: KV state every 2 s, telemetry 1 Hz, answers set_active
   c14-hs            scratch health-service 1.0.1 (namespaces=[si-c14-cp], KV = bench NATS, own schema hs14scratch, events to a bench subject)

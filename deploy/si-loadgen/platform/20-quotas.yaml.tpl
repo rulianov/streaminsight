@@ -13,4 +13,4 @@ apiVersion: v1
 kind: ResourceQuota
 metadata: { name: c14-ceiling, namespace: si-c14-cp, labels: { streaminsight.io/bench: c14 } }
 spec:
-  hard: { pods: "5100", requests.cpu: "8", requests.memory: 8Gi }        # kwok pods request 1m/1Mi; real pods here: kwok controller, kvsim, c14-hs
+  hard: { pods: "5100" }        # pod count only: the operator sizes fake pods from its model (~125m/125Mi each), which no CPU/memory quota could admit at 5,000; kwok pods use no real node resources
