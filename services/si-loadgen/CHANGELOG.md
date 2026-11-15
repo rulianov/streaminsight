@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.9
+- Guard: new option `guard.ignoreNamespaces` (env `C14_GUARD_IGNORE_NAMESPACES`, comma separated) whose pods are left out of the real-pod incident count (restarts, evictions, long Pending). Added for the user-approved exclusion of namespace `vdcm-monitor` (another team's app, redeployed during the run, which aborted two guard runs on 2026-11-14). Empty by default; every other non-bench namespace still counts. The active list is printed at guard start (`guard.ignore_namespaces`).
+
 ## 0.1.8
 - Synth (stage T): the JetStream Nats-Msg-Id was `probe/synth/<boot>/s/<seq>` for every source, so with 2,000 sources sharing one boot and sequence the TELEMETRY stream's duplicate suppression discarded every message but the first source's each tick (the writer stored 2,100 rows for one source instead of 4.2 million). The id is now `probe/<source>/<boot>/s/<seq>` as in the real probe-worker (`store.py`). Also fixes kvsim publications, which use the same function.
 

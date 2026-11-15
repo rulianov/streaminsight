@@ -43,6 +43,9 @@ spec:
             {{- if .Values.guard.testPodsAbove }}
             - { name: C14_TEST_PODS_ABOVE, value: {{ .Values.guard.testPodsAbove | quote }} }
             {{- end }}
+            {{- if .Values.guard.ignoreNamespaces }}
+            - { name: C14_GUARD_IGNORE_NAMESPACES, value: {{ join "," .Values.guard.ignoreNamespaces | quote }} }
+            {{- end }}
             {{- if .Values.guard.a5 }}
             - { name: C14_A5, value: "1" }
             {{- end }}

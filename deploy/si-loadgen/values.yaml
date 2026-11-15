@@ -51,6 +51,7 @@ guard:
   testPodsAbove: ""              # G1 only: lower the pod ABORT threshold to this value (baseline + 3) to prove the guard trips
   deadlineEpoch: ""              # global deadline (epoch s) the guard and the reaper both read; set by the run script
   udpBaselinePer60s: ""          # UDP errors (RcvbufErrors + InErrors, bench sockets excluded) in 60 s at G0; empty = the guard learns the worst 60 s window of its first 5 minutes
+  ignoreNamespaces: []           # non-bench namespaces whose pod incidents the guard does NOT count (explicit, recorded in the report; every other namespace still counts), e.g. [vdcm-monitor]
   sharedNatsUrl: nats://nats.streaminsight-data.svc:4222         # READ ONLY (KV get of the 13 real sources)
   sharedNatsMonitor: http://nats-headless.streaminsight-data.svc:8222
   resources: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 512Mi } }

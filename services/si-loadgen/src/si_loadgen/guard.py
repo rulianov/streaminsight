@@ -90,7 +90,8 @@ def api_latency(prev_text: str, cur_text: str) -> dict[str, float]:
 class RealPodWatcher:
     """Any pod outside the bench namespaces that restarted, was OOM-killed, evicted, or is Pending after the baseline counts as an incident."""
 
-    def __init__(self, pending_grace_s: float = 60.0, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, pending_grace_s: float = 60.0, clock: Callable[[], float] = time.time, ignore_namespaces: Iterable[str] = ()) -> None:
+        self.ignore_namespaces = frozenset(n for n in ignore_namespaces if n)       # explicit exclusions (config), e.g. another team's namespace that is being redeployed; every other non-bench namespace still counts
         self.baseline: dict[str, int] | None = None
         self.pending_since: dict[str, float] = {}
         self.pending_grace_s, self.clock = pending_grace_s, clock
@@ -104,7 +105,7 @@ class RealPodWatcher:
     def observe(self, pods: Iterable[Mapping[str, Any]]) -> int:
         """-> number of incidents in this sample. The first call records the baseline (pods already Pending at baseline are not incidents)."""
         now = self.clock()
-        real = [p for p in pods if (p.get("metadata") or {}).get("namespace") not in BENCH_NAMESPACES]
+        real = [p for p in pods if (p.get("metadata") or {}).get("namespace") not in BENCH_NAMESPACES and (p.get("metadata") or {}).get("namespace") not in self.ignore_namespaces]
         if self.baseline is None:
             self.baseline = {self._key(p): self._restarts(p) for p in real}
             self.known_pending = {self._key(p) for p in real if (p.get("status") or {}).get("phase") == "Pending"}
@@ -407,7 +408,10 @@ def run(interval_s: float = 5.0) -> int:                       # pragma: no cove
         if os.environ.get("C14_SHARED_NATS_URL"):
             shared = await nats.connect(os.environ["C14_SHARED_NATS_URL"], connect_timeout=5, max_reconnect_attempts=-1, name="c14-guard-ro")   # read-only use: KV get only
         started = time.time()
-        watcher, sources = RealPodWatcher(), RealSourceWatcher()
+        ignore_ns = [n.strip() for n in os.environ.get("C14_GUARD_IGNORE_NAMESPACES", "").split(",") if n.strip()]      # chart guard.ignoreNamespaces
+        if ignore_ns:
+            print(json.dumps({"event": "guard.ignore_namespaces", "namespaces": ignore_ns}), flush=True)
+        watcher, sources = RealPodWatcher(ignore_namespaces=ignore_ns), RealSourceWatcher()
         state = {"apiserver": "", "prev_at": 0.0, "api": {}, "nats_base": None, "legacy": None, "legacy_at": 0.0}
         udp = UdpErrorMonitor(baseline_per_60s=float(os.environ["C14_UDP_BASELINE_PER_60S"]) if os.environ.get("C14_UDP_BASELINE_PER_60S") else None)
         bench_mon = os.environ.get("C14_NATS_MON") or f"http://c14-nats.{bench_ns}.svc:8222"
