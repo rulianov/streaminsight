@@ -176,6 +176,39 @@ class PgCaps(unittest.TestCase):
         bad = pgcaps.summarize([(0, 40.0), (200, 0.1)], [{"a": 4}], cap=3, pool_timeout_s=5, concurrency=40)
         self.assertEqual((bad["hung"], bad["peak_per_pod"]), (1, 4.0))
 
+    def test_fire_detail_splits_the_time_and_worst_503_names_what_is_outside_the_handler(self):
+        import threading
+        import time
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from si_loadgen import pgcaps
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                time.sleep(0.2)
+                self.send_response(503)
+                self.send_header("X-SI-Handler-Ms", "50.0")
+                self.send_header("X-SI-Accept-Delay-Ms", "1.5")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        base = f"http://localhost:{srv.server_address[1]}"
+        ip_url, host = pgcaps.resolve_once(base)
+        self.assertTrue(ip_url.startswith("http://127.0.0.1:"))
+        self.assertEqual(host, f"localhost:{srv.server_address[1]}")
+        d = pgcaps.fire_detail(ip_url + "/x", host=host)
+        self.assertEqual((d["status"], d["handler_ms"], d["accept_delay_ms"]), (503, 50.0, 1.5))
+        self.assertLess(d["connect_s"], d["ttfb_s"])
+        self.assertLessEqual(d["ttfb_s"], d["total_s"])
+        worst = pgcaps.worst_503([d, {"status": 200, "total_s": 9.0, "connect_s": 0, "ttfb_s": 0, "handler_ms": None, "accept_delay_ms": None}])
+        self.assertAlmostEqual(worst["outside_handler_s"], d["total_s"] - 0.05, places=2)
+        self.assertIsNone(pgcaps.worst_503([{"status": 200, "total_s": 1.0}]))
+        self.assertEqual(pgcaps.fire_detail("http://127.0.0.1:1/x", timeout=1)["status"], 0)         # refused = hung (0)
+
     def test_wait_for_min_polls_until_the_pool_has_shrunk(self):
         from si_loadgen import pgcaps
         now = [0.0]

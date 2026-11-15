@@ -18,17 +18,62 @@ from typing import Any, Callable, Iterable
 RO_OPTIONS = "-c default_transaction_read_only=on -c statement_timeout=3000"          # the monitoring session can only read pg_stat_activity
 
 
-def fire(url: str, timeout: float = 30.0) -> tuple[int, float]:
-    started = time.monotonic()
+def resolve_once(url: str) -> tuple[str, str]:
+    """-> (url with the host replaced by its IP, the original Host header value). The burst must measure the service, not 1,000 cluster-DNS lookups (ndots:5 search
+    list, A + AAAA, conntrack races that cost 1-5 s on a busy node)."""
+    from urllib.parse import urlsplit, urlunsplit
+    import socket
+    parts = urlsplit(url)
+    host = parts.hostname or ""
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
-            resp.read()
-            return resp.status, time.monotonic() - started
-    except urllib.error.HTTPError as exc:
-        exc.read()
-        return exc.code, time.monotonic() - started
+        ip = socket.getaddrinfo(host, parts.port or 80, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+    except OSError:
+        return url, parts.netloc
+    netloc = f"{ip}:{parts.port}" if parts.port else ip
+    return urlunsplit(parts._replace(netloc=netloc)), parts.netloc
+
+
+def fire_detail(url: str, timeout: float = 30.0, host: str | None = None) -> dict[str, Any]:
+    """One request on its own connection, timed in three parts: connect, time to the first response byte, total. `handler_ms` / `accept_delay_ms` are the server's own
+    figures from the headers X-SI-Handler-Ms / X-SI-Accept-Delay-Ms (metrics-service and alarm-service >= 1.1.2): total - handler is what happened OUTSIDE the handler."""
+    import http.client
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    started = time.monotonic()
+    out: dict[str, Any] = {"status": 0, "total_s": 0.0, "connect_s": None, "ttfb_s": None, "handler_ms": None, "accept_delay_ms": None}
+    conn = http.client.HTTPConnection(parts.hostname or "", parts.port or 80, timeout=timeout)
+    try:
+        conn.connect()
+        out["connect_s"] = time.monotonic() - started
+        conn.request("GET", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""), headers={"Host": host or parts.netloc, "Connection": "close"})
+        resp = conn.getresponse()
+        out["ttfb_s"] = time.monotonic() - started
+        resp.read()
+        out["status"] = resp.status
+        for key, name in (("handler_ms", "X-SI-Handler-Ms"), ("accept_delay_ms", "X-SI-Accept-Delay-Ms")):
+            value = resp.getheader(name)
+            out[key] = float(value) if value else None
     except Exception:                                   # noqa: BLE001  (timeouts and resets are "hung")
-        return 0, time.monotonic() - started
+        out["status"] = 0
+    finally:
+        conn.close()
+        out["total_s"] = time.monotonic() - started
+    return out
+
+
+def fire(url: str, timeout: float = 30.0) -> tuple[int, float]:
+    d = fire_detail(url, timeout)
+    return d["status"], d["total_s"]
+
+
+def worst_503(details: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
+    """The slowest 503 broken down: connect, first byte, total, the server's handler time and what is left outside it."""
+    slow = max((d for d in details if d["status"] == 503), key=lambda d: d["total_s"], default=None)
+    if slow is None:
+        return None
+    handler = slow["handler_ms"]
+    return {**{k: (None if v is None else round(v, 3)) for k, v in slow.items() if k != "status"},
+            "outside_handler_s": None if handler is None else round(slow["total_s"] - handler / 1000.0, 3)}
 
 
 def wait_for_min(sample: Callable[[], dict[str, int]], limit: int, max_wait_s: float, poll_s: float = 5.0,
@@ -89,13 +134,17 @@ def run(base_url: str, paths: list[str], pg_url: str, app_like: str, cap: int, p
     t = threading.Thread(target=watch, daemon=True)
     t.start()
     with ThreadPoolExecutor(max_workers=concurrency) as ex:
-        results = list(ex.map(lambda i: fire(base_url + paths[i % len(paths)]), range(requests)))
+        ip_url, host = resolve_once(base_url)
+        details = list(ex.map(lambda i: fire_detail(ip_url + paths[i % len(paths)], host=host), range(requests)))
+    results = [(d["status"], d["total_s"]) for d in details]
     stop.set()
     t.join()
     # the pool shrinks back to min_size by ONE connection per max_idle tick: poll up to idle_wait_s instead of one sample at a fixed time (same pass criterion)
     idle_after, took = wait_for_min(sample, 1 * max(1, pods), idle_wait_s)
     out = summarize(results, samples, cap, pool_timeout_s, concurrency, pods, idle_after=idle_after)
     out["idle_seconds_to_min"] = None if took is None else round(took, 1)
+    out["worst_503"] = worst_503(details)
+    out["status_counts"] = {str(s): sum(1 for r, _ in results if r == s) for s in sorted({r for r, _ in results})}
     out["server_total_peak"] = max(totals, default=None)
     return out
 

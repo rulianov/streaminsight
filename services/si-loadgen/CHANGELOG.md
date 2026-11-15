@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.13
+- `pgcaps` burst: the service name is resolved ONCE (`resolve_once`, requests go to the IP with the original Host header) instead of 1,000 cluster-DNS lookups
+  inside the timed section (ndots:5 search list, A + AAAA, conntrack races: 1-5 s on a busy node and part of "max_503_s"); every request is timed as connect / first byte / total
+  (`fire_detail`; `fire` keeps its signature) and reads the server's `X-SI-Handler-Ms` / `X-SI-Accept-Delay-Ms` (metrics-service and alarm-service >= 1.1.2). The output gains
+  `worst_503` (connect, ttfb, total, handler time, `outside_handler_s`) and `status_counts`. `max_503_s` is still the total of the slowest 503 and the gate is unchanged.
+
 ## 0.1.12
 - `pgcaps`: the "connections fall back to min_size" check no longer takes ONE sample after a fixed wait. It polls the per-application connection counts every 5 s until
   they are at or under `min_size x pods`, for at most `idle_wait_s` (150 s), and reports `idle_seconds_to_min` (None = never got there). Pass criterion unchanged
