@@ -61,7 +61,7 @@ def world():
     api.add("pods", B, "c14-nats-0", {**LBL, ROLE_LABEL: INFRA})
     api.add("pods", CP, "kv-0", {**LBL, ROLE_LABEL: WORKLOAD})
     api.add("livesources", B, "ls-1", LBL)
-    api.add("pods", "streaminsight-ingest", "probe-real", {"streaminsight.io/managed-by": "source-controller"})
+    api.add("pods", "streaminsight-ingest", "probe-real", {"app.kubernetes.io/managed-by": "source-controller"})
     api.add("pods", B, "someone-elses", {})                   # same namespace, no bench label: must never be touched
     return api
 

@@ -62,6 +62,15 @@ class Real(unittest.TestCase):
         self.assertEqual(w.observe([pod("streaminsight-ingest", "probe-a", restarts=1)]), 0)                       # the same restart is not counted twice
         self.assertEqual(w.observe([pod("streaminsight-ingest", "probe-a", restarts=1, phase="Failed", reason="Evicted")]), 1)
 
+    def test_incidents_are_named(self):
+        w = G.RealPodWatcher(clock=lambda: 0.0)
+        w.observe([pod("streaminsight-ingest", "probe-a"), pod("streaminsight-data", "nats-0")])
+        self.assertEqual(w.last_incidents, [])
+        self.assertEqual(w.observe([pod("streaminsight-ingest", "probe-a", restarts=2), pod("streaminsight-data", "nats-0", phase="Failed", reason="Evicted")]), 2)
+        self.assertEqual(sorted(w.last_incidents), ["streaminsight-data/nats-0 (Evicted)", "streaminsight-ingest/probe-a (restart 0 -> 2)"])
+        self.assertEqual(w.observe([pod("streaminsight-ingest", "probe-a", restarts=2)]), 0)
+        self.assertEqual(w.last_incidents, [])
+
     def test_ignored_namespaces_are_not_counted_but_every_other_namespace_still_is(self):
         w = G.RealPodWatcher(clock=lambda: 0.0, ignore_namespaces=["vdcm-monitor"])
         base = [pod("vdcm-monitor", "postgres-0"), pod("streaminsight-ingest", "probe-a")]

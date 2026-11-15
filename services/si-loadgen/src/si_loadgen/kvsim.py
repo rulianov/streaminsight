@@ -152,14 +152,16 @@ async def run(nats_url: str, namespace: str, shard: tuple[int, int] = (0, 1)) ->
         path = f"/api/v1/namespaces/{namespace}/pods"
         while True:
             try:
-                listing = api.get(path, {"labelSelector": "streaminsight.io/managed-by=source-controller"})
+                listing = api.get(path, {"labelSelector": "app.kubernetes.io/managed-by=source-controller"})
                 for obj in listing.get("items", []):
                     loop.call_soon_threadsafe(sim.apply, "ADDED", obj)
                 rv = (listing.get("metadata") or {}).get("resourceVersion", "")
-                for ev in api.watch(path, {"labelSelector": "streaminsight.io/managed-by=source-controller", "resourceVersion": rv}):
+                print(json.dumps({"event": "kvsim.watch_listed", "pods": len(listing.get("items", []))}), flush=True)
+                for ev in api.watch(path, {"labelSelector": "app.kubernetes.io/managed-by=source-controller", "resourceVersion": rv}):
                     if ev.get("type") in ("ADDED", "MODIFIED", "DELETED"):
                         loop.call_soon_threadsafe(sim.apply, ev["type"], ev["object"])
-            except Exception:                                  # noqa: BLE001  (relist after any watch failure)
+            except Exception as exc:                           # noqa: BLE001  (relist after any watch failure)
+                print(json.dumps({"event": "kvsim.watch_error", "error": repr(exc)}), flush=True)
                 time.sleep(2)
     threading.Thread(target=watch, daemon=True).start()
     while True:

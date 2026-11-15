@@ -11,12 +11,12 @@ K wait --for=condition=established crd/stages.kwok.x-k8s.io --timeout=60s >/dev/
 K apply -f "$ROOT/deploy/si-loadgen/kwok/" || { bad "kwok apply"; finish; exit 1; }
 wait_for 120 "kwok controller ready" bash -c "kubectl --kubeconfig='$KUBECONFIG_PATH' -n $NSC get deploy kwok-controller -o json | jq -e '.status.readyReplicas==1' >/dev/null"
 ensure_fake_nodes 1 || { bad "fake node apply"; finish; exit 1; }
-BEFORE_REAL="$(K -n streaminsight-ingest get pods -l streaminsight.io/managed-by=source-controller -o json | jq '[.items[].status.containerStatuses[]?.restartCount]|add')"
+BEFORE_REAL="$(K -n streaminsight-ingest get pods -l app.kubernetes.io/managed-by=source-controller -o json | jq '[.items[].status.containerStatuses[]?.restartCount]|add')"
 prep_cp 1 1
 echo "pilot: 50 fake sources for 15 min (driver stage C2P is the 50-pod plan)"
 run_stage C2P || bad "driver start"
 wait_stage C2P 1500 || echo "(pilot driver not finished)"
-AFTER_REAL="$(K -n streaminsight-ingest get pods -l streaminsight.io/managed-by=source-controller -o json | jq '[.items[].status.containerStatuses[]?.restartCount]|add')"
+AFTER_REAL="$(K -n streaminsight-ingest get pods -l app.kubernetes.io/managed-by=source-controller -o json | jq '[.items[].status.containerStatuses[]?.restartCount]|add')"
 [ "$BEFORE_REAL" = "$AFTER_REAL" ] && ok "real probes: restarts unchanged ($AFTER_REAL)" || bad "real probe restarts $BEFORE_REAL -> $AFTER_REAL"
 [ "$(guard_state)" = run ] && ok "guard still run" || bad "guard state $(guard_state)"
 node_sh "journalctl -u k3s --since '-20min' --no-pager 2>/dev/null | grep -ci 'flannel.*error\|kube-router.*error'" | { read n; [ "${n:-0}" -le "${C14_K3S_ERR_BASELINE:-0}" ] && ok "no k3s/flannel errors above baseline ($n)" || bad "k3s/flannel errors: $n"; }

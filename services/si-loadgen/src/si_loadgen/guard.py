@@ -96,6 +96,7 @@ class RealPodWatcher:
         self.pending_since: dict[str, float] = {}
         self.pending_grace_s, self.clock = pending_grace_s, clock
         self.known_pending: set[str] = set()
+        self.last_incidents: list[str] = []                 # "namespace/name (reason)" of every pod counted in the last observe(), so an abort can be traced to a pod
         self.known_evicted: set[str] = set()                # Evicted pods already there at G0 stay in the API for days: not an incident of this run
 
     @staticmethod
@@ -112,10 +113,13 @@ class RealPodWatcher:
             self.known_evicted = {self._key(p) for p in real if (p.get("status") or {}).get("reason") == "Evicted"}
             return 0
         incidents = 0
+        self.last_incidents = []
         for p in real:
             key, status = self._key(p), p.get("status") or {}
+            label = f"{(p.get('metadata') or {}).get('namespace')}/{(p.get('metadata') or {}).get('name')}"
             if key in self.baseline and self._restarts(p) > self.baseline[key]:
                 incidents += 1
+                self.last_incidents.append(f"{label} (restart {self.baseline[key]} -> {self._restarts(p)})")
                 self.baseline[key] = self._restarts(p)
             elif key not in self.baseline:
                 self.baseline[key] = self._restarts(p)
@@ -124,10 +128,12 @@ class RealPodWatcher:
                     pass                                    # counted through the restart delta above
             if status.get("reason") == "Evicted" and key not in self.known_evicted:
                 incidents += 1
+                self.last_incidents.append(f"{label} (Evicted)")
             if status.get("phase") == "Pending" and key not in self.known_pending:
                 since = self.pending_since.setdefault(key, now)
                 if now - since > self.pending_grace_s:
                     incidents += 1
+                    self.last_incidents.append(f"{label} (Pending {int(now - since)} s)")
             else:
                 self.pending_since.pop(key, None)
         return incidents
@@ -424,6 +430,8 @@ def run(interval_s: float = 5.0) -> int:                       # pragma: no cove
             pods = api.get("/api/v1/pods").get("items", [])
             out["pods_nonterminal"] = count_nonterminal_pods(pods, node)
             out["real_pod_incidents"] = watcher.observe(pods)
+            if watcher.last_incidents:
+                print(json.dumps({"event": "guard.real_pod_incident", "pods": watcher.last_incidents}), flush=True)      # names the pod(s) behind real_pod_incidents
             now = time.time()
             if now - state["prev_at"] >= 15:
                 try:

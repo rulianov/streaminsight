@@ -8,7 +8,7 @@ H=$((221 - PODS - 6)); [ "$H" -lt 0 ] && H=0
 echo "  non-terminal pods on $NODE: $PODS   H = 221 - $PODS - 6 = $H"
 if [ "$H" -ge 50 ]; then ok "H = $H >= 50"; else bad "H = $H < 50: STOP and ask (the density criteria would be mostly extrapolated)"; fi
 REAL_CRS="$(K -n streaminsight-ingest get livesources -o json | jq '.items|length')"
-REAL_RUN="$(K -n streaminsight-ingest get pods -l streaminsight.io/managed-by=source-controller -o json | jq '[.items[]|select(.status.phase=="Running")]|length')"
+REAL_RUN="$(K -n streaminsight-ingest get pods -l app.kubernetes.io/managed-by=source-controller -o json | jq '[.items[]|select(.status.phase=="Running")]|length')"
 [ "$REAL_CRS" = "13" ] && ok "13 real CRs" || bad "real CRs: $REAL_CRS (expected 13)"
 [ "$REAL_RUN" = "13" ] && ok "13 real probes Running" || echo "NOTE: real probes Running: $REAL_RUN; waived by the user (2026-11-11): the real sources stay on the legacy engine, the guard still watches their state"
 LEG="$(K get --raw "/api/v1/namespaces/streaminsight-ingest/services/legacy-core:80/proxy/api/status" 2>/dev/null | jq '.streams|length' 2>/dev/null || echo 0)"

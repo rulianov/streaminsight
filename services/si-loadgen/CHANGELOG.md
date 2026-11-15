@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.11
+- kvsim: the pod list/watch selector was `streaminsight.io/managed-by=source-controller`, a label the operator never sets (it sets `app.kubernetes.io/managed-by`), so kvsim simulated no pod, no replacement ever reported `running` in the KV, and every C3 rollout stalled at 0/1000 (replace_timeout). Selector fixed. The watch loop now logs `kvsim.watch_listed` (pod count) and `kvsim.watch_error` instead of swallowing exceptions silently.
+- tests/cycle14 `00-g0-preconditions.sh` and `40-c2-pilot.sh`: same wrong label made the "real probe pods" restart/running checks count zero pods (vacuous); fixed to `app.kubernetes.io/managed-by`. Test fixture in `test_teardown.py` updated.
+
+## 0.1.10
+- Guard: every pod counted in `real_pod_incidents` is now named in the guard log (`guard.real_pod_incident`, "namespace/name (restart a -> b | Evicted | Pending n s)"), so an abort with reason `real_pod_incident` can be traced to a pod. Behaviour of the count is unchanged.
+
 ## 0.1.9
 - Guard: new option `guard.ignoreNamespaces` (env `C14_GUARD_IGNORE_NAMESPACES`, comma separated) whose pods are left out of the real-pod incident count (restarts, evictions, long Pending). Added for the user-approved exclusion of namespace `vdcm-monitor` (another team's app, redeployed during the run, which aborted two guard runs on 2026-11-14). Empty by default; every other non-bench namespace still counts. The active list is printed at guard start (`guard.ignore_namespaces`).
 
