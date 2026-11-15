@@ -1,6 +1,8 @@
 # Gateway on Traefik's "web" entrypoint (container port 8000, exposed as service port 80).
 # HTTPRoutes live in the namespace of their backend and attach here.
 # Management network only: there is no authentication (plan 9.0).
+# The listener is bound to a hostname so other applications sharing this ingress IP are not
+# swallowed by the legacy-core catch-all route (PathPrefix /). Change it for another cluster.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -11,6 +13,7 @@ spec:
   listeners:
     - name: http
       port: 8000
+      hostname: streaminsight.example.org
       protocol: HTTP
       allowedRoutes:
         namespaces:
