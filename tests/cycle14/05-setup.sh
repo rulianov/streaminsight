@@ -15,7 +15,7 @@ K apply -f "$ROOT/deploy/si-loadgen/platform/30-rbac.yaml" || bad "rbac apply"
 helm --kubeconfig="$KUBECONFIG_PATH" upgrade --force-conflicts --install "$RELEASE" "$ROOT/deploy/si-loadgen" -n "$NSB" $(images "$C14_TAG_LOADGEN" "$C14_TAG_SC" "$C14_TAG_PROBE") \
   --set "node=$NODE" --set "driver.plan.pods_at_g0=$(g0 .pods_at_g0)" --set "driver.plan.nonbench_cpu_m=$(g0 .nonbench_cpu_m)" --set "driver.plan.nonbench_mem=$(g0 .nonbench_mem)" \
   --set "driver.plan.allocatable_cpu_m=$(g0 .allocatable_cpu_m)" --set "driver.plan.allocatable_mem=$(g0 .allocatable_mem)" --set "driver.plan.quota_pods=$POD_Q" \
-  --set "driver.plan.sleep_image=$ECR_REGISTRY/streaminsight/si-loadgen:$C14_TAG_LOADGEN" --set "guard.deadlineEpoch=$(( $(date +%s) + ${C14_DEADLINE_H:-72} * 3600 ))" ${C14_GUARD_IGNORE_NS:+--set-string "guard.ignoreNamespaces={$C14_GUARD_IGNORE_NS}"} && ok "bench chart installed" || bad "helm install"
+  --set "driver.plan.sleep_image=$ECR_REGISTRY/streaminsight/si-loadgen:$C14_TAG_LOADGEN" --set "guard.deadlineEpoch=$(( $(date +%s) + ${C14_DEADLINE_H:-72} * 3600 ))" ${C14_GUARD_IGNORE_NS:+--set "guard.ignoreNamespaces={$C14_GUARD_IGNORE_NS}"} && ok "bench chart installed" || bad "helm install"
 wait_for 180 "bench NATS ready" bash -c "kubectl --kubeconfig='$KUBECONFIG_PATH' -n $NSB get deploy c14-nats -o json | jq -e '.status.readyReplicas==1' >/dev/null"
 check "bench NATS streams created" bash -c "kubectl --kubeconfig='$KUBECONFIG_PATH' -n $NSB wait --for=condition=complete job/c14-nats-setup --timeout=120s || ! kubectl --kubeconfig='$KUBECONFIG_PATH' -n $NSB get job c14-nats-setup"
 check "guard running" bash -c "kubectl --kubeconfig='$KUBECONFIG_PATH' -n $NSB get deploy c14-guard -o json | jq -e '.status.readyReplicas==1' >/dev/null"
