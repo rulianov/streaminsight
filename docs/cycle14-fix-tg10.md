@@ -130,6 +130,87 @@ If the 7 s was something other than the accept backlog the gate may still fail; 
 
 ---
 
+## 2b. G10 (a), second round (1.1.1 on the cluster: client max 503 7.12 s, 658 x 503, pod counters: 29 busy 503s, `busy_503_seconds_max` 5.0004 s, sum 145 s)
+
+### How the 7.12 s is measured (1.1.1 and earlier `pgcaps`)
+
+`70-g10-pg-caps.sh` runs `si_loadgen pgcaps` inside the collector pod against `http://metrics-service-api.<ns>.svc:80` (one pod, through the Service) with paths `/readyz,/v1/metrics/stats,/api/metrics`
+(alarm-service: `/api/alarms/facets,/v1/alarms/stats,/readyz,/api/alarms/summary`), 1,000 requests, 40 threads. `fire()` was `urllib.request.urlopen` per request: **a new DNS resolution
+(cluster DNS, ndots:5, A+AAAA), a new TCP connection through kube-proxy and the whole response are inside the timed section**; no retry. So `max_503_s` = DNS + connect (+ any SYN
+retransmit) + accept wait + thread start + handler + write. The two services are NOT equally heavy: alarm-service's paths are millisecond queries (the pool never runs dry: no pool wait at all, which is
+why its 503s are all 0.008 s), metrics-service's `/api/metrics` (a `LATERAL` per source over `samples_1s`, up to 500 rows each, tens of thousands of dicts serialised to JSON in Python) and
+`/v1/metrics/stats` are 100-1000x heavier.
+
+### Every path that can return 503 in the metrics-service API (1.1.1) and its duration
+
+| Path | Where | Counted in 1.1.1 | Duration |
+|---|---|---|---|
+| in-flight limit (`maxInflight` 32, non-blocking semaphore) | `_guard` | `http_rejected_inflight_total` only | immediate |
+| pool wait exhausted (`PoolTimeout`) | `_guarded` | `db_pool_timeouts_total`, `busy_503_seconds` | up to the 5 s budget |
+| live source unavailable (`Unavailable`) | `_guarded` | log line only | upstream timeouts |
+| other `psycopg.Error` -> legacy fallback or `database unavailable` | `_db_down` | `db_errors_total` | query time |
+| relayed upstream 503 (`UpstreamError`) | `_guarded` | none | upstream time |
+| `/readyz` with the pool not at the cap (`PoolTimeout` after its 1 s wait, or a DB error) | `_get` | none | about 1 s |
+| the kernel/Service before the handler | not in the pod | none | SYN retransmit 1 / 3 / 7 s, DNS timeouts 1-5 s |
+
+### The 630 uncounted 503s (explained, reproduced) 
+
+They are the **in-flight sheds**: 40 concurrent requests against `maxInflight` 32 means the 8 surplus ones are refused at once, and every time one of the 29 waiters times out the client immediately
+sends the next one while 32 are still in flight. Those are counted by `http_rejected_inflight_total`, not by `busy_503_seconds`, which only timed the pool timeout. Reproduced locally
+(`repro_503`: pool cap 3, 40 concurrent, 1,000 requests, slow queries): **29 pool timeouts and 663 x 503**, almost the cluster's 29 / 658 (29 = 32 admitted - 3 that hold a connection, the first wave), the
+rest immediate, max 503 time 2.03 s for a 2 s pool timeout, no extra time. So the counts are explained by the code; the extra time is not reproducible on a laptop.
+
+### The extra 2 s: what the evidence allows
+
+The pod measured the pool timeout from the start of the handler (`started` in `_guarded`) to the exception: 5.0004 s for all 29, sum 145 s = 29 x 5.0. The client saw 7.12 s for some 503. The difference
+is therefore outside the measured interval: before the handler started (DNS, connect, SYN retransmit, the accept thread getting the GIL, the handler thread being scheduled) or between the exception and the
+bytes leaving (log line, `_send`). Two facts make a delay **before** the handler the best fit: (1) the pool wait is bounded and measured at 5.0004 s; (2) the same wave that produces the 29 pool timeouts is
+the moment three threads are serialising big answers in Python (GIL held in long stretches) while 29 threads wake at once and the client opens the next 29-40 connections, so accept and thread start
+are starved; a request whose handler starts 2 s late and then waits its full 5 s budget is a 7 s 503 that the pod itself times at 5.0 s. I cannot prove which of DNS / accept / thread start it was
+from the logs I have; the ones that can be told apart are now measured (below).
+
+### What changed (metrics-service 1.1.2, alarm-service 1.1.2, si-loadgen 0.1.13)
+
+Real defects in the service, fixed:
+* **Every 503 is counted and timed** (item 4): `http_503_total`, timing `http_503_seconds` (handler start -> response, count/sum/max), `http_503_by_reason_total{reason="inflight|pool|upstream|db|readyz"}`; the hook is
+  `send_response(503)`, so a path added later is counted too. API prefix `metrics_api_` / `alarms_api_`.
+* **The wait budget starts at accept()**, not at the handler: `make_server` stamps the accept time, the handler thread reports its start delay (`take_accept_delay`, charged to the first request
+  of a connection only) and `begin_request(already_waited)` starts the budget from it. A handler that started 2 s late now waits at most 3 s, so the 503 comes at 5 s from accept instead of 7 s. A start more
+  than the whole timeout late gets a 10 ms pool try and an immediate 503 when the pool is busy.
+* **`sys.setswitchinterval(0.001)`** in the API (`MS_SWITCH_INTERVAL_S`; CPython default 5 ms), so threads waking from a pool wait and the accept thread get the GIL sooner while a few threads serialise big answers.
+* **`/readyz`**: `borrowed` is raised only after a connection is handed over, so between two handoffs it read below the cap, a `/readyz` that had waited its 1 s got `PoolTimeout` and answered 503 for a busy pod
+  (a third of the burst's requests are `/readyz`). Now "somebody holds a connection and none is free" counts as busy (`_pool_exhausted`), both services.
+* **Observability**: every response has `X-SI-Handler-Ms` and `X-SI-Accept-Delay-Ms`.
+
+Measurement defect, fixed in **si-loadgen 0.1.13 (separate commit)**: the timed section contained a DNS lookup per request and gave no breakdown. `pgcaps` now resolves the service once (requests go to the
+IP with the original `Host` header; closes the DNS part of any such delay), times connect / first byte / total per request, and outputs `worst_503 {connect_s, ttfb_s, total_s, handler_ms, accept_delay_ms,
+outside_handler_s}` and `status_counts`. `max_503_s` remains the total of the slowest 503 and the gate is unchanged. Not changed (not my files): the path list of `70-g10-pg-caps.sh`; if the heavy
+`/api/metrics` keeps producing GIL storms, replacing it with `/v1/metrics/sources/<id>/series?...` or lowering `api.maxInflight` to 8 are the next options (G10 only asks for 503 <= pool timeout + 1 s).
+
+### What the deployer should measure (one metrics-service API pod, directly, bypassing Service and DNS)
+
+```
+NS=<scratch ns>; KB="kubectl --kubeconfig=<k3s.yaml> -n $NS"
+POD=$($KB get pod -l app.kubernetes.io/name=metrics-service-api -o name | head -1)
+IP=$($KB get $POD -o jsonpath='{.status.podIP}')
+# 1. idle baseline: connect / first byte / total of the three paths, one at a time (from the collector pod; reuse its shell)
+FMT='%{http_code} dns=%{time_namelookup} connect=%{time_connect} ttfb=%{time_starttransfer} total=%{time_total}\n'
+for p in /readyz /v1/metrics/stats /api/metrics; do $KB exec deploy/c14-collector -- curl -s -o /dev/null -D - -w "$p $FMT" http://$IP:8080$p | egrep -i "^(HTTP|x-si-|/)"; done
+# 2. same through the Service name, to see the DNS + kube-proxy share
+SVC=http://metrics-service-api.$NS.svc:80; for p in /readyz /v1/metrics/stats /api/metrics; do $KB exec deploy/c14-collector -- curl -s -o /dev/null -w "$p $FMT" $SVC$p; done
+# 3. while the burst runs (start 70 first), sample a 503 against the pod every second and print the slowest few
+$KB exec deploy/c14-collector -- sh -c 'for i in $(seq 1 120); do curl -s -o /dev/null -D /tmp/h -w "%{http_code} connect=%{time_connect} ttfb=%{time_starttransfer} total=%{time_total}\n" http://'$IP':8080/v1/metrics/stats; grep -i "x-si-" /tmp/h | tr "\r\n" "  "; echo; sleep 1; done' | paste - - | sort -t= -k4 -n -r | head
+# 4. pod-side counters after the burst
+$KB exec $POD -- python -c "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8080/metrics').read().decode())" | egrep "http_503|busy_503|http_rejected|db_pool_timeouts|http_requests_total"
+# 5. accept queue on the pod during the burst (listen backlog and overflows)
+$KB exec $POD -- sh -c 'cat /proc/net/netstat | grep -i TcpExt | head -2; cat /proc/sys/net/core/somaxconn'
+```
+Reading: for every slow 503, `curl total - X-SI-Handler-Ms/1000` is the time outside the handler; `connect` large = SYN/accept queue (kernel, check `ListenOverflows` / `ListenDrops` in `TcpExt` of step 5);
+`dns` large (step 2 vs 1) = cluster DNS; `X-SI-Accept-Delay-Ms` large = handler thread start / GIL; `http_503_seconds_max` ~5 with total ~7 = delay before the handler. Expected after 1.1.2/0.1.13: `worst_503.total_s`
+<= 6, with `outside_handler_s` < 1; if not, the breakdown names the part.
+
+---
+
 ## 3. G10 (b): connections do not fall back to `min_size` (both services)
 
 ### Evidence
@@ -159,7 +240,7 @@ min after max_idle" is not what the library does; the gate (150 s) is only reach
 
 ## 4. Files
 
-`services/metrics-service` (config, store, api, applier, ingest, metrics, partitions, nats_source, writer_app, new httpserver, tests/test_fix_tg10.py: 20 tests, CHANGELOG, VERSION, pyproject),
+(Round 1 file list) `services/metrics-service` (config, store, api, applier, ingest, metrics, partitions, nats_source, writer_app, new httpserver, tests/test_fix_tg10.py: 20 tests, CHANGELOG, VERSION, pyproject),
 `services/alarm-service` (config, store, api, ingest_app, __main__, new httpserver, tests/test_fix_tg10.py: 8 tests, CHANGELOG, VERSION, pyproject),
 `deploy/metrics-service`, `deploy/alarm-service` (values, deployment templates, Chart 0.2.1 / appVersion 1.1.1), `tests/cycle14-fix/test_charts.py` (helm render checks), `services/si-loadgen` (pgcaps,
 0.1.12), this document. API, schema, routes and the existing 85 metrics-service and 93 alarm-service tests are unchanged and pass.
