@@ -252,5 +252,13 @@ class G4Figures(unittest.TestCase):
         self.assertTrue(all("socket_drops" not in r for r in out2["runs"]))
         self.assertTrue(any(not ok for ok, _ in G.g4_multicast({**out2, "step0": {"igmp_only_on_dummy": True, "phys_tx_delta_pct": 0.0, "probe_running": True}})))
 
+class HistBaseline(unittest.TestCase):
+    def test_first_scrape_just_after_window_start_is_the_baseline(self):
+        m = "writer_lag_seconds"
+        rows = [scrape(100.2, "w", hist_series(m, {1: 0, 5: 0, float("inf"): 0})), scrape(160, "w", hist_series(m, {1: 100, 5: 100, float("inf"): 100}))]
+        self.assertIsNotNone(F.hist(rows, "w", m, 100.0, 170.0))
+        self.assertIsNone(F.hist(rows, "w", m, 10.0, 170.0))                                           # a scrape far after the start is not a baseline
+
+
 if __name__ == "__main__":
     unittest.main()

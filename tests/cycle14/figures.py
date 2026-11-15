@@ -106,6 +106,12 @@ def hist(rows: list[dict], scrape: str, name: str, lo: float, hi: float, keep=la
     seq = [r for r in rows if r.get("kind") == "scrape" and r.get("name") == scrape]
     a = next((r for r in reversed(seq) if r["ts"] <= lo), None)
     b = next((r for r in reversed(seq) if r["ts"] <= hi), None)
+    if a is None and seq and b is not None:
+        # target created at the window start (scratch release): its first scrape can land a few ms after `lo`;
+        # use it as the baseline (the window then starts at that scrape) instead of reporting "not measured"
+        first = seq[0]
+        if first is not b and first["ts"] - lo <= 60:
+            a = first
     if not a or not b or a is b:
         return None
     mk = lambda r: [(n, l, v) for n, l, v in r["data"]]

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Stage T (G8, G11): 2,000 x 1 Hz telemetry into the BENCH NATS, a scratch metrics-service 1.1.0 writer on schema c14bench_metrics of the shared PostgreSQL (A6, about 3 GB for under 1 h).
+# Precondition: c14bench_metrics.samples_1s must be empty (truncate after G10 or any earlier writer run), otherwise rows_stored includes foreign rows and the G8 lost-rows line misreads.
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 approve_all A1 A6
 [ "$(guard_state)" = run ] || { echo "guard state is '$(guard_state)': not starting" >&2; exit 2; }
