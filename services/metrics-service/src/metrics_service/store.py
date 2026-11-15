@@ -281,6 +281,15 @@ class PgStore:
         with self._conn() as c:
             c.execute("SELECT 1")
 
+    def _pool_exhausted(self) -> bool:
+        """Somebody holds a connection and none is free: busy, not down. `borrowed` alone is not enough: it is raised only AFTER a caller got its connection, so
+        while connections are handed from one waiter to the next it reads below the cap and a /readyz that waited its 1 s answered 503 for a busy pod (1.1.2)."""
+        try:
+            s = self.hard_pool.get_stats()
+        except Exception:
+            return False
+        return self.borrowed >= 1 and int(s.get("pool_available", 0)) == 0      # someone holds a connection and none is free; a pool that cannot connect has nobody holding one
+
     def ready(self, wait_s: float = 1.0) -> bool:
         """Readiness: True when the database answers, AND when every connection of the capped pool is lent out (`borrowed` >= the cap), now or after waiting `wait_s`: a busy pool is a
         working pod (taking it out of the Service because it is busy would push its load onto the others). A database that does not answer raises psycopg.Error (a PoolTimeout while
@@ -293,7 +302,7 @@ class PgStore:
                 with self.hard_pool.connection(timeout=wait_s) as conn:
                     conn.execute("SELECT 1")
             except PoolTimeout:
-                if self.borrowed >= self.pool_max:
+                if self.borrowed >= self.pool_max or self._pool_exhausted():
                     return True
                 raise
             return True
@@ -390,9 +399,9 @@ class PgStore:
             self._floor_cache = (now, value)
         return value
 
-    def begin_request(self) -> None:
+    def begin_request(self, already_waited: float = 0.0) -> None:
         self.tl.approx = False
-        self.tl.waited = 0.0                            # the request's wait budget starts now (see _wait_budget)
+        self.tl.waited = max(0.0, float(already_waited))    # the wait budget starts at accept(): time the handler thread needed to start counts (1.1.2; see _wait_budget)
 
     def end_request(self) -> None:
         self.tl.waited = None                           # a keep-alive thread must not carry a spent budget into non-request work

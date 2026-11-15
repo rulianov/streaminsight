@@ -37,9 +37,9 @@ class Versions(unittest.TestCase):
             chart = (ROOT / "deploy" / svc / "Chart.yaml").read_text()
             version = (ROOT / "services" / svc / "VERSION").read_text().strip()
             pyproject = (ROOT / "services" / svc / "pyproject.toml").read_text()
-            self.assertEqual(version, "1.1.1")
+            self.assertEqual(version, "1.1.2")
             self.assertIn(f'appVersion: "{version}"', chart)
-            self.assertIn("version: 0.2.1\n", chart)
+            self.assertIn("version: 0.2.2\n", chart)
             self.assertIn(f'version = "{version}"', pyproject)
             self.assertIn(f"## {version}", (ROOT / "services" / svc / "CHANGELOG.md").read_text())
 

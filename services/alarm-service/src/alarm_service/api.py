@@ -19,7 +19,7 @@ from streamscope.app import ApiHandler
 
 from . import report
 from .config import Config
-from .httpserver import make_server
+from .httpserver import make_server, take_accept_delay
 from .legacy import LegacyClient, LegacyUnavailable
 from .log import log
 from .metrics import Metrics
@@ -120,12 +120,25 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 raise ValueError("body must be a JSON object")
             return data
 
+        _t_req: float | None = None
+        _accept = 0.0
+
         def send_response(self, code: int, message: str | None = None) -> None:
             self._status = code
+            if code == 503:        # EVERY 503 the pod sends, whatever the path (1.1.2): count it and time it from the start of the handler
+                ctx.metrics.inc("http_503_total")
+                if self._t_req is not None:
+                    ctx.metrics.observe("http_503_seconds", time.monotonic() - self._t_req)
             super().send_response(code, message)
+
+        def _note_503(self, reason: str) -> None:
+            ctx.metrics.inc(f'http_503_by_reason_total{{reason="{reason}"}}')
 
         def end_headers(self) -> None:
             self.send_header("X-Served-By", SERVED_BY)
+            if self._t_req is not None:                       # the client subtracts these from its total to see what happened outside the handler
+                self.send_header("X-SI-Handler-Ms", f"{(time.monotonic() - self._t_req) * 1000:.1f}")
+                self.send_header("X-SI-Accept-Delay-Ms", f"{self._accept * 1000:.1f}")
             super().end_headers()
 
         def _busy(self, error: dict[str, str]) -> None:
@@ -133,6 +146,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             self._send(body, "application/json", 503, {"Cache-Control": "no-store", "Retry-After": "1"})
 
         def _guard(self, fn: Any, caught: tuple[type[BaseException], ...]) -> None:
+            self._t_req = time.monotonic()
+            self._accept = take_accept_delay()      # charged to the first request of a connection only
             path = self.path.split("?", 1)[0]
             if inflight is None or path in OPEN_PATHS:
                 self._guarded(fn, caught, path)
@@ -144,13 +159,14 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             else:
                 self._status = 503
                 ctx.metrics.inc("http_rejected_inflight_total")
+                self._note_503("inflight")
                 self._busy({"error": "too many requests in flight; try again"})
 
         def _guarded(self, fn: Any, caught: tuple[type[BaseException], ...], path: str) -> None:
             started, self._status = time.time(), 0
             begin = getattr(ctx.store, "begin_request", None)
             if begin is not None:
-                begin()
+                begin(self._accept)
             try:
                 fn()
             except caught as exc:
@@ -161,6 +177,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             except psycopg_pool.PoolTimeout:
                 ctx.metrics.inc("db_pool_timeouts_total")
                 ctx.metrics.observe("busy_503_seconds", time.time() - started)      # server side; compare with the client's max 503 time (accept queue vs pool wait)
+                self._note_503("pool")
                 self._busy(BUSY)
             except psycopg.Error as exc:
                 log("db.error", level="error", error=str(exc).strip()[:300])
@@ -183,6 +200,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                     return
                 except LegacyUnavailable as exc:
                     log("legacy.unavailable", level="warning", error=str(exc)[:200])
+            self._note_503("db")
             self._json({"error": "database unavailable"}, 503)
 
         def _relay(self, status: int, headers: dict[str, str], body: bytes) -> None:
@@ -212,6 +230,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 try:
                     ctx.store.ready()          # a fully borrowed pool is BUSY, not unready
                 except psycopg.Error as exc:
+                    self._note_503("readyz")
                     self._json({"status": "unavailable", "error": str(exc).strip()[:200]}, 503)
                 else:
                     self._json({"status": "ready"})

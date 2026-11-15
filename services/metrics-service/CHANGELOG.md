@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.2
+G10 (a) second round, evidence in docs/cycle14-fix-tg10.md section 2b.
+- Every 503 is counted and timed, whatever its path: `http_503_total`, timing `http_503_seconds` (from the start of the handler to the response), and
+  `http_503_by_reason_total{reason=inflight|pool|upstream|db|readyz}`. (1.1.1 only timed the pool timeout, so the shed-at-once 503s were invisible in `busy_503_seconds`.)
+- Every response carries `X-SI-Handler-Ms` (handler time) and `X-SI-Accept-Delay-Ms` (accept() to handler thread running); a client's total minus the handler time is what happened outside it.
+- The request wait budget now starts at accept(): the time the handler thread needed to start is charged to the first request of a connection (`take_accept_delay`).
+- `sys.setswitchinterval(MS_SWITCH_INTERVAL_S, default 0.001)` in the API (CPython default 5 ms): handler threads waking from a pool wait need the GIL while a few threads serialise big answers.
+- `/readyz`: a pool with nothing free while somebody holds a connection is busy, not down (`borrowed` is raised only after a connection is handed over, so between handoffs it read below the cap and a /readyz that had waited 1 s answered 503).
+- No behaviour, API or schema change. Chart 0.2.2.
+
 ## 1.1.1
 Cycle 14 fix round (G8 writer lag, G10 caps); evidence and deployer steps in docs/cycle14-fix-tg10.md.
 - Writer (G8): status, resync poll, partition maintenance and anti-entropy (digest scans, the 5 s bridge request, `consumer_info`) run in their own

@@ -64,7 +64,8 @@ class Config:
     http_max_inflight: int = 32       # concurrent API requests per pod; above it 503 at once (0 = unlimited)
     http_backlog: int = 128           # listen() backlog of the API and writer HTTP servers (socketserver's default is 5: SYN drops, 1/3/7 s client retransmits)
     writer_sync_commit: str = "off"   # synchronous_commit of the writer's applier session only; the cursor is in the same transaction, so a lost commit is replayed
-    housekeeping_thread: bool = True  # writer: status, resync poll, partitions and anti-entropy run in their own thread, never on the ingest loop
+    switch_interval_s: float = 0.001  # API: sys.setswitchinterval (CPython default 5 ms): handler threads waking from a pool wait need the GIL while a few threads serialise big answers
+    housekeeping_thread: bool = True # writer: status, resync poll, partitions and anti-entropy run in their own thread, never on the ingest loop
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -117,6 +118,7 @@ class Config:
             http_max_inflight=int(e.get("MS_HTTP_MAX_INFLIGHT", "32")),
             http_backlog=max(5, int(e.get("MS_HTTP_BACKLOG") or "128")),
             writer_sync_commit=sync_commit,
+            switch_interval_s=max(0.0001, float(e.get("MS_SWITCH_INTERVAL_S") or "0.001")),
             housekeeping_thread=_bool(e.get("MS_HOUSEKEEPING_THREAD"), True),
         )
 
