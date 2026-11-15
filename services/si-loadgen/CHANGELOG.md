@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.12
+- `pgcaps`: the "connections fall back to min_size" check no longer takes ONE sample after a fixed wait. It polls the per-application connection counts every 5 s until
+  they are at or under `min_size x pods`, for at most `idle_wait_s` (150 s), and reports `idle_seconds_to_min` (None = never got there). Pass criterion unchanged
+  (`idle_returns_to_min`). Why: psycopg_pool closes ONE idle connection per `max_idle` tick and none on a tick during which every connection was in use, so 3 -> 1 takes
+  2-3 ticks (measured 2.7 x max_idle); with max_idle 120 s that is about 5 min and the single sample at 150 s was bound to fail. The services were fixed (max_idle 30 s, metrics-service /
+  alarm-service 1.1.1); this only makes a slow pool distinguishable from one that never shrinks.
+
 ## 0.1.11
 - kvsim: the pod list/watch selector was `streaminsight.io/managed-by=source-controller`, a label the operator never sets (it sets `app.kubernetes.io/managed-by`), so kvsim simulated no pod, no replacement ever reported `running` in the KV, and every C3 rollout stalled at 0/1000 (replace_timeout). Selector fixed. The watch loop now logs `kvsim.watch_listed` (pod count) and `kvsim.watch_error` instead of swallowing exceptions silently.
 - tests/cycle14 `00-g0-preconditions.sh` and `40-c2-pilot.sh`: same wrong label made the "real probe pods" restart/running checks count zero pods (vacuous); fixed to `app.kubernetes.io/managed-by`. Test fixture in `test_teardown.py` updated.

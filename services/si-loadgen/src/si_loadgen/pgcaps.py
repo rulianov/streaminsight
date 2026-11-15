@@ -31,6 +31,22 @@ def fire(url: str, timeout: float = 30.0) -> tuple[int, float]:
         return 0, time.monotonic() - started
 
 
+def wait_for_min(sample: Callable[[], dict[str, int]], limit: int, max_wait_s: float, poll_s: float = 5.0,
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> tuple[dict[str, int], float | None]:
+    """After the burst: poll the per-application connection counts until every application is at or under `limit`, at most `max_wait_s`.
+    -> (the last counts, seconds it took, None when `max_wait_s` ran out first). psycopg_pool closes ONE idle connection per max_idle tick (and none on a tick
+    during which every connection was in use), so going from the cap to min_size takes up to 3 ticks: one sample at a fixed time cannot tell a pool that is
+    slow from one that never shrinks; the time it took can."""
+    started = clock()
+    counts = sample()
+    while max(counts.values(), default=0) > limit:
+        if clock() - started >= max_wait_s:
+            return counts, None
+        sleep(min(poll_s, max(0.0, max_wait_s - (clock() - started))))
+        counts = sample()
+    return counts, clock() - started
+
+
 def summarize(results: Iterable[tuple[int, float]], samples: Iterable[dict[str, int]], cap: int, pool_timeout_s: float, concurrency: int, pods: int = 1,
               idle_after: dict[str, int] | None = None, min_size: int = 1) -> dict[str, Any]:
     """results = [(status, seconds)], samples = [{application_name: connections}] taken every 0.5 s during the burst (one release, `pods` pods)."""
@@ -76,8 +92,10 @@ def run(base_url: str, paths: list[str], pg_url: str, app_like: str, cap: int, p
         results = list(ex.map(lambda i: fire(base_url + paths[i % len(paths)]), range(requests)))
     stop.set()
     t.join()
-    time.sleep(idle_wait_s)                                 # max_idle 120 s: the pool shrinks back to min_size
-    out = summarize(results, samples, cap, pool_timeout_s, concurrency, pods, idle_after=sample())
+    # the pool shrinks back to min_size by ONE connection per max_idle tick: poll up to idle_wait_s instead of one sample at a fixed time (same pass criterion)
+    idle_after, took = wait_for_min(sample, 1 * max(1, pods), idle_wait_s)
+    out = summarize(results, samples, cap, pool_timeout_s, concurrency, pods, idle_after=idle_after)
+    out["idle_seconds_to_min"] = None if took is None else round(took, 1)
     out["server_total_peak"] = max(totals, default=None)
     return out
 

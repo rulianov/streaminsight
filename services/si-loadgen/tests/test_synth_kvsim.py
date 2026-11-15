@@ -175,3 +175,29 @@ class PgCaps(unittest.TestCase):
         self.assertEqual(figures["count_503"], sum(1 for s, _ in results if s == 503))
         bad = pgcaps.summarize([(0, 40.0), (200, 0.1)], [{"a": 4}], cap=3, pool_timeout_s=5, concurrency=40)
         self.assertEqual((bad["hung"], bad["peak_per_pod"]), (1, 4.0))
+
+    def test_wait_for_min_polls_until_the_pool_has_shrunk(self):
+        from si_loadgen import pgcaps
+        now = [0.0]
+        counts = iter([{"a": 3}, {"a": 3}, {"a": 2}, {"a": 1}])
+        slept: list[float] = []
+
+        def sleep(s):
+            slept.append(s)
+            now[0] += s
+        last, took = pgcaps.wait_for_min(lambda: next(counts), 1, 150.0, poll_s=5.0, sleep=sleep, clock=lambda: now[0])
+        self.assertEqual((last, took, slept), ({"a": 1}, 15.0, [5.0, 5.0, 5.0]))
+        self.assertTrue(pgcaps.summarize([(200, 0.1)], [{"a": 3}], cap=3, pool_timeout_s=5, concurrency=40, idle_after=last)["idle_returns_to_min"])
+
+    def test_wait_for_min_gives_up_after_the_wait_and_reports_the_counts(self):
+        from si_loadgen import pgcaps
+        now = [0.0]
+
+        def sleep(s):
+            now[0] += s
+        last, took = pgcaps.wait_for_min(lambda: {"a": 3, "b": 1}, 1, 12.0, poll_s=5.0, sleep=sleep, clock=lambda: now[0])
+        self.assertEqual((last, took), ({"a": 3, "b": 1}, None))
+        self.assertEqual(now[0], 12.0)                                   # the last sleep is shortened to the remaining wait
+        self.assertFalse(pgcaps.summarize([(200, 0.1)], [{"a": 3}], cap=3, pool_timeout_s=5, concurrency=40, idle_after=last)["idle_returns_to_min"])
+        quiet, took = pgcaps.wait_for_min(lambda: {}, 1, 12.0, sleep=sleep, clock=lambda: now[0])           # no connection at all is "at min"
+        self.assertEqual((quiet, took), ({}, 0.0))
