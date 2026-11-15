@@ -45,6 +45,8 @@ spec:
             - { name: MS_DB_POOL_MAX, value: {{ .Values.api.poolMax | quote }} }
             - { name: MS_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | quote }} }
             - { name: MS_HTTP_MAX_INFLIGHT, value: {{ .Values.api.maxInflight | quote }} }
+            - { name: MS_DB_POOL_MAX_IDLE_S, value: {{ .Values.database.poolMaxIdleSeconds | quote }} }
+            - { name: MS_HTTP_BACKLOG, value: {{ .Values.config.httpBacklog | quote }} }
           securityContext: {{- include "ms.containerSecurityContext" (dict "ctx" . "unconfined" .Values.api.appArmorUnconfined) | nindent 12 }}
           readinessProbe:       # NATS, legacy-core and probe-gateway are never readiness conditions. The database is one only when the pod cannot
                                 # answer without it: with the DB-down fallback on the pod stays an endpoint so that the Service can still deliver

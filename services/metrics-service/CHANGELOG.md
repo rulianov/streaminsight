@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.1.1
+Cycle 14 fix round (G8 writer lag, G10 caps); evidence and deployer steps in docs/cycle14-fix-tg10.md.
+- Writer (G8): status, resync poll, partition maintenance and anti-entropy (digest scans, the 5 s bridge request, `consumer_info`) run in their own
+  **housekeeping thread** (`MS_HOUSEKEEPING_THREAD`, default true) instead of between two batches on the ingest thread; a failure there is logged and counted
+  (`housekeeping_errors_total`) and never stops ingest. Partition DDL is serialised by a lock (two threads create partitions now).
+- Writer: the touched-sources `UPDATE` (one statement per source, about 200 per batch at 2,000 sources) and the new-source `INSERT` are now one statement each
+  (`unnest`); measured locally the CPU per message fell from 66 to 35 us and the throughput rose 26 %. `MS_WRITER_SYNC_COMMIT` (default `off`): `synchronous_commit` of the
+  applier session only (the cursor commits with the rows, so a commit lost in a PostgreSQL crash is replayed; ON CONFLICT and `rows_noop_total` unchanged).
+- Writer telemetry: histograms `batch_messages`, `apply_seconds`, `housekeeping_seconds`, gauge `queue_depth`; `lag_seconds` gets buckets 15, 20 and 60 (p99 in 10..30 s
+  was one bucket). Batch size / max-wait stay `MS_BATCH_MAX` (1000) / `MS_BATCH_MS` (100).
+- API (G10 a): a request's TOTAL wait for a pool connection is now bounded by `MS_DB_POOL_TIMEOUT_S` (psycopg_pool applies the timeout to each `getconn`; a request
+  that needs several connections one after the other could wait it several times). `end_request()` releases the budget. `busy_503_seconds` timing (server-side
+  time of each pool 503). `MS_HTTP_BACKLOG` (128): `listen()` backlog of the API and writer HTTP servers (socketserver's default of 5 drops handshakes under 40
+  concurrent clients: client retransmits after 1, 3, 7 s).
+- Pool (G10 b): `MS_DB_POOL_MAX_IDLE_S` default 120 -> 30. psycopg_pool closes ONE idle connection per max_idle tick, so 3 -> 1 takes 2-3 ticks (up to 6 min at 120 s).
+- Behaviour, API and schema unchanged. Chart 0.2.1 (`database.poolMaxIdleSeconds`, `config.httpBacklog`, `writer.synchronousCommit`, `writer.housekeepingThread`;
+  writer CPU request 200m -> 500m, no limit).
+
 ## 1.1.0
 - Cycle 14: hard PostgreSQL connection cap per pod. `MS_DB_POOL_MAX` (default 0 = uncapped, the 1.0.x behaviour; the chart sets 3 for the API and 3 for the
   writer) puts EVERY connection of the process (reads, writes, DDL, the writer's persistent applier session, anti-entropy, partition maintenance) behind one

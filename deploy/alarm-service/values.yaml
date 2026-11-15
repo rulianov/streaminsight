@@ -20,11 +20,15 @@ database:
   # Worst case = api.poolMax x (replicas at the HPA maximum + 1 surge) + ingest.poolMax x (replicas + 1 surge) + 2 (migrate Job) and it must not
   # exceed roleBudget (helm template fails otherwise). roleBudget is also the proposed CNPG connectionLimit of role `alarms`.
   roleBudget: 28
-  poolTimeoutSeconds: 5       # a request that cannot get a connection within this answers 503 + Retry-After: 1
+  poolTimeoutSeconds: 5       # a request that cannot get a connection within this answers 503 + Retry-After: 1 (1.1.1: the TOTAL wait of one request)
+  # 1.1.1: psycopg_pool closes ONE idle connection per max_idle tick (and none on a tick during which every connection was in use), so a pool of 3 needs up to
+  # 3 ticks to get back to min_size 1: 120 s meant up to 6 min, 30 s means up to 90 s (G10 waits 150 s).
+  poolMaxIdleSeconds: 30
 
 # --- Application settings (env AL_*) --------------------------------------------------------------------------
 config:
-  idBase: 1000000000          # first native (probe) alarm ID; legacy ids stay far below. NEVER lower after go-live.
+  httpBacklog: 128            # 1.1.1: listen() backlog of the HTTP servers (the Python default of 5 drops handshakes under 40 concurrent clients)
+  idBase: 1000000000         # first native (probe) alarm ID; legacy ids stay far below. NEVER lower after go-live.
   # DB-down fallback: GET /api/alarms* is forwarded to legacy-core while legacyFallback is true (until cycle 16).
   # An empty legacyUrl disables it entirely.
   legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local

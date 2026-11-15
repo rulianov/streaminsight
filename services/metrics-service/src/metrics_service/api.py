@@ -13,7 +13,6 @@ import socket
 import threading
 import time
 from dataclasses import dataclass
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +23,7 @@ from streamscope.app import ApiHandler, history_window
 from . import schema as S
 from .config import Config
 from .http_client import HttpClient, Unavailable
+from .httpserver import make_server
 from .live import LiveSources, UpstreamError
 from .log import log
 from .manager import HistoryManager
@@ -158,11 +158,16 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._json({"error": UNAVAILABLE_TEXT}, 503)
             except psycopg_pool.PoolTimeout:
                 ctx.metrics.inc("db_pool_timeouts_total")
+                ctx.metrics.observe("busy_503_seconds", time.time() - started)      # server side; compare with the client's max 503 time (accept queue vs pool wait)
                 self._busy(BUSY_TEXT)
             except psycopg.Error as exc:
                 log("db.error", level="error", error=str(exc).strip()[:300])
                 ctx.metrics.inc("db_errors_total")
                 self._db_down(path)
+            finally:
+                end = getattr(ctx.store, "end_request", None)
+                if end is not None:
+                    end()
             if path not in ("/healthz", "/readyz", "/metrics"):
                 ctx.metrics.inc("http_requests_total")
                 log("http", method=self.command, path=path, status=self._status, ms=round((time.time() - started) * 1000, 1))
@@ -315,8 +320,7 @@ UNAVAILABLE_TEXT = "live source is unavailable; try again"
 
 def serve(cfg: Config, store: Any) -> int:
     ctx = make_context(cfg, store)
-    httpd = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), make_handler(ctx))
-    httpd.daemon_threads = True
+    httpd = make_server(("0.0.0.0", cfg.http_port), make_handler(ctx), cfg.http_backlog)
 
     def stop(_signum: int, _frame: Any) -> None:
         log("api.stopping")

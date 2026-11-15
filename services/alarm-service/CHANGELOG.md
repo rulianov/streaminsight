@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1
+Cycle 14 fix round (G10 caps); evidence and deployer steps in docs/cycle14-fix-tg10.md.
+- Pool (G10 b): `AL_DB_POOL_MAX_IDLE_S` (new, default 30; the pool used a fixed 120). psycopg_pool closes ONE idle connection per max_idle tick, so 3 -> 1 takes 2-3 ticks
+  (up to 6 min at 120 s, more than the 150 s the gate waits).
+- API (G10 a, hardening; the 1.1.0 figures already passed): a request's TOTAL wait for a pool connection is bounded by `AL_DB_POOL_TIMEOUT_S`; `AL_HTTP_BACKLOG` (128)
+  sets the `listen()` backlog of the API and ingest HTTP servers (the Python default of 5 drops handshakes under 40 concurrent clients); `busy_503_seconds` timing.
+- Behaviour, API and schema unchanged. Chart 0.2.1 (`database.poolMaxIdleSeconds`, `config.httpBacklog`).
+
 ## 1.1.0
 - Cycle 14: hard PostgreSQL connection cap per pod. `AL_DB_POOL_MAX` (default 0 = unpooled, the 1.0.x behaviour; the chart sets 3 for the API and 2 for the
   ingest) switches `PgStore` to one bounded `psycopg_pool` pool per process (lazy, min 1, `max_idle` 120 s, `max_lifetime` 1800 s, `application_name`

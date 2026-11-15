@@ -42,6 +42,10 @@ spec:
             - { name: MS_BATCH_MS, value: {{ .Values.config.batchMs | quote }} }
             - { name: MS_DB_POOL_MAX, value: {{ .Values.writer.poolMax | quote }} }
             - { name: MS_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | quote }} }
+            - { name: MS_DB_POOL_MAX_IDLE_S, value: {{ .Values.database.poolMaxIdleSeconds | quote }} }
+            - { name: MS_HTTP_BACKLOG, value: {{ .Values.config.httpBacklog | quote }} }
+            - { name: MS_WRITER_SYNC_COMMIT, value: {{ .Values.writer.synchronousCommit | quote }} }
+            - { name: MS_HOUSEKEEPING_THREAD, value: {{ .Values.writer.housekeepingThread | quote }} }
           securityContext: {{- include "ms.containerSecurityContext" (dict "ctx" . "unconfined" .Values.writer.appArmorUnconfined) | nindent 12 }}
           readinessProbe:       # database reachable and the ordered consumer subscribed
             httpGet: { path: /readyz, port: http }

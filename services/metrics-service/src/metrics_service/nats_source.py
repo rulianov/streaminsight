@@ -92,6 +92,10 @@ class NatsSource:
                 break
         return out
 
+    def queue_size(self) -> int:
+        """Messages received from JetStream and not yet taken by the ingest loop (the local buffer; unbounded, see docs/cycle14-fix-tg10.md)."""
+        return self.q.qsize()
+
     def pending(self) -> int:
         """Messages not yet applied: the consumer's num_pending (server side) plus what sits in the local queue."""
         sub = self.sub

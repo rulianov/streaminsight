@@ -28,6 +28,9 @@ PARTITION_EVERY_S = 3600.0
 SCHEMAS = {"sample": "si.telemetry.sample", "pid": "si.telemetry.pid", "srt": "si.telemetry.srt", "sync": "si.telemetry.sync"}
 PRODUCERS = {"legacy": r"^legacy-bridge@", "probe": r"^probe-worker@"}
 SYNC_TABLES = ("metrics", "pid_metrics", "srt_metrics")
+BATCH_BUCKETS = (1.0, 10.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0)           # messages per database batch
+APPLY_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)       # seconds per database batch
+HOUSEKEEPING_TICK_S = 0.5
 
 
 @dataclass(frozen=True)
@@ -258,12 +261,24 @@ class Ingest:
                 continue
             if op is not None:
                 ops.append(op)
+        started = time.monotonic()
         result = self._apply_guarded(ops, batch[0].seq, batch[-1].seq)
+        took = time.monotonic() - started
         applied_at = self.clock()
         self.last_seq = result.last_seq
         self.last_progress = applied_at
         self._count(result, applied_at)
+        self._observe_batch(len(batch), took)
         return len(batch)
+
+    def _observe_batch(self, messages: int, apply_s: float) -> None:
+        """1.1.1 writer telemetry: how big the batches are, how long a database batch takes, how much sits in the local queue."""
+        m = self.metrics
+        m.observe_many("batch_messages", [float(messages)], BATCH_BUCKETS)
+        m.observe_many("apply_seconds", [apply_s], APPLY_BUCKETS)
+        depth = getattr(self.source, "queue_size", None)
+        if depth is not None:
+            m.set("queue_depth", depth())
 
     # ------------------------------------------------------------------ poison messages (D1)
     @staticmethod
@@ -394,11 +409,37 @@ class Ingest:
         self.metrics.set("backlog_seconds", max(self.metrics.gauges.get("backlog_seconds", 0.0), self.clock() - self.last_progress))
 
     # ------------------------------------------------------------------ loop
+    def _timed_housekeeping(self) -> None:
+        started = time.monotonic()
+        try:
+            self.housekeeping()
+        finally:
+            self.metrics.observe_many("housekeeping_seconds", [time.monotonic() - started], APPLY_BUCKETS)
+
+    def _housekeeping_loop(self, stop: threading.Event) -> None:
+        """1.1.1: status, resync poll, partitions and anti-entropy in their own thread. They used to run on the ingest thread between two batches, where one slow
+        digest (a scan of the last 2 hours of samples_1s), a 5 s NATS request without responder or a slow `consumer_info` held the whole stream back; with a
+        lag of 2,000 messages per second every stalled second is a second of lag. A failure here never stops ingest (it is logged and counted)."""
+        while not stop.wait(HOUSEKEEPING_TICK_S):
+            try:
+                self._timed_housekeeping()
+            except Exception as exc:
+                self.metrics.inc("housekeeping_errors_total")
+                log("ingest.housekeeping_error", level="warning", error=f"{type(exc).__name__}: {str(exc).strip()[:300]}")
+                if stop.wait(5.0):                                      # an outage is the ingest loop's business (it backs off and resubscribes); do not log 2 lines a second
+                    return
+
     def run_forever(self, stop: threading.Event) -> None:
+        threaded = bool(getattr(self.cfg, "housekeeping_thread", False))
+        thread = None
+        if threaded:
+            thread = threading.Thread(target=self._housekeeping_loop, args=(stop,), name="housekeeping", daemon=True)
+            thread.start()
         while not stop.is_set():
             try:
                 self.step()
-                self.housekeeping()
+                if not threaded:
+                    self._timed_housekeeping()
                 self.backoff = 0.0
             except psycopg.Error as exc:
                 self._stalled_lag()
@@ -414,3 +455,5 @@ class Ingest:
                 self.unsubscribe()
                 stop.wait(self.backoff)
         self.unsubscribe()
+        if thread is not None:
+            thread.join(timeout=10)

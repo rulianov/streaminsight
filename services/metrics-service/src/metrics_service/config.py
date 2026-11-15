@@ -10,6 +10,7 @@ DEFAULT_LEGACY_URL = "http://legacy-core.streaminsight-ingest.svc.cluster.local"
 DEFAULT_PROBE_URL = "http://probe-gateway.streaminsight-staging.svc"
 DEFAULT_NATS_URL = "nats://nats.streaminsight-data.svc:4222"
 ORIGIN_LEGACY, ORIGIN_PROBE = 1, 2
+SYNC_COMMIT_VALUES = ("off", "local", "on")
 
 
 def _version() -> str:
@@ -49,7 +50,7 @@ class Config:
     version: str
     pod_name: str
     db_pool: int = 4
-    pool_max_idle_s: float = 120.0
+    pool_max_idle_s: float = 30.0     # 1.1.1: psycopg_pool closes ONE idle connection per max_idle tick (3 -> 1 takes up to 3 ticks); 120 s meant up to 6 min
     live_timeout_s: float = 10.0
     status_cache_s: float = 5.0
     probe_fresh_s: float = 60.0
@@ -61,6 +62,9 @@ class Config:
     db_pool_max: int = 0              # hard cap of PostgreSQL connections per pod; 0 = uncapped (1.0.x behaviour)
     db_pool_timeout_s: float = 5.0
     http_max_inflight: int = 32       # concurrent API requests per pod; above it 503 at once (0 = unlimited)
+    http_backlog: int = 128           # listen() backlog of the API and writer HTTP servers (socketserver's default is 5: SYN drops, 1/3/7 s client retransmits)
+    writer_sync_commit: str = "off"   # synchronous_commit of the writer's applier session only; the cursor is in the same transaction, so a lost commit is replayed
+    housekeeping_thread: bool = True  # writer: status, resync poll, partitions and anti-entropy run in their own thread, never on the ingest loop
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -74,6 +78,9 @@ class Config:
         raw_hours = int(e.get("MS_RAW_RETENTION_HOURS", "192"))
         if raw_hours < 1:
             raise ValueError("MS_RAW_RETENTION_HOURS must be at least 1")
+        sync_commit = (e.get("MS_WRITER_SYNC_COMMIT") or "off").strip().lower()
+        if sync_commit not in SYNC_COMMIT_VALUES:
+            raise ValueError(f"MS_WRITER_SYNC_COMMIT must be one of {', '.join(SYNC_COMMIT_VALUES)}")
         return Config(
             db_url=e.get("MS_DB_URL", ""),
             db_schema=schema,
@@ -97,7 +104,7 @@ class Config:
             version=e.get("MS_VERSION") or _version(),
             pod_name=e.get("POD_NAME") or socket.gethostname(),
             db_pool=int(e.get("MS_DB_POOL", "4")),
-            pool_max_idle_s=float(e.get("MS_DB_POOL_MAX_IDLE_S", "120")),
+            pool_max_idle_s=float(e.get("MS_DB_POOL_MAX_IDLE_S") or "30"),         # `or`: an upgrade with --reuse-values renders the new chart keys as ""
             live_timeout_s=float(e.get("MS_LIVE_TIMEOUT_S", "10")),
             status_cache_s=float(e.get("MS_STATUS_CACHE_S", "5")),
             probe_fresh_s=float(e.get("MS_PROBE_FRESH_S", "60")),
@@ -108,6 +115,9 @@ class Config:
             db_pool_max=int(e.get("MS_DB_POOL_MAX", "0")),
             db_pool_timeout_s=float(e.get("MS_DB_POOL_TIMEOUT_S", "5")),
             http_max_inflight=int(e.get("MS_HTTP_MAX_INFLIGHT", "32")),
+            http_backlog=max(5, int(e.get("MS_HTTP_BACKLOG") or "128")),
+            writer_sync_commit=sync_commit,
+            housekeeping_thread=_bool(e.get("MS_HOUSEKEEPING_THREAD"), True),
         )
 
     def require_db(self) -> None:

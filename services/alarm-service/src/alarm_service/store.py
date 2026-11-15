@@ -115,13 +115,14 @@ def acked_event(action: str, count: int, by: str | None, producer: str, ids: lis
 
 
 class PgStore:
-    """`pool_max` > 0: hard cap of server connections per process (lazy, min 1, recycled after `max_lifetime_s`, closed after `max_idle_s`);
+    """`pool_max` > 0: hard cap of server connections per process (lazy, min 1, recycled after `max_lifetime_s`; psycopg_pool closes ONE idle connection per
+    `max_idle_s` tick, so going from the cap back to min_size takes up to 3 x max_idle_s with a cap of 3: 1.1.1 default 30 s, it was 120 s = up to 6 min);
     a caller that cannot get one within `pool_timeout_s` gets psycopg_pool.PoolTimeout (an OperationalError; the API answers 503 + Retry-After).
     application_name = `app_name` (api / ingest) so pg_stat_activity shows who holds what."""
 
     def __init__(self, url: str, schema: str = "public", id_base: int = 1_000_000_000, producer: str = "alarm-service@0",
                  connect_timeout: int = 5, pool_max: int = 0, pool_timeout_s: float = 5.0, app_name: str = "alarm-service",
-                 max_idle_s: float = 120.0, max_lifetime_s: float = 1800.0) -> None:
+                 max_idle_s: float = 30.0, max_lifetime_s: float = 1800.0) -> None:
         if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", schema):
             raise ValueError(f"invalid schema {schema!r}")
         if pool_max < 0:
@@ -131,6 +132,7 @@ class PgStore:
         self.timeouts = 0
         self.borrowed = 0                                 # connections lent out of the capped pool right now (readiness: busy is not down)
         self._borrow_lock = threading.Lock()
+        self.tl = threading.local()                       # per request: time already spent waiting for a pool connection (1.1.1)
         self.pool: Any = None
         if self.pool_max > 0:
             from psycopg_pool import ConnectionPool
@@ -140,12 +142,36 @@ class PgStore:
                                                "options": f"-c search_path={schema}"})
             self.pool.open(wait=False)
 
+    # ------------------------------------------------------------------ per-request wait budget (1.1.1)
+    # psycopg_pool applies `timeout` to EACH getconn, so a request that needs several connections one after the other could wait `timeout` several times over
+    # before its 503. The budget is the TOTAL time one request may spend waiting for a connection; working on a borrowed connection does not count.
+    # Threads outside a request (ingest loop, outbox publisher, migrate) have no budget and always get the full timeout.
+    MIN_WAIT_S = 0.01                    # psycopg_pool refuses timeout <= 0 even when a connection is idle
+
+    def begin_request(self) -> None:
+        self.tl.waited = 0.0
+
+    def end_request(self) -> None:
+        self.tl.waited = None
+
+    def _wait_budget(self) -> float:
+        waited = getattr(self.tl, "waited", None)
+        if waited is None:
+            return self.pool_timeout_s
+        return max(self.MIN_WAIT_S, self.pool_timeout_s - waited)
+
+    def _note_wait(self, started: float) -> None:
+        if getattr(self.tl, "waited", None) is not None:
+            self.tl.waited += time.monotonic() - started
+
     @contextmanager
     def _conn(self) -> Iterator[psycopg.Connection]:
         if self.pool is not None:
             from psycopg_pool import PoolTimeout
+            started = time.monotonic()
             try:
-                with self.pool.connection(timeout=self.pool_timeout_s) as conn:
+                with self.pool.connection(timeout=self._wait_budget()) as conn:
+                    self._note_wait(started)
                     with self._borrow_lock:
                         self.borrowed += 1
                     try:

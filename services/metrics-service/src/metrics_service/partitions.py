@@ -28,6 +28,7 @@ class Partitions:
                       S.SRT_TABLE: ahead_days * S.DAY}
         self.known: dict[str, set[int]] = {t: set() for t in S.PARTITIONED}
         self.lock = threading.Lock()
+        self.ddl_lock = threading.Lock()
         self.refreshed_at = 0.0
 
     # ------------------------------------------------------------------ catalog
@@ -75,10 +76,11 @@ class Partitions:
 
     def create(self, table: str, starts: list[int]) -> int:
         made = 0
-        with self.store._conn() as conn:
-            for start in starts:
-                conn.execute(S.create_partition_sql(self.store.schema, table, start))
-                made += 1
+        with self.ddl_lock:                      # the writer's ingest thread and its housekeeping thread both create partitions (1.1.1): never two CREATE TABLE ... PARTITION OF at once
+            with self.store._conn() as conn:
+                for start in starts:
+                    conn.execute(S.create_partition_sql(self.store.schema, table, start))
+                    made += 1
         with self.lock:
             self.known[table].update(starts)
         return made

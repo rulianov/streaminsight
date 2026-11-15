@@ -17,6 +17,7 @@ class Metrics:
         self.gauges: dict[str, float] = {}
         self.timings: dict[str, list[float]] = {}        # name -> [count, sum, max]
         self.hists: dict[str, list[float]] = {}          # name -> [bucket counts..., count, sum, max]
+        self.buckets: dict[str, tuple[float, ...]] = {}  # name -> its bucket upper bounds
 
     def inc(self, name: str, value: float = 1) -> None:
         with self.lock:
@@ -33,17 +34,18 @@ class Metrics:
             t[1] += value
             t[2] = max(t[2], value)
 
-    HIST_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0, 30.0, 120.0)
+    HIST_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 60.0, 120.0)    # 1.1.1: 15, 20, 60 added (p99 anywhere in 10..30 s was one bucket)
 
-    def observe_many(self, name: str, values: list[float]) -> None:
-        """Histogram with fixed buckets (le), for the lag gates (p99 and max over a window)."""
+    def observe_many(self, name: str, values: list[float], buckets: tuple[float, ...] | None = None) -> None:
+        """Histogram with fixed buckets (le), for the lag gates (p99 and max over a window). `buckets` is fixed by the first observation of a name."""
         if not values:
             return
         with self.lock:
-            h = self.hists.setdefault(name, [0.0] * (len(self.HIST_BUCKETS) + 3))
-            n = len(self.HIST_BUCKETS)
+            bounds = self.buckets.setdefault(name, buckets or self.HIST_BUCKETS)
+            h = self.hists.setdefault(name, [0.0] * (len(bounds) + 3))
+            n = len(bounds)
             for v in values:
-                for i, le in enumerate(self.HIST_BUCKETS):
+                for i, le in enumerate(bounds):
                     if v <= le:
                         h[i] += 1
                 h[n] += 1
@@ -68,9 +70,10 @@ class Metrics:
                 out += [f"# TYPE {self.prefix}{name} summary", f"{self.prefix}{name}_count {count:g}",
                         f"{self.prefix}{name}_sum {total:.6g}", f"{self.prefix}{name}_max {peak:.6g}"]
             for name, h in sorted(self.hists.items()):
-                n = len(self.HIST_BUCKETS)
+                bounds = self.buckets[name]
+                n = len(bounds)
                 out.append(f"# TYPE {self.prefix}{name} histogram")
-                out += [f'{self.prefix}{name}_bucket{{le="{le:g}"}} {h[i]:g}' for i, le in enumerate(self.HIST_BUCKETS)]
+                out += [f'{self.prefix}{name}_bucket{{le="{le:g}"}} {h[i]:g}' for i, le in enumerate(bounds)]
                 out += [f'{self.prefix}{name}_bucket{{le="+Inf"}} {h[n]:g}', f"{self.prefix}{name}_count {h[n]:g}",
                         f"{self.prefix}{name}_sum {h[n + 1]:.6g}", f"{self.prefix}{name}_max {h[n + 2]:.6g}"]
         return "\n".join(out) + "\n"

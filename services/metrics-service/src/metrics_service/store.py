@@ -165,12 +165,30 @@ class PgStore:
             self.borrowed += 1
         return conn
 
+    # ------------------------------------------------------------------ per-request wait budget (1.1.1)
+    # A request may need several connections one after the other (series: source key, raw floor, the query; bitrates: up to five). psycopg_pool applies
+    # `timeout` to EACH getconn, so a request could wait `timeout` several times over before its 503. The budget is the TOTAL time one request may spend
+    # waiting for a connection (`pool_timeout_s`); time spent working on a connection does not count. Threads outside a request (writer, CronJobs) have no budget.
+    MIN_WAIT_S = 0.01                    # psycopg_pool refuses timeout <= 0 even when a connection is idle; 10 ms still takes an idle one at once
+
+    def _wait_budget(self) -> float:
+        waited = getattr(self.tl, "waited", None)
+        if waited is None:
+            return self.pool_timeout_s
+        return max(self.MIN_WAIT_S, self.pool_timeout_s - waited)
+
+    def _note_wait(self, started: float) -> None:
+        if getattr(self.tl, "waited", None) is not None:
+            self.tl.waited += time.monotonic() - started
+
     @contextmanager
     def _conn(self) -> Iterator[psycopg.Connection]:
         if self.hard_pool is not None:
             from psycopg_pool import PoolTimeout
+            started = time.monotonic()
             try:
-                with self.hard_pool.connection(timeout=self.pool_timeout_s) as conn:
+                with self.hard_pool.connection(timeout=self._wait_budget()) as conn:
+                    self._note_wait(started)
                     with self._borrow_lock:
                         self.borrowed += 1
                     try:
@@ -374,6 +392,10 @@ class PgStore:
 
     def begin_request(self) -> None:
         self.tl.approx = False
+        self.tl.waited = 0.0                            # the request's wait budget starts now (see _wait_budget)
+
+    def end_request(self) -> None:
+        self.tl.waited = None                           # a keep-alive thread must not carry a spent budget into non-request work
 
     def used_rollup(self) -> bool:
         return bool(getattr(self.tl, "approx", False))

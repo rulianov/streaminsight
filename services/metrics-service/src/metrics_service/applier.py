@@ -132,8 +132,11 @@ class ApplyResult:
 
 
 class Applier:
-    def __init__(self, store: Any, partitions: Any, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, store: Any, partitions: Any, clock: Callable[[], float] = time.time, sync_commit: str | None = None) -> None:
         self.store, self.partitions, self.clock = store, partitions, clock
+        if sync_commit is not None and sync_commit not in ("off", "local", "on"):
+            raise ValueError("sync_commit must be off, local or on")
+        self.sync_commit = sync_commit              # synchronous_commit of THIS session only (1.1.1): the cursor commits with the rows, so a lost commit is replayed
         self.conn: psycopg.Connection | None = None
         self.sources: dict[str, dict[str, Any]] = {}          # id -> {"key", "origin", "ts", "boot"} (committed state)
         self.srt_open: dict[tuple[int, int], dict[str, Any]] = {}
@@ -144,6 +147,8 @@ class Applier:
     def _conn(self) -> psycopg.Connection:
         if self.conn is None or self.conn.closed or self.conn.broken:
             self.conn = self.store.connect()
+            if self.sync_commit is not None:
+                self.conn.execute(f"SET synchronous_commit = {self.sync_commit}")      # a validated literal; session level, the connection is closed on reset()
             self.conn.execute("CREATE TEMP TABLE IF NOT EXISTS stage_samples (LIKE samples_1s INCLUDING DEFAULTS)")
             self.conn.execute("CREATE TEMP TABLE IF NOT EXISTS stage_pid (LIKE pid_1m INCLUDING DEFAULTS)")
             self.sources = {}
@@ -176,8 +181,8 @@ class Applier:
         new = [i for i in ids if i not in self.sources]
         if not new:
             return
-        for sid in new:
-            conn.execute("INSERT INTO sources (source_id, first_seen) VALUES (%s, %s) ON CONFLICT (source_id) DO NOTHING", (sid, now))
+        new.sort()
+        conn.execute("INSERT INTO sources (source_id, first_seen) SELECT x, %s FROM unnest(%s::text[]) AS x ON CONFLICT (source_id) DO NOTHING", (now, new))       # one statement, not one per source
         rows = conn.execute("SELECT source_id, source_key, record_origin, record_ts, last_boot FROM sources WHERE source_id = ANY(%s)", (new,)).fetchall()
         for sid, key, origin, ts, boot in rows:
             self.sources[sid] = {"key": key, "origin": origin, "ts": ts, "boot": boot}
@@ -436,9 +441,11 @@ class Applier:
     def _update_sources(self, conn: psycopg.Connection, touched: dict[str, dict[str, Any]]) -> None:
         if not touched:
             return
-        with conn.cursor() as cur:
-            cur.executemany("UPDATE sources SET record_origin = %s, record_ts = %s, last_boot = %s WHERE source_key = %s",
-                            [(st["origin"], st["ts"], st["boot"], self.sources[sid]["key"]) for sid, st in touched.items()])
+        rows = [(self.sources[sid]["key"], st["origin"], st["ts"], st["boot"]) for sid, st in touched.items()]
+        keys, origins, stamps, boots = ([r[i] for r in rows] for i in range(4))
+        # ONE statement for every touched source (1.1.1; it was one UPDATE per source: about 200 per batch at 2,000 sources x 1 Hz)
+        conn.execute("UPDATE sources s SET record_origin = v.o, record_ts = v.t, last_boot = v.b "
+                     "FROM unnest(%s::int[], %s::smallint[], %s::float8[], %s::text[]) AS v(k, o, t, b) WHERE s.source_key = v.k", (keys, origins, stamps, boots))
 
 
 class _Stage:

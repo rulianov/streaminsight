@@ -5,11 +5,12 @@ import json
 import signal
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Any
 
 from .applier import Applier
 from .config import Config
+from .httpserver import make_server
 from .ingest import Ingest
 from .log import log
 from .metrics import Metrics
@@ -66,10 +67,9 @@ def run_writer(cfg: Config, store: Any) -> int:
     metrics = Metrics("metrics_writer_")
     source = NatsSource(cfg.nats_url, cfg.stream, cfg.subject_filter)
     partitions = Partitions(store, cfg.raw_retention_hours, cfg.retention_days, cfg.partitions_ahead_hours, cfg.partitions_ahead_days)
-    applier = Applier(store, partitions)
+    applier = Applier(store, partitions, sync_commit=cfg.writer_sync_commit)
     ingest = Ingest(cfg, store, applier, source, metrics)
-    httpd = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), make_handler(ingest, store))
-    httpd.daemon_threads = True
+    httpd = make_server(("0.0.0.0", cfg.http_port), make_handler(ingest, store), cfg.http_backlog)
     threading.Thread(target=httpd.serve_forever, name="http", daemon=True).start()
     stop = threading.Event()
 

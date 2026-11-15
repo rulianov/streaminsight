@@ -5,10 +5,11 @@ import json
 import signal
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Any
 
 from .config import Config
+from .httpserver import make_server
 from .ingest import Ingest
 from .log import log
 from .metrics import Metrics
@@ -65,8 +66,7 @@ def run_ingest(cfg: Config, store: Any) -> int:
     metrics = Metrics("alarms_")
     source = NatsSource(cfg.nats_url, cfg.stream, cfg.subject_filter)
     ingest = Ingest(cfg, store, source, metrics)
-    httpd = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), make_handler(ingest, store))
-    httpd.daemon_threads = True
+    httpd = make_server(("0.0.0.0", cfg.http_port), make_handler(ingest, store), cfg.http_backlog)
     threading.Thread(target=httpd.serve_forever, name="http", daemon=True).start()
     publisher = NatsPublisher(cfg.nats_url)
     outbox = OutboxPublisher(store, publisher)

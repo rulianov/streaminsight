@@ -49,6 +49,8 @@ class Config:
     db_pool_max: int = 0              # hard cap of PostgreSQL connections per pod; 0 = unpooled (1.0.x behaviour)
     db_pool_timeout_s: float = 5.0
     http_max_inflight: int = 32       # concurrent API requests per pod; above it 503 at once (0 = unlimited)
+    db_pool_max_idle_s: float = 30.0  # 1.1.1: psycopg_pool closes ONE idle connection per max_idle tick (3 -> 1 takes up to 3 ticks); 120 s meant up to 6 min
+    http_backlog: int = 128           # listen() backlog of the HTTP servers (socketserver's default is 5: SYN drops, 1/3/7 s client retransmits)
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -79,6 +81,8 @@ class Config:
             db_pool_max=int(e.get("AL_DB_POOL_MAX", "0")),
             db_pool_timeout_s=float(e.get("AL_DB_POOL_TIMEOUT_S", "5")),
             http_max_inflight=int(e.get("AL_HTTP_MAX_INFLIGHT", "32")),
+            db_pool_max_idle_s=float(e.get("AL_DB_POOL_MAX_IDLE_S") or "30"),     # `or`: an upgrade with --reuse-values renders new chart keys as ""
+            http_backlog=max(5, int(e.get("AL_HTTP_BACKLOG") or "128")),
         )
 
     def require_db(self) -> None:

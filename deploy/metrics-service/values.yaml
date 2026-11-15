@@ -22,7 +22,10 @@ database:
   # (rollup, partitions: one plain connection each); it must not exceed roleBudget (helm template fails otherwise). roleBudget is also the proposed
   # CNPG connectionLimit of role `metrics`.
   roleBudget: 30
-  poolTimeoutSeconds: 5       # no connection within this: 503 + Retry-After: 1
+  poolTimeoutSeconds: 5       # no connection within this: 503 + Retry-After: 1. 1.1.1: the TOTAL wait of one request (it may need several connections one after the other)
+  # 1.1.1: psycopg_pool closes ONE idle connection per max_idle tick (and none on a tick during which every connection was in use), so a pool of 3 needs up to
+  # 3 ticks to get back to min_size 1: 120 s meant up to 6 min, 30 s means up to 90 s (G10 waits 150 s).
+  poolMaxIdleSeconds: 30
 
 # --- Application settings (env MS_*) --------------------------------------------------------------------------
 config:
@@ -38,6 +41,7 @@ config:
   # The probe-gateway answers the live slice of probe-owned sources (POST /v1/probe/{id}/bitrate_history|srt_report|state). Empty disables it.
   probeUrl: http://probe-gateway.streaminsight-staging.svc
   dbPool: 4
+  httpBacklog: 128            # 1.1.1: listen() backlog of the API and writer HTTP servers (the Python default of 5 drops handshakes under 40 concurrent clients)
   natsUrl: nats://nats.streaminsight-data.svc:4222
   stream: TELEMETRY
   subjectFilter: "si.v1.telemetry.>"
@@ -82,10 +86,18 @@ autoscaling:                  # API only. The writer is NOT autoscaled (user dec
 writer:
   replicaCount: 1
   httpPort: 8080
-  poolMax: 3                  # applier session + anti-entropy + partitions (MS_DB_POOL_MAX)
+  poolMax: 3                  # applier session + anti-entropy + partitions (MS_DB_POOL_MAX); never above 3 (the chart refuses 4)
+  # 1.1.1: synchronous_commit of the applier session ONLY. The stream cursor (ingest_state.last_seq) commits in the same transaction as the rows, so a
+  # commit lost in a PostgreSQL crash is replayed from the stream (ON CONFLICT DO NOTHING, rows_noop_total). "on" restores the server default.
+  synchronousCommit: "off"
+  # 1.1.1: status, resync poll, partition maintenance and anti-entropy run in their own thread instead of between two batches on the ingest thread.
+  housekeepingThread: true
   appArmorUnconfined: false
   resources:
-    requests: { cpu: "200m", memory: 256Mi }
+    # 1.1.1: cpu request 200m -> 500m. One writer thread needs about 35 us of CPU per message measured on a laptop (about 0.07 core at 2,000 msg/s; a cluster core is
+    # slower), plus the NATS client thread; on a busy single node the CFS share is the request, so 200m can fall below the need and the lag then builds up and drains
+    # (the 1.1.0 G8 figures: nothing lost, p99 30 s). No CPU limit.
+    requests: { cpu: "500m", memory: 256Mi }
     limits: { memory: 1Gi }
   terminationGracePeriodSeconds: 30
   tmpSize: 64Mi

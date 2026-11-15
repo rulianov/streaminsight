@@ -41,6 +41,8 @@ spec:
             - { name: AL_BATCH_MS, value: {{ .Values.config.batchMs | quote }} }
             - { name: AL_DB_POOL_MAX, value: {{ .Values.ingest.poolMax | quote }} }
             - { name: AL_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | quote }} }
+            - { name: AL_DB_POOL_MAX_IDLE_S, value: {{ .Values.database.poolMaxIdleSeconds | quote }} }
+            - { name: AL_HTTP_BACKLOG, value: {{ .Values.config.httpBacklog | quote }} }
           securityContext: {{- include "al.containerSecurityContext" (dict "ctx" . "unconfined" .Values.ingest.appArmorUnconfined) | nindent 12 }}
           readinessProbe:       # database reachable and the ordered consumer subscribed
             httpGet: { path: /readyz, port: http }
