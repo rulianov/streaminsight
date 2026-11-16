@@ -42,11 +42,11 @@ spec:
             - { name: MS_LEGACY_FALLBACK, value: {{ .Values.config.legacyFallback | quote }} }
             - { name: MS_PROBE_URL, value: {{ .Values.config.probeUrl | quote }} }
             - { name: MS_DB_POOL, value: {{ .Values.config.dbPool | quote }} }
-            - { name: MS_DB_POOL_MAX, value: {{ .Values.api.poolMax | quote }} }
-            - { name: MS_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | quote }} }
-            - { name: MS_HTTP_MAX_INFLIGHT, value: {{ .Values.api.maxInflight | quote }} }
-            - { name: MS_DB_POOL_MAX_IDLE_S, value: {{ .Values.database.poolMaxIdleSeconds | quote }} }
-            - { name: MS_HTTP_BACKLOG, value: {{ .Values.config.httpBacklog | quote }} }
+            - { name: MS_DB_POOL_MAX, value: {{ .Values.api.poolMax | default 3 | quote }} }
+            - { name: MS_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | default 5 | quote }} }
+            - { name: MS_HTTP_MAX_INFLIGHT, value: {{ .Values.api.maxInflight | default 32 | quote }} }
+            - { name: MS_DB_POOL_MAX_IDLE_S, value: {{ .Values.database.poolMaxIdleSeconds | default 30 | quote }} }
+            - { name: MS_HTTP_BACKLOG, value: {{ .Values.config.httpBacklog | default 128 | quote }} }
           securityContext: {{- include "ms.containerSecurityContext" (dict "ctx" . "unconfined" .Values.api.appArmorUnconfined) | nindent 12 }}
           readinessProbe:       # NATS, legacy-core and probe-gateway are never readiness conditions. The database is one only when the pod cannot
                                 # answer without it: with the DB-down fallback on the pod stays an endpoint so that the Service can still deliver

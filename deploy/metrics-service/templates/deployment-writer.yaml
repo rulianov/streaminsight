@@ -40,10 +40,10 @@ spec:
             - { name: MS_ANTI_ENTROPY_MAX_LAG_S, value: {{ .Values.config.antiEntropyMaxLagSeconds | quote }} }
             - { name: MS_BATCH_MAX, value: {{ .Values.config.batchMax | quote }} }
             - { name: MS_BATCH_MS, value: {{ .Values.config.batchMs | quote }} }
-            - { name: MS_DB_POOL_MAX, value: {{ .Values.writer.poolMax | quote }} }
-            - { name: MS_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | quote }} }
-            - { name: MS_DB_POOL_MAX_IDLE_S, value: {{ .Values.database.poolMaxIdleSeconds | quote }} }
-            - { name: MS_HTTP_BACKLOG, value: {{ .Values.config.httpBacklog | quote }} }
+            - { name: MS_DB_POOL_MAX, value: {{ .Values.writer.poolMax | default 3 | quote }} }
+            - { name: MS_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | default 5 | quote }} }
+            - { name: MS_DB_POOL_MAX_IDLE_S, value: {{ .Values.database.poolMaxIdleSeconds | default 30 | quote }} }
+            - { name: MS_HTTP_BACKLOG, value: {{ .Values.config.httpBacklog | default 128 | quote }} }
             - { name: MS_WRITER_SYNC_COMMIT, value: {{ .Values.writer.synchronousCommit | quote }} }
             - { name: MS_HOUSEKEEPING_THREAD, value: {{ .Values.writer.housekeepingThread | quote }} }
           securityContext: {{- include "ms.containerSecurityContext" (dict "ctx" . "unconfined" .Values.writer.appArmorUnconfined) | nindent 12 }}
