@@ -50,6 +50,9 @@ spec:
           volumeMounts:
             - { name: media, mountPath: {{ .Values.media.mountPath }} }
       {{- end }}
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
       containers:
         - name: media-catalog-api
           image: "{{ include "mc.image" . }}"

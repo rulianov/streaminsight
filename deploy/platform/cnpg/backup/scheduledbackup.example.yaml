@@ -1,0 +1,51 @@
+# OPTIONAL EXAMPLE, NOT applied by install.sh and never run in this repository (UNVERIFIED). Operator-managed physical backup of
+# Cluster si-pg with WAL archiving (point-in-time recovery) through the CloudNativePG "barman-cloud" plugin. The object store is
+# SITE-SPECIFIC: replace the bucket, endpoint and credential Secret below. Credentials are created by you
+# (kubectl create secret generic si-pg-backup-s3 --from-literal=... in streaminsight-data), never committed.
+#
+# Prerequisites (outside this repository): cert-manager (the plugin's own requirement) and the plugin
+# (https://cloudnative-pg.io/plugin-barman-cloud/) installed in cnpg-system, version compatible with operator 1.30.x.
+# If your CNPG version still supports the in-tree `spec.backup.barmanObjectStore` you may use that instead; the plan's rule
+# stays: the target is object storage or NFS, never the node-local disk that holds the database (local-path has no snapshots).
+#
+# Apply in this order (each document is separate on purpose):
+#   1. kubectl apply -f this file (ObjectStore + ScheduledBackup)
+#   2. add to deploy/platform/cnpg/cluster.yaml (or `kubectl patch cluster si-pg --type merge -p ...`):
+#        spec:
+#          plugins:
+#            - name: barman-cloud.cloudnative-pg.io
+#              isWALArchiver: true
+#              parameters: {barmanObjectName: si-pg-store}
+#   3. kubectl -n streaminsight-data create -f - <<< '{"apiVersion":"postgresql.cnpg.io/v1","kind":"Backup","metadata":{"name":"si-pg-first"},"spec":{"cluster":{"name":"si-pg"},"method":"plugin","pluginConfiguration":{"name":"barman-cloud.cloudnative-pg.io"}}}'
+#      kubectl -n streaminsight-data get backup   # phase completed
+# Restore (disaster): create a NEW Cluster with bootstrap.recovery pointing at the same ObjectStore (externalClusters entry with the
+# barman-cloud plugin and serverName si-pg), re-run the db-init.sh scripts only if the role Secrets were lost, then repoint
+# `si-pg-rw` (rename the cluster back or change the hosts in the application Secrets). Test it on a scratch cluster first.
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: si-pg-store
+  namespace: streaminsight-data
+spec:
+  retentionPolicy: "14d"
+  configuration:
+    destinationPath: s3://CHANGE-ME-BUCKET/si-pg          # SITE: bucket / path
+    endpointURL: https://s3.CHANGE-ME.example              # SITE: omit for AWS S3; set for MinIO/Ceph
+    s3Credentials:
+      accessKeyId: {name: si-pg-backup-s3, key: ACCESS_KEY_ID}
+      secretAccessKey: {name: si-pg-backup-s3, key: ACCESS_SECRET_KEY}
+    wal: {compression: gzip}
+    data: {compression: gzip}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: si-pg-daily
+  namespace: streaminsight-data
+spec:
+  schedule: "0 0 2 * * *"            # CNPG uses six fields (seconds first): 02:00:00 every day
+  backupOwnerReference: self
+  immediate: false
+  cluster: {name: si-pg}
+  method: plugin
+  pluginConfiguration: {name: barman-cloud.cloudnative-pg.io}

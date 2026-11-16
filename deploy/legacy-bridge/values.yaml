@@ -63,3 +63,8 @@ resources:
   limits: { memory: 512Mi }   # a resync reads at most one 1,024-id block at a time
 terminationGracePeriodSeconds: 10   # SIGTERM finishes the current pass
 tmpSize: 16Mi
+
+# Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
+# Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
+# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+imagePullSecrets: []

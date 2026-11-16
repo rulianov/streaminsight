@@ -1,0 +1,9 @@
+# SITE VALUES of health-service. Pass with:  helm upgrade --install health-service deploy/health-service -f deploy/site/health-service.values.yaml ...
+# The numbers below are the reference cluster (k3s, node 192.0.2.105). Replace every line marked SITE.
+config:
+  serverTimezone: America/New_York      # SITE: keep equal to notification-service (the active zone follows the notifier's runtime setting)
+networkPolicy:
+  apiServerCidrs: ["192.0.2.105/32"]    # SITE: addresses the Kubernetes API answers on (kubectl get endpoints kubernetes)
+  nodeCidrs: ["192.0.2.105/32"]         # SITE: node addresses (kubelet probes come from them): one /32 per node
+  gatewayNamespace: kube-system         # SITE: namespace of the Gateway controller pods (Traefik on k3s: kube-system)
+# imagePullSecrets: [{name: ecr-pull}]  # SITE: only for a private registry (guide 4.3)

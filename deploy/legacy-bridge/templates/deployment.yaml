@@ -29,6 +29,9 @@ spec:
         runAsUser: {{ .Values.runAsUser }}
         runAsGroup: {{ .Values.runAsUser }}
         seccompProfile: { type: RuntimeDefault }
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
       containers:
         - name: {{ include "lb.name" . }}
           image: "{{ include "lb.image" . }}"

@@ -1,0 +1,5 @@
+# SITE VALUES of node-agent. Pass with:  helm upgrade --install node-agent deploy/node-agent -f deploy/site/node-agent.values.yaml ...
+# Disk directories shown as node:<hostPath> in /api/health (read-only hostPath mounts).
+nodeDisks:                               # SITE: k3s local-path directory = where PostgreSQL and NATS live. Managed clusters: nodeDisks: []
+  - { label: Database, hostPath: /var/lib/rancher/k3s/storage }
+# imagePullSecrets: [{name: ecr-pull}]  # SITE: only for a private registry (guide 4.3)

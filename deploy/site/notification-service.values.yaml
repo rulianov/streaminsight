@@ -1,0 +1,8 @@
+# SITE VALUES of notification-service. Pass with:  helm upgrade --install notification-service deploy/notification-service -f deploy/site/notification-service.values.yaml ...
+# The numbers below are the reference cluster (k3s, node 192.0.2.105). Replace every line marked SITE.
+config:
+  serverTimezone: America/New_York      # SITE: IANA zone behind the "server" timezone mode (the active zone is a runtime setting, guide 6.2)
+networkPolicy:
+  apiServerCidrs: ["192.0.2.105/32"]    # SITE: addresses the Kubernetes API answers on (kubectl get endpoints kubernetes), the pod must reach it (Lease)
+  exceptCidrs: ["10.42.0.0/16", "10.43.0.0/16"]   # SITE: pod CIDR and service CIDR of the cluster (internet egress excludes them)
+# imagePullSecrets: [{name: ecr-pull}]  # SITE: only for a private registry (guide 4.3)

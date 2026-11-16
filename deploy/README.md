@@ -5,6 +5,12 @@ migration of the `streamscope` monolith). The architecture, service list and ext
 in [`docs/migration-plan.md`](../docs/migration-plan.md); this file covers prerequisites and the
 deploy procedure only.
 
+> **For a cluster other than the reference k3s lab, start with [`docs/deployment-guide.md`](../docs/deployment-guide.md)**: it lists every site value
+> (`deploy/platform/site.env`, `deploy/site/`), the install order and the checks. This file is the per-cycle reference of the reference cluster.
+> The release set is in [`docs/release-1.0.md`](../docs/release-1.0.md). Through the gateway the application health check is **`/api/health`**
+> (`/healthz` is a pod liveness path that the gateway does not serve: it returns 404). The Gateway listener is bound to a hostname
+> (`GATEWAY_HOSTNAME` in `deploy/platform/site.env`, reference `streaminsight.example.org`): use that name or send it as the Host header.
+>
 > **Status.** Cycle 0 files are written (not yet applied to the cluster; see "Cycle 0 runbook" at the end). The `deploy/<name>/` charts and
 > `deploy/platform/` manifests described below are created cycle by cycle (cycle 1 `deploy/web-ui` and cycle 2 `deploy/pq-service` are written, not yet applied). Sections marked *(planned)* describe the intended layout from the plan.
 
@@ -195,7 +201,7 @@ tests/cycle1/run-all.sh
 ```
 
 - The `HTTPRoute` takes only the exact paths `/`, `/index.html`, `/app.js`, `/styles.css`, `/notifications-guide.html`.
-  Exact beats legacy-core's `PathPrefix /`, so `/api/*`, `/media/proxy/*`, `/healthz` and unknown paths still go to legacy-core.
+  Exact beats legacy-core's `PathPrefix /`, so `/api/*`, `/media/proxy/*` and unknown paths (including `/healthz`, which legacy-core does not serve: 404; check `/api/health`) still go to legacy-core.
 - Rollback: `helm rollback web-ui` (pods), or `helm upgrade web-ui ... --reuse-values --set route.enabled=false` / `helm uninstall web-ui`
   (UI back on legacy-core; its route is never modified).
 - Order: deploy web-ui after cycle 0 and before any API cycle. Later API cycles do not touch the web-ui route.
@@ -660,7 +666,7 @@ python tests/cycle12/fixture/fixture.py delete      # = kubectl -n streaminsight
 
 ```bash
 export KUBECONFIG=<path>                       # never print it
-deploy/platform/install.sh                     # namespaces, Gateway API CRDs, Traefik cfg, CNPG+cluster, NATS+stream, KEDA
+deploy/platform/install.sh                     # namespaces, PriorityClass, CRDs + policy, Gateway, CNPG + role Secrets + cluster, NATS + streams/KV, KEDA (site values: deploy/platform/site.env)
 deploy/kaniko/create-aws-secret.sh             # Secret kaniko-aws from the local aws profile
 deploy/kaniko/build.sh si-media-base services/si-media-base 1.0.0
 services/legacy-core/prepare-context.sh        # context from git baseline 1eab3b9

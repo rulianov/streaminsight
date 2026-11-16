@@ -1,4 +1,5 @@
-# JetStream streams: TELEMETRY 2 h / 2 GiB (cycle 0) and EVENTS 7 d / 768 MiB (cycle 6, raised in cycle 7), plan 6.4. Other streams are
+# JetStream streams: TELEMETRY 2 h / 2 GiB (cycle 0) and EVENTS 7 d / 768 MiB (cycle 6, raised in cycle 7), plan 6.4.
+# Subjects of EVENTS: si.v1.scte35.> analysis.> alarm.> health.> ; KV buckets: SI_LEGACY_BRIDGE, SOURCE_STATE_SHADOW, SOURCE_STATE, NODE_STATE. Other streams are
 # created by the service that owns them. Applied by install.sh (idempotent: 'stream add' is skipped if present).
 apiVersion: batch/v1
 kind: Job
@@ -28,7 +29,7 @@ spec:
               # Never add request-reply subjects (si.v1.probe.cmd.>): the stream would answer them with a PubAck.
               if nats $S stream info EVENTS >/dev/null 2>&1; then echo "EVENTS exists"; else
                 cat > /tmp/events.json <<'EOF'
-              {"name":"EVENTS","subjects":["si.v1.scte35.>","si.v1.analysis.>","si.v1.alarm.>"],"retention":"limits","storage":"file","discard":"old","max_age":604800000000000,"max_bytes":805306368,"max_msgs":-1,"max_msg_size":-1,"max_msgs_per_subject":-1,"max_consumers":-1,"num_replicas":1,"duplicate_window":120000000000}
+              {"name":"EVENTS","subjects":["si.v1.scte35.>","si.v1.analysis.>","si.v1.alarm.>","si.v1.health.>"],"retention":"limits","storage":"file","discard":"old","max_age":604800000000000,"max_bytes":805306368,"max_msgs":-1,"max_msg_size":-1,"max_msgs_per_subject":-1,"max_consumers":-1,"num_replicas":1,"duplicate_window":120000000000}
               EOF
                 nats $S stream add EVENTS --config /tmp/events.json
               fi
@@ -37,6 +38,11 @@ spec:
               if ! nats $S stream info EVENTS -j | grep -q 'si.v1.alarm.'; then
                 nats $S stream edit EVENTS --subjects "si.v1.scte35.>,si.v1.analysis.>,si.v1.alarm.>" --max-bytes 768MiB --force
               fi
+              # Cycle 10: health events (legacy-bridge-events, health-service, notification-service). Idempotent edit.
+              if ! nats $S stream info EVENTS -j | grep -q 'si.v1.health.'; then
+                nats $S stream edit EVENTS --subjects "si.v1.scte35.>,si.v1.analysis.>,si.v1.alarm.>,si.v1.health.>" --force
+              fi
+              nats $S stream info EVENTS -j | grep -q 'si.v1.health.'
               # Cycle 7: legacy-bridge state (one key, CAS-updated).
               if nats $S kv info SI_LEGACY_BRIDGE >/dev/null 2>&1; then echo "SI_LEGACY_BRIDGE exists"; else
                 nats $S kv add SI_LEGACY_BRIDGE --history 1 --storage file --replicas 1 --max-bucket-size 16MiB
@@ -55,3 +61,9 @@ spec:
                   --max-bucket-size 64MiB --max-value-size 65536
               fi
               nats $S stream info KV_SOURCE_STATE >/dev/null
+              # Cycle 15: latest node sample per node (node-agent -> health-service). Keys <nodekey> and <nodekey>.pods.
+              if nats $S kv info NODE_STATE >/dev/null 2>&1; then echo "NODE_STATE exists"; else
+                nats $S kv add NODE_STATE --history 1 --ttl 60s --storage file --replicas 1 \
+                  --max-bucket-size 16MiB --max-value-size 262144
+              fi
+              nats $S stream info KV_NODE_STATE >/dev/null

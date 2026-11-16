@@ -47,6 +47,9 @@ spec:
             limits: { memory: 64Mi }
           volumeMounts:
             - { name: cache, mountPath: {{ .Values.data.mountPath }} }
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
       containers:
         - name: media-inspector-api
           image: "{{ include "mi.image" . }}"

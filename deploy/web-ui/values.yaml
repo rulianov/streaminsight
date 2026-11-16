@@ -26,7 +26,7 @@ podDisruptionBudget:
 
 # --- Gateway route (strangler step, plan Appendix A: "/", static -> web-ui) -----------------------
 # Only these exact paths move from legacy-core. Exact beats the legacy route's PathPrefix "/" in Gateway API
-# precedence, and every other path (/api/*, /media/proxy/*, unknown paths, /healthz) still reaches legacy-core.
+# precedence, and every other path (/api/*, /media/proxy/*, unknown paths) still reaches legacy-core (it answers 404 on /healthz: check /api/health).
 # The legacy-core HTTPRoute is not touched. Rollback: `helm rollback web-ui` / `helm uninstall web-ui` (or set
 # route.enabled=false) and the legacy route serves the UI again.
 route:
@@ -40,3 +40,8 @@ route:
     - /app.js
     - /styles.css
     - /notifications-guide.html
+
+# Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
+# Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
+# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+imagePullSecrets: []

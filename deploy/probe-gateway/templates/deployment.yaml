@@ -30,6 +30,9 @@ spec:
         runAsUser: {{ .Values.runAsUser }}
         runAsGroup: {{ .Values.runAsUser }}
         seccompProfile: { type: RuntimeDefault }
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
       containers:
         - name: probe-gateway
           image: "{{ include "pg.image" . }}"

@@ -1,0 +1,134 @@
+# OPTIONAL. Logical backups of the ten service databases with pg_dump (custom format), one CronJob per namespace because every
+# application Secret (`<service>-db`, key `uri`) lives in the namespace of its service. No operator feature, no object store
+# needed; dumps go to a ReadWriteMany PVC `pg-dumps` (class: RWX_STORAGE_CLASS). Copy the PVC contents off the cluster with your
+# normal backup tooling: a dump on the same storage is not a disaster-recovery backup.
+#
+# TEMPLATE: __RWX_STORAGE_CLASS__ and __SIZE__ are site values. Render and apply (install.sh does this when
+# INSTALL_PGDUMP_CRONJOBS=true):
+#   sed -e 's|__RWX_STORAGE_CLASS__|nfs|' -e 's|__SIZE__|20Gi|' deploy/platform/cnpg/backup/pgdump-cronjobs.yaml.tmpl | kubectl apply -f -
+# Image: the PostgreSQL 17 server image of the cluster (contains pg_dump 17); mirror it with the others if nodes cannot reach ghcr.io.
+# Schedule: 02:15 and 02:30 (cluster time zone of kube-controller-manager, normally UTC). Retention: KEEP_DAYS (default 14).
+# Restore one database (into the empty database created by db-init.sh):
+#   kubectl -n <ns> run pgrestore --rm -i --restart=Never --image=<same image> --overrides='<pod with secretKeyRef uri + the dump PVC>' ...
+#   pg_restore -d "$URI" --clean --if-exists --no-owner /dumps/<db>-<stamp>.dump
+# Not a substitute for a CNPG Backup / ScheduledBackup with WAL archiving (point-in-time recovery): see scheduledbackup.example.yaml.
+# What is NOT dumped: NATS JetStream data, LiveSource CRs, Secrets, legacy-core SQLite and si-media (back those up at storage level).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pg-dumps
+  namespace: streaminsight-ingest
+  labels: {app.kubernetes.io/name: pg-dumps, app.kubernetes.io/part-of: streaminsight}
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: __RWX_STORAGE_CLASS__
+  resources: {requests: {storage: __SIZE__}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pg-dumps
+  namespace: streaminsight-staging
+  labels: {app.kubernetes.io/name: pg-dumps, app.kubernetes.io/part-of: streaminsight}
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: __RWX_STORAGE_CLASS__
+  resources: {requests: {storage: __SIZE__}}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: pg-dump
+  namespace: streaminsight-ingest
+  labels: {app.kubernetes.io/name: pg-dump, app.kubernetes.io/part-of: streaminsight}
+spec:
+  schedule: "15 2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: pg-dump, app.kubernetes.io/part-of: streaminsight}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, runAsUser: 26, runAsGroup: 26, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: pg-dump
+              image: ghcr.io/cloudnative-pg/postgresql:17.7-standard-trixie
+              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+              env:
+                - {name: KEEP_DAYS, value: "14"}
+                - {name: DBS, value: "pq:URI_PQ mediabatch:URI_MB mediainspector:URI_MI catalog:URI_CAT analysis:URI_TA health:URI_HEALTH"}
+                - {name: URI_PQ, valueFrom: {secretKeyRef: {name: pq-db, key: uri}}}
+                - {name: URI_MB, valueFrom: {secretKeyRef: {name: media-batch-db, key: uri}}}
+                - {name: URI_MI, valueFrom: {secretKeyRef: {name: media-inspector-db, key: uri}}}
+                - {name: URI_CAT, valueFrom: {secretKeyRef: {name: media-catalog-db, key: uri}}}
+                - {name: URI_TA, valueFrom: {secretKeyRef: {name: ts-analysis-db, key: uri}}}
+                - {name: URI_HEALTH, valueFrom: {secretKeyRef: {name: health-service-db, key: uri}}}
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  stamp=$(date +%Y%m%d-%H%M%S)
+                  for pair in $DBS; do
+                    db=${pair%%:*}; var=${pair##*:}; eval "uri=\$$var"
+                    pg_dump "$uri" -Fc -f "/dumps/$db-$stamp.dump.part"
+                    mv "/dumps/$db-$stamp.dump.part" "/dumps/$db-$stamp.dump"
+                    echo "dumped $db"
+                  done
+                  find /dumps -name '*.dump' -mtime +"$KEEP_DAYS" -delete
+              resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 512Mi}}
+              volumeMounts: [{name: dumps, mountPath: /dumps}]
+          volumes: [{name: dumps, persistentVolumeClaim: {claimName: pg-dumps}}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: pg-dump
+  namespace: streaminsight-staging
+  labels: {app.kubernetes.io/name: pg-dump, app.kubernetes.io/part-of: streaminsight}
+spec:
+  schedule: "30 2 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels: {app.kubernetes.io/name: pg-dump, app.kubernetes.io/part-of: streaminsight}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, runAsUser: 26, runAsGroup: 26, seccompProfile: {type: RuntimeDefault}}
+          containers:
+            - name: pg-dump
+              image: ghcr.io/cloudnative-pg/postgresql:17.7-standard-trixie
+              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+              env:
+                - {name: KEEP_DAYS, value: "14"}
+                - {name: DBS, value: "alarms:URI_AL scte35:URI_SC metrics:URI_ME notify:URI_NO"}
+                - {name: URI_AL, valueFrom: {secretKeyRef: {name: alarm-service-db, key: uri}}}
+                - {name: URI_SC, valueFrom: {secretKeyRef: {name: scte35-service-db, key: uri}}}
+                - {name: URI_ME, valueFrom: {secretKeyRef: {name: metrics-service-db, key: uri}}}
+                - {name: URI_NO, valueFrom: {secretKeyRef: {name: notify-service-db, key: uri}}}
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  stamp=$(date +%Y%m%d-%H%M%S)
+                  for pair in $DBS; do
+                    db=${pair%%:*}; var=${pair##*:}; eval "uri=\$$var"
+                    pg_dump "$uri" -Fc -f "/dumps/$db-$stamp.dump.part"
+                    mv "/dumps/$db-$stamp.dump.part" "/dumps/$db-$stamp.dump"
+                    echo "dumped $db"
+                  done
+                  find /dumps -name '*.dump' -mtime +"$KEEP_DAYS" -delete
+              resources: {requests: {cpu: 100m, memory: 128Mi}, limits: {memory: 512Mi}}
+              volumeMounts: [{name: dumps, mountPath: /dumps}]
+          volumes: [{name: dumps, persistentVolumeClaim: {claimName: pg-dumps}}]

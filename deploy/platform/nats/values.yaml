@@ -11,7 +11,7 @@ config:
       pvc:
         enabled: true
         size: 4Gi
-        storageClassName: local-path
+        storageClassName: local-path   # SITE VALUE (FAST_STORAGE_CLASS): install.sh passes --set for it; RWO, node-local or block
       maxSize: 3Gi          # keep headroom below the PVC size
     memoryStore:
       enabled: false

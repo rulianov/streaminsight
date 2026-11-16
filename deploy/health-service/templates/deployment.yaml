@@ -41,6 +41,9 @@ spec:
                 topologyKey: kubernetes.io/hostname
                 labelSelector:
                   matchLabels: {{- include "hs.selector" . | nindent 20 }}
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
       containers:
         - name: health-service
           image: "{{ include "hs.image" . }}"

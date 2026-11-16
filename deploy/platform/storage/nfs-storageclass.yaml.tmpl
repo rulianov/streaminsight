@@ -1,0 +1,24 @@
+# ReadWriteMany StorageClass on an NFS export (provisioner csi-driver-nfs). TEMPLATE: __PLACEHOLDERS__ are site values.
+# Rendered and applied by deploy/platform/install.sh when INSTALL_NFS_STORAGECLASS=true, or by hand:
+#   sed -e 's|__NAME__|nfs|' -e 's|__NFS_SERVER__|192.0.2.38|' -e 's|__NFS_SHARE__|/tsanalyzer|' -e 's|__DEFAULT__|"true"|' \
+#       deploy/platform/storage/nfs-storageclass.yaml.tmpl | kubectl apply -f -
+# Any other RWX class works instead (EFS, Azure Files, CephFS, Longhorn RWX...): set RWX_STORAGE_CLASS and the chart values listed in
+# deploy/site/README.md to its name and skip this file. Needed properties: ReadWriteMany, writable by uid 65534 and by the non-root
+# service users (mountPermissions 0777 here). SQLite and PostgreSQL are NOT on this class (fsync is too slow, see README-storage.md).
+# The export should root-squash to uid 65534 (the si-media-init Job runs as 65534). Pair this with
+# deploy/platform/storage/fix-nfs-csidriver.sh (CSIDriver fsGroupPolicy None).
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: __NAME__
+  annotations:
+    storageclass.kubernetes.io/is-default-class: __DEFAULT__
+provisioner: nfs.csi.k8s.io
+parameters:
+  server: __NFS_SERVER__
+  share: __NFS_SHARE__
+  mountPermissions: "0777"
+mountOptions:
+  - nfsvers=4.1
+reclaimPolicy: Delete
+volumeBindingMode: Immediate

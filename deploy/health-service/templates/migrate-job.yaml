@@ -23,6 +23,9 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext: {{- include "hs.podSecurityContext" . | nindent 8 }}
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
       containers:
         - name: migrate
           image: "{{ include "hs.image" . }}"

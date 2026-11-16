@@ -21,6 +21,9 @@ spec:
       automountServiceAccountToken: true
       enableServiceLinks: false
       securityContext: {{- include "nt.podSecurityContext" . | nindent 8 }}
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
       containers:
         - name: import
           image: "{{ include "nt.image" . }}"

@@ -50,6 +50,9 @@ spec:
           volumeMounts:
             - { name: data, mountPath: {{ .Values.persistence.mountPath }} }
             - { name: seed, mountPath: /seed, readOnly: true }
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
       containers:
         - name: legacy-core
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"

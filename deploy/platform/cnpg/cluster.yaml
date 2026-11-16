@@ -1,6 +1,8 @@
 # One PostgreSQL cluster for all services (one database + role per service, created per cycle).
-# Storage: default StorageClass (nfs). If the cycle 0 fsync test shows p99 commit > 20 ms, set
-# storageClass/walStorage.storageClass below to local-path (plan 6.1) and re-create the cluster.
+# Storage (SITE VALUE): node-local or block RWO class, NOT NFS (fsync p99 on NFS was 67-75 ms, plan 6.1). install.sh replaces the two
+# storageClass values below with FAST_STORAGE_CLASS from deploy/platform/site.env; edit them here only when you apply this file by hand.
+# Managed-role password Secrets (<role>-db-credentials) must exist before the Cluster is applied: deploy/platform/cnpg/create-role-secrets.sh.
+# podSecurityContext at the end is the k3s/Ubuntu 26.04 AppArmor workaround: install.sh removes it unless APPARMOR_UNCONFINED=true.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -13,10 +15,10 @@ spec:
   enableSuperuserAccess: false
   storage:
     size: 8Gi                 # local-path has no quota; ~5 GB expected at 13 sources (plan 6.4)
-    storageClass: local-path  # local-path by decision (see README-storage.md)
+    storageClass: local-path  # SITE VALUE (FAST_STORAGE_CLASS); local-path by decision, see README-storage.md
   walStorage:
     size: 2Gi
-    storageClass: local-path
+    storageClass: local-path  # SITE VALUE (FAST_STORAGE_CLASS)
   managed:
     roles:
       - name: pq                 # cycle 2; password Secret created by deploy/pq-service/db-init.sh

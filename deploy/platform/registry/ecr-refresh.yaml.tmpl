@@ -1,0 +1,81 @@
+# OPTIONAL, UNVERIFIED (never run in this repository). Keeps imagePullSecret `ecr-pull` fresh in the application namespaces on a cluster
+# that is NOT on AWS (ECR tokens last 12 hours). On EKS the node role pulls from ECR and none of this is needed.
+# On k3s the alternative is a kubelet credential provider (image-credential-provider) configured on the node.
+#
+# TEMPLATE: __ECR_REGISTRY__ (e.g. 123456789012.dkr.ecr.us-east-1.amazonaws.com) and __AWS_REGION__ (us-east-1) are site values.
+#   sed -e 's|__ECR_REGISTRY__|<acct>.dkr.ecr.us-east-1.amazonaws.com|' -e 's|__AWS_REGION__|us-east-1|' \
+#       deploy/platform/registry/ecr-refresh.yaml.tmpl | kubectl apply -f -
+#
+# Prerequisite, created by YOU and never committed: Secret `ecr-refresh-aws` in namespace streaminsight-build with keys AWS_ACCESS_KEY_ID and
+# AWS_SECRET_ACCESS_KEY of a dedicated IAM user whose only permissions are ecr:GetAuthorizationToken and read access (ecr:BatchGetImage,
+# ecr:GetDownloadUrlForLayer) on the streaminsight/* repositories. Session credentials expire: use a long-lived key of that user.
+#   kubectl -n streaminsight-build create secret generic ecr-refresh-aws --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=...
+# First run without waiting for the schedule:
+#   kubectl -n streaminsight-build create job --from=cronjob/ecr-refresh ecr-refresh-now
+# The pull secret is then referenced from the charts with  --set 'imagePullSecrets[0].name=ecr-pull'  (guide section 4.3).
+# Image `alpine/k8s` bundles kubectl and the AWS CLI; pin a tag you have mirrored.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: ecr-refresh, namespace: streaminsight-build, labels: {app.kubernetes.io/name: ecr-refresh, app.kubernetes.io/part-of: streaminsight}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: ecr-refresh, namespace: streaminsight-staging, labels: {app.kubernetes.io/part-of: streaminsight}}
+rules:
+  - {apiGroups: [""], resources: [secrets], verbs: [create]}
+  - {apiGroups: [""], resources: [secrets], resourceNames: [ecr-pull], verbs: [get, patch, update]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ecr-refresh, namespace: streaminsight-staging, labels: {app.kubernetes.io/part-of: streaminsight}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ecr-refresh}
+subjects: [{kind: ServiceAccount, name: ecr-refresh, namespace: streaminsight-build}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: ecr-refresh, namespace: streaminsight-ingest, labels: {app.kubernetes.io/part-of: streaminsight}}
+rules:
+  - {apiGroups: [""], resources: [secrets], verbs: [create]}
+  - {apiGroups: [""], resources: [secrets], resourceNames: [ecr-pull], verbs: [get, patch, update]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ecr-refresh, namespace: streaminsight-ingest, labels: {app.kubernetes.io/part-of: streaminsight}}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ecr-refresh}
+subjects: [{kind: ServiceAccount, name: ecr-refresh, namespace: streaminsight-build}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: ecr-refresh, namespace: streaminsight-build, labels: {app.kubernetes.io/name: ecr-refresh, app.kubernetes.io/part-of: streaminsight}}
+spec:
+  schedule: "0 */6 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: ecr-refresh
+          containers:
+            - name: refresh
+              image: alpine/k8s:1.31.2
+              envFrom: [{secretRef: {name: ecr-refresh-aws}}]
+              env: [{name: AWS_DEFAULT_REGION, value: __AWS_REGION__}, {name: REGISTRY, value: __ECR_REGISTRY__}]
+              command: ["/bin/sh", "-ec"]
+              args:
+                - |
+                  umask 077
+                  token="$(aws ecr get-login-password)"
+                  auth="$(printf 'AWS:%s' "$token" | base64 | tr -d '\n')"
+                  printf '{"auths":{"%s":{"username":"AWS","password":"%s","auth":"%s"}}}' "$REGISTRY" "$token" "$auth" > /tmp/dockerconfig.json
+                  for ns in streaminsight-staging streaminsight-ingest; do
+                    kubectl -n "$ns" create secret generic ecr-pull --type=kubernetes.io/dockerconfigjson \
+                      --from-file=.dockerconfigjson=/tmp/dockerconfig.json --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+                    echo "ecr-pull refreshed in $ns"
+                  done
+                  rm -f /tmp/dockerconfig.json
+              securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+              resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}

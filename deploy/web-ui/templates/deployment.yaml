@@ -27,6 +27,9 @@ spec:
         runAsUser: 101
         runAsGroup: 101
         seccompProfile: { type: RuntimeDefault }
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
       containers:
         - name: web-ui
           image: "{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"

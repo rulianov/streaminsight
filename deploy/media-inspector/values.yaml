@@ -39,7 +39,7 @@ mediaRoots:
 # utime on every hit, tree scan on every put) stays on local disk. The kubelet creates cache/frames on the share at first start.
 data:
   claimName: media-inspector-cache
-  storageClassName: nfs
+  storageClassName: nfs   # SITE VALUE: expects a ReadWriteMany class (default "nfs"; see deploy/site/README.md, deploy/platform/storage/)
   accessMode: ReadWriteMany
   size: 40Gi
   mountPath: /var/lib/media-inspector
@@ -124,3 +124,8 @@ route:
   gatewayName: streaminsight
   gatewayNamespace: streaminsight-staging
   hostnames: []
+
+# Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
+# Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
+# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+imagePullSecrets: []

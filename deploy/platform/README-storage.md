@@ -44,3 +44,14 @@ PostgreSQL (`si-pg`, 8Gi + 2Gi WAL) and NATS JetStream (4Gi) live in `streaminsi
 baseline PSA of `streaminsight-staging` forbids `appArmorProfile: Unconfined`. In-cluster addresses:
 `si-pg-rw.streaminsight-data.svc:5432` (database `si`), `nats.streaminsight-data.svc:4222`. NetworkPolicies and
 Secrets for services in other namespaces must reference these names.
+
+## Manifests and scripts in git (added for the release)
+
+- `storage/nfs-storageclass.yaml.tmpl`: the `nfs` StorageClass above as a template (`__NFS_SERVER__`, `__NFS_SHARE__`, `__NAME__`,
+  `__DEFAULT__`); `install.sh` renders it when `INSTALL_NFS_STORAGECLASS=true` (values in `site.env`).
+- `storage/fix-nfs-csidriver.sh`: sets CSIDriver `nfs.csi.k8s.io` `fsGroupPolicy: None` (delete and re-create, labels and annotations kept).
+  `INSTALL_NFS_CSI=true` installs the csi-driver-nfs chart (`NFS_CSI_CHART_VERSION` in `versions.env`) and runs it. Whether the chart can set the
+  field through its values is not verified.
+- Any other ReadWriteMany class works instead of NFS: set `RWX_STORAGE_CLASS` and the chart values listed in `deploy/site/README.md`.
+  The RWX class must let uid 65534 and the non-root service users write (see `mountPermissions` above).
+- The sizes quoted above for PostgreSQL (15Gi + 3Gi) are the cycle 0 text; the live values are 8Gi + 2Gi (see the exception section).

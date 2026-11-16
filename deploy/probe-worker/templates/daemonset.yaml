@@ -65,6 +65,9 @@ spec:
           resources: {{- toYaml .Values.nodePrep.resources | nindent 12 }}
           volumeMounts:
             - { name: host, mountPath: /host }
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
       containers:
         - name: node-prep
           image: "{{ include "pw.image" . }}"

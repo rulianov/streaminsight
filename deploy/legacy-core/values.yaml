@@ -34,7 +34,7 @@ persistence:
   size: 20Gi
   # SQLite runs in WAL mode; on NFS (4 KiB fsync p50 about 45 ms here) /api/health took about 5 s and the pod never became
   # ready. local-path (about 0.25 ms) answers in about 2 ms. RWO, so one replica pinned to this node (fine for a legacy facade).
-  storageClassName: local-path
+  storageClassName: local-path   # SITE VALUE: ReadWriteOnce, fast and node-local (SQLite WAL); never NFS
   accessMode: ReadWriteOnce
   mountPath: /var/lib/streamscope
 
@@ -102,3 +102,8 @@ route:
   gatewayNamespace: streaminsight-staging
   hostnames: []
   prefix: /
+
+# Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
+# Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
+# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+imagePullSecrets: []

@@ -9,11 +9,12 @@
 # is random, kept only in two Secrets (pq-db-credentials in streaminsight-data, pq-db in streaminsight-ingest) and
 # in a 0700 temp dir that is removed on exit. It is never passed on a command line or echoed.
 # Env: DATA_NS (streaminsight-data) ING_NS (streaminsight-ingest) CLUSTER (si-pg) DB (pq) ROLE (pq)
+#      APP_SECRET (pq-db; must equal the chart value database.secretName)
 #      DRY_RUN=1  print what would change without touching the cluster (no kubectl calls)
 set -euo pipefail
 DATA_NS="${DATA_NS:-streaminsight-data}"; ING_NS="${ING_NS:-streaminsight-ingest}"
 CLUSTER="${CLUSTER:-si-pg}"; DB="${DB:-pq}"; ROLE="${ROLE:-pq}"
-CRED_SECRET="${ROLE}-db-credentials"; APP_SECRET="pq-db"
+CRED_SECRET="${ROLE}-db-credentials"; APP_SECRET="${APP_SECRET:-pq-db}"
 HOST="${CLUSTER}-rw.${DATA_NS}.svc"
 if [[ "${DRY_RUN:-}" == "1" ]]; then
   cat <<TXT

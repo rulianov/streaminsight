@@ -27,6 +27,9 @@ spec:
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ .Values.api.terminationGracePeriodSeconds }}
       securityContext: {{- include "sc.podSecurityContext" . | nindent 8 }}
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
       containers:
         - name: scte35-service-api
           image: "{{ include "sc.image" . }}"
