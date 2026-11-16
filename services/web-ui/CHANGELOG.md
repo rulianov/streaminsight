@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0
+- UI theme and icon (monolith 0.14.1, see `docs/ui-theme.md`): the static UI follows the OS light/dark setting
+  (`prefers-color-scheme`) and has a System / Light / Dark switch in the header (stored in `localStorage` key `si-theme`).
+  New static files: `theme-init.js` (applies the theme before first paint), `favicon.svg`, `favicon.ico`,
+  `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `site.webmanifest`.
+- nginx: `types{}` gains svg/ico/png/webmanifest; `theme-init.js` revalidates (`no-cache`), icons and the manifest are cached one day.
+- Chart `0.2.0`: the HTTPRoute lists the seven new exact paths. The image is built from the baseline commit that contains
+  the new static files (`BASELINE` for `prepare-context.sh`; there is no default pin any more).
+
 ## 1.0.0
 - First extraction (migration cycle 1): the monolith's `src/streamscope/static/*` (baseline `1eab3b9`,
   v0.14.0) served byte-identically by an unprivileged nginx (port 8080). `app.js` is unchanged.

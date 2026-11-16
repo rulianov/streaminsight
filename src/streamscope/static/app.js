@@ -1,6 +1,54 @@
 'use strict';
 const $ = (s) => document.querySelector(s),
   $$ = (s) => [...document.querySelectorAll(s)];
+
+/* ------------------------------------------------------------ theme (colours for canvas charts)
+   Canvas drawing cannot use CSS variables, so charts read them through cssVar(). Series colours are
+   chosen for the light theme; tc() maps them to lighter equivalents when the dark theme is active.
+   Swatches next to charts carry data-c so they follow a theme change (see applyThemeToSwatches). */
+const THEME_PREF_KEY = 'si-theme';
+const darkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+function isDarkTheme() {
+  const t = document.documentElement.dataset.theme;
+  return t === 'dark' || (t !== 'light' && !!darkQuery && darkQuery.matches);
+}
+const cssVarCache = {key: null, values: {}};
+function cssVar(name) {
+  const key = (document.documentElement.dataset.theme || '') + (isDarkTheme() ? 'd' : 'l');
+  if (cssVarCache.key !== key) {cssVarCache.key = key; cssVarCache.values = {};}
+  if (!(name in cssVarCache.values))
+    cssVarCache.values[name] = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return cssVarCache.values[name];
+}
+const chartAxis = () => cssVar('--chart-axis'),
+  chartGrid = () => cssVar('--chart-grid'),
+  chartText = () => cssVar('--chart-text'),
+  chartHidden = () => cssVar('--chart-hidden');
+const DARK_SERIES = {
+  '#167b5b': '#3fcf9e', '#285ea8': '#6eabf2', '#c17a16': '#e8a53c', '#b5542a': '#f08a5d', '#7b4fb0': '#b48cf0',
+  '#157b91': '#4ec3da', '#c33d32': '#f0746a', '#5f7d2a': '#9fc752', '#a0447a': '#e27cb8', '#3d6b8a': '#6fa7cc',
+  '#8a6d3b': '#cfa862', '#4f9a8c': '#62cdb9', '#009e73': '#2fd1a0', '#cc79a7': '#e79ac3', '#56b4e9': '#7cc7f2',
+  '#e69f00': '#f2b533', '#6b6b6b': '#a9afb6', '#7a8691': '#a3adb8', '#c06a1b': '#ee9650', '#8a4fb0': '#b98ae0',
+  '#9db7dc': '#6a86b0', '#17202a': '#e6e8eb', '#20a98a': '#34d1ad', '#9aa6ad': '#7d8890',
+};
+// '#rrggbb' or '#rrggbbaa' in, same shape out; unchanged in the light theme or for unknown colours.
+function tc(color) {
+  if (typeof color !== 'string' || !isDarkTheme()) return color;
+  const mapped = DARK_SERIES[color.slice(0, 7).toLowerCase()];
+  return mapped ? mapped + color.slice(7) : color;
+}
+const swatch = (color, extra = '') => ` data-c="${color}" style="background:${tc(color)}${extra}"`;
+function applyThemeToSwatches() {
+  $$('[data-c]').forEach((el) => {el.style.background = tc(el.dataset.c);});
+}
+function redrawForTheme() {
+  cssVarCache.key = null;
+  applyThemeToSwatches();
+  if (typeof Chart !== 'undefined') Chart.specs.forEach((_, id) => Chart.render(id));
+  drawCharts(); drawAlarmChart(); drawPqChart();
+}
+/* The preference is applied by /theme-init.js (before first paint), which also fires si-themechange on OS changes. */
+window.addEventListener('si-themechange', redrawForTheme);
 const state = {
   streams: [],
   metrics: [],
@@ -67,6 +115,12 @@ const fmtClock = (date, full = false, options = {}) => new Intl.DateTimeFormat(u
   hour: 'numeric', minute: '2-digit', second: '2-digit', ...options, ...clockOptions(),
 }).format(date);
 const fmtTime = (t) => (t ? fmtClock(new Date(t * 1000), true) : '—');
+(() => {
+  const select = $('#theme-select');
+  if (!select) return;
+  select.value = window.siTheme ? window.siTheme.get() : 'system';
+  select.onchange = () => window.siTheme && window.siTheme.set(select.value);
+})();
 $('#clock-format').value = clockFormat;
 $('#clock-format').onchange = () => {
   clockFormat = $('#clock-format').value;
@@ -672,7 +726,7 @@ function linkCharts(r, window, timing, packets) {
   const draw = (canvas, legend, lines, fmt) => {
     const render = () => {
       const selected = SRT.selected.get(canvas);
-      $('#' + legend).innerHTML = `<button type="button" data-metric="all" class="${selected ? '' : 'active'}">All</button>` + lines.map(line => `<button type="button" data-metric="${esc(line.name)}" class="${selected === line.name ? 'active' : ''}" aria-pressed="${selected === line.name}"><i style="background:${line.color}"></i>${esc(line.name)}</button>`).join('');
+      $('#' + legend).innerHTML = `<button type="button" data-metric="all" class="${selected ? '' : 'active'}">All</button>` + lines.map(line => `<button type="button" data-metric="${esc(line.name)}" class="${selected === line.name ? 'active' : ''}" aria-pressed="${selected === line.name}"><i${swatch(line.color)}></i>${esc(line.name)}</button>`).join('');
       const visible = selected ? lines.filter(line => line.name === selected) : lines;
       drawLines($('#' + canvas), visible, fmt, false, {...window, fitY: true, gap: r.resolution_s * 3}, (since, until) => applyWindow('srt', since, until));
       $$('#' + legend + ' button').forEach(button => button.onclick = () => {
@@ -989,7 +1043,7 @@ function drawCharts() {
     $('#pid-legend').innerHTML = lines
       .map((l) => {
         const last = l.points.length ? l.points[l.points.length - 1][1] : null;
-        return `<label><input type="checkbox" data-line="${esc(l.key)}" ${state.pidHidden.has(l.key) ? '' : 'checked'}><i style="background:${l.color}"></i>${esc(l.name)} <span class="mono">${fmtRate(last)}</span></label>`;
+        return `<label><input type="checkbox" data-line="${esc(l.key)}" ${state.pidHidden.has(l.key) ? '' : 'checked'}><i${swatch(l.color)}></i>${esc(l.name)} <span class="mono">${fmtRate(last)}</span></label>`;
       })
       .join('');
     $$('[data-line]').forEach(
@@ -1063,7 +1117,7 @@ function bindHistoryPlot(c, onRange) {
     c.title = fmtTime(stamp);
     if (c._drag) {
       const context = c.getContext('2d'); context.putImageData(c._drag.image, 0, 0);
-      context.fillStyle = '#285ea833';
+      context.fillStyle = tc('#285ea8') + '33';
       context.fillRect(Math.min(point, c._drag.start), 10, Math.abs(point - c._drag.start), +c.dataset.h - 32);
     }
   };
@@ -1099,7 +1153,7 @@ function drawLines(c, lines, fmtY, log = false, bounds = null, onRange = null) {
   x.font = '11px monospace';
   const all = lines.flatMap((l) => [...l.points, ...(l.band || []).map(([t, , hi]) => [t, hi])]);
   if (!all.length && !bounds) {
-    x.fillStyle = '#66717d';
+    x.fillStyle = chartAxis();
     x.fillText('No samples for this range yet', 12, 30);
     return;
   }
@@ -1125,8 +1179,8 @@ function drawLines(c, lines, fmtY, log = false, bounds = null, onRange = null) {
     B = 22,
     px = (t) => L + ((w - L - 8) * (t - t0)) / (t1 - t0),
     py = (v) => 10 + (h - 10 - B) * (1 - (v - min) / (max - min));
-  x.strokeStyle = '#e1e6e9';
-  x.fillStyle = '#66717d';
+  x.strokeStyle = chartGrid();
+  x.fillStyle = chartAxis();
   for (let i = 0; i <= 4; i++) {
     const v = min + ((max - min) * i) / 4,
       y = py(v);
@@ -1146,7 +1200,7 @@ function drawLines(c, lines, fmtY, log = false, bounds = null, onRange = null) {
   }
   lines.forEach((l) => {
     if (!l.band?.length) return;
-    x.fillStyle = l.color + '2e';
+    x.fillStyle = tc(l.color) + '2e';
     let run = [];
     const flush = () => {
       if (run.length > 1) {
@@ -1165,7 +1219,7 @@ function drawLines(c, lines, fmtY, log = false, bounds = null, onRange = null) {
     flush();
   });
   lines.forEach((l) => {
-    x.strokeStyle = l.color;
+    x.strokeStyle = tc(l.color);
     x.lineWidth = l.width;
     x.setLineDash(l.dash || []);
     x.beginPath();
@@ -1175,7 +1229,7 @@ function drawLines(c, lines, fmtY, log = false, bounds = null, onRange = null) {
     x.stroke();
   });
   x.setLineDash([]);
-  if (!all.length) {x.fillStyle = '#66717d'; x.fillText('No recorded samples in this window', L + 10, 30);}
+  if (!all.length) {x.fillStyle = chartAxis(); x.fillText('No recorded samples in this window', L + 10, 30);}
   c._plot = {left: L, width: w - L - 8, since: t0, until: t1};
   c.dataset.since = t0; c.dataset.until = t1; c.dataset.yMin = min; c.dataset.yMax = max;
   if (onRange) bindHistoryPlot(c, onRange);
@@ -1223,7 +1277,7 @@ const inputName = (id) => state.streams.find((s) => s.id === id)?.name || id;
 const inputLabel = (id) =>
   inputName(id) === id ? id : `${inputName(id)} (${id})`;
 const inputCell = (id, label = id) =>
-  `<span class="input-tag"><i style="background:${inputColor(id)}"></i>${esc(label)}</span>`;
+  `<span class="input-tag"><i${swatch(inputColor(id))}></i>${esc(label)}</span>`;
 const comparing = () => AF.inputs.size >= 2;
 const selectedInputs = () => inputOrder().filter((id) => AF.inputs.has(id));
 const PRIORITY_NAMES = {
@@ -1769,8 +1823,8 @@ function drawAlarmChart() {
     const hidden = id != null && AF.hiddenLanes.has(id),
       m = perLane ? laneMax.get(id) : max,
       steps = lanesMode ? 2 : 4;
-    x.strokeStyle = '#e1e6e9';
-    x.fillStyle = '#66717d';
+    x.strokeStyle = chartGrid();
+    x.fillStyle = chartAxis();
     x.textAlign = lanesMode ? 'right' : 'left';
     for (let i = 0; i <= steps; i++) {
       const v = Math.round((m * i) / steps),
@@ -1784,9 +1838,9 @@ function drawAlarmChart() {
     x.textAlign = 'left';
     if (lanesMode) {
       const count = stacks.get(id).reduce((a, s) => a + sum(s), 0);
-      x.fillStyle = hidden ? '#c5ccd1' : inputColor(id);
+      x.fillStyle = hidden ? chartHidden() : tc(inputColor(id));
       x.fillRect(4, y0 + 6, 10, 10);
-      x.fillStyle = hidden ? '#9aa6ad' : '#1f2a33';
+      x.fillStyle = hidden ? tc('#9aa6ad') : chartText();
       x.font = 'bold 12px sans-serif';
       let name = inputName(id);
       // Middle ellipsis keeps distinguishing suffixes such as -MAIN / -BACKUP.
@@ -1796,7 +1850,7 @@ function drawAlarmChart() {
       }
       x.fillText(name, 18, y0 + 15);
       x.font = '11px monospace';
-      x.fillStyle = '#66717d';
+      x.fillStyle = chartAxis();
       x.fillText(hidden ? 'hidden · click to show' : `${count} alarm${count === 1 ? '' : 's'}`, 18, y0 + 31);
     }
     if (hidden) return;
@@ -1805,7 +1859,7 @@ function drawAlarmChart() {
       visible.forEach((k) => {
         if (!s[k]) return;
         const hh = (lh * s[k]) / m;
-        x.fillStyle = color(k);
+        x.fillStyle = tc(color(k));
         x.fillRect(
           L + i * bw + (bw > 3 ? 0.5 : 0),
           y - hh,
@@ -1816,7 +1870,7 @@ function drawAlarmChart() {
       });
     });
   });
-  x.fillStyle = '#66717d';
+  x.fillStyle = chartAxis();
   for (let i = 0; i <= 5; i++) {
     const t = tl.since + ((tl.until - tl.since) * i) / 5,
       d = new Date(t * 1000);
@@ -1828,7 +1882,7 @@ function drawAlarmChart() {
     );
   }
   if (AF.drag) {
-    x.fillStyle = '#20a98a33';
+    x.fillStyle = tc('#20a98a') + '33';
     x.fillRect(
       Math.min(AF.drag.a, AF.drag.b),
       top,
@@ -1853,7 +1907,7 @@ function drawAlarmChart() {
     keys
       .map(
         (k) =>
-          `<label class="${AF.hidden.has(k) ? 'dim' : ''}" data-key="${esc(k)}"><i style="background:${color(k)};height:10px"></i>${esc(label(k))} <span class="mono">${tl.rows.filter((r) => keyOf(r) === k).reduce((a, r) => a + r.count, 0)}</span></label>`,
+          `<label class="${AF.hidden.has(k) ? 'dim' : ''}" data-key="${esc(k)}"><i${swatch(color(k), ";height:10px")}></i>${esc(label(k))} <span class="mono">${tl.rows.filter((r) => keyOf(r) === k).reduce((a, r) => a + r.count, 0)}</span></label>`,
       )
       .join('') || '<span class="mono">No alarms in this range.</span>';
   $$('#alarm-legend [data-key]').forEach((l) => {
@@ -2614,7 +2668,7 @@ const Chart = {
       legend.innerHTML = spec.series
         .map(
           (s) =>
-            `<label class="${spec.hidden.has(s.name) ? 'dim' : ''}"><input type="checkbox" ${spec.hidden.has(s.name) ? '' : 'checked'} data-s="${esc(s.name)}"><i style="background:${s.color}"></i>${esc(s.name)}</label>`,
+            `<label class="${spec.hidden.has(s.name) ? 'dim' : ''}"><input type="checkbox" ${spec.hidden.has(s.name) ? '' : 'checked'} data-s="${esc(s.name)}"><i${swatch(s.color)}></i>${esc(s.name)}</label>`,
         )
         .join('');
       $$('#' + id + '-legend input').forEach(
@@ -2647,7 +2701,7 @@ const Chart = {
     const series = spec.series.filter((s) => !spec.hidden.has(s.name)),
       allX = spec.series.flatMap((s) => s.x);
     if (!allX.length) {
-      g.fillStyle = '#66717d';
+      g.fillStyle = chartAxis();
       g.fillText('No data', 12, 30);
       return;
     }
@@ -2684,8 +2738,8 @@ const Chart = {
     c._geom = { L, R, w, x0, x1 };
     const fmtY = spec.fmtY || ((v) => fmtNum(v, 1)),
       span = x1 - x0;
-    g.strokeStyle = '#e1e6e9';
-    g.fillStyle = '#66717d';
+    g.strokeStyle = chartGrid();
+    g.fillStyle = chartAxis();
     for (let i = 0; i <= 4; i++) {
       const v = lo + ((hi - lo) * i) / 4,
         y = py(v);
@@ -2704,21 +2758,21 @@ const Chart = {
       );
     }
     for (const l of spec.hlines || []) {
-      g.strokeStyle = l.color || '#c33d32';
+      g.strokeStyle = tc(l.color || '#c33d32');
       g.setLineDash([6, 4]);
       g.beginPath();
       g.moveTo(L, py(l.y));
       g.lineTo(w - R, py(l.y));
       g.stroke();
       g.setLineDash([]);
-      g.fillStyle = l.color || '#c33d32';
+      g.fillStyle = tc(l.color || '#c33d32');
       g.fillText(l.label || '', L + 4, py(l.y) - 3);
     }
     for (const s of series) {
       const idx = inRange(s);
       if (!idx.length) continue;
       if (s.lo && s.hi) {
-        g.fillStyle = s.color + '33';
+        g.fillStyle = tc(s.color) + '33';
         g.beginPath();
         idx.forEach((i, k) =>
           k
@@ -2730,7 +2784,7 @@ const Chart = {
         g.closePath();
         g.fill();
       }
-      g.strokeStyle = s.color;
+      g.strokeStyle = tc(s.color);
       g.lineWidth = s.width || 1.4;
       g.beginPath();
       idx.forEach((i, k) => {
@@ -2742,20 +2796,20 @@ const Chart = {
     g.lineWidth = 1;
     for (const m of spec.markers || [])
       if (m.x >= x0 && m.x <= x1) {
-        g.strokeStyle = '#c33d32';
+        g.strokeStyle = tc('#c33d32');
         g.beginPath();
         g.moveTo(px(m.x), T);
         g.lineTo(px(m.x), h - B);
         g.stroke();
       }
     if (hover?.drag) {
-      g.fillStyle = '#285ea833';
+      g.fillStyle = tc('#285ea8') + '33';
       const a = px(hover.drag.from),
         b = px(hover.drag.to);
       g.fillRect(Math.min(a, b), T, Math.abs(b - a), h - T - B);
     }
     if (hover && hover.x != null) {
-      g.strokeStyle = '#17202a88';
+      g.strokeStyle = tc('#17202a') + '88';
       g.beginPath();
       g.moveTo(px(hover.x), T);
       g.lineTo(px(hover.x), h - B);
@@ -2786,7 +2840,7 @@ const Chart = {
           px(hover.x) + 10 + width > w
             ? px(hover.x) - 10 - width
             : px(hover.x) + 10;
-      g.fillStyle = '#17202aee';
+      g.fillStyle = isDarkTheme() ? '#0b0d10f0' : '#17202aee';
       g.fillRect(left, T + 2, width, rows.length * 14 + 6);
       g.fillStyle = '#fff';
       rows.forEach((r, i) => g.fillText(r, left + 6, T + 15 + i * 14));
@@ -5640,7 +5694,7 @@ function ntBadge() {
   });
   badge.classList.toggle('hidden', !(failing || (!cfg.enabled && cfg.channels.length)));
   badge.textContent = failing && cfg.enabled ? '!' : 'off';
-  badge.style.background = failing && cfg.enabled ? 'var(--red)' : '';
+  badge.style.background = failing && cfg.enabled ? 'var(--red-fill)' : '';
   badge.style.color = failing && cfg.enabled ? '#fff' : '';
 }
 function renderNotifications() {
@@ -6196,17 +6250,17 @@ function renderPqResults() {
   }
   $('#pq-result-title').textContent = `Reference: ${first.reference.name}`;
   $('#pq-result-note').textContent = `${first.model_label} · compared at ${first.compare.width}×${first.compare.height} ${first.compare.bit_depth}-bit · x axis: output time · hover for per-picture values`;
-  $('#pq-legend').innerHTML = rows.map((row) => `<label><i style="background:${row.color}"></i>${esc(row.r.output.name)}</label>`).join('');
+  $('#pq-legend').innerHTML = rows.map((row) => `<label><i${swatch(row.color)}></i>${esc(row.r.output.name)}</label>`).join('');
   const align = (r) => r.alignment;
   $('#pq-details').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Output</th><th>Format</th><th class="num">Pictures</th><th class="num">VMAF mean</th><th class="num">Harmonic</th><th class="num">1%</th><th class="num">5%</th><th class="num">Min</th><th class="num">VMAF NEG</th><th class="num">PSNR Y / Cb / Cr</th><th class="num">SSIM</th><th class="num">MS-SSIM</th><th class="num">Offset</th></tr></thead><tbody>${rows
     .map(({r, color}) => {
       const s = r.summary;
-      return `<tr><td><i class="pq-dot" style="background:${color}"></i> ${esc(r.output.name)}</td><td>${r.output.width}×${r.output.height}${r.output.interlaced ? 'i' : 'p'} ${fmtNum(r.output.rate / (r.output.interlaced ? 2 : 1), 3)} ${esc(r.output.codec || '')}</td><td class="num">${r.compare.frames}</td><td class="num"><b>${n(s.vmaf.mean)}</b></td><td class="num">${n(s.vmaf.harmonic_mean)}</td><td class="num">${n(s.vmaf.p1)}</td><td class="num">${n(s.vmaf.p5)}</td><td class="num">${n(s.vmaf.min)}</td><td class="num">${n(s.vmaf_neg?.mean)}</td><td class="num">${n(s.psnr_y.mean)} / ${n(s.psnr_cb.mean)} / ${n(s.psnr_cr.mean)}</td><td class="num">${n(s.ssim.mean, 4)}</td><td class="num">${n(s.ms_ssim?.mean, 4)}</td><td class="num">${align(r).offset_s != null ? fmtNum(align(r).offset_s, 3) + ' s' : '—'}</td></tr>`;
+      return `<tr><td><i class="pq-dot"${swatch(color)}></i> ${esc(r.output.name)}</td><td>${r.output.width}×${r.output.height}${r.output.interlaced ? 'i' : 'p'} ${fmtNum(r.output.rate / (r.output.interlaced ? 2 : 1), 3)} ${esc(r.output.codec || '')}</td><td class="num">${r.compare.frames}</td><td class="num"><b>${n(s.vmaf.mean)}</b></td><td class="num">${n(s.vmaf.harmonic_mean)}</td><td class="num">${n(s.vmaf.p1)}</td><td class="num">${n(s.vmaf.p5)}</td><td class="num">${n(s.vmaf.min)}</td><td class="num">${n(s.vmaf_neg?.mean)}</td><td class="num">${n(s.psnr_y.mean)} / ${n(s.psnr_cb.mean)} / ${n(s.psnr_cr.mean)}</td><td class="num">${n(s.ssim.mean, 4)}</td><td class="num">${n(s.ms_ssim?.mean, 4)}</td><td class="num">${align(r).offset_s != null ? fmtNum(align(r).offset_s, 3) + ' s' : '—'}</td></tr>`;
     })
     .join('')}</tbody></table></div>${rows
     .map(({r, color}) => {
       const a = align(r);
-      return `<details class="pq-detail"><summary><i class="pq-dot" style="background:${color}"></i> ${esc(r.output.name)}: alignment, processing and warnings${r.warnings.length || a.events.length ? ` <span class="pq-warn">(${r.warnings.length + a.events.length})</span>` : ''}</summary>
+      return `<details class="pq-detail"><summary><i class="pq-dot"${swatch(color)}></i> ${esc(r.output.name)}: alignment, processing and warnings${r.warnings.length || a.events.length ? ` <span class="pq-warn">(${r.warnings.length + a.events.length})</span>` : ''}</summary>
 <p><b>Alignment:</b> ${a.manual ? 'manual offset, refined' : 'automatic'}, content match ${fmtNum(a.similarity, 4)} (next candidate ${fmtNum(a.separation, 4)} lower); reference starts ${fmtNum(a.offset_s, 3)} s ahead of the output; compared at ${fmtNum(a.rate, 3)} pictures/s${a.ref_step > 1 ? `, every ${a.ref_step}${a.ref_step === 2 ? 'nd' : 'th'} reference picture (phase ${a.phase})` : ''}${a.dis_step > 1 ? `, every ${a.dis_step}${a.dis_step === 2 ? 'nd' : 'th'} output picture (phase ${a.phase})` : ''}.</p>
 ${a.events.length ? `<p class="pq-warn"><b>Sync events:</b> ${a.events.map((e) => `${esc(e.text)} at ${fmtSec(e.time)}`).join('; ')}. Pictures are re-paired after each event; the scores show what a viewer saw.</p>` : '<p>No pictures missing or repeated in the output.</p>'}
 ${r.warnings.map((w) => `<p class="pq-warn">⚠ ${esc(w)}</p>`).join('')}
@@ -6247,8 +6301,8 @@ function drawPqChart() {
     B = 22,
     px = (t) => L + ((w - L - 8) * t) / t1,
     py = (v) => 10 + (h - 10 - B) * (1 - (v - lo) / (hi - lo || 1));
-  x.strokeStyle = '#e1e6e9';
-  x.fillStyle = '#66717d';
+  x.strokeStyle = chartGrid();
+  x.fillStyle = chartAxis();
   for (let i = 0; i <= 4; i++) {
     const v = lo + ((hi - lo) * i) / 4;
     x.beginPath();
@@ -6263,7 +6317,7 @@ function drawPqChart() {
     if (!r.frames[metric]) continue;
     const t = r.frames.t,
       v = r.frames[metric];
-    x.strokeStyle = color;
+    x.strokeStyle = tc(color);
     x.lineWidth = 1.3;
     x.beginPath();
     // One vertical min-max stroke per pixel column keeps long files fast without hiding dips.
@@ -6287,7 +6341,7 @@ function drawPqChart() {
     }
     flush();
     x.stroke();
-    x.fillStyle = color;
+    x.fillStyle = tc(color);
     for (const event of r.alignment.events) x.fillRect(px(event.time) - 1, 2, 3, 8);
   }
   c._pq = {L, t1, px, w};

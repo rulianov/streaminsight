@@ -3,6 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#181818" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111315" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <script src="/theme-init.js"></script>
     <title>StreamInsight — Notifications setup guide</title>
     <style>
       :root {
@@ -16,6 +24,28 @@
         --blue: #285ea8;
         --green: #167b5b;
         --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+        --panel: #fff;
+        --tag-bg: #f0f2f3;
+        --note-bg: #eef3fa;
+        --warn-bg: #fdf5e9;
+        --pre-bg: #1d2125;
+        --violet: #7b4fb0;
+        color-scheme: light;
+      }
+      /* Dark palette: keep both copies identical (same variable names as styles.css where they overlap). */
+      :root[data-theme='dark'] {
+        --ink: #e6e8eb; --muted: #a3a9b1; --line: #343a42; --paper: #111315; --panel: #1a1d21;
+        --red: #ee6a5f; --amber: #e3a334; --blue: #6eabf2; --green: #35c796;
+        --tag-bg: #2a2e34; --note-bg: #1c2a3d; --warn-bg: #35280f; --pre-bg: #101214; --violet: #b48cf0;
+        color-scheme: dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme='light']) {
+          --ink: #e6e8eb; --muted: #a3a9b1; --line: #343a42; --paper: #111315; --panel: #1a1d21;
+          --red: #ee6a5f; --amber: #e3a334; --blue: #6eabf2; --green: #35c796;
+          --tag-bg: #2a2e34; --note-bg: #1c2a3d; --warn-bg: #35280f; --pre-bg: #101214; --violet: #b48cf0;
+          color-scheme: dark;
+        }
       }
       * { box-sizing: border-box; }
       body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.6 system-ui, -apple-system, sans-serif; }
@@ -23,27 +53,27 @@
       header h1 { margin: 0; font-size: 22px; }
       header p { margin: 4px 0 0; color: #c9c9c9; }
       main { max-width: 980px; margin: 0 auto; padding: 24px 28px 60px; }
-      nav.toc { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 12px 18px; }
+      nav.toc { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 18px; }
       nav.toc ol { margin: 6px 0; padding-left: 20px; }
-      section { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 6px 24px 18px; margin-top: 18px; }
+      section { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 24px 18px; margin-top: 18px; }
       h2 { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
       h3 { margin-top: 22px; }
-      code, kbd, .mono { font-family: var(--mono); font-size: 13px; background: #f0f2f3; padding: 1px 5px; border-radius: 3px; overflow-wrap: anywhere; }
-      pre { background: #1d2125; color: #e8e8e8; padding: 12px 14px; border-radius: 6px; overflow: auto; font: 13px/1.5 var(--mono); }
+      code, kbd, .mono { font-family: var(--mono); font-size: 13px; background: var(--tag-bg); padding: 1px 5px; border-radius: 3px; overflow-wrap: anywhere; }
+      pre { background: var(--pre-bg); color: #e8e8e8; padding: 12px 14px; border-radius: 6px; overflow: auto; font: 13px/1.5 var(--mono); }
       ol li, ul li { margin: 4px 0; }
       table { border-collapse: collapse; width: 100%; font-size: 14px; }
       th, td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
-      th { background: #f0f2f3; }
-      .note { border-left: 4px solid var(--blue); background: #eef3fa; padding: 8px 12px; border-radius: 4px; }
-      .warn { border-left: 4px solid var(--amber); background: #fdf5e9; padding: 8px 12px; border-radius: 4px; }
+      th { background: var(--tag-bg); }
+      .note { border-left: 4px solid var(--blue); background: var(--note-bg); padding: 8px 12px; border-radius: 4px; }
+      .warn { border-left: 4px solid var(--amber); background: var(--warn-bg); padding: 8px 12px; border-radius: 4px; }
       .tag { display: inline-block; font: 600 12px var(--mono); color: #fff; border-radius: 3px; padding: 1px 6px; }
       .teams { background: #5b5fc7; } .slack { background: #611f69; } .telegram { background: #229ed9; }
       .examples { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
-      .msg { border: 1px solid var(--line); border-left: 5px solid var(--line); border-radius: 5px; padding: 8px 12px; font-size: 14px; background: #fff; }
+      .msg { border: 1px solid var(--line); border-left: 5px solid var(--line); border-radius: 5px; padding: 8px 12px; font-size: 14px; background: var(--panel); }
       .msg b { display: block; }
       .msg small { color: var(--muted); font-size: 12px; }
       .msg.c { border-left-color: var(--red); } .msg.w { border-left-color: var(--amber); }
-      .msg.r { border-left-color: #7b4fb0; } .msg.o { border-left-color: var(--green); }
+      .msg.r { border-left-color: var(--violet); } .msg.o { border-left-color: var(--green); }
     </style>
   </head>
   <body>

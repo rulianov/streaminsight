@@ -2,7 +2,7 @@
 image:
   # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/web-ui
   repository: ""
-  tag: ""                     # e.g. 1.0.0-<sha7>
+  tag: ""                     # e.g. 1.1.0-<sha7>
   pullPolicy: IfNotPresent
 
 replicaCount: 2
@@ -40,6 +40,13 @@ route:
     - /app.js
     - /styles.css
     - /notifications-guide.html
+    - /theme-init.js
+    - /favicon.svg
+    - /favicon.ico
+    - /apple-touch-icon.png
+    - /icon-192.png
+    - /icon-512.png
+    - /site.webmanifest
 
 # Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
 # Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,

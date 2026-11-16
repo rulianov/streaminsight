@@ -53,6 +53,16 @@ class IndexCache:
         return index
 
 
+# Explicit types for the icon/manifest files (independent of the host's mime tables).
+STATIC_TYPES = {
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".png": "image/png",
+    ".webmanifest": "application/manifest+json",
+}
+STATIC_CACHED = set(STATIC_TYPES)
+
+
 class ApiHandler(BaseHTTPRequestHandler):
     jobs: MediaJobs
     pq: PqJobs
@@ -743,9 +753,11 @@ class ApiHandler(BaseHTTPRequestHandler):
         except (FileNotFoundError, IsADirectoryError):
             self.send_error(HTTPStatus.NOT_FOUND)
             return
-        self._send(
-            body, mimetypes.guess_type(relative)[0] or "application/octet-stream"
-        )
+        suffix = Path(relative).suffix.lower()
+        content_type = STATIC_TYPES.get(suffix) or mimetypes.guess_type(relative)[0] or "application/octet-stream"
+        # Icons and the manifest are not fingerprinted: a day of caching; code and pages stay uncached as before.
+        headers = {"Cache-Control": "public, max-age=86400"} if suffix in STATIC_CACHED else None
+        self._send(body, content_type, headers=headers)
 
 
 def main() -> None:
