@@ -15,8 +15,8 @@ Registry prefix of all images: `123456789012.dkr.ecr.us-east-1.amazonaws.com/str
 
 | Helm release | Namespace | Chart | App | Image (repository: tag) | Digest | Flag |
 |---|---|---|---|---|---|---|
-| web-ui | streaminsight-staging | 0.2.0 | 1.1.0 | web-ui: 1.1.0-b9bad56 | (see release 1.0.1 note) | UI icon and light/dark theme; 1.0.0-e8d8544 was the deployed 1.0 image |
-| legacy-core | streaminsight-ingest | 0.1.0 | 0.14.1 | legacy-core: 0.14.1-b9bad56 | (see release 1.0.1 note) | monolith 0.14.1 = baseline `1eab3b9` + UI theme and icon; 0.14.0-1eab3b9 was the deployed 1.0 image |
+| web-ui | streaminsight-staging | 0.2.0 | 1.1.0 | web-ui: 1.1.0-b9bad56 | sha256:e6f9cb4267e8508852f68b6056699b942ad4ca2ffffad182bce2ee24aeac8fc5 | UI icon and light/dark theme; 1.0.0-e8d8544 was the deployed 1.0 image |
+| legacy-core | streaminsight-ingest | 0.1.0 | 0.14.1 | legacy-core: 0.14.1-b9bad56 | sha256:34e56a573388377a1f126c1bdad5bdf04970633e2640fed3fa4f1f50f23eec28 | monolith 0.14.1 = baseline `1eab3b9` + UI theme and icon; 0.14.0-1eab3b9 was the deployed 1.0 image |
 | pq-service | streaminsight-ingest | 0.1.0 | 1.0.0 | pq-service: 1.0.0-123be05 | - | |
 | media-batch | streaminsight-ingest | 0.1.0 | 1.0.0 | media-batch: 1.0.1-9449178 | - | **MISMATCH** (see 3) |
 | media-inspector | streaminsight-ingest | 0.1.0 | 1.0.1 | media-inspector: 1.0.2-8465bcf | - | **MISMATCH** (see 3) |
@@ -96,3 +96,14 @@ combination, and also all five on `1.3.0-e4a44be`, are **UNVERIFIED** on a clean
 | NATS | `nats`, chart 2.15.2 | streaminsight-data | server 2.15.2 (`nats:2.15.2-alpine`), nats-box 0.20.0 | yes |
 
 Chart versions used by `deploy/platform/install.sh` are pinned in `deploy/platform/versions.env`.
+
+## Release 1.0.1 (2026-11-16): UI icon and light/dark theme
+
+Only two components changed compared with the 1.0 table above: `web-ui` 1.1.0 (chart 0.2.0) and `legacy-core` 0.14.1 (monolith source
+`src/streamscope` 0.14.1). Both images were built by Kaniko from commit `b9bad56` and pushed to ECR with the tags
+`web-ui:1.1.0-b9bad56` and `legacy-core:0.14.1-b9bad56`; the previous tags `1.0.0-e8d8544` and `0.14.0-1eab3b9` stay in ECR as the 1.0 images.
+Every other row of the table is unchanged. Details: `docs/ui-theme.md`. The release was not deployed to the cluster (the cluster was empty
+when the images were built); the production host was not changed.
+
+The web-ui chart now lists the seven new static files in `route.exactPaths` (icons, manifest, `theme-init.js`); an upgrade with `--reuse-values`
+from 1.0 would keep the old list, so pass the list or install fresh.
