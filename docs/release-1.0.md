@@ -15,8 +15,8 @@ Registry prefix of all images: `123456789012.dkr.ecr.us-east-1.amazonaws.com/str
 
 | Helm release | Namespace | Chart | App | Image (repository: tag) | Digest | Flag |
 |---|---|---|---|---|---|---|
-| web-ui | streaminsight-staging | 0.1.0 | 1.0.0 | web-ui: 1.0.0-e8d8544 | - | |
-| legacy-core | streaminsight-ingest | 0.1.0 | 0.14.0 | legacy-core: 0.14.0-1eab3b9 | - | monolith baseline commit `1eab3b9` |
+| web-ui | streaminsight-staging | 0.2.0 | 1.1.0 | web-ui: 1.1.0-b9bad56 | (see release 1.0.1 note) | UI icon and light/dark theme; 1.0.0-e8d8544 was the deployed 1.0 image |
+| legacy-core | streaminsight-ingest | 0.1.0 | 0.14.1 | legacy-core: 0.14.1-b9bad56 | (see release 1.0.1 note) | monolith 0.14.1 = baseline `1eab3b9` + UI theme and icon; 0.14.0-1eab3b9 was the deployed 1.0 image |
 | pq-service | streaminsight-ingest | 0.1.0 | 1.0.0 | pq-service: 1.0.0-123be05 | - | |
 | media-batch | streaminsight-ingest | 0.1.0 | 1.0.0 | media-batch: 1.0.1-9449178 | - | **MISMATCH** (see 3) |
 | media-inspector | streaminsight-ingest | 0.1.0 | 1.0.1 | media-inspector: 1.0.2-8465bcf | - | **MISMATCH** (see 3) |

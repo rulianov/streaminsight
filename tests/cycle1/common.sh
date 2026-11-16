@@ -1,16 +1,16 @@
 # Sourced by the cycle 1 (web-ui) checks. Builds on tests/cycle0/common.sh (KUBECONFIG required, never printed).
 # Optional env:
 #   GATEWAY_URL (default http://192.0.2.105)   STG_NS (streaminsight-staging)   ING_NS (streaminsight-ingest)
-#   BASELINE (1eab3b9)   RPS (10)   ROLLOUT_TIMEOUT (120s)
+#   BASELINE (b9bad56)   RPS (10)   ROLLOUT_TIMEOUT (120s)
 #   WEBUI_IMAGE_TAG   tag for helm-based rollouts (default: the tag currently deployed)
 #   PROD_URL          optional http://192.0.2.159 : extra comparison against production (read-only GETs)
 source "$(dirname "${BASH_SOURCE[0]}")/../cycle0/common.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BASELINE="${BASELINE:-1eab3b9}"
+BASELINE="${BASELINE:-b9bad56}"   # commit holding the served static UI (1.1.0: theme + icons)
 RPS="${RPS:-10}"
 ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-120s}"
 UI_FILES=(index.html app.js styles.css notifications-guide.html)
-UI_PATHS=(/ /index.html /app.js /styles.css /notifications-guide.html)
+UI_PATHS=(/ /index.html /app.js /styles.css /notifications-guide.html /theme-init.js /favicon.svg /favicon.ico /apple-touch-icon.png /icon-192.png /icon-512.png /site.webmanifest)
 
 sha() { if command -v sha256sum >/dev/null; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi; }
 # Hash of a file at the git baseline (never the working tree).
