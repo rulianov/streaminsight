@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft 4: cycle 0 done (2026-11-02); decisions and cluster state in section 12 |
+| Status | Draft 5: cycles 0-15 done, cycle 14 benchmark results recorded (2026-11-15), release 1.0 prepared (`docs/release-1.0.md`); cycle 16 not started; decisions and cluster state in section 12 |
 | Date | 2026-11-01 |
 | Source analysed | `./src/streamscope` working tree (version 0.14.0, including uncommitted PQ changes), `tests/`, `README.md`, `pyproject.toml`, `Dockerfile`, `streamscope.service`, `config.example.json` |
 | Running monolith inspected | Production host, read-only (files, `systemctl status`, `ps/top`, read-only SQLite open, `GET /api/health`, `GET /api/status`) |
@@ -975,6 +975,15 @@ Goal: measure how one pod per source scales, validate or correct sections 5.4-5.
   6. Telemetry: NATS + metrics writer sustain the 2,000-source rate with lag under 5 s.
   7. (Deferred follow-up, after the second node is added) Two nodes give at least 90% of 2x one node's capacity.
   8. Deliverable: a capacity table (sources per node by bitrate profile and node shape), the measured shared-packing threshold, and the source count at which to move from SQLite to embedded etcd or an external datastore. All three are recorded in this plan.
+
+**Results (2026-11-15, cluster tester; details in `docs/cycle14-deploy-notes.md` and `docs/cycle14-fix-tg10.md`)**:
+
+- Passed: P, D5, D20 (top 50 pods), S (10 and 50), M (12 of 12), R (50 pods; mid-replacement 6.0 % against a 5 % limit, a rounding effect), C1 (500, 1,000 and 2,000 CRs), C2 (2,000 pods Running in 130 s), C3 (1,000-source rollout 2.76 min, rollback 2.51 min, gap 1.98 s, peak 5.0 %), C4 (health-service must move to watch informers before cycle 16), T (writer lag p99 below 0.5 s, 4.2 M rows, 0 lost, after 1.1.1), G10 (peak 3 connections per pod, idle fallback 75-90 s, metrics 503 within the pool timeout, after 1.1.2).
+- Defects found and fixed in the harness: `kvsim` pod selector used a label the operator never sets (C3 stalled at 0/1000); synth message ids collided across sources (T lost rows); fake-node size and quota; guard counted another team's namespace (`guard.ignoreNamespaces`); real-pod checks matched zero pods; `figures.hist` baseline.
+- Defects found and fixed in services (approval A7, deployed 2026-11-15): metrics-service and alarm-service 1.1.2 (chart 0.2.3): housekeeping thread and batched statements in the writer, per-request pool wait budget starting at accept, listen backlog 128, `max_idle` 30 s, `/readyz` busy rule, every 503 path counted.
+- Not measured: G3 pacer CPU, G2 shim PSS, G5 SRT delta, G6 edit-to-action. Residual risks: unbounded queue between the NATS callback and the metrics ingest loop (about 3 GB for a 15 min backlog against a 1 Gi limit); the C2 pass counted zero real probes in two checks (since fixed); JetStream budget tight.
+- Not done (user decision): A3 (`netdev_max_backlog`), A5 (2 h at 235 pods).
+- 1.0 release notes: five `legacy-bridge` releases run on four image tags (see `docs/release-1.0.md`); the gateway listener is bound to the hostname `streaminsight.example.org` and `/api/health` is the gateway health check; charts accept `imagePullSecrets`; `deploy/platform/site.env` is the site substitution point; PostgreSQL backups: `pgdump-cronjobs.yaml.tmpl` or the barman example (section 6, "Backups go to NFS" is superseded).
 
 ### Cycle 15: health-service + node-agent
 
