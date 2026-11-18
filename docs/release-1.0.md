@@ -107,3 +107,33 @@ when the images were built); the production host was not changed.
 
 The web-ui chart now lists the seven new static files in `route.exactPaths` (icons, manifest, `theme-init.js`); an upgrade with `--reuse-values`
 from 1.0 would keep the old list, so pass the list or install fresh.
+
+## Release 1.1 (2026-11-18): email notification channel (cycle 17)
+
+Design: `docs/email-notification-design.md` (decisions in `docs/email-notification-open-questions.md`); code notes `docs/cycle17-stream-a.md` (monolith) and
+`docs/cycle17-stream-b.md` (service). Email destinations: plain SMTP (25/465/587/2525/1025, STARTTLS default) and Microsoft Graph (Microsoft 365); no EWS,
+no SMTP OAuth2, no IMAP. At most one email per minute per destination. Built by Kaniko from commit `d4a0425` (ECR 123456789012, us-east-1):
+
+| Component | Chart | App | Image tag | Digest |
+|---|---|---|---|---|
+| web-ui | 0.2.0 | 1.2.0 | web-ui: 1.2.0-d4a0425 | sha256:3d83d10c281abfc7753c96737dbfb37394b847efec68894ef15d5116afbfea62 |
+| legacy-core | 0.1.0 | 0.15.0 | legacy-core: 0.15.0-d4a0425 | sha256:b4ad5f65d6e6a4fda8355c7a4eb3dfcc45e1be80d02f78322e374a58491ad9b8 |
+| notification-service | 0.2.0 | 1.1.0 | notification-service: 1.1.0-d4a0425 | sha256:e686a1597d58f777aa374584dd852f82b108bf53fd7626071770597ab86fa06a |
+
+All other components are unchanged from the 1.0 table. Previous tags stay in ECR (web-ui 1.0.0-e8d8544 and 1.1.0-b9bad56; legacy-core 0.14.0-1eab3b9 and
+0.14.1-b9bad56; notification-service 1.0.3-5527ae3).
+
+**Rollback rule:** monolith 0.14.x and notification-service 1.0.x switch ALL notifications off when the settings contain an email destination. Remove the
+email destinations (or restore `notifications.json`) before downgrading.
+
+**Verification done:** offline tests (monolith 128 passed with the 12 UI tests skipped in the main run; service 199 passed); in-cluster smoke test of the three
+images; legacy-core 0.15.0 sent a real multipart email to a Mailpit catcher (no Bcc header on the wire, password not in API or logs). Not run: the full
+cluster gates (the platform was removed after release 1.0), notification-service against a database in the cluster, real Exchange or Microsoft 365, Outlook/Gmail
+rendering.
+
+**Lab monolith 192.0.2.159 upgraded 0.14.0 -> 0.15.0 on 2026-11-18 20:33 UTC** (user request): wheel `/tsanalyser/streaminsight-0150-release/streamscope-0.15.0-py3-none-any.whl`
+(sha256 `e0e85f1a17eb13177f2c9b94f6fb085468d10703c92835534b8dc8449d32790e`), backup `/tsanalyser/backups/streamscope-before-0.15.0-20261118T203325Z/`.
+After restart: service active, 16 of 16 streams running (same as before), Telegram destination and its rule intact, new UI files served, and an unsaved test email
+(through a temporary SSH tunnel to Mailpit, since removed) was accepted and arrived with the right time zone (EST). No email destination was saved on the lab.
+Rollback: restore `notifications.json` if an email destination was added, `pip install --no-deps --no-index --force-reinstall
+/tsanalyser/streaminsight-0140-release/streamscope-0.14.0-py3-none-any.whl`, restart.
