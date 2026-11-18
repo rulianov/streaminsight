@@ -1,6 +1,6 @@
 apiVersion: v2
 name: notification-service
-description: StreamInsight notification-service (Deployment, 2 replicas, one active through a coordination.k8s.io Lease plus a PostgreSQL fencing epoch). Teams / Slack / Telegram notifications for alarms, input outages and health, replacing the monolith's in-process notifier. Webhooks live in Secret si-notify-webhooks.
+description: StreamInsight notification-service (Deployment, 2 replicas, one active through a coordination.k8s.io Lease plus a PostgreSQL fencing epoch). Teams / Slack / Telegram / email (SMTP or Microsoft 365 Graph) notifications for alarms, input outages and health, replacing the monolith's in-process notifier. Webhook URLs, bot tokens, SMTP passwords and Graph client secrets live in Secret si-notify-webhooks.
 type: application
-version: 0.1.3
-appVersion: "1.0.3"
+version: 0.2.0
+appVersion: "1.1.0"

@@ -52,6 +52,9 @@ class Config:
     heartbeat_requires_healthy: bool
     test_mode: bool
     test_redirect: str
+    smtp_timeout_s: float
+    test_smtp_redirect: str
+    test_graph_redirect: str
     http_port: int
     db_pool_max: int
     db_pool_api: int
@@ -78,6 +81,16 @@ class Config:
         test_mode, redirect = _bool(e.get("NT_TEST_MODE"), False), e.get("NT_TEST_REDIRECT", "")
         if redirect and not test_mode:
             raise ValueError("NT_TEST_REDIRECT is refused unless NT_TEST_MODE=true")
+        smtp_redirect, graph_redirect = e.get("NT_TEST_SMTP_REDIRECT", ""), e.get("NT_TEST_GRAPH_REDIRECT", "")
+        if (smtp_redirect or graph_redirect) and not test_mode:
+            raise ValueError("NT_TEST_SMTP_REDIRECT and NT_TEST_GRAPH_REDIRECT are refused unless NT_TEST_MODE=true")
+        if smtp_redirect and not re.fullmatch(r"[A-Za-z0-9.-]+:\d{1,5}", smtp_redirect):
+            raise ValueError("NT_TEST_SMTP_REDIRECT must be host:port")
+        if graph_redirect and not re.fullmatch(r"https?://[^\s/]+", graph_redirect.rstrip("/")):
+            raise ValueError("NT_TEST_GRAPH_REDIRECT must be http(s)://host[:port]")
+        smtp_timeout = float(e.get("NT_SMTP_TIMEOUT_S", "10"))
+        if not 1 <= smtp_timeout <= 60:
+            raise ValueError("NT_SMTP_TIMEOUT_S must be between 1 and 60")
         from zoneinfo import ZoneInfo
         ZoneInfo(e.get("NT_SERVER_TIMEZONE", "America/New_York") or "America/New_York")     # fail at start on an unknown zone
         if int(e.get("NT_DB_POOL_MAX", "5")) < 2 or not 1 <= int(e.get("NT_DB_POOL_API", "2")) < int(e.get("NT_DB_POOL_MAX", "5")):
@@ -102,7 +115,7 @@ class Config:
             secret_name=e.get("NT_SECRET_NAME", "si-notify-webhooks"),
             default_instance=e.get("NT_DEFAULT_INSTANCE", "localhost.localdomain"),
             server_timezone=e.get("NT_SERVER_TIMEZONE", "America/New_York") or "America/New_York",     # production reference zone (EST -0500)
-            agent_version=e.get("NT_AGENT_VERSION", "0.14.0"),
+            agent_version=e.get("NT_AGENT_VERSION", "0.15.0"),
             max_alarm_age_s=float(e.get("NT_MAX_ALARM_AGE_S", "3600")),
             feed_stale_s=float(e.get("NT_FEED_STALE_S", "10")),
             probe_stale_s=float(e.get("NT_PROBE_STALE_S", "10")),
@@ -111,6 +124,9 @@ class Config:
             heartbeat_requires_healthy=_bool(e.get("NT_HEARTBEAT_REQUIRES_HEALTHY"), True),
             test_mode=test_mode,
             test_redirect=redirect.rstrip("/"),
+            smtp_timeout_s=smtp_timeout,
+            test_smtp_redirect=smtp_redirect,
+            test_graph_redirect=graph_redirect.rstrip("/"),
             http_port=int(e.get("NT_HTTP_PORT", "8080")),
             db_pool_max=int(e.get("NT_DB_POOL_MAX", "5")),          # hard cap of PostgreSQL connections per pod (si-pg max_connections is shared by every service)
             db_pool_api=int(e.get("NT_DB_POOL_API", "2")),          # of which for HTTP request threads; the rest is the leader loop, senders and heartbeat

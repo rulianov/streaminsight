@@ -31,10 +31,12 @@ def _exit_now(reason: str) -> None:
 class Runtime:
     def __init__(self, cfg: Config, store: PgStore, kube: Any, metrics: Metrics, feeds: Feeds, sources: dict[str, Any],
                  webhooks: WebhookSecrets, clock: Callable[[], float] = time.time, on_lost: Callable[[str], None] = _exit_now,
-                 start_background: bool = True, send: Callable[..., str] = http_request) -> None:
+                 start_background: bool = True, send: Callable[..., str] = http_request,
+                 send_email: Callable[..., str] | None = None) -> None:
         self.cfg, self.store, self.kube, self.metrics, self.feeds, self.sources, self.clock = cfg, store, kube, metrics, feeds, sources, clock
         self.on_lost = on_lost
         self.send = send
+        self.send_email = send_email
         self.start_background = start_background
         self.elector = LeaderElector(kube, cfg.namespace, cfg.lease_name, cfg.identity, cfg.lease_duration_s, cfg.lease_renew_s, cfg.lease_retry_s, clock)
         self.secret_cache = SecretCache(webhooks, clock)
@@ -78,7 +80,7 @@ class Runtime:
     def _activate(self) -> None:
         try:
             dispatcher = Dispatcher(self.cfg, self.store, self.sources, self.feeds, self.secret_cache, self.metrics, self.clock,
-                                    sender_factory=lambda epoch: Sender(self.cfg, self.store, self.secret_cache, epoch, self.metrics, send=self.send, clock=self.clock),
+                                    sender_factory=lambda epoch: Sender(self.cfg, self.store, self.secret_cache, epoch, self.metrics, send=self.send, clock=self.clock, **({"send_email": self.send_email} if self.send_email else {})),
                                     heartbeat=self.beat)
             dispatcher.takeover()
         except Exception as exc:                                   # noqa: BLE001  (database down: keep the Lease, try again at the next renewal)

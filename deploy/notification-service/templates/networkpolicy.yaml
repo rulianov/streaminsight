@@ -40,6 +40,16 @@ spec:
         - { protocol: TCP, port: {{ . }} }
         {{- end }}
     {{- end }}
+    {{- if and .Values.networkPolicy.allowMail (not .Values.scratch) }}
+    - to:                                    # email (cycle 17): SMTP relay or submission on the LAN or the internet, NOT the pod and service CIDRs (SSRF guard)
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{ toYaml .Values.networkPolicy.exceptCidrs | nindent 14 }}
+      ports:
+        {{- range .Values.networkPolicy.mailPorts }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+    {{- end }}
     {{- with .Values.networkPolicy.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

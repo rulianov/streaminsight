@@ -33,7 +33,7 @@ class Vendored(unittest.TestCase):
     def test_every_vendored_definition_is_identical(self):
         original, vendored = definitions(ORIGINAL), definitions(VENDORED)
         checked = [name for name in vendored if name not in EXCLUDED]
-        self.assertGreaterEqual(len(checked), 35)
+        self.assertGreaterEqual(len(checked), 90)                       # 97 segments with email (cycle 17)
         for name in checked:
             with self.subTest(name):
                 self.assertIn(name, original)
@@ -42,8 +42,39 @@ class Vendored(unittest.TestCase):
     def test_nothing_that_matters_is_missing(self):
         vendored = definitions(VENDORED)
         for name in ("render", "normalise", "normalise_channel", "public_channel", "instance", "http_request", "_when", "_duration", "_short", "_hint",
-                     "ALARMS", "HEALTH", "STYLE", "ORDER", "DEFAULTS", "TELEGRAM_TOKEN", "STARTUP_GRACE_S", "SIGNAL_LOSS_S", "RESTORE_AFTER_S", "DeliveryError"):
+                     "ALARMS", "HEALTH", "STYLE", "ORDER", "DEFAULTS", "TELEGRAM_TOKEN", "STARTUP_GRACE_S", "SIGNAL_LOSS_S", "RESTORE_AFTER_S", "DeliveryError",
+                     # cycle 17 (email), the names listed in docs/cycle17-stream-a.md
+                     "SECRET_FIELDS", "EMAIL_TRANSPORTS", "SMTP_SECURITY", "SMTP_PORTS", "SMTP_DEFAULT_PORT", "EMAIL_ADDR", "MAIL_HOST", "GUID", "EMAIL_CTRL",
+                     "MAX_RECIPIENTS", "EMAIL_ROWS", "MAX_CA_PEM", "SMTP_TIMEOUT_S", "GRAPH_LOGIN", "GRAPH_API", "GRAPH_SCOPE", "EMAIL_TINT", "EMAIL_WORD",
+                     "DEFAULT_SUBJECT_PREFIX", "_GRAPH_TOKENS", "_GRAPH_LOCK",
+                     "_header_text", "_forbidden_ip", "_addr", "_addresses", "_mail_host", "_plain", "_ca_pem", "normalise_email", "_is_server", "_email_counts",
+                     "_email_count_text", "_email_inputs", "_email_worst", "_email_subject", "_email_duration", "_email_code", "_email_safe_link", "_email_head",
+                     "_email_summary", "_email_zone", "_email_test_rows", "_email_ordered", "_email_text", "_email_html", "render_email", "_sample_items",
+                     "build_message", "_scrub", "_tls_context", "_check_addr", "_smtp_error", "_smtp_login", "_smtp_send", "_http_post", "_retry_after",
+                     "_graph_token", "_graph_send", "send_email"):
             self.assertIn(name, vendored)
+
+    def test_types_include_email_and_the_vendored_code_has_no_free_names(self):
+        """The generated module must be importable and self-contained: every global the vendored bodies read is defined or imported there."""
+        import builtins
+        tree = ast.parse(VENDORED.read_text())
+        defined = set(dir(builtins))
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.FunctionDef, ast.ClassDef)):
+                defined.add(n.name)
+            elif isinstance(n, ast.Import):
+                defined |= {a.asname or a.name.split(".")[0] for a in n.names}
+            elif isinstance(n, ast.ImportFrom):
+                defined |= {a.asname or a.name for a in n.names}
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                defined.add(n.id)
+            elif isinstance(n, ast.arg):
+                defined.add(n.arg)
+            elif isinstance(n, ast.ExceptHandler) and n.name:
+                defined.add(n.name)
+        free = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in defined}
+        self.assertEqual(free, set())
+        self.assertEqual(list(notify_vendored.TYPES), ["teams", "slack", "telegram", "email"])
 
     def test_the_generator_reproduces_the_file(self):
         import importlib.util
@@ -67,7 +98,7 @@ class Vendored(unittest.TestCase):
         try:
             self.assertEqual(notify_vendored._agent(), "StreamInsight/9.9.9")
         finally:
-            notify_vendored.set_agent_version("0.14.0")
+            notify_vendored.set_agent_version("0.15.0")
 
 
 if __name__ == "__main__":

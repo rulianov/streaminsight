@@ -31,6 +31,11 @@ NS = "streaminsight-staging"
 TEAMS = "https://prod-12.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?sig=SECRETSIG"
 SLACK = "https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXXXXXXXXXXXXXX"
 TOKEN = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ"
+PASSWORD = "Sup3r-secret-pw-8f3a"
+GRAPH_SECRET = "graph~secret.value-Zq81"
+TENANT = "contoso.onmicrosoft.com"
+CLIENT = "11111111-2222-3333-4444-555555555555"
+MAIL = "eeeeeeee"
 
 
 def make_cfg(schema: str, **env: str) -> Config:
@@ -44,6 +49,23 @@ def settings(**rule: Any) -> dict[str, Any]:
     return {"enabled": True, "group_window_s": 0, "max_per_minute": 60, "input_down_after_s": 10,
             "channels": [{"id": "aaaaaaaa", "type": "slack", "name": "NOC", "url": SLACK}],
             "rules": [{**base, **rule}]}
+
+
+def smtp_channel(**kw: Any) -> dict[str, Any]:
+    return {"id": MAIL, "type": "email", "name": "NOC mail", "transport": "smtp", "host": "smtp.corp.example", "port": 587, "security": "starttls", "auth": "login",
+            "username": "alerts@corp.example", "password": PASSWORD, "to": ["noc@corp.example", "oncall@corp.example"], **kw}
+
+
+def graph_channel(**kw: Any) -> dict[str, Any]:
+    return {"id": MAIL, "type": "email", "name": "M365", "transport": "graph", "tenant_id": TENANT, "client_id": CLIENT, "client_secret": GRAPH_SECRET,
+            "sender": "alerts@contoso.com", "to": ["noc@contoso.com"], **kw}
+
+
+def email_settings(channel: dict[str, Any] | None = None, **rule: Any) -> dict[str, Any]:
+    rule.setdefault("channels", [MAIL])
+    cfg = settings(**rule)
+    cfg["channels"] = [channel or smtp_channel()]
+    return cfg
 
 
 class ManualSender(Sender):
@@ -92,6 +114,9 @@ class Harness:
         self.skew = 0.0
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.fail = list(fail or [])
+        self.mails: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []      # (channel WITH secret as handed to the transport, payload, kwargs)
+        self.email_fail: list[Exception] = []
+        self.email_detail = "Accepted"
         self.streams = streams if streams is not None else []
         self.schema = schema or f"nt_test_{uuid.uuid4().hex[:10]}"
         self.cfg = make_cfg(self.schema, **env)
@@ -100,7 +125,7 @@ class Harness:
         self.kube = FakeKube()
         self.kube.make_secret(NS, self.cfg.secret_name)
         self.webhooks = WebhookSecrets(self.kube, NS, self.cfg.secret_name)
-        self.svc = SettingsService(self.cfg, self.store, self.webhooks, send=self.send, clock=lambda: self.now)
+        self.svc = SettingsService(self.cfg, self.store, self.webhooks, send=self.send, clock=lambda: self.now, send_email=self.send_email)
         self.metrics = Metrics()
         self.secrets = SecretCache(self.webhooks, lambda: self.now, min_refresh_s=0.0)
         self.feeds = types.SimpleNamespace(streams=lambda: self.streams, legacy_age=lambda: 0.0, kv_synced=True, last_streams={})
@@ -116,13 +141,19 @@ class Harness:
 
     # ------------------------------------------------------------------ wiring
     def make_sender(self, epoch: int) -> Sender:
-        return ManualSender(self.cfg, self.store, self.secrets, epoch, self.metrics, send=self.send, clock=lambda: self.now + self.skew)
+        return ManualSender(self.cfg, self.store, self.secrets, epoch, self.metrics, send=self.send, clock=lambda: self.now + self.skew, send_email=self.send_email)
 
     def send(self, url: str, payload: dict[str, Any] | None, timeout: float = 10) -> str:
         if self.fail:
             raise self.fail.pop(0)
         self.sent.append((url, payload))
         return "ok"
+
+    def send_email(self, channel: dict[str, Any], payload: dict[str, Any], **kwargs: Any) -> str:
+        if self.email_fail:
+            raise self.email_fail.pop(0)
+        self.mails.append((channel, payload, kwargs))
+        return self.email_detail
 
     # ------------------------------------------------------------------ driving
     def drain_outbox(self) -> None:

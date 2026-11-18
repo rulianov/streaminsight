@@ -31,6 +31,20 @@ class Hook(unittest.TestCase):
         self.assertEqual(_when(FALL + 3599), "Nov 01 01:59:59 EST")
         self.assertEqual(_when(FALL + 3600), "Nov 01 02:00:00 EST")
 
+    def test_email_clock_formats_used_by_the_vendored_email_code(self):
+        """%H:%M:%S, %Z and %z through the hook, `time.time` falling through (cycle 17: `_email_zone`, `build_message`, the Graph token cache)."""
+        import time as real_time
+        from notification_service.notify_vendored import _email_zone
+        tz.apply("server", "America/New_York")
+        self.assertEqual(_email_zone(SPRING - 1), "EST (UTC-05:00)")
+        self.assertEqual(_email_zone(SPRING), "EDT (UTC-04:00)")
+        tz.apply("zone:Asia/Kolkata", "America/New_York")
+        self.assertEqual(_email_zone(SPRING), "IST (UTC+05:30)")
+        tz.apply("utc", "America/New_York")
+        self.assertEqual(_email_zone(SPRING), "UTC (UTC+00:00)")
+        self.assertEqual(tzclock.strftime("%H:%M:%S", tzclock.localtime(SPRING)), "07:00:00")
+        self.assertAlmostEqual(tzclock.time(), real_time.time(), delta=5)
+
     def test_modes(self):
         tz.apply("utc", "America/New_York")
         self.assertEqual(_when(SPRING), "Mar 08 07:00:00 UTC")

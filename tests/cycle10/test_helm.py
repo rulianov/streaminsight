@@ -124,10 +124,11 @@ class MainRelease(unittest.TestCase):
     def test_network_policy_blocks_pod_and_service_cidrs(self):
         np = self.k["NetworkPolicy/notification-service"]["spec"]
         self.assertEqual(np["policyTypes"], ["Egress"])
-        internet = [r for r in np["egress"] if any("ipBlock" in t and t["ipBlock"]["cidr"] == "0.0.0.0/0" for t in r["to"])]
-        self.assertEqual(len(internet), 1)
+        wide = [r for r in np["egress"] if any("ipBlock" in t and t["ipBlock"]["cidr"] == "0.0.0.0/0" for t in r["to"])]
+        # cycle 17 (chart 0.2.0) adds a second wide rule for mail (25, 465, 587); the webhook rule is the one on 443 and 80, unchanged
+        internet = [r for r in wide if {p["port"] for p in r["ports"]} == {443, 80}]
+        self.assertEqual((len(internet), len(wide)), (1, 2))
         self.assertEqual(internet[0]["to"][0]["ipBlock"]["except"], ["10.42.0.0/16", "10.43.0.0/16"])
-        self.assertEqual({p["port"] for p in internet[0]["ports"]}, {443, 80})
         ports = {p["port"] for r in np["egress"] for p in r["ports"]}
         self.assertTrue({53, 4222, 5432, 6443} <= ports)
 

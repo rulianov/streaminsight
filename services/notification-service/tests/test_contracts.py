@@ -28,6 +28,26 @@ def missing(doc: dict, sch: dict) -> list[str]:
     return out
 
 
+class OpenApi(unittest.TestCase):
+    def test_openapi_is_valid_yaml_and_describes_email(self):
+        try:
+            import yaml
+        except ImportError:                                           # pragma: no cover (PyYAML is not a runtime dependency of the image)
+            self.skipTest("PyYAML not installed")
+        doc = yaml.safe_load((API.parent / "openapi.yaml").read_text())
+        self.assertEqual(doc["info"]["version"], (API.parents[1] / "VERSION").read_text().strip())
+        self.assertIn("/api/notifications/preview", doc["paths"])
+        self.assertIn("/api/notifications/test", doc["paths"])
+        one_of = doc["components"]["schemas"]["Channel"]["oneOf"]
+        self.assertEqual(len(one_of), 3)
+        email = doc["components"]["schemas"]["ChannelEmail"]["properties"]
+        for field in ("transport", "host", "password", "client_secret", "min_interval_s", "to", "tenant_id"):
+            self.assertIn(field, email)
+        self.assertTrue(email["password"]["writeOnly"] and email["client_secret"]["writeOnly"])
+        for ref in one_of:                                            # every $ref resolves
+            self.assertIn(ref["$ref"].rsplit("/", 1)[-1], doc["components"]["schemas"])
+
+
 class Contracts(unittest.TestCase):
     def test_schemas_are_json_and_describe_the_subjects(self):
         for name in ("alarm.recorded.schema.json", "health.event.schema.json", "state.kv.schema.json"):

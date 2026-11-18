@@ -16,13 +16,15 @@ from .config import Config
 from .engine import Delivery
 from .kube import KubeError
 from .log import log, redact
-from .notify_vendored import (ALARMS, HEALTH, TYPES, DeliveryError, _when, http_request, instance, normalise, normalise_channel, public_channel, render)
+from .notify_vendored import (ALARMS, HEALTH, SECRET_FIELDS, TYPES, DeliveryError, _addresses, _email_test_rows, _sample_items, _scrub, _when, build_message,
+                              http_request, instance, normalise, normalise_channel, public_channel, render, render_email, send_email)
 from .secrets import WebhookSecrets, fingerprint, secret_key, secret_value
 from . import delivery as dv
 from . import timezone as tz
 from .store import PgStore, SettingsConflict
 
 CONFLICT = "notification settings were changed elsewhere; reload the page"
+EMAIL_TESTS_PER_MINUTE = 10                               # design 7: a cheap per-pod brake on "send test" (the monolith has none)
 
 
 class DependencyError(Exception):
@@ -36,8 +38,10 @@ def revision_of(cfg_with_secrets: dict[str, Any]) -> str:
 
 class SettingsService:
     def __init__(self, cfg: Config, store: PgStore, secrets: WebhookSecrets, send: Callable[..., str] = http_request,
-                 clock: Callable[[], float] = time.time) -> None:
+                 clock: Callable[[], float] = time.time, send_email: Callable[..., str] = send_email) -> None:
         self.cfg, self.store, self.secrets, self.send, self.clock = cfg, store, secrets, send, clock
+        self.send_email = send_email
+        self._email_tests: list[float] = []
 
     # ------------------------------------------------------------------ timezone (runtime setting, no restart)
     def timezone_mode(self) -> str:
@@ -108,7 +112,7 @@ class SettingsService:
             full = {k: v for k, v in c.items() if k not in ("hint", "configured")}
             key = secret_key(c)
             if key in data:
-                full["url" if key.endswith(".url") else "bot_token"] = data[key]
+                full[key.rsplit(".", 1)[-1]] = data[key]            # url | bot_token | password | client_secret
             channels.append(full)
         return {**cfg, "channels": channels}
 
@@ -128,13 +132,15 @@ class SettingsService:
         wanted: set[str] = set()
         for channel in cfg["channels"]:
             key, value = secret_key(channel), secret_value(channel)
+            if not value:                                          # email without authentication: no key at all (a stale one is removed below)
+                continue
             wanted.add(key)
             fingerprints[key] = fingerprint(value)
             if secret_data.get(key) != value:
                 changes[key] = value
         for key in secret_data:
-            if key not in wanted and key.rsplit(".", 1)[-1] in ("url", "bot_token"):
-                changes[key] = None                                # a removed channel, or one whose type changed
+            if key not in wanted and key.rsplit(".", 1)[-1] in SECRET_FIELDS:
+                changes[key] = None                                # a removed channel, or one whose type or email transport changed
         try:
             secret_rv = self.secrets.update(changes) if changes else (row["secret_rv"] if row else None)
         except KubeError as exc:
@@ -160,14 +166,26 @@ class SettingsService:
             return redirect_url(url, self.cfg.test_redirect)
         return url
 
+    def _email_brake(self) -> None:
+        now = self.clock()
+        self._email_tests = [t for t in self._email_tests if now - t < 60]
+        if len(self._email_tests) >= EMAIL_TESTS_PER_MINUTE:
+            raise ValueError("too many test emails in the last minute; wait a moment")
+        self._email_tests.append(now)
+
     def test(self, data: dict[str, Any]) -> dict[str, Any]:
+        data = dict(data)
+        test_to = data.pop("test_to", "")                         # email only: send to this one address instead of the destination's lists
         self.apply_timezone()
         row = self.store.get_settings()
         secret_data, _rv = self._read_secrets()
         previous = self._with_secrets(row["cfg"], secret_data)
-        channel = normalise_channel(data, {c["id"]: c for c in previous["channels"]})
+        channel = normalise_channel(data, {c["id"]: c for c in previous["channels"]})       # D-9 (credential re-entry) is inside
         cfg = {**row["cfg"], "instance_name": row["cfg"].get("instance_name") or self.cfg.default_instance}
         now = self.clock()
+        redact(secret_value(channel))
+        if channel["type"] == "email":
+            return self._test_email(channel, cfg, test_to, now)
         item = {
             "severity": "ok",
             "subject": instance(cfg),
@@ -178,14 +196,12 @@ class SettingsService:
             "link": f"{cfg['public_url']}/#notifications" if cfg["public_url"] else "",
         }
         url, payload = render(channel, [item], cfg)
-        secret = secret_value(channel)
-        redact(secret)
         error = ""
         try:
             self.send(self._redirect(url), payload)
         except DeliveryError as exc:
             error = str(exc).replace(channel.get("bot_token") or "\0", "<token>")
-        view = {k: v for k, v in channel.items() if k not in ("url", "bot_token")}
+        view = {k: v for k, v in channel.items() if k not in SECRET_FIELDS}
         delivery = Delivery(channel_id=channel["id"], channel_name=channel["name"], body=json.dumps(payload), title="Test notification", subject="", count=1,
                             item_keys=[], snapshot={"channel": view, "cfg": {"public_url": cfg["public_url"], "instance_name": cfg["instance_name"]},
                                                     "items": [item]}, created_at=now, idem_key=f"test:{uuid.uuid4().hex}")
@@ -193,3 +209,61 @@ class SettingsService:
         if error:
             raise ValueError(f"{TYPES[channel['type']]} rejected the test: {error}")
         return {"ok": True}
+
+    def _test_email(self, channel: dict[str, Any], cfg: dict[str, Any], test_to: Any, now: float) -> dict[str, Any]:
+        """The monolith's `Notifier.test` for email: one attempt, to the destination's lists or to the single `test_to` address."""
+        from .sender import email_kwargs
+        if str(test_to or "").strip():
+            one = _addresses(test_to, channel["name"])
+            if len(one) != 1:
+                raise ValueError(f"{channel['name']}: “Send test to” takes one email address")
+            channel = {**channel, "to": one, "cc": [], "bcc": []}
+        self._email_brake()
+        item = {
+            "severity": "info",
+            "subject": "Example input",
+            "title": "Example — not a real alarm",
+            "text": "This row shows where an alarm would appear. Nothing is wrong.",
+            "meta": ["EXAMPLE", _when(now)],
+            "ts": now,
+            "link": f"{cfg['public_url']}/#notifications" if cfg["public_url"] else "",
+            "code": "EXAMPLE",
+            "priority": 3,
+        }
+        payload = render_email(channel, [item], cfg, test=_email_test_rows(channel))
+        error, detail = "", ""
+        try:
+            detail = str(self.send_email(channel, payload, **email_kwargs(self.cfg)))
+        except DeliveryError as exc:
+            error = dv.safe_error(_scrub(str(exc), channel))
+        detail = _scrub(detail, channel)
+        view = {k: v for k, v in channel.items() if k not in SECRET_FIELDS}
+        delivery = Delivery(channel_id=channel["id"], channel_name=channel["name"], body=json.dumps(payload), title="Test email", subject="", count=1,
+                            item_keys=[], snapshot={"channel": view, "cfg": {"public_url": cfg["public_url"], "instance_name": cfg["instance_name"]},
+                                                    "items": [item]}, created_at=now, idem_key=f"test:{uuid.uuid4().hex}")
+        note = detail if detail.startswith("partial:") else None
+        self.store.insert_direct(delivery, "test", "failed" if error else "sent", self.clock(), error or note)
+        if error:
+            raise ValueError(f"{TYPES[channel['type']]} rejected the test: {error}")
+        return {"ok": True, "detail": detail}
+
+    def preview(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Render a sample email for the draft destination without sending anything; no secret is needed or returned (monolith `Notifier.preview`)."""
+        draft = dict(data.get("channel") or {})
+        sample = data.get("sample", "burst")
+        if draft.get("type") != "email":
+            raise ValueError("preview is available for email destinations")
+        if sample not in ("single", "burst"):
+            raise ValueError("sample must be single or burst")
+        if not draft.get("name"):
+            draft["name"] = "Email"
+        self.apply_timezone()
+        row = self.store.get_settings()
+        cfg = {**row["cfg"], "instance_name": row["cfg"].get("instance_name") or self.cfg.default_instance}
+        for field in ("password", "client_secret"):                 # nothing is sent, so a missing secret is not an error here
+            if not str(draft.get(field) or "").strip():
+                draft[field] = "preview-only"
+        channel = normalise_channel(draft, {})
+        payload = render_email(channel, _sample_items(cfg, sample, self.clock()), cfg)
+        message = build_message(channel, payload)
+        return {"subject": payload["subject"], "text": payload["text"], "html": payload["html"], "bytes": len(message.as_bytes())}

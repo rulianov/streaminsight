@@ -1,10 +1,11 @@
 openapi: 3.0.3
 info:
   title: StreamInsight notification-service
-  version: 1.0.3
+  version: 1.1.0
   description: >
     The monolith's /api/notifications routes (same shapes, status codes and error texts; `path` is "postgresql:<schema>.settings") plus the additive
     /v1/notifications API. Every replica serves it; only the Lease holder sends. The route is OFF until the cluster gates pass.
+    1.1.0 adds the `email` destination type (SMTP or Microsoft 365 Graph) and POST /api/notifications/preview; the shapes of every existing route are unchanged.
 paths:
   /api/notifications:
     get:
@@ -20,11 +21,46 @@ paths:
               properties:
                 settings: {type: object}
                 revision: {type: string, description: "from GET; a mismatch is 400 'notification settings were changed elsewhere; reload the page'"}
-      responses: {"200": {description: the new public view}, "400": {description: validation error ({error})}, "503": {description: database or webhook Secret unavailable}}
+      responses: {"200": {description: the new public view}, "400": {description: "validation error ({error})"}, "503": {description: database or webhook Secret unavailable}}
   /api/notifications/test:
     post:
-      summary: Send one test message to a destination (one attempt, runs on the replica that took the request)
-      responses: {"200": {description: '{"ok": true}'}, "400": {description: '{error}, e.g. "Slack rejected the test: HTTP 404: no_service"'}}
+      summary: >
+        Send one test message to a destination (one attempt, runs on the replica that took the request). Body {channel, test_to?}. `test_to` (email only) is ONE
+        address that replaces the destination's To/Cc/Bcc for this test. Email answers {ok: true, detail}; a blank password or client secret is taken from the saved
+        destination only while host, port, username, security and tls_verify (SMTP) or tenant_id and client_id (Graph) are unchanged (D-9), else 400. At most 10 test
+        emails per minute per replica (400).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                channel: {$ref: '#/components/schemas/Channel'}
+                test_to: {type: string, description: "email only: one address"}
+      responses: {"200": {description: '{"ok": true} (email: also "detail")'}, "400": {description: '{error}, e.g. "Slack rejected the test: HTTP 404: no_service"'}}
+  /api/notifications/preview:
+    post:
+      summary: >
+        Render a sample email for a draft email destination without sending anything. Body {channel, sample: "single"|"burst"}. A missing secret is not an error and
+        no secret is returned. application/json only (400 "send settings as application/json").
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                channel: {$ref: '#/components/schemas/Channel'}
+                sample: {type: string, enum: [single, burst]}
+      responses:
+        "200":
+          description: rendered message
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [subject, text, html, bytes]
+                properties: {subject: {type: string}, text: {type: string}, html: {type: string}, bytes: {type: integer}}
+        "400": {description: '{error}'}
   /v1/notifications/status:
     get:
       summary: Leader, epoch, consumer lag, feed state, outbox counts
@@ -68,3 +104,61 @@ paths:
   /healthz: {get: {responses: {"200": {description: the tick (leader) or the Lease loop (standby) made progress within 30 s / 60 s}}}}
   /readyz: {get: {responses: {"200": {description: PostgreSQL reachable}}}}
   /metrics: {get: {responses: {"200": {description: Prometheus text}}}}
+components:
+  schemas:
+    Channel:
+      description: "A destination. Secrets (url, bot_token, password, client_secret) are write-only: they are accepted on save and test and NEVER returned (GET shows `hint` and `configured`)."
+      oneOf:
+        - {$ref: '#/components/schemas/ChannelTeamsSlack'}
+        - {$ref: '#/components/schemas/ChannelTelegram'}
+        - {$ref: '#/components/schemas/ChannelEmail'}
+    ChannelTeamsSlack:
+      type: object
+      required: [type, name]
+      properties:
+        id: {type: string}
+        type: {type: string, enum: [teams, slack]}
+        name: {type: string}
+        enabled: {type: boolean}
+        url: {type: string, writeOnly: true}
+    ChannelTelegram:
+      type: object
+      required: [type, name, chat_id]
+      properties:
+        id: {type: string}
+        type: {type: string, enum: [telegram]}
+        name: {type: string}
+        enabled: {type: boolean}
+        bot_token: {type: string, writeOnly: true}
+        chat_id: {type: string}
+        thread_id: {type: integer, nullable: true}
+    ChannelEmail:
+      type: object
+      required: [type, name, to]
+      properties:
+        id: {type: string}
+        type: {type: string, enum: [email]}
+        name: {type: string}
+        enabled: {type: boolean}
+        transport: {type: string, enum: [smtp, graph], default: smtp}
+        host: {type: string, description: smtp}
+        port: {type: integer, description: "smtp: 25, 465, 587, 2525 or 1025 (default by security)"}
+        security: {type: string, enum: [starttls, tls, none], default: starttls}
+        auth: {type: string, enum: [login, none], default: login}
+        username: {type: string}
+        password: {type: string, writeOnly: true, description: "smtp; kept in the Secret key <id>.password"}
+        tls_verify: {type: boolean, default: true}
+        ca_pem: {type: string}
+        tenant_id: {type: string, description: graph}
+        client_id: {type: string, description: graph}
+        client_secret: {type: string, writeOnly: true, description: "graph; kept in the Secret key <id>.client_secret"}
+        sender: {type: string, description: "graph: the mailbox the mail is sent from"}
+        from_addr: {type: string}
+        from_name: {type: string}
+        reply_to: {type: string}
+        to: {type: array, items: {type: string}}
+        cc: {type: array, items: {type: string}}
+        bcc: {type: array, items: {type: string}}
+        subject_prefix: {type: string, default: "[StreamInsight]"}
+        min_interval_s: {type: integer, minimum: 0, maximum: 3600, default: 60, description: "minimum seconds between two emails of this destination; everything meanwhile is merged into the next mail"}
+        format: {type: string, enum: [html, text], default: html}

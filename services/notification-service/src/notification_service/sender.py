@@ -8,6 +8,8 @@ the other channels).
 """
 from __future__ import annotations
 
+import json
+import re
 import threading
 import time
 from typing import Any, Callable
@@ -18,7 +20,8 @@ from .delivery import alarm_ids, safe_error
 from .kube import KubeError
 from .log import log, redact
 from .metrics import Metrics
-from .notify_vendored import DeliveryError, http_request
+from .notify_vendored import DeliveryError, _scrub, http_request, send_email
+from .secrets import secret_field
 from .secrets import SecretCache
 from .store import FencedError, PgStore
 
@@ -33,9 +36,15 @@ def redirect_url(url: str, base: str) -> str:
     return f"{b.scheme}://{b.netloc}{p.path}" + (f"?{p.query}" if p.query else "")
 
 
-def resolve_url(channel: dict[str, Any], secrets: SecretCache) -> tuple[str, str]:
-    """(url, secret) for a channel snapshot. Raises DeliveryError("destination is not configured") without leaking which key is missing."""
+def resolve(channel: dict[str, Any], secrets: SecretCache) -> tuple[str, str]:
+    """(target, secret) for a channel snapshot: the webhook URL (Teams, Slack), the Telegram sendMessage URL, or for email the host (SMTP) or sender (Graph)
+    with its password or client secret. Raises DeliveryError("destination is not configured") without leaking which key is missing."""
     cid, kind = channel["id"], channel["type"]
+    if kind == "email":
+        value = secrets.get(f"{cid}.{secret_field(channel)}") or ""
+        if not value and not (channel.get("transport", "smtp") == "smtp" and channel.get("auth") == "none"):
+            raise DeliveryError("destination is not configured")
+        return (channel.get("sender") if channel.get("transport") == "graph" else channel.get("host")) or "", value
     if kind in ("teams", "slack"):
         value = secrets.get(f"{cid}.url")
         if not value:
@@ -47,10 +56,26 @@ def resolve_url(channel: dict[str, Any], secrets: SecretCache) -> tuple[str, str
     return TELEGRAM_URL.format(token=token), token
 
 
+resolve_url = resolve                                     # the 1.0.x name
+
+
+def email_kwargs(cfg: Config) -> dict[str, Any]:
+    """Timeout, and in test mode (scratch release only; Config refuses the settings otherwise) the redirects to the mock mail server and the mock Graph."""
+    kwargs: dict[str, Any] = {"timeout": cfg.smtp_timeout_s}
+    if cfg.test_smtp_redirect:
+        host, _, port = cfg.test_smtp_redirect.rpartition(":")
+        kwargs["smtp_override"] = (host, int(port))
+    if cfg.test_graph_redirect:
+        kwargs["endpoints"] = {"login": cfg.test_graph_redirect, "api": cfg.test_graph_redirect + "/v1.0"}
+    return kwargs
+
+
 class Sender:
     def __init__(self, cfg: Config, store: PgStore, secrets: SecretCache, epoch: int, metrics: Metrics,
-                 send: Callable[..., str] = http_request, clock: Callable[[], float] = time.time) -> None:
+                 send: Callable[..., str] = http_request, clock: Callable[[], float] = time.time,
+                 send_email: Callable[..., str] = send_email) -> None:
         self.cfg, self.store, self.secrets, self.epoch, self.metrics, self.send, self.clock = cfg, store, secrets, epoch, metrics, send, clock
+        self.send_email = send_email
         self.stop_event = threading.Event()
         self.threads: dict[str, threading.Thread] = {}
         self._lock = threading.Lock()
@@ -64,16 +89,28 @@ class Sender:
         secret = ""
         started = time.monotonic()
         try:
-            url, secret = resolve_url(channel, self.secrets)
+            target, secret = resolve(channel, self.secrets)
+            if channel["type"] == "email":
+                full = {**channel, secret_field(channel): secret}
+                detail = self.send_email(full, json.loads(row["body"]), **self._email_kwargs())
+                self.metrics.observe("notify_delivery_seconds", time.monotonic() - started)
+                note = str(detail) if str(detail).startswith("partial:") else ""
+                if note:
+                    refused = re.match(r"partial: (\d+) of", note)
+                    self.metrics.inc("notify_email_recipients_refused_total", float(refused.group(1)) if refused else 1.0, channel=channel["id"])
+                    note = safe_error(_scrub(note, full))
+                return "sent", note, 0.0
             if self.cfg.test_redirect:
-                url = redirect_url(url, self.cfg.test_redirect)
+                target = redirect_url(target, self.cfg.test_redirect)
             # the body is the exact `json.dumps(payload)` of the monolith; http_request encodes its payload argument again, so decode first
-            import json
-            self.send(url, json.loads(row["body"]))
+            self.send(target, json.loads(row["body"]))
             self.metrics.observe("notify_delivery_seconds", time.monotonic() - started)
             return "sent", "", 0.0
         except DeliveryError as exc:
-            error = safe_error(str(exc).replace(secret or "\0", "<token>"))
+            if channel["type"] == "email":                  # raw, URL-encoded and base64 forms of every secret
+                error = safe_error(_scrub(str(exc), {**channel, secret_field(channel): secret}))
+            else:
+                error = safe_error(str(exc).replace(secret or "\0", "<token>"))
             if not exc.retry:
                 return "failed", error, 0.0
             attempt = row["attempts"]
@@ -84,6 +121,9 @@ class Sender:
             if self.clock() - row["created_at"] >= EXTENDED_WINDOW_S:
                 return "dead", error, 0.0
             return "retry", error, min(exc.retry_after or float(2 ** attempt), 300.0)
+
+    def _email_kwargs(self) -> dict[str, Any]:
+        return email_kwargs(self.cfg)
 
     def process(self, channel_id: str) -> tuple[bool, float]:
         """Claim and handle the head of the channel. Returns (handled, seconds to wait before looking again)."""
@@ -96,7 +136,7 @@ class Sender:
             outcome, error, delay = self.attempt(row)
             now = self.clock()
             if outcome == "sent":
-                self.store.mark_sent(row, self.epoch, now)
+                self.store.mark_sent(row, self.epoch, now, error or None)      # for email a `partial:` note (some recipients refused) rides on a sent row
                 self.metrics.inc("notify_deliveries_total", type=row["snapshot"]["channel"]["type"], outcome="sent")
                 self.metrics.observe("notify_end_to_end_seconds", max(0.0, now - min(
                     (i.get("ts", now) for i in row["snapshot"].get("items", [])), default=now)))

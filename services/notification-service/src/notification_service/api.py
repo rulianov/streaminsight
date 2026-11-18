@@ -148,13 +148,15 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
 
         def _post(self) -> None:
             path, _ = self._query()
-            if path in ("/api/notifications", "/api/notifications/test"):
+            if path in ("/api/notifications", "/api/notifications/test", "/api/notifications/preview"):
                 data = self._request_json()
                 # JSON-only forces a CORS preflight, so other sites cannot change destinations (app.py:367).
                 if self.headers.get_content_type() != "application/json":
                     raise ValueError("send settings as application/json")
                 if path.endswith("/test"):
-                    self._json(ctx.svc.test(data.get("channel") or {}))
+                    self._json(ctx.svc.test({**(data.get("channel") or {}), "test_to": data.get("test_to", "")}))
+                elif path.endswith("/preview"):
+                    self._json(ctx.svc.preview(data))
                 else:
                     self._json(ctx.svc.save(data.get("settings") or {}, data.get("revision")))
             elif path == "/v1/notifications/settings":

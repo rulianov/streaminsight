@@ -1,4 +1,5 @@
-"""The webhook Secret `si-notify-webhooks` (design 8): one key per channel, `<cid>.url` (Teams, Slack) or `<cid>.bot_token` (Telegram).
+"""The webhook Secret `si-notify-webhooks` (design 8): one key per channel, `<cid>.url` (Teams, Slack), `<cid>.bot_token` (Telegram), `<cid>.password` (email over
+SMTP) or `<cid>.client_secret` (email over Microsoft Graph; cycle 17, design 2.3).
 
 PostgreSQL never holds a URL or token, only the public hint and a SHA-256 fingerprint prefix. The Role allows get/update/patch on this one name:
 no list, watch or create, so the Secret is created (empty) by the chart. Writes are compare-and-swap on resourceVersion."""
@@ -13,12 +14,22 @@ from .kube import Conflict, Kube, KubeError, NotFound
 from .log import log, redact
 
 
+def secret_field(channel: dict[str, Any]) -> str:
+    """The channel field that holds the secret: type -> field, and for email the transport decides (smtp: password, graph: client_secret)."""
+    kind = channel["type"]
+    if kind in ("teams", "slack"):
+        return "url"
+    if kind == "email":
+        return "client_secret" if channel.get("transport") == "graph" else "password"
+    return "bot_token"
+
+
 def secret_key(channel: dict[str, Any]) -> str:
-    return f"{channel['id']}.{'url' if channel['type'] in ('teams', 'slack') else 'bot_token'}"
+    return f"{channel['id']}.{secret_field(channel)}"
 
 
 def secret_value(channel: dict[str, Any]) -> str:
-    return channel.get("url") or channel.get("bot_token") or ""
+    return str(channel.get(secret_field(channel)) or "")
 
 
 def fingerprint(value: str) -> str:

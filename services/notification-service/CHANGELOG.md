@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.1.0
+Email destinations (cycle 17, design `docs/email-notification-design.md`, monolith streamscope 0.15.0). Additive API, new channel type; every 1.0.x settings row and event is read unchanged.
+- New destination type `email`: plain SMTP (STARTTLS, TLS or none; account sign-in or relay by address) or Microsoft 365 through Graph `sendMail` (application permission `Mail.Send`).
+  HTML + text mails, a subject that names the worst severity and the inputs, one mail per grouped batch, no link unless `public_url` is set. Rendering and transports are the monolith's
+  functions, vendored byte for byte (`tools/vendor_notify.py` now copies 97 definitions, baseline `d4a0425`); the replay-parity test compares email payloads with the monolith's `Notifier`.
+- Pacing: `min_interval_s` per destination (default 60 s, 0-3600, every severity): a batch is held while the last mail is younger than the interval and everything meanwhile goes out in
+  the next mail. `sent_times` is persisted, so a take-over keeps the pacing. Webhooks are unchanged. Items carry the `since` field (input down time, digest window start).
+- Secrets: Secret `si-notify-webhooks` gains the keys `<id>.password` (SMTP) and `<id>.client_secret` (Graph); no key for relay without authentication; stale keys of any secret field are
+  removed on save (removed destination, changed type or transport). PostgreSQL keeps only fingerprints. Secrets are never in an API response, a log line, a metric label, `deliveries.body`
+  or `deliveries.snapshot` (leak test over every text column). D-9: a saved password or client secret is reused (save, test, preview) only while host, port, username, security, tls_verify
+  (SMTP) or tenant_id, client_id (Graph) are unchanged, else 400 "enter the password again".
+- Delivery: `send_email` on the sender thread with `NT_SMTP_TIMEOUT_S` (default 10). Retry classification is the vendored one (connect/timeout/4xx/Graph 429,503,504: retry; 5xx, 535, certificate,
+  Graph 400/403/404, invalid_client: fail). Parity (3 attempts) and extended policies, dead letter and manual retry apply. A partially refused send (`partial: n of m recipients refused`) is `sent`,
+  the note is the delivery log entry's error, and `notify_email_recipients_refused_total{channel}` counts the refusals. Errors are scrubbed of every form of the secret (raw, URL-encoded, base64).
+- API: `POST /api/notifications/preview {channel, sample: single|burst}` (nothing is sent, no secret needed or returned), `POST /api/notifications/test` accepts `test_to` (one address) and answers
+  `{ok, detail}` for email; at most 10 test emails per minute per replica (the monolith has no such limit). `api/openapi.yaml` gains the email schema.
+- Config: `NT_SMTP_TIMEOUT_S`, `NT_TEST_SMTP_REDIRECT=host:port`, `NT_TEST_GRAPH_REDIRECT=http(s)://host`, both redirects refused unless `NT_TEST_MODE=true`; `NT_AGENT_VERSION` default 0.15.0.
+- Chart 0.2.0: `networkPolicy.allowMail` (default true) and `mailPorts` [25, 465, 587] (second egress rule, same CIDR exceptions), `config.smtpTimeoutSeconds`, `testMode.smtpRedirect`,
+  `testMode.graphRedirect`.
+- **ROLLBACK RULE.** 1.0.x rejects an unknown destination type and `normalise()` is all-or-nothing: once an email destination exists, a 1.0.x release that loads the settings row switches ALL
+  notifications off ("... is invalid ...; notifications are off until it is saved again"). Before rolling back to 1.0.3: delete the email destinations (UI or API), or restore the pre-upgrade
+  settings row, and remove the `<id>.password` and `<id>.client_secret` keys from the Secret. Upgrading is always safe.
+
 ## 1.0.3
 - **Blocking fix**: PostgreSQL connections are bounded. 1.0.2 opened one connection per thread and never closed it; the API's ThreadingHTTPServer (a thread per request: probes, API, polling) leaked
   about 84 connections in 14 minutes across 4 pods and exhausted si-pg `max_connections=100`, which every service shares. Now two small `psycopg_pool` pools per pod: `bg` (leader loop, senders,

@@ -251,10 +251,11 @@ class PgStore:
                       "consecutive_failures = channel_stats.consecutive_failures + 1",
                       (cid, error, now))
 
-    def mark_sent(self, row: dict[str, Any], epoch: int, now: float) -> bool:
+    def mark_sent(self, row: dict[str, Any], epoch: int, now: float, note: str | None = None) -> bool:
+        """`note`: an email `partial:` text (some recipients refused); shown in the delivery log as the entry's error, the outcome stays `sent`."""
         with self.tx() as c:
-            n = c.execute("UPDATE deliveries SET state = 'sent', finished_at = %s, last_error = NULL WHERE id = %s AND state = 'sending' AND epoch = %s",
-                          (now, row["id"], epoch)).rowcount
+            n = c.execute("UPDATE deliveries SET state = 'sent', finished_at = %s, last_error = %s WHERE id = %s AND state = 'sending' AND epoch = %s",
+                          (now, note, row["id"], epoch)).rowcount
             if n:
                 self._stat(c, row["channel_id"], True, "", now)
         return bool(n)

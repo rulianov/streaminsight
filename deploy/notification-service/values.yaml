@@ -30,7 +30,8 @@ database:
 
 secrets:
   # The webhook Secret: created EMPTY by this chart when it does not exist (lookup; helm.sh/resource-policy keep) and filled only through the API or the import Job.
-  # NEVER put a webhook URL or a bot token in a values file or in git.
+  # Cycle 17: the same Secret also holds the email credentials, keys `<destination id>.password` (SMTP) and `<destination id>.client_secret` (Microsoft Graph). The chart creates NO key and
+  # needs no new RBAC (same name, same verbs). NEVER put a webhook URL, a bot token, an SMTP password or a client secret in a values file or in git.
   webhooksName: si-notify-webhooks
   create: true
 
@@ -45,7 +46,8 @@ config:
   defaultInstance: localhost.localdomain     # Q4 (decided): payloads show this when instance_name is empty (production parity)
   serverTimezone: America/New_York           # Q5 (decided): the production server zone (EST -0500). The ACTIVE zone is a runtime setting (utc | server | zone:<IANA>, default server):
                                              # POST /v1/notifications/settings {"timezone": ...}, no restart. tzdata is a pinned dependency of the image.
-  agentVersion: "0.14.0"                     # User-Agent StreamInsight/<version> (the legacy-core image version)
+  agentVersion: "0.15.0"                     # User-Agent StreamInsight/<version> (the legacy-core image version)
+  smtpTimeoutSeconds: 10                     # cycle 17: per socket operation of an SMTP send, and per Microsoft Graph request (1-60)
   maxAlarmAgeSeconds: 3600                   # Q6: recorded alarms older than this when processed are skipped and counted
   feedStaleSeconds: 10
   probeStaleSeconds: 10
@@ -55,10 +57,14 @@ config:
   drainSeconds: 10
   httpsProxy: ""                             # Q10: urllib honours it, as legacy does
 
-# Test mode (scratch release only): every outgoing webhook scheme and host is rewritten to `redirect`, path and query are kept.
+# Test mode (scratch release only): every outgoing webhook scheme and host is rewritten to `redirect`, path and query are kept. Cycle 17: email is redirected the same way,
+# `smtpRedirect` (host:port of a mail catcher such as Mailpit; the certificate is still checked against the destination's host) and `graphRedirect` (base URL of a Graph mock).
+# testMode.enabled needs at least one of the three; each of them needs testMode.enabled and a scratch release (chart `fail`).
 testMode:
   enabled: false
   redirect: ""                  # e.g. http://mock-webhook.si-c10-scratch.svc:8080
+  smtpRedirect: ""              # e.g. mailpit.si-c17-scratch.svc:1025
+  graphRedirect: ""             # e.g. http://mock-graph.si-c17-scratch.svc:8080
 
 resources:
   requests: { cpu: "50m", memory: 128Mi }
@@ -72,8 +78,9 @@ service:
   port: 80
 httpPort: 8080
 
-# Egress: DNS, NATS and PostgreSQL (streaminsight-data), the API server, and the internet on 80/443 EXCEPT the pod and service CIDRs (an SSRF through
-# heartbeat_url to in-cluster services is blocked; private LAN monitors stay reachable). k3s enforces NetworkPolicy with its embedded kube-router controller.
+# Egress: DNS, NATS and PostgreSQL (streaminsight-data), the API server, the internet on 80/443 EXCEPT the pod and service CIDRs (an SSRF through
+# heartbeat_url to in-cluster services is blocked; private LAN monitors stay reachable), and (cycle 17) mail on `mailPorts` to the same address space.
+# k3s enforces NetworkPolicy with its embedded kube-router controller. The mail server or relay must accept the NODE egress address (pods are SNATed; lab cluster: 192.0.2.105).
 networkPolicy:
   enabled: true
   dataNamespace: streaminsight-data
@@ -82,6 +89,9 @@ networkPolicy:
   apiServerPorts: [6443, 443]
   allowInternet: true                        # the scratch release sets false: its only way out is extraEgress (the mock)
   internetPorts: [443, 80]
+  allowMail: true                            # cycle 17: SMTP submission / relay and Microsoft Graph (443 is already in internetPorts). false for sites without email.
+                                             # Not rendered for a scratch release (its only way out is extraEgress, e.g. the mail catcher).
+  mailPorts: [25, 465, 587]                  # add 2525 or 1025 here if a relay listens there (the application accepts 25, 465, 587, 2525, 1025)
   exceptCidrs: ["10.42.0.0/16", "10.43.0.0/16"]
   extraEgress: []
 

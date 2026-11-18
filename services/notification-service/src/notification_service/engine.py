@@ -23,7 +23,7 @@ from typing import Any, Callable
 
 from . import tzclock as time          # `time.time` / `localtime` / `strftime`: the runtime timezone hook (tzclock.py)
 from .notify_vendored import (ALARMS, DEFAULTS, HEALTH, INPUT_STATE_CODES, PRIORITY_SEVERITY, RANK, RESTORE_AFTER_S, SIGNAL_LOSS_S, STARTUP_GRACE_S,
-                              STATEFUL_HEALTH, _duration, _short, _when, instance, render)
+                              STATEFUL_HEALTH, SECRET_FIELDS, _duration, _short, _when, instance, render)
 
 QUEUE_MAX = 10000
 
@@ -338,6 +338,7 @@ class Engine:
             "ts": now,
             "link": self._link(cfg, f"alarms/{sid}"),
             "code": "INPUT_DOWN" if down else "INPUT_RESTORED",
+            "since": state["down_since"],
             "key": f"i:{sid}:{'down' if down else 'up'}:{state['down_since']!r}",
         }
         targets: set[str] = set()
@@ -382,8 +383,9 @@ class Engine:
             text = f"Last: {sample['text']}" if sample["text"] else ""
             first_meta = sample["meta"][0]
         meta = [first_meta, f"{_when(window['first'])} – {time.strftime('%H:%M:%S', time.localtime(window['last']))}", instance(cfg)]
+        ts = window["last"] or sample["ts"]
         key = f"d:{rule['id']}:{':'.join(window['key'])}:{window['until']!r}"
-        return {**sample, "severity": "repeat", "title": title, "text": text, "meta": meta, "ts": window["last"] or sample["ts"], "key": key}
+        return {**sample, "severity": "repeat", "title": title, "text": text, "meta": meta, "ts": ts, "since": ts - rule["repeat_window_s"], "key": key}
 
     def _flush(self, cfg: dict[str, Any], now: float, flush_all: bool) -> None:
         channels = {c["id"]: c for c in cfg["channels"] if c["enabled"]}
@@ -397,15 +399,18 @@ class Engine:
             if not flush_all and now - items[0]["queued"] < cfg["group_window_s"]:
                 continue
             times = self.state.sent_times.setdefault(cid, deque())
-            while times and now - times[0] >= 60:
+            interval = channel.get("min_interval_s", 0) if channel["type"] == "email" else 0
+            while times and now - times[0] >= max(60, interval):
                 times.popleft()
-            if len(times) >= cfg["max_per_minute"] and not flush_all:
+            if interval and times and now - times[-1] < interval and not flush_all:
+                continue                                  # email pacing: everything meanwhile stays pending and goes out in the next mail
+            if sum(1 for t in times if now - t < 60) >= cfg["max_per_minute"] and not flush_all:
                 continue
             times.append(now)
             self.state.pending[cid] = []
             batch = [{k: v for k, v in i.items() if k != "_pid"} for i in items]
-            view = {k: v for k, v in channel.items() if k not in ("url", "bot_token", "hint", "configured")}
-            _url, payload = render({**view, "url": "", "bot_token": ""}, batch, cfg)         # secrets are added by the sender, never stored
+            view = {k: v for k, v in channel.items() if k not in (*SECRET_FIELDS, "hint", "configured")}
+            _url, payload = render({**view, **{f: "" for f in SECRET_FIELDS}}, batch, cfg)   # secrets are added by the sender, never stored
             title = items[0]["title"] if len(items) == 1 else f"{len(items)} notifications"
             subject = items[0]["subject"] if len(items) == 1 else ""
             keys = [i["key"] for i in batch]

@@ -18,7 +18,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "nt.validate" -}}
 {{- if and .Values.testMode.enabled (not .Values.scratch) -}}{{ fail "testMode.enabled is only allowed in a scratch release (scratch=true): the main release must never redirect webhooks" }}{{- end -}}
 {{- if and .Values.testMode.redirect (not .Values.testMode.enabled) -}}{{ fail "testMode.redirect needs testMode.enabled=true" }}{{- end -}}
-{{- if and .Values.testMode.enabled (not .Values.testMode.redirect) -}}{{ fail "testMode.enabled needs testMode.redirect (the in-cluster mock)" }}{{- end -}}
+{{- if and .Values.testMode.smtpRedirect (not .Values.testMode.enabled) -}}{{ fail "testMode.smtpRedirect needs testMode.enabled=true" }}{{- end -}}
+{{- if and .Values.testMode.graphRedirect (not .Values.testMode.enabled) -}}{{ fail "testMode.graphRedirect needs testMode.enabled=true" }}{{- end -}}
+{{- if and .Values.testMode.enabled (not .Values.testMode.redirect) (not .Values.testMode.smtpRedirect) (not .Values.testMode.graphRedirect) -}}{{ fail "testMode.enabled needs testMode.redirect (the in-cluster mock)" }}{{- end -}}
 {{- if and .Values.scratch (eq .Values.database.schema "notify") -}}{{ fail "a scratch release needs its own database.schema (not notify)" }}{{- end -}}
 {{- if and .Values.scratch (eq .Values.secrets.webhooksName "si-notify-webhooks") -}}{{ fail "a scratch release needs its own secrets.webhooksName (not si-notify-webhooks)" }}{{- end -}}
 {{- if and .Values.scratch .Values.networkPolicy.allowInternet -}}{{ fail "a scratch release must set networkPolicy.allowInternet=false" }}{{- end -}}
@@ -59,6 +61,7 @@ seccompProfile: { type: RuntimeDefault }
 - { name: NT_DEFAULT_INSTANCE, value: {{ .Values.config.defaultInstance | quote }} }
 - { name: NT_SERVER_TIMEZONE, value: {{ .Values.config.serverTimezone | quote }} }
 - { name: NT_AGENT_VERSION, value: {{ .Values.config.agentVersion | quote }} }
+- { name: NT_SMTP_TIMEOUT_S, value: {{ .Values.config.smtpTimeoutSeconds | quote }} }
 - { name: NT_MAX_ALARM_AGE_S, value: {{ .Values.config.maxAlarmAgeSeconds | quote }} }
 - { name: NT_FEED_STALE_S, value: {{ .Values.config.feedStaleSeconds | quote }} }
 - { name: NT_PROBE_STALE_S, value: {{ .Values.config.probeStaleSeconds | quote }} }
@@ -69,7 +72,15 @@ seccompProfile: { type: RuntimeDefault }
 - { name: NT_VERSION, value: {{ .Chart.AppVersion | quote }} }
 {{- if .Values.testMode.enabled }}
 - { name: NT_TEST_MODE, value: "true" }
-- { name: NT_TEST_REDIRECT, value: {{ .Values.testMode.redirect | quote }} }
+{{- with .Values.testMode.redirect }}
+- { name: NT_TEST_REDIRECT, value: {{ . | quote }} }
+{{- end }}
+{{- with .Values.testMode.smtpRedirect }}
+- { name: NT_TEST_SMTP_REDIRECT, value: {{ . | quote }} }
+{{- end }}
+{{- with .Values.testMode.graphRedirect }}
+- { name: NT_TEST_GRAPH_REDIRECT, value: {{ . | quote }} }
+{{- end }}
 {{- end }}
 {{- with .Values.config.httpsProxy }}
 - { name: HTTPS_PROXY, value: {{ . | quote }} }
