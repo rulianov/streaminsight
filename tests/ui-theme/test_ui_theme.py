@@ -289,7 +289,7 @@ class Palette(unittest.TestCase):
 
 class Versions(unittest.TestCase):
     def test_versions_consistent(self):
-        self.assertIn('version = "0.14.1"', (ROOT / "pyproject.toml").read_text())
+        self.assertIn('version = "0.15.0"', (ROOT / "pyproject.toml").read_text())
         self.assertEqual((ROOT / "services/web-ui/VERSION").read_text().strip(), "1.1.0")
         chart = (ROOT / "deploy/web-ui/Chart.yaml").read_text()
         self.assertIn('appVersion: "1.1.0"', chart)
