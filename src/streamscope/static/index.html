@@ -351,7 +351,7 @@
             <h1>Notifications</h1>
             <p>
               Send live alarms, input outages and server health to Microsoft
-              Teams, Slack and Telegram.
+              Teams, Slack, Telegram and email.
               <a href="/notifications-guide.html" target="_blank" rel="noopener"
                 >Step-by-step setup guide</a
               >
@@ -1480,6 +1480,10 @@
             ><input type="radio" name="type" value="telegram" /><span
               >Telegram</span
             ></label
+          ><label class="nt-type email"
+            ><input type="radio" name="type" value="email" /><span
+              >Email</span
+            ></label
           >
         </div>
         <label
@@ -1523,18 +1527,257 @@
             /></label>
           </div>
         </div>
+        <div data-for="email" class="nt-email">
+          <div class="nt-seg" role="radiogroup" aria-label="How to send the email">
+            <label
+              ><input type="radio" name="transport" value="smtp" checked /><span
+                >SMTP server</span
+              ></label
+            ><label
+              ><input type="radio" name="transport" value="graph" /><span
+                >Microsoft 365 (Graph)</span
+              ></label
+            >
+          </div>
+          <div data-tr="smtp" class="nt-grid2">
+            <label
+              >Server<input
+                name="host"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="smtp.example.com"
+            /></label>
+            <label
+              >Security<select name="security">
+                <option value="starttls">STARTTLS (port 587)</option>
+                <option value="tls">TLS (port 465)</option>
+                <option value="none">None (port 25, internal relay)</option>
+              </select></label
+            >
+            <label
+              >Port<input
+                name="port"
+                type="number"
+                min="1"
+                max="65535"
+                placeholder="587"
+            /></label>
+            <label
+              >Sign-in<select name="auth">
+                <option value="login">Account (user name and password)</option>
+                <option value="none">None (relay allows this server)</option>
+              </select></label
+            >
+            <label data-auth="login"
+              >User name<input
+                name="username"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="alerts@example.com"
+            /></label>
+            <label data-auth="login"
+              >Password<input
+                name="password"
+                type="password"
+                autocomplete="new-password"
+                spellcheck="false"
+            /></label>
+            <details class="nt-adv nt-span2">
+              <summary>Advanced TLS</summary>
+              <label
+                >Custom CA certificate (PEM, optional)<textarea
+                  name="ca_pem"
+                  rows="4"
+                  spellcheck="false"
+                  placeholder="-----BEGIN CERTIFICATE-----"
+                ></textarea
+              ></label>
+              <label class="check"
+                ><input name="insecure" type="checkbox" /> Do not verify the
+                server certificate (insecure)</label
+              >
+              <p class="nt-warn" id="nt-insecure-warn" hidden>
+                The connection is still encrypted, but anyone on the network
+                path can pose as the mail server and read the alerts and the
+                password. Prefer a custom CA certificate.
+              </p>
+            </details>
+          </div>
+          <div data-tr="graph" class="nt-grid2">
+            <label
+              >Directory (tenant) ID<input
+                name="tenant_id"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="contoso.onmicrosoft.com or a GUID"
+            /></label>
+            <label
+              >Application (client) ID<input
+                name="client_id"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="00000000-0000-0000-0000-000000000000"
+            /></label>
+            <label
+              >Client secret<input
+                name="client_secret"
+                type="password"
+                autocomplete="new-password"
+                spellcheck="false"
+            /></label>
+            <label
+              >Sender mailbox<input
+                name="sender"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="alerts@example.com"
+            /></label>
+            <p class="muted-text nt-span2">
+              Needs an Entra ID app with the application permission
+              <span class="mono">Mail.Send</span>, admin consent and a client
+              secret.
+              <a
+                href="/notifications-guide.html#email-m365"
+                target="_blank"
+                rel="noopener"
+                >Checklist</a
+              >
+            </p>
+          </div>
+          <div class="nt-grid2">
+            <label
+              >From address<input
+                name="from_addr"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="alerts@example.com"
+            /></label>
+            <label
+              >From name<input
+                name="from_name"
+                maxlength="80"
+                placeholder="StreamInsight"
+            /></label>
+            <label
+              >Reply-to (optional)<input
+                name="reply_to"
+                autocomplete="off"
+                spellcheck="false"
+            /></label>
+            <label
+              >Subject prefix<input
+                name="subject_prefix"
+                maxlength="40"
+                placeholder="[StreamInsight]"
+            /></label>
+          </div>
+          <div class="nt-recip" data-chips="to">
+            <label for="nt-chip-to">To</label>
+            <div class="nt-chips" data-chips-box="to">
+              <input
+                id="nt-chip-to"
+                data-chip-input="to"
+                autocomplete="off"
+                spellcheck="false"
+                aria-describedby="nt-recip-note"
+                placeholder="type or paste addresses, then Enter"
+              />
+            </div>
+          </div>
+          <div class="nt-grid2">
+            <div class="nt-recip" data-chips="cc">
+              <label for="nt-chip-cc">Cc</label>
+              <div class="nt-chips" data-chips-box="cc">
+                <input
+                  id="nt-chip-cc"
+                  data-chip-input="cc"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-describedby="nt-recip-note"
+                />
+              </div>
+            </div>
+            <div class="nt-recip" data-chips="bcc">
+              <label for="nt-chip-bcc">Bcc</label>
+              <div class="nt-chips" data-chips-box="bcc">
+                <input
+                  id="nt-chip-bcc"
+                  data-chip-input="bcc"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-describedby="nt-recip-note"
+                />
+              </div>
+            </div>
+          </div>
+          <p class="muted-text" id="nt-recip-note" role="status" aria-live="polite"></p>
+          <div class="nt-grid2">
+            <label
+              >Minimum time between emails<select name="min_interval_s">
+                <option value="0">No wait (every batch)</option>
+                <option value="30">30 seconds</option>
+                <option value="60">1 minute (recommended)</option>
+                <option value="120">2 minutes</option>
+                <option value="300">5 minutes</option>
+                <option value="900">15 minutes</option>
+              </select></label
+            >
+            <label
+              >Format<select name="format">
+                <option value="html">HTML and plain text</option>
+                <option value="text">Plain text only</option>
+              </select></label
+            >
+          </div>
+        </div>
         <p class="muted-text" id="nt-channel-help"></p>
         <label class="check"
           ><input name="enabled" type="checkbox" checked /> Enabled</label
         >
         <p id="nt-channel-status" role="status"></p>
-        <div class="dialog-actions">
+        <div class="dialog-actions nt-actions">
           <button type="button" id="nt-channel-test">Send test</button
+          ><label class="nt-testto" data-for="email"
+            ><span class="sr-only">Send test to</span
+            ><input
+              name="test_to"
+              type="email"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Send test to one address (optional)"
+          /></label
+          ><button type="button" id="nt-channel-preview" data-for="email">
+            Preview</button
           ><span class="spacer"></span
           ><button type="button" data-close>Cancel</button
           ><button class="primary" type="submit">Save destination</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="nt-preview-dialog" class="nt-preview-dialog" aria-labelledby="nt-preview-title">
+      <div class="nt-preview">
+        <div class="dialog-head">
+          <div>
+            <h2 id="nt-preview-title">Email preview</h2>
+            <p class="mono" id="nt-preview-subject"></p>
+          </div>
+          <button type="button" class="icon" id="nt-preview-close" aria-label="Close preview">×</button>
+        </div>
+        <div class="nt-preview-bar">
+          <div class="nt-seg" role="radiogroup" aria-label="Preview part">
+            <label><input type="radio" name="preview-part" value="html" checked /><span>HTML</span></label
+            ><label><input type="radio" name="preview-part" value="text" /><span>Text</span></label>
+          </div>
+          <div class="nt-seg" role="radiogroup" aria-label="Sample">
+            <label><input type="radio" name="preview-sample" value="burst" checked /><span>Several events</span></label
+            ><label><input type="radio" name="preview-sample" value="single" /><span>One event</span></label>
+          </div>
+          <span class="muted-text" id="nt-preview-size"></span>
+        </div>
+        <iframe id="nt-preview-frame" title="Rendered email" sandbox referrerpolicy="no-referrer"></iframe>
+        <pre id="nt-preview-text" hidden></pre>
+        <p class="muted-text">Sample events, nothing is sent. Mail programs differ: dark mode and fonts may look slightly different.</p>
+      </div>
     </dialog>
     <dialog id="nt-rule-dialog" class="nt-rule-dialog">
       <form id="nt-rule-form">

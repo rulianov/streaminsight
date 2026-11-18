@@ -1,0 +1,14 @@
+REPEATED · Input unstable — 6 more outages in 15 min — Movies East
+Nov 14 17:13:20 EST · lab-ny-01
+1 repeated
+Inputs down now: Movies East
+
+REPEATED (1)
+  17:13:20  Movies East — Input unstable — 6 more outages in 15 min
+            Currently receiving
+            INPUT_DOWN · 15 min
+
+Open: http://streaminsight.example/#alarms
+--
+Times are EST (UTC-05:00). StreamInsight lab-ny-01 · destination “NOC email” · sent because events matched your notification rules.
+This mailbox is not monitored; replies are not read.

@@ -1,0 +1,10 @@
+Subject: [StreamInsight] 3 critical, 2 warning, 1 repeated, 2 recovered · 5 inputs · lab-ny-01
+From: StreamInsight <alerts@corp.com>
+To: ops@corp.com
+Auto-Submitted: auto-generated
+X-Auto-Response-Suppress: All
+X-StreamInsight-Severity: critical
+X-StreamInsight-Instance: lab-ny-01
+X-StreamInsight-Count: 8
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0

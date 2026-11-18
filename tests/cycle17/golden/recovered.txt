@@ -1,0 +1,13 @@
+RESOLVED · Input restored — Sports 1 HD
+Nov 14 17:13:20 EST · lab-ny-01
+1 recovered
+
+RECOVERED (1)
+  17:13:20  Sports 1 HD — Input restored
+            Receiving again after 4 min
+            INPUT_RESTORED · 4 min
+
+Open: http://streaminsight.example/#alarms
+--
+Times are EST (UTC-05:00). StreamInsight lab-ny-01 · destination “NOC email” · sent because events matched your notification rules.
+This mailbox is not monitored; replies are not read.

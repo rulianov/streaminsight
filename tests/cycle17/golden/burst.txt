@@ -1,0 +1,42 @@
+CRITICAL · 8 notifications from 5 inputs and the server
+Nov 14 17:10:27 EST – 17:13:01 · lab-ny-01
+3 critical, 2 warning, 1 repeated, 2 recovered
+Inputs down now: Sports 1 HD, News 24
+Server: High CPU (warning)
+
+CRITICAL (3)
+  17:10:27  Sports 1 HD — Input down
+            No packets for 15 s
+            INPUT_DOWN · ongoing
+  17:11:46  News 24 — Input down
+            SRT/RIST connection lost; reconnecting
+            INPUT_DOWN · ongoing
+  17:12:08  Movies East — Continuity errors
+            CC discontinuity on PID 256 (0x0100), 12 packets
+            P1 · CC_error
+
+WARNING (2)
+  17:11:04  Kids Channel — PCR accuracy
+            PCR accuracy 620 ns exceeds 500 ns on PID 4097 (0x1001)
+            P2 · PCR_ACCURACY
+  17:12:36  lab-ny-01 (server) — High CPU
+            CPU 93% for 2 min (threshold 90%)
+            HIGH_CPU · ongoing
+
+REPEATED (1)
+  17:12:47  Movies East — Continuity errors repeated 14× in 15 min
+            Last: CC discontinuity on PID 256 (0x0100)
+            P1 · CC_error · 15 min
+
+RECOVERED (2)
+  17:11:31  Weather Now — Input restored
+            Receiving again after 4 min
+            INPUT_RESTORED · 4 min
+  17:13:01  lab-ny-01 (server) — Disk space low — recovered
+            /data 71% used
+            DISK_LOW_OK
+
+Open: http://streaminsight.example/#alarms
+--
+Times are EST (UTC-05:00). StreamInsight lab-ny-01 · destination “NOC email” · sent because events matched your notification rules.
+This mailbox is not monitored; replies are not read.

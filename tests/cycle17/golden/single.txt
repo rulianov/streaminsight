@@ -1,0 +1,14 @@
+CRITICAL · Input down — Sports 1 HD
+Nov 14 17:13:20 EST · lab-ny-01
+1 critical
+Inputs down now: Sports 1 HD
+
+CRITICAL (1)
+  17:13:20  Sports 1 HD — Input down
+            No packets for 15 s
+            INPUT_DOWN · ongoing
+
+Open: http://streaminsight.example/#alarms
+--
+Times are EST (UTC-05:00). StreamInsight lab-ny-01 · destination “NOC email” · sent because events matched your notification rules.
+This mailbox is not monitored; replies are not read.

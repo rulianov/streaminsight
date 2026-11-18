@@ -67,7 +67,7 @@
       .note { border-left: 4px solid var(--blue); background: var(--note-bg); padding: 8px 12px; border-radius: 4px; }
       .warn { border-left: 4px solid var(--amber); background: var(--warn-bg); padding: 8px 12px; border-radius: 4px; }
       .tag { display: inline-block; font: 600 12px var(--mono); color: #fff; border-radius: 3px; padding: 1px 6px; }
-      .teams { background: #5b5fc7; } .slack { background: #611f69; } .telegram { background: #229ed9; }
+      .teams { background: #5b5fc7; } .slack { background: #611f69; } .telegram { background: #229ed9; } .email { background: #0b6b5f; }
       .examples { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; }
       .msg { border: 1px solid var(--line); border-left: 5px solid var(--line); border-radius: 5px; padding: 8px 12px; font-size: 14px; background: var(--panel); }
       .msg b { display: block; }
@@ -79,7 +79,7 @@
   <body>
     <header>
       <h1>StreamInsight notifications — setup guide</h1>
-      <p>Microsoft Teams · Slack · Telegram · heartbeat monitoring</p>
+      <p>Microsoft Teams · Slack · Telegram · email · heartbeat monitoring</p>
     </header>
     <main>
       <nav class="toc">
@@ -90,6 +90,7 @@
           <li><a href="#teams">Microsoft Teams</a></li>
           <li><a href="#slack">Slack</a></li>
           <li><a href="#telegram">Telegram</a></li>
+          <li><a href="#email">Email (SMTP, on-premises Exchange, Microsoft 365)</a></li>
           <li><a href="#configure">Configure StreamInsight: destinations and rules</a></li>
           <li><a href="#storm">Repeats, bursts and storm control</a></li>
           <li><a href="#heartbeat">Heartbeat: get alerted if StreamInsight itself dies</a></li>
@@ -103,7 +104,7 @@
         <h2>1. How notifications work</h2>
         <p>Open the <b>Notifications</b> tab. Everything is configured there; no file editing or restart is needed.</p>
         <ul>
-          <li><b>Destinations</b> are where messages go: a Teams channel or chat, a Slack channel, or a Telegram group, channel or private chat. You can add several of each.</li>
+          <li><b>Destinations</b> are where messages go: a Teams channel or chat, a Slack channel, a Telegram group, channel or private chat, or a list of email addresses. You can add several of each.</li>
           <li><b>Rules</b> decide <i>what</i> is sent <i>where</i>. Each rule picks:
             <ul>
               <li>one or more destinations;</li>
@@ -122,12 +123,13 @@
 
       <section id="network">
         <h2>2. Before you start: network access</h2>
-        <p>The StreamInsight server sends messages directly with HTTPS (TCP 443). Allow outbound access to the hosts for the apps you use:</p>
+        <p>The StreamInsight server sends messages directly: HTTPS (TCP 443) for the chat apps, and the mail ports for email. Allow outbound access to the hosts for the apps you use:</p>
         <table>
           <tr><th>App</th><th>Hosts</th></tr>
           <tr><td><span class="tag teams">Teams</span></td><td><code>*.logic.azure.com</code> and <code>*.powerplatform.com</code> (the host is part of your workflow URL)</td></tr>
           <tr><td><span class="tag slack">Slack</span></td><td><code>hooks.slack.com</code></td></tr>
           <tr><td><span class="tag telegram">Telegram</span></td><td><code>api.telegram.org</code></td></tr>
+          <tr><td><span class="tag email">Email</span></td><td>your mail server on TCP <code>25</code>, <code>465</code> or <code>587</code> (also <code>2525</code> and <code>1025</code>); for Microsoft 365 with Graph: <code>login.microsoftonline.com</code> and <code>graph.microsoft.com</code> on 443. In Kubernetes the mail server sees the <b>node’s</b> address, so allow the cluster nodes’ egress IPs on the relay.</td></tr>
         </table>
         <p>Quick check from the server:</p>
         <pre>curl -sS -o /dev/null -w "%{http_code}\n" https://api.telegram.org
@@ -230,10 +232,68 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
         </ul>
       </section>
 
-      <section id="configure">
-        <h2>6. Configure StreamInsight: destinations and rules</h2>
+      <section id="email">
+        <h2>6. <span class="tag email">Email</span></h2>
+        <p>One email is sent per batch of events, with a summary on top and a table of events, so a burst becomes one readable message. Each email destination sends at most <b>one email per minute</b> (adjustable per destination, for every severity): events in between are collected into the next email and nothing is dropped. The first event after a quiet period is sent at once. A plain-text part is always included. Emails carry no links back to StreamInsight unless you set <b>StreamInsight address for links</b> in the delivery settings.</p>
+        <h3>Step 1 — choose how to send</h3>
+        <table>
+          <tr><th>Your mail</th><th>Choose</th></tr>
+          <tr><td>Microsoft 365 / Exchange Online</td><td><b>Microsoft 365 (Graph)</b> — no mailbox password, see below</td></tr>
+          <tr><td>On-premises Exchange</td><td><b>SMTP server</b> — a receive connector (see below)</td></tr>
+          <tr><td>Postfix, Zimbra, a corporate relay, Gmail, any SMTP provider</td><td><b>SMTP server</b></td></tr>
+        </table>
+        <h3>SMTP server</h3>
+        <ul>
+          <li><b>Security</b>: <b>STARTTLS</b> (port 587, default), <b>TLS</b> (port 465) or <b>None</b> (port 25, only for an internal relay). The server certificate and host name are checked. If your server uses an internal certificate authority, paste its certificate under <b>Advanced TLS</b> (PEM text, never a private key). “Do not verify the server certificate” exists for emergencies only: the connection is encrypted but can be impersonated.</li>
+          <li><b>Sign-in</b>: user name and password, which are only sent over STARTTLS or TLS. A relay that trusts the StreamInsight server’s IP address can use <b>None</b>.</li>
+          <li>The <b>From address</b> usually has to be the account or an address the account may send as; many servers answer <i>550 5.7.1</i> or <i>5.7.60</i> otherwise.</li>
+          <li>Gmail / Google Workspace: use <code>smtp.gmail.com</code>, STARTTLS 587, and an <b>app password</b> (needs 2-Step Verification), or the Workspace SMTP relay for your server’s IP address.</li>
+          <li><b>On-premises Exchange</b>: either create a receive connector that allows the StreamInsight server’s IP address (anonymous relay, port 25, STARTTLS offered) or use the default client connector on port 587 with an account.</li>
+          <li>Basic SMTP sign-in (user name and password) to Microsoft 365 is <b>disabled by default from the end of December 2026</b> and app passwords use the same mechanism. Use Graph for Microsoft 365.</li>
+        </ul>
+      </section>
+
+      <section id="email-m365">
+        <h3>Microsoft 365 (Graph)</h3>
+        <p>An Entra ID administrator does this once:</p>
         <ol>
-          <li>Add one or more <b>destinations</b> (sections 3–5) and confirm each with <b>Send test</b>.</li>
+          <li>Microsoft Entra admin centre → <b>App registrations</b> → <b>New registration</b> (single tenant). Note the <b>Application (client) ID</b> and <b>Directory (tenant) ID</b>.</li>
+          <li><b>API permissions</b> → Microsoft Graph → <b>Application permissions</b> → <code>Mail.Send</code> → <b>Grant admin consent</b>.</li>
+          <li>Restrict the app to the one sender mailbox with <b>RBAC for Applications</b> in Exchange Online (otherwise <code>Mail.Send</code> allows sending as any mailbox).</li>
+          <li><b>Certificates &amp; secrets</b> → <b>New client secret</b>. Copy the value at once and note the <b>expiry date</b>: mail stops when it expires.</li>
+          <li>The sender must be a licensed or shared mailbox. In StreamInsight enter tenant, client ID, the secret and the sender mailbox (its user principal name).</li>
+        </ol>
+        <p>Messages are saved in the sender mailbox’s Sent Items.</p>
+      </section>
+
+      <section id="email-common">
+        <h3>Step 2 — recipients and test</h3>
+        <ol>
+          <li>Type or paste addresses into <b>To</b>, <b>Cc</b> and <b>Bcc</b> (comma, semicolon or Enter makes an entry; up to 50 in total). Red entries are not valid addresses.</li>
+          <li><b>Preview</b> shows the email with sample events without sending anything. <b>Send test</b> sends a real test email; fill <b>Send test to</b> to test with one address instead of the whole list.</li>
+          <li>The result names what the server said, for example <i>Accepted by smtp.example.com:587 for 3 recipients</i>.</li>
+        </ol>
+        <h3>Who gets what</h3>
+        <p>Filters belong to rules, not destinations. For different audiences create one email destination and one rule per audience (for example NOC list: all P1 alarms; engineering list: health only).</p>
+        <h3>Email troubleshooting</h3>
+        <table>
+          <tr><th>Message</th><th>Meaning</th></tr>
+          <tr><td>535 … rejected the user name or password</td><td>Wrong password, or the server wants an app password. The password is never shown again: enter it again after changing server or account.</td></tr>
+          <tr><td>530 … STARTTLS or a sign-in first</td><td>The server requires authentication. Choose STARTTLS and an account.</td></tr>
+          <tr><td>550 5.7.1 relay denied / 5.7.60 SendAs denied</td><td>The server does not relay for this address, or the From address is not allowed for this account.</td></tr>
+          <tr><td>certificate not trusted</td><td>Add your CA certificate under Advanced TLS, or check that the Server field is the name in the certificate.</td></tr>
+          <tr><td>server does not offer STARTTLS</td><td>Choose TLS or None; StreamInsight never falls back to unencrypted sign-in.</td></tr>
+          <tr><td>client secret rejected or expired</td><td>Create a new secret in Entra ID and enter it again.</td></tr>
+          <tr><td>HTTP 403 (Graph)</td><td>Mail.Send is not granted, or the sender mailbox is outside the app’s RBAC scope.</td></tr>
+          <tr><td>recipients refused</td><td>Some addresses were rejected by the server. The others still received the email; the log shows which.</td></tr>
+        </table>
+        <div class="note">SPF, DKIM and DMARC are the mail server’s job. Send from a domain whose records cover your server, or messages may land in spam. Replies are not read.</div>
+      </section>
+
+      <section id="configure">
+        <h2>7. Configure StreamInsight: destinations and rules</h2>
+        <ol>
+          <li>Add one or more <b>destinations</b> (sections 3–6) and confirm each with <b>Send test</b>.</li>
           <li>Select <b>+ Add rule</b>. The new rule starts with a sensible default:
             <i>all inputs · input down/restored · P1 alarms · health warnings · recovery messages · repeats once per 15 minutes with a summary</i>.</li>
           <li>Adjust it:
@@ -259,7 +319,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
       </section>
 
       <section id="storm">
-        <h2>7. Repeats, bursts and storm control</h2>
+        <h2>8. Repeats, bursts and storm control</h2>
         <p>Three independent mechanisms prevent a flood of messages:</p>
         <ol>
           <li><b>Repeat suppression (per rule).</b> The first occurrence of an alarm type on an input is sent immediately. Further occurrences of the same type on the same input within the chosen period (1 min … 24 h) are counted, not sent. If <b>send one summary</b> is ticked, one message at the end of the period reports them, for example
@@ -272,7 +332,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
       </section>
 
       <section id="heartbeat">
-        <h2>8. Heartbeat: get alerted if StreamInsight itself dies</h2>
+        <h2>9. Heartbeat: get alerted if StreamInsight itself dies</h2>
         <p>A program cannot send a message after it has crashed or the server has lost power. StreamInsight covers this two ways:</p>
         <ul>
           <li>On the next start it reports what happened: <b>Service crashed</b> (no clean shutdown) or <b>Server rebooted</b> — enable <i>Server and service health</i> in a rule.</li>
@@ -288,7 +348,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
       </section>
 
       <section id="examples">
-        <h2>9. What the messages look like</h2>
+        <h2>10. What the messages look like</h2>
         <p>Messages are short: a coloured title with the source and what happened, one line of detail, and a small footer with codes, time and server. The colour bar (Slack), card header (Teams) or emoji (all apps) shows severity.</p>
         <div class="examples">
           <div class="msg c"><b>🔴 HBO East — Input down</b>No packets for 16 s<br /><small>since Oct 29 14:03:09 EDT · tsanalyser-01 · Open in StreamInsight</small></div>
@@ -301,7 +361,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
       </section>
 
       <section id="troubleshooting">
-        <h2>10. Troubleshooting</h2>
+        <h2>11. Troubleshooting</h2>
         <p>Every delivery is listed under <b>Recent deliveries</b> on the Notifications page, and the last error is shown on each destination card. Failed deliveries are retried up to three times (Telegram and Teams “slow down” answers are respected).</p>
         <table>
           <tr><th>Message</th><th>Cause and fix</th></tr>
@@ -321,10 +381,11 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
       </section>
 
       <section id="security">
-        <h2>11. Security and where settings are stored</h2>
+        <h2>12. Security and where settings are stored</h2>
         <ul>
           <li>Settings are stored on the server in <code>notifications.json</code> next to the database (default <code>/tsanalyser/lib/streamscope/notifications.json</code>; change it with <code>"notifications_file"</code> in <code>config.json</code>). The file is readable only by the service account (mode 0600). It is not part of <code>config.json</code>, so input configuration backups stay free of secrets.</li>
           <li>Webhook URLs and bot tokens are <b>write-only</b> in the web page: after saving, only the host and the last four characters are shown. To change one, paste the new value; leaving the field blank keeps the saved value.</li>
+          <li>Email passwords and Microsoft 365 client secrets are stored in <code>notifications.json</code> (mode 0600, or the Kubernetes Secret in a cluster), never shown again and never sent in API responses. Because anyone who can open the page could point a destination at their own server, a saved password is only reused while the server, port, user name and security stay the same; after changing them you must enter it again.</li>
           <li>Only genuine Teams (<code>logic.azure.com</code>, <code>powerplatform.com</code>), Slack (<code>hooks.slack.com</code>) and Telegram endpoints are accepted, so alarm data cannot be sent to arbitrary servers. Redirects are not followed.</li>
           <li>Settings changes require a JSON request, so other web sites open in the operator’s browser cannot change destinations. Anyone who can open StreamInsight can still change its settings, as with inputs — restrict network access to the StreamInsight web port accordingly.</li>
           <li>Treat webhook URLs and bot tokens like passwords. If one leaks, revoke it in Teams (delete the workflow), Slack (remove the webhook) or Telegram (@BotFather → <kbd>/revoke</kbd>) and paste the new one.</li>

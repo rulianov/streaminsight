@@ -1,0 +1,164 @@
+CRITICAL · 60 notifications from 60 inputs
+Nov 14 17:03:20 EST – 17:08:15 · lab-ny-01
+20 critical, 40 warning
+
+CRITICAL (20)
+  17:03:20  Input 00 — Packet loss
+            0 packets lost
+            P1 · PACKET_LOSS
+  17:03:35  Input 03 — Packet loss
+            3 packets lost
+            P1 · PACKET_LOSS
+  17:03:50  Input 06 — Packet loss
+            6 packets lost
+            P1 · PACKET_LOSS
+  17:04:05  Input 09 — Packet loss
+            9 packets lost
+            P1 · PACKET_LOSS
+  17:04:20  Input 12 — Packet loss
+            12 packets lost
+            P1 · PACKET_LOSS
+  17:04:35  Input 15 — Packet loss
+            15 packets lost
+            P1 · PACKET_LOSS
+  17:04:50  Input 18 — Packet loss
+            18 packets lost
+            P1 · PACKET_LOSS
+  17:05:05  Input 21 — Packet loss
+            21 packets lost
+            P1 · PACKET_LOSS
+  17:05:20  Input 24 — Packet loss
+            24 packets lost
+            P1 · PACKET_LOSS
+  17:05:35  Input 27 — Packet loss
+            27 packets lost
+            P1 · PACKET_LOSS
+  17:05:50  Input 30 — Packet loss
+            30 packets lost
+            P1 · PACKET_LOSS
+  17:06:05  Input 33 — Packet loss
+            33 packets lost
+            P1 · PACKET_LOSS
+  17:06:20  Input 36 — Packet loss
+            36 packets lost
+            P1 · PACKET_LOSS
+  17:06:35  Input 39 — Packet loss
+            39 packets lost
+            P1 · PACKET_LOSS
+  17:06:50  Input 42 — Packet loss
+            42 packets lost
+            P1 · PACKET_LOSS
+  17:07:05  Input 45 — Packet loss
+            45 packets lost
+            P1 · PACKET_LOSS
+  17:07:20  Input 48 — Packet loss
+            48 packets lost
+            P1 · PACKET_LOSS
+  17:07:35  Input 51 — Packet loss
+            51 packets lost
+            P1 · PACKET_LOSS
+  17:07:50  Input 54 — Packet loss
+            54 packets lost
+            P1 · PACKET_LOSS
+  17:08:05  Input 57 — Packet loss
+            57 packets lost
+            P1 · PACKET_LOSS
+
+WARNING (40)
+  17:03:25  Input 01 — Packet loss
+            1 packets lost
+            P2 · PACKET_LOSS
+  17:03:30  Input 02 — Packet loss
+            2 packets lost
+            P2 · PACKET_LOSS
+  17:03:40  Input 04 — Packet loss
+            4 packets lost
+            P2 · PACKET_LOSS
+  17:03:45  Input 05 — Packet loss
+            5 packets lost
+            P2 · PACKET_LOSS
+  17:03:55  Input 07 — Packet loss
+            7 packets lost
+            P2 · PACKET_LOSS
+  17:04:00  Input 08 — Packet loss
+            8 packets lost
+            P2 · PACKET_LOSS
+  17:04:10  Input 10 — Packet loss
+            10 packets lost
+            P2 · PACKET_LOSS
+  17:04:15  Input 11 — Packet loss
+            11 packets lost
+            P2 · PACKET_LOSS
+  17:04:25  Input 13 — Packet loss
+            13 packets lost
+            P2 · PACKET_LOSS
+  17:04:30  Input 14 — Packet loss
+            14 packets lost
+            P2 · PACKET_LOSS
+  17:04:40  Input 16 — Packet loss
+            16 packets lost
+            P2 · PACKET_LOSS
+  17:04:45  Input 17 — Packet loss
+            17 packets lost
+            P2 · PACKET_LOSS
+  17:04:55  Input 19 — Packet loss
+            19 packets lost
+            P2 · PACKET_LOSS
+  17:05:00  Input 20 — Packet loss
+            20 packets lost
+            P2 · PACKET_LOSS
+  17:05:10  Input 22 — Packet loss
+            22 packets lost
+            P2 · PACKET_LOSS
+  17:05:15  Input 23 — Packet loss
+            23 packets lost
+            P2 · PACKET_LOSS
+  17:05:25  Input 25 — Packet loss
+            25 packets lost
+            P2 · PACKET_LOSS
+  17:05:30  Input 26 — Packet loss
+            26 packets lost
+            P2 · PACKET_LOSS
+  17:05:40  Input 28 — Packet loss
+            28 packets lost
+            P2 · PACKET_LOSS
+  17:05:45  Input 29 — Packet loss
+            29 packets lost
+            P2 · PACKET_LOSS
+  17:05:55  Input 31 — Packet loss
+            31 packets lost
+            P2 · PACKET_LOSS
+  17:06:00  Input 32 — Packet loss
+            32 packets lost
+            P2 · PACKET_LOSS
+  17:06:10  Input 34 — Packet loss
+            34 packets lost
+            P2 · PACKET_LOSS
+  17:06:15  Input 35 — Packet loss
+            35 packets lost
+            P2 · PACKET_LOSS
+  17:06:25  Input 37 — Packet loss
+            37 packets lost
+            P2 · PACKET_LOSS
+  17:06:30  Input 38 — Packet loss
+            38 packets lost
+            P2 · PACKET_LOSS
+  17:06:40  Input 40 — Packet loss
+            40 packets lost
+            P2 · PACKET_LOSS
+  17:06:45  Input 41 — Packet loss
+            41 packets lost
+            P2 · PACKET_LOSS
+  17:06:55  Input 43 — Packet loss
+            43 packets lost
+            P2 · PACKET_LOSS
+  17:07:00  Input 44 — Packet loss
+            44 packets lost
+            P2 · PACKET_LOSS
+
++10 more events not shown
+
+Open: http://streaminsight.example/#alarms
+--
+Times are EST (UTC-05:00). StreamInsight lab-ny-01 · destination “NOC email” · sent because events matched your notification rules.
+This mailbox is not monitored; replies are not read.

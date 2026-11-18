@@ -1,0 +1,20 @@
+TEST · Test email
+Nov 14 17:13:20 EST · lab-ny-01
+
+Transport:         SMTP server
+Server:            smtp.corp.local:587
+Security:          STARTTLS
+Certificate check: on
+Account:           alerts@corp.com
+From:              StreamInsight <alerts@corp.com>
+Recipients:        1
+
+INFO (1)
+  17:13:20  Example input — Example — not a real alarm
+            This row shows where an alarm would appear. Nothing is wrong.
+            P3 · EXAMPLE
+
+Open: http://streaminsight.example/#alarms
+--
+Times are EST (UTC-05:00). StreamInsight lab-ny-01 · destination “NOC email” · sent because you sent a test from the destination dialog.
+This mailbox is not monitored; replies are not read.

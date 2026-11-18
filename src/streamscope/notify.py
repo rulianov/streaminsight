@@ -1,24 +1,35 @@
-"""Microsoft Teams, Slack and Telegram notifications for alarms, input outages and service health."""
+"""Microsoft Teams, Slack, Telegram and email notifications for alarms, input outages and service health."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import html
+import ipaddress
 import json
+import logging
 import os
 import platform
 import queue
 import re
 import secrets
+import smtplib
+import socket
+import ssl
+import textwrap
 import threading
 import time
 import urllib.error
 import urllib.request
 from collections import deque
+from email import policy as email_policy
+from email.headerregistry import Address
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 # code -> (priority, short human label); mirrors monitor/analyzer alarm codes.
 ALARMS: dict[str, tuple[int, str]] = {
@@ -79,7 +90,7 @@ STYLE = {  # icon, Slack colour, Teams container style
     "ok": ("✅", "#167b5b", "good"),
 }
 ORDER = ["critical", "warning", "repeat", "info", "ok"]
-TYPES = {"teams": "Microsoft Teams", "slack": "Slack", "telegram": "Telegram"}
+TYPES = {"teams": "Microsoft Teams", "slack": "Slack", "telegram": "Telegram", "email": "Email"}
 TEAMS_HOST_SUFFIXES = (
     ".logic.azure.com",
     ".powerplatform.com",
@@ -94,6 +105,7 @@ TELEGRAM_CHAT = re.compile(r"-?\d{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31}")
 ID = re.compile(r"[a-z0-9]{8}")
 INPUT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 CODE = re.compile(r"[A-Za-z0-9_]{1,40}")
+LOG = logging.getLogger("streamscope.notify")
 DEFAULTS: dict[str, Any] = {
     "enabled": False,
     "instance_name": "",
@@ -111,6 +123,46 @@ RESTORE_AFTER_S = 5.0
 STARTUP_GRACE_S = 30.0
 GROUP_LINES = 8
 MAX_TEXT = 280
+
+# ---- email (docs/email-notification-design.md); keep these in source order, services/notification-service vendors them by name
+SECRET_FIELDS = ("url", "bot_token", "password", "client_secret")
+EMAIL_TRANSPORTS = {"smtp": "SMTP server", "graph": "Microsoft 365 (Graph)"}
+SMTP_SECURITY = ("starttls", "tls", "none")
+SMTP_PORTS = (25, 465, 587, 2525, 1025)
+SMTP_DEFAULT_PORT = {"starttls": 587, "tls": 465, "none": 25}
+EMAIL_ADDR = re.compile(
+    r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@"
+    r"(?:localhost|(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)"
+)
+MAIL_HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
+GUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+EMAIL_CTRL = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+MAX_RECIPIENTS = 50
+EMAIL_ROWS = 50
+MAX_CA_PEM = 16384
+SMTP_TIMEOUT_S = 10
+GRAPH_LOGIN = "https://login.microsoftonline.com"
+GRAPH_API = "https://graph.microsoft.com/v1.0"
+GRAPH_SCOPE = "https://graph.microsoft.com/.default"
+# severity -> (tint background, tint text, dark-mode background, dark-mode text, banner fill with white text)
+EMAIL_TINT = {
+    "critical": ("#fbeceb", "#9e2f26", "#3d2220", "#f4aba4", "#c33d32"),
+    "warning": ("#fdf5e9", "#8a5610", "#3b2d17", "#f2c27c", "#a8650f"),
+    "repeat": ("#f3eef9", "#5f3a8c", "#2f2641", "#d0b7ef", "#7b4fb0"),
+    "info": ("#e9f0fa", "#1d4a86", "#1c2b41", "#9dc3f2", "#285ea8"),
+    "ok": ("#e8f4ef", "#11604a", "#18322a", "#90d6ba", "#167b5b"),
+}
+# severity -> (banner and subject word, group heading, count word)
+EMAIL_WORD = {
+    "critical": ("CRITICAL", "Critical", "critical"),
+    "warning": ("WARNING", "Warning", "warning"),
+    "repeat": ("REPEATED", "Repeated", "repeated"),
+    "info": ("INFO", "Info", "info"),
+    "ok": ("RESOLVED", "Recovered", "recovered"),
+}
+DEFAULT_SUBJECT_PREFIX = "[StreamInsight]"
+_GRAPH_TOKENS: dict[str, tuple[str, float]] = {}
+_GRAPH_LOCK = threading.Lock()
 
 
 class DeliveryError(Exception):
@@ -195,6 +247,8 @@ def _hint(value: str) -> str:
 # ------------------------------------------------------------------ rendering
 def render(channel: dict[str, Any], items: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Platform payload for one notification or a grouped burst."""
+    if channel["type"] == "email":
+        return "", render_email(channel, items, cfg)
     if len(items) == 1:
         item = items[0]
         head, lines, meta, link = f"{item['subject']} — {item['title']}", [item["text"]] if item["text"] else [], item["meta"], item["link"]
@@ -274,6 +328,775 @@ def instance(cfg: dict[str, Any]) -> str:
     return cfg.get("instance_name") or platform.node() or "StreamInsight"
 
 
+# ------------------------------------------------------------------ email: text helpers and settings
+def _header_text(value: Any, limit: int = 200) -> str:
+    """One line of printable text: control characters (CR, LF, NUL, C1) and bidi overrides become spaces; whitespace collapsed."""
+    return _short(EMAIL_CTRL.sub(" ", str(value or "")), limit)
+
+
+def _forbidden_ip(ip: Any) -> bool:
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return bool(ip.is_unspecified or ip.is_multicast or ip.is_link_local or str(ip) in ("255.255.255.255", "fd00:ec2::254"))
+
+
+def _addr(value: Any, name: str) -> str:
+    text = str(value or "").strip()
+    local, _, domain = text.partition("@")
+    ok = bool(EMAIL_ADDR.fullmatch(text)) and len(local) <= 64 and len(domain) <= 253 and ".." not in local
+    if ok:
+        try:
+            ok = Address(addr_spec=text).addr_spec == text
+        except Exception:
+            ok = False
+    if not ok:
+        raise ValueError(f"{name}: “{_header_text(text, 60)}” is not a valid email address")
+    return text
+
+
+def _addresses(value: Any, name: str) -> list[str]:
+    if value is None:
+        parts: list[str] = []
+    elif isinstance(value, str):
+        parts = re.split(r"[,;\s]+", value)
+    elif isinstance(value, (list, tuple)):
+        parts = [p for item in value for p in re.split(r"[,;\s]+", str(item))]
+    else:
+        raise ValueError(f"{name}: recipients must be a list of email addresses")
+    if len(parts) > 500:
+        raise ValueError(f"{name}: at most {MAX_RECIPIENTS} recipients are supported")
+    found: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        if not part.strip():
+            continue
+        address = _addr(part, name)
+        if address.lower() not in seen:
+            seen.add(address.lower())
+            found.append(address)
+    return found
+
+
+def _mail_host(value: Any, name: str) -> str:
+    host = str(value or "").strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not host:
+        raise ValueError(f"{name}: enter the mail server host name")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        if len(host) > 253 or not MAIL_HOST.fullmatch(host):
+            raise ValueError(f"{name}: “{_header_text(host, 60)}” is not a valid server name (no http://, path or port)") from None
+        return host.lower()
+    if _forbidden_ip(ip):
+        raise ValueError(f"{name}: {host} cannot be used as a mail server (unspecified, multicast or link-local address)")
+    return str(ip)
+
+
+def _plain(value: Any, limit: int, label: str, name: str, default: str = "") -> str:
+    text = str(default if value is None else value).strip()
+    if EMAIL_CTRL.search(text):
+        raise ValueError(f"{name}: {label} must not contain line breaks or control characters")
+    if len(text) > limit:
+        raise ValueError(f"{name}: {label} is too long (at most {limit} characters)")
+    return text
+
+
+def _ca_pem(value: Any, name: str) -> str:
+    pem = str(value or "").replace("\r\n", "\n").strip()
+    if not pem:
+        return ""
+    if len(pem) > MAX_CA_PEM:
+        raise ValueError(f"{name}: the CA certificate is too long (at most {MAX_CA_PEM} characters)")
+    blocks = re.findall(r"-----BEGIN ([A-Z0-9 ]+)-----", pem)
+    if not blocks or any(b != "CERTIFICATE" for b in blocks):
+        raise ValueError(f"{name}: the CA certificate must be PEM text made of -----BEGIN CERTIFICATE----- blocks only")
+    try:
+        ssl.create_default_context(cadata=pem)
+    except (ssl.SSLError, ValueError):
+        raise ValueError(f"{name}: the CA certificate is not valid PEM") from None
+    return pem + "\n"
+
+
+def normalise_email(data: dict[str, Any], old: dict[str, Any], name: str) -> dict[str, Any]:
+    """Validated email fields for one destination. A saved password or client secret is kept only while the endpoint and account are unchanged."""
+    transport = str(data.get("transport") or "smtp")
+    if transport not in EMAIL_TRANSPORTS:
+        raise ValueError(f"{name}: choose SMTP server or Microsoft 365 (Graph)")
+    out: dict[str, Any] = {"transport": transport}
+    if transport == "smtp":
+        host = _mail_host(data.get("host"), name)
+        security = str(data.get("security") or "starttls")
+        if security not in SMTP_SECURITY:
+            raise ValueError(f"{name}: security must be STARTTLS, TLS or none")
+        raw_port = data.get("port")
+        try:
+            port = SMTP_DEFAULT_PORT[security] if raw_port in (None, "") else int(raw_port)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name}: the port must be a number") from None
+        if port not in SMTP_PORTS:
+            raise ValueError(f"{name}: port {port} is not a mail port ({', '.join(str(p) for p in SMTP_PORTS)})")
+        auth = str(data.get("auth") or "login")
+        if auth not in ("login", "none"):
+            raise ValueError(f"{name}: sign-in must be an account or none")
+        if auth == "login" and security == "none":
+            raise ValueError(f"{name}: use STARTTLS or TLS when signing in")
+        verify = bool(data.get("tls_verify", True))
+        username = password = ""
+        if auth == "login":
+            username = _plain(data.get("username"), 256, "the user name", name)
+            if not username:
+                raise ValueError(f"{name}: enter the account user name")
+            password = str(data.get("password") or "")
+            if not password:
+                same = old.get("transport") == "smtp" and all(
+                    old.get(k, True if k == "tls_verify" else None) == v
+                    for k, v in (("host", host), ("port", port), ("username", username), ("security", security), ("tls_verify", verify))
+                )
+                if not old.get("password"):
+                    raise ValueError(f"{name}: enter the password")
+                if not same:
+                    raise ValueError(f"{name}: enter the password again — the server or account changed")
+                password = old["password"]
+            if len(password) > 512 or "\0" in password:
+                raise ValueError(f"{name}: the password is too long or invalid (at most 512 characters)")
+        out.update(host=host, port=port, security=security, auth=auth, username=username, password=password, tls_verify=verify, ca_pem=_ca_pem(data.get("ca_pem"), name))
+        default_from = username if EMAIL_ADDR.fullmatch(username) else ""
+    else:
+        tenant = str(data.get("tenant_id") or "").strip()
+        if not (GUID.fullmatch(tenant) or ("." in tenant and len(tenant) <= 253 and MAIL_HOST.fullmatch(tenant))):
+            raise ValueError(f"{name}: the Directory (tenant) ID should be a GUID or a domain such as contoso.onmicrosoft.com")
+        client = str(data.get("client_id") or "").strip()
+        if not GUID.fullmatch(client):
+            raise ValueError(f"{name}: the Application (client) ID should be a GUID")
+        sender = _addr(data.get("sender"), name)
+        secret = str(data.get("client_secret") or "")
+        if not secret:
+            if not old.get("client_secret"):
+                raise ValueError(f"{name}: enter the client secret")
+            if not (old.get("transport") == "graph" and old.get("tenant_id") == tenant and old.get("client_id") == client):
+                raise ValueError(f"{name}: enter the client secret again — the tenant or application changed")
+            secret = old["client_secret"]
+        if len(secret) > 512 or "\0" in secret:
+            raise ValueError(f"{name}: the client secret is too long or invalid (at most 512 characters)")
+        out.update(tenant_id=tenant, client_id=client, client_secret=secret, sender=sender)
+        default_from = sender
+    from_value = str(data.get("from_addr") or "").strip() or default_from
+    if not from_value:
+        raise ValueError(f"{name}: enter the From address")
+    out["from_addr"] = _addr(from_value, name)
+    out["from_name"] = _plain(data.get("from_name") or None, 80, "the From name", name, "StreamInsight") or "StreamInsight"
+    reply = str(data.get("reply_to") or "").strip()
+    out["reply_to"] = _addr(reply, name) if reply else ""
+    recipients: dict[str, list[str]] = {}
+    taken: set[str] = set()
+    for key in ("to", "cc", "bcc"):
+        recipients[key] = [a for a in _addresses(data.get(key), name) if a.lower() not in taken]
+        taken |= {a.lower() for a in recipients[key]}
+    total = sum(len(v) for v in recipients.values())
+    if not total:
+        raise ValueError(f"{name}: add at least one recipient")
+    if total > MAX_RECIPIENTS:
+        raise ValueError(f"{name}: at most {MAX_RECIPIENTS} recipients are supported (you have {total})")
+    out.update(recipients)
+    out["subject_prefix"] = _plain(data.get("subject_prefix"), 40, "the subject prefix", name, DEFAULT_SUBJECT_PREFIX)
+    interval = data.get("min_interval_s")
+    out["min_interval_s"] = _int({"min_interval_s": 60 if interval in (None, "") else interval}, "min_interval_s", 0, 3600, f"{name}: minimum time between emails")
+    fmt = str(data.get("format") or "html")
+    if fmt not in ("html", "text"):
+        raise ValueError(f"{name}: format must be HTML or text")
+    out["format"] = fmt
+    return out
+
+
+# ------------------------------------------------------------------ email: rendering
+def _is_server(item: dict[str, Any]) -> bool:
+    """Server health item (alarm items carry a priority, input events an INPUT_* code)."""
+    return "priority" not in item and bool(item.get("code")) and item["code"] not in ("INPUT_DOWN", "INPUT_RESTORED")
+
+
+def _email_counts(items: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for item in items:
+        counts[item["severity"]] = counts.get(item["severity"], 0) + 1
+    return {sev: counts[sev] for sev in ORDER if sev in counts}
+
+
+def _email_count_text(items: list[dict[str, Any]]) -> str:
+    return ", ".join(f"{n} {EMAIL_WORD[sev][2]}" for sev, n in _email_counts(items).items())
+
+
+def _email_inputs(items: list[dict[str, Any]]) -> list[str]:
+    names: list[str] = []
+    for item in items:
+        name = _header_text(item["subject"], 80)
+        if not _is_server(item) and name not in names:
+            names.append(name)
+    return names
+
+
+def _email_worst(items: list[dict[str, Any]]) -> str:
+    return min((i["severity"] for i in items), key=ORDER.index)
+
+
+def _email_subject(channel: dict[str, Any], items: list[dict[str, Any]], cfg: dict[str, Any], test: Any = None) -> str:
+    prefix = _header_text(channel.get("subject_prefix", DEFAULT_SUBJECT_PREFIX), 40)
+    if test is not None:
+        body = f"Test email · {instance(cfg)}"
+    elif len(items) == 1:
+        item = items[0]
+        body = f"{EMAIL_WORD[item['severity']][0]} · {_header_text(item['subject'], 80)} — {_header_text(item['title'], 80)} ({instance(cfg)})"
+    else:
+        inputs = _email_inputs(items)
+        part = f" · {len(inputs)} input{'s' if len(inputs) != 1 else ''}" if inputs else ""
+        body = f"{_email_count_text(items)}{part} · {instance(cfg)}"
+    return _header_text(f"{prefix} {body}" if prefix else body, 200)
+
+
+def _email_duration(item: dict[str, Any]) -> str:
+    since, severity, code = item.get("since"), item["severity"], str(item.get("code") or "")
+    if since is not None and severity in ("ok", "repeat"):
+        return _duration(item["ts"] - since)
+    base = code[:-3] if code.endswith("_OK") else code
+    if severity != "ok" and (code == "INPUT_DOWN" or (_is_server(item) and base in STATEFUL_HEALTH and base == code)):
+        return "ongoing"
+    return "–"
+
+
+def _email_code(item: dict[str, Any]) -> str:
+    code = str(item.get("code") or "")
+    return f"P{item['priority']} · {code}" if item.get("priority") and code else code
+
+
+def _email_safe_link(link: Any) -> str:
+    text = str(link or "").strip()
+    parsed = urlparse(text)
+    if EMAIL_CTRL.search(text) or " " in text or parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return ""
+    return text
+
+
+def _email_head(channel: dict[str, Any], items: list[dict[str, Any]], cfg: dict[str, Any], test: Any = None) -> tuple[str, str, str, str]:
+    """(severity, banner word, headline, when line)"""
+    first, last = min(i["ts"] for i in items), max(i["ts"] for i in items)
+    when = _when(first) if len(items) == 1 or int(first) == int(last) else f"{_when(first)} – {time.strftime('%H:%M:%S', time.localtime(last))}"
+    when = f"{when} · {_header_text(instance(cfg), 80)}"
+    if test is not None:
+        return "ok", "TEST", "Test email", when
+    severity = _email_worst(items)
+    if len(items) == 1:
+        return severity, EMAIL_WORD[severity][0], f"{_header_text(items[0]['title'], 120)} — {_header_text(items[0]['subject'], 120)}", when
+    inputs = _email_inputs(items)
+    origin = f"{len(inputs)} input{'s' if len(inputs) != 1 else ''}" if inputs else "this server"
+    if inputs and any(_is_server(i) for i in items):
+        origin += " and the server"
+    return severity, EMAIL_WORD[severity][0], f"{len(items)} notifications from {origin}", when
+
+
+def _email_summary(items: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """(inputs still down in this batch, server conditions that are not recovered)"""
+    down: list[str] = []
+    for item in sorted(items, key=lambda i: i["ts"]):
+        name = _header_text(item["subject"], 80)
+        if item.get("code") == "INPUT_DOWN" and name not in down:
+            down.append(name)
+        elif item.get("code") == "INPUT_RESTORED" and name in down:
+            down.remove(name)
+    server = [f"{_header_text(i['title'], 80)} ({i['severity']})" for i in items if _is_server(i) and i["severity"] != "ok"]
+    return down, list(dict.fromkeys(server))
+
+
+def _email_zone(ts: float) -> str:
+    stamp = time.localtime(ts)
+    offset = time.strftime("%z", stamp)
+    return f"{time.strftime('%Z', stamp)} (UTC{offset[:3]}:{offset[3:]})" if offset else time.strftime("%Z", stamp)
+
+
+def _email_test_rows(channel: dict[str, Any]) -> list[tuple[str, str]]:
+    """What a test email reports about the effective settings (never a secret)."""
+    count = len(channel["to"]) + len(channel["cc"]) + len(channel["bcc"])
+    rows = [("Transport", EMAIL_TRANSPORTS[channel["transport"]])]
+    if channel["transport"] == "smtp":
+        label = {"starttls": "STARTTLS", "tls": "TLS", "none": "none"}[channel["security"]]
+        rows += [
+            ("Server", f"{channel['host']}:{channel['port']}"),
+            ("Security", label),
+            ("Certificate check", "off (insecure)" if channel["security"] != "none" and not channel["tls_verify"] else "n/a" if channel["security"] == "none" else "on" + (" · custom CA" if channel["ca_pem"] else "")),
+            ("Account", channel["username"] if channel["auth"] == "login" else "none (relay by address)"),
+        ]
+    else:
+        rows += [("Sender mailbox", channel["sender"]), ("Tenant", channel["tenant_id"])]
+    rows += [("From", f"{channel['from_name']} <{channel['from_addr']}>"), ("Recipients", str(count))]
+    return [(k, _header_text(v, 120)) for k, v in rows]
+
+
+def _email_ordered(items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    ordered = sorted(items, key=lambda i: (ORDER.index(i["severity"]), i["ts"]))
+    return ordered[:EMAIL_ROWS], max(len(ordered) - EMAIL_ROWS, 0)
+
+
+def _email_text(channel: dict[str, Any], items: list[dict[str, Any]], cfg: dict[str, Any], test: Any = None) -> str:
+    severity, word, headline, when = _email_head(channel, items, cfg, test)
+    shown, hidden = _email_ordered(items)
+    lines = [f"{word} · {headline}", when]
+    if test is None:
+        lines.append(_email_count_text(items))
+        down, server = _email_summary(items)
+        if down:
+            lines.append("Inputs down now: " + ", ".join(down))
+        if server:
+            lines.append("Server: " + ", ".join(server))
+    else:
+        lines += [""] + [f"{k + ':':<19}{v}" for k, v in test]
+    for sev in ORDER:
+        group = [i for i in shown if i["severity"] == sev]
+        if not group:
+            continue
+        lines += ["", f"{EMAIL_WORD[sev][1].upper()} ({sum(1 for i in items if i['severity'] == sev)})"]
+        for item in group:
+            stamp = time.strftime("%H:%M:%S", time.localtime(item["ts"]))
+            source = _header_text(item["subject"], 60) + (" (server)" if _is_server(item) else "")
+            lines += textwrap.wrap(f"{stamp}  {source} — {_header_text(item['title'], 120)}", 78, initial_indent="  ", subsequent_indent=" " * 12) or [""]
+            if item.get("text"):
+                lines += textwrap.wrap(_header_text(item["text"], MAX_TEXT), 78, initial_indent=" " * 12, subsequent_indent=" " * 12)
+            detail = " · ".join(p for p in (_email_code(item), _email_duration(item)) if p and p != "–")
+            if detail:
+                lines.append(" " * 12 + detail)
+    if hidden:
+        lines += ["", f"+{hidden} more event{'s' if hidden != 1 else ''} not shown"]
+    base = _email_safe_link(cfg.get("public_url"))
+    if base:
+        lines += ["", f"Open: {base}/#{'health' if all(_is_server(i) for i in items) else 'alarms'}"]
+    why = "you sent a test from the destination dialog" if test is not None else "events matched your notification rules"
+    lines += [
+        "--",
+        f"Times are {_email_zone(min(i['ts'] for i in items))}. StreamInsight {_header_text(instance(cfg), 80)} · destination “{_header_text(channel['name'], 60)}” · sent because {why}.",
+        "This mailbox is not monitored; replies are not read.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _email_html(channel: dict[str, Any], items: list[dict[str, Any]], cfg: dict[str, Any], preheader: str, test: Any = None) -> str:
+    e = lambda s: html.escape(str(s), quote=True)  # noqa: E731
+    severity, word, headline, when = _email_head(channel, items, cfg, test)
+    shown, hidden = _email_ordered(items)
+    banner = EMAIL_TINT["ok" if test is not None else severity][4]
+    inst = _header_text(instance(cfg), 80)
+    muted, line = "#60636a", "#e6e7e9"
+    dark = "\n".join(
+        f".si-t-{sev}{{background:{t[2]} !important;color:{t[3]} !important}}" for sev, t in EMAIL_TINT.items()
+    )
+    parts = [
+        '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+        '<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark">',
+        f"<title>{e(_email_subject(channel, items, cfg, test))}</title>",
+        "<style>:root{color-scheme:light dark;supported-color-schemes:light dark}@media (prefers-color-scheme: dark){\n"
+        ".si-bg{background:#121315 !important}.si-card{background:#1e1f22 !important;border-color:#34373c !important;color:#e8e9eb !important}\n"
+        ".si-muted{color:#a3a7ae !important}.si-line{border-color:#34373c !important}.si-link{color:#8ab4f8 !important}\n"
+        f"{dark}}}</style></head>",
+        '<body class="si-bg" style="margin:0;padding:0;background:#eef0f2;-webkit-text-size-adjust:100%;">',
+        f'<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#eef0f2;font-size:1px;line-height:1px;">{e(preheader)}{"&#847;&zwnj;&nbsp;" * 20}</div>',
+        '<table role="presentation" class="si-bg" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#eef0f2;"><tr><td align="center" style="padding:24px 12px;">',
+        '<!--[if mso]><table role="presentation" width="720" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->',
+        '<table role="presentation" class="si-card" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:720px;background:#ffffff;border:1px solid #d8dadd;'
+        'border-radius:6px;font-family:Segoe UI,Helvetica,Arial,sans-serif;color:#202020;">',
+        '<tr><td style="background:#181818;padding:14px 24px;border-radius:6px 6px 0 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
+        '<td style="font-size:16px;font-weight:700;color:#ffdb1c;letter-spacing:.3px;">&#9646;&#9646;&#9646; StreamInsight</td>'
+        f'<td align="right" style="font-size:13px;color:#c9cbcf;">{e(inst)} · {"Test email" if test is not None else "Alert notification"}</td></tr></table></td></tr>',
+        f'<tr><td style="background:{banner};padding:18px 24px;"><div style="font-size:12px;font-weight:700;color:#ffffff;text-transform:uppercase;letter-spacing:1px;">{e(word)}</div>'
+        f'<div style="font-size:22px;line-height:28px;font-weight:700;color:#ffffff;margin-top:4px;">{e(headline)}</div>'
+        f'<div style="font-size:14px;color:#ffffff;margin-top:6px;">{e(when).replace(" · ", " &nbsp;·&nbsp; ")}</div></td></tr>',
+    ]
+    if test is not None:
+        parts.append('<tr><td style="padding:18px 24px 6px 24px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0" style="font-size:13px;line-height:20px;">')
+        parts += [
+            f'<tr><td class="si-muted" style="padding:0 16px 2px 0;color:{muted};">{e(k)}</td><td style="padding:0 0 2px 0;font-weight:600;">{e(v)}</td></tr>' for k, v in test
+        ]
+        parts.append("</table></td></tr>")
+    else:
+        chips = "\n".join(
+            f'<td style="padding:0 8px 8px 0;"><span class="si-t-{sev}" style="display:inline-block;padding:6px 12px;border-radius:14px;background:{EMAIL_TINT[sev][0]};'
+            f'color:{EMAIL_TINT[sev][1]};font-size:13px;font-weight:700;">{n} {e(EMAIL_WORD[sev][2])}</span></td>'
+            for sev, n in _email_counts(items).items()
+        )
+        down, server = _email_summary(items)
+        facts = []
+        if down:
+            facts.append(f"<b>Inputs down now:</b> {e(', '.join(down))}.")
+        if server:
+            facts.append(f"<b>Server:</b> {e(', '.join(server))}.")
+        parts.append(
+            f'<tr><td style="padding:18px 24px 6px 24px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>{chips}</tr></table>'
+            + (f'<p style="margin:6px 0 0 0;font-size:14px;line-height:21px;">{"&nbsp; ".join(facts)}</p>' if facts else "")
+            + "</td></tr>"
+        )
+    th = f'padding:8px 8px;border-bottom:2px solid #d8dadd;color:{muted};font-weight:600;'
+    parts.append(
+        '<tr><td style="padding:12px 24px 4px 24px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:13px;line-height:18px;">'
+        f'<tr><th align="left" class="si-muted si-line" style="{th}width:76px;">Time</th><th align="left" class="si-muted si-line" style="{th}width:130px;">Input / source</th>\n'
+        f'<th align="left" class="si-muted si-line" style="{th}">Event</th><th align="left" class="si-muted si-line" style="{th}width:140px;">Code</th>\n'
+        f'<th align="right" class="si-muted si-line" style="{th}width:64px;">Duration</th></tr>'
+    )
+    cell = f"padding:8px;border-bottom:1px solid {line};"
+    mono = "font-family:Consolas,Menlo,monospace;"
+    for sev in ORDER:
+        group = [i for i in shown if i["severity"] == sev]
+        if not group:
+            continue
+        bg, fg = EMAIL_TINT[sev][:2]
+        parts.append(
+            f'<tr><td colspan="5" class="si-t-{sev}" style="padding:14px 8px 6px 8px;border-left:4px solid {EMAIL_TINT[sev][4]};background:{bg};color:{fg};font-weight:700;font-size:13px;">'
+            f'{e(EMAIL_WORD[sev][1])} ({sum(1 for i in items if i["severity"] == sev)})</td></tr>'
+        )
+        for item in group:
+            stamp = time.strftime("%H:%M:%S", time.localtime(item["ts"]))
+            name = e(_header_text(item["subject"], 80))
+            link = _email_safe_link(item.get("link"))
+            source = f'<a class="si-link" href="{e(link)}" style="color:#285ea8;text-decoration:none;font-weight:600;">{name}</a>' if link else f'<span style="font-weight:600;">{name}</span>'
+            if _is_server(item):
+                source += f' <span class="si-muted" style="color:{muted};">(server)</span>'
+            text = _header_text(item["text"], MAX_TEXT) if item.get("text") else ""
+            parts.append(
+                f'<tr><td valign="top" class="si-muted si-line" style="{cell}{mono}color:{muted};">{stamp}</td>\n'
+                f'<td valign="top" class="si-line" style="{cell}">{source}</td>\n'
+                f'<td valign="top" class="si-line" style="{cell}"><b>{e(_header_text(item["title"], 120))}</b>'
+                + (f'<br><span class="si-muted" style="color:{muted};">{e(text)}</span>' if text else "")
+                + "</td>\n"
+                f'<td valign="top" class="si-muted si-line" style="{cell}{mono}font-size:12px;color:{muted};">{e(_email_code(item))}</td>\n'
+                f'<td valign="top" align="right" class="si-muted si-line" style="{cell}color:{muted};">{e(_email_duration(item))}</td></tr>'
+            )
+    if hidden:
+        parts.append(f'<tr><td colspan="5" class="si-muted" style="padding:10px 8px;color:{muted};">+{hidden} more event{"s" if hidden != 1 else ""} not shown</td></tr>')
+    parts.append("</table></td></tr>")
+    base = _email_safe_link(cfg.get("public_url"))
+    if base:
+        target = f"{base}/#{'health' if all(_is_server(i) for i in items) else 'alarms'}"
+        label = "Open health in StreamInsight" if target.endswith("#health") else "Open alarms in StreamInsight"
+        parts.append(
+            '<tr><td style="padding:18px 24px 6px 24px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td bgcolor="#181818" style="border-radius:4px;">'
+            f'<a href="{e(target)}" style="display:inline-block;padding:10px 18px;font-size:14px;font-weight:700;color:#ffdb1c;text-decoration:none;border-radius:4px;">{label}</a></td></tr></table></td></tr>'
+        )
+    why = "you sent a test from the destination dialog" if test is not None else "events matched your notification rules"
+    parts.append(
+        f'<tr><td class="si-muted si-line" style="padding:18px 24px 20px 24px;border-top:1px solid {line};font-size:12px;line-height:18px;color:{muted};">'
+        f'Times are {e(_email_zone(min(i["ts"] for i in items)))}. Sent by StreamInsight on <b>{e(inst)}</b> to destination “{e(_header_text(channel["name"], 60))}” because {why}. '
+        "Change recipients or rules in StreamInsight → Notifications. This mailbox is not monitored; replies are not read.</td></tr>"
+        '</table><!--[if mso]></td></tr></table><![endif]--></td></tr></table></body></html>'
+    )
+    return "\n".join(parts)
+
+
+def render_email(channel: dict[str, Any], items: list[dict[str, Any]], cfg: dict[str, Any], test: Any = None) -> dict[str, Any]:
+    """Subject, plain text and HTML for one notification or a grouped burst. `test` (rows from _email_test_rows) makes it a test email."""
+    severity = "ok" if test is not None else _email_worst(items)
+    if len(items) == 1:
+        item = items[0]
+        preheader = f"{_header_text(item['title'], 100)} — {_header_text(item['subject'], 100)}" + (f": {_header_text(item['text'], 120)}" if item.get("text") else "")
+    else:
+        inputs = _email_inputs(items)
+        first, last = min(i["ts"] for i in items), max(i["ts"] for i in items)
+        names = ", ".join(inputs[:3]) + (f" and {len(inputs) - 3} more" if len(inputs) > 3 else "")
+        preheader = f"{len(items)} events" + (f" on {names}" if names else "") + f" between {time.strftime('%H:%M:%S', time.localtime(first))} and {time.strftime('%H:%M:%S %Z', time.localtime(last))} on {_header_text(instance(cfg), 60)}"
+    if test is not None:
+        preheader = f"Test email from StreamInsight {_header_text(instance(cfg), 60)}"
+    return {
+        "subject": _email_subject(channel, items, cfg, test),
+        "text": _email_text(channel, items, cfg, test),
+        "html": _email_html(channel, items, cfg, preheader, test),
+        "preheader": preheader,
+        "count": len(items),
+        "severity": severity,
+        "instance": _header_text(instance(cfg), 80),
+    }
+
+
+def _sample_items(cfg: dict[str, Any], sample: str, now: float) -> list[dict[str, Any]]:
+    """Invented items for the preview dialog."""
+    base = cfg.get("public_url") or ""
+    link = lambda view: f"{base}/#{view}" if base else ""  # noqa: E731
+    inst = instance(cfg)
+
+    def item(severity: str, ago: float, subject: str, title: str, text: str, code: str, priority: int | None = None, since: float | None = None) -> dict[str, Any]:
+        found = {"severity": severity, "subject": subject, "title": title, "text": text, "meta": [code, _when(now - ago), inst], "ts": now - ago,
+                 "link": link("health" if subject == inst else "alarms"), "code": code}
+        if priority:
+            found["priority"] = priority
+        if since is not None:
+            found["since"] = since
+        return found
+
+    if sample == "single":
+        return [item("critical", 0, "Sports 1 HD", "Input down", "No packets for 15 s", "INPUT_DOWN", since=now - 15)]
+    return [
+        item("critical", 173, "Sports 1 HD", "Input down", "No packets for 15 s", "INPUT_DOWN", since=now - 188),
+        item("critical", 94, "News 24", "Input down", "SRT/RIST connection lost; reconnecting", "INPUT_DOWN", since=now - 109),
+        item("critical", 72, "Movies East", "Continuity errors", "CC discontinuity on PID 256 (0x0100), 12 packets", "CC_error", 1),
+        item("warning", 136, "Kids Channel", "PCR accuracy", "PCR accuracy 620 ns exceeds 500 ns on PID 4097 (0x1001)", "PCR_ACCURACY", 2),
+        item("warning", 44, inst, "High CPU", "CPU 93% for 2 min (threshold 90%)", "HIGH_CPU"),
+        item("repeat", 33, "Movies East", "Continuity errors repeated 14× in 15 min", "Last: CC discontinuity on PID 256 (0x0100)", "CC_error", 1, since=now - 33 - 900),
+        item("ok", 109, "Weather Now", "Input restored", "Receiving again after 4 min", "INPUT_RESTORED", since=now - 109 - 240),
+        item("ok", 19, inst, "Disk space low — recovered", "/data 71% used", "DISK_LOW_OK"),
+    ]
+
+
+def build_message(channel: dict[str, Any], payload: dict[str, Any], include_bcc: bool = False) -> EmailMessage:
+    """RFC 5322 message: headers from the channel (all sanitised), body from render_email(). Bcc goes in the envelope, not in the headers, unless include_bcc."""
+    message = EmailMessage(policy=email_policy.SMTP.clone(cte_type="7bit"))
+    domain = channel["from_addr"].rpartition("@")[2]
+    message["Subject"] = _header_text(payload["subject"], 200)
+    message["From"] = Address(display_name=_header_text(channel.get("from_name") or "StreamInsight", 80), addr_spec=channel["from_addr"])
+    if channel.get("to"):
+        message["To"] = [Address(addr_spec=a) for a in channel["to"]]
+    if channel.get("cc"):
+        message["Cc"] = [Address(addr_spec=a) for a in channel["cc"]]
+    if include_bcc and channel.get("bcc"):
+        message["Bcc"] = [Address(addr_spec=a) for a in channel["bcc"]]
+    if channel.get("reply_to"):
+        message["Reply-To"] = Address(addr_spec=channel["reply_to"])
+    message["Date"] = formatdate(time.time(), localtime=True)
+    message["Message-ID"] = make_msgid(domain=domain)
+    message["Auto-Submitted"] = "auto-generated"
+    message["X-Auto-Response-Suppress"] = "All"
+    message["X-StreamInsight-Severity"] = _header_text(payload.get("severity") or "info", 20)
+    message["X-StreamInsight-Instance"] = _header_text(payload.get("instance") or "", 80)
+    message["X-StreamInsight-Count"] = str(int(payload.get("count") or 1))
+    message.set_content(payload["text"], charset="utf-8")
+    if channel.get("format", "html") != "text":
+        message.add_alternative(payload["html"], subtype="html", charset="utf-8")
+    return message
+
+
+# ------------------------------------------------------------------ email: transports (network I/O)
+def _scrub(text: str, channel: dict[str, Any]) -> str:
+    """Replace every secret of the channel, raw and in the encodings a protocol exchange could carry, with <secret> (bot tokens keep <token>)."""
+    text = str(text).replace(channel.get("bot_token") or "\0", "<token>")
+    user = str(channel.get("username") or "")
+    for field in SECRET_FIELDS:
+        value = str(channel.get(field) or "")
+        if not value or field == "bot_token":
+            continue
+        forms = {value, quote(value, safe="")}
+        for raw in (value, f"\0{user}\0{value}", f"{user}\0{value}", f"{user}\0{user}\0{value}"):
+            forms.add(base64.b64encode(raw.encode()).decode())
+            forms.add(base64.b64encode(raw.encode()).decode().rstrip("="))
+        for form in sorted(forms, key=len, reverse=True):
+            text = text.replace(form, "<secret>")
+    return text
+
+
+def _tls_context(channel: dict[str, Any]) -> ssl.SSLContext:
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    if channel.get("ca_pem"):
+        context.load_verify_locations(cadata=channel["ca_pem"])
+    if channel.get("tls_verify") is False:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    return context
+
+
+def _check_addr(host: str, port: int) -> str:
+    """Resolve host and refuse unspecified, multicast and link-local (cloud metadata) addresses. Returns the address to connect to."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise DeliveryError(f"cannot resolve {_header_text(host, 80)}: {_header_text(getattr(exc, 'strerror', None) or exc, 100)}", retry=True) from None
+    allowed = []
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+        except ValueError:
+            continue
+        if not _forbidden_ip(ip):
+            allowed.append(str(ip))
+    if not allowed:
+        raise DeliveryError(f"{_header_text(host, 80)} resolves to an address that cannot be used as a mail server", retry=False)
+    return allowed[0]
+
+
+def _smtp_error(exc: BaseException) -> DeliveryError:
+    """Map smtplib, ssl and socket errors to a short, secret-free DeliveryError with a hint."""
+    if isinstance(exc, DeliveryError):
+        return exc
+    say = lambda value: _header_text(value.decode(errors="replace") if isinstance(value, bytes) else value, 200)  # noqa: E731
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return DeliveryError(f"certificate not trusted: add the CA or check the host name ({say(exc.verify_message or exc)})", retry=False)
+    if isinstance(exc, ssl.SSLError):
+        return DeliveryError(f"TLS error: {say(getattr(exc, 'reason', None) or exc)}", retry=True)
+    if isinstance(exc, smtplib.SMTPNotSupportedError):
+        return DeliveryError(f"{say(exc)} (check the security setting: STARTTLS and sign-in must be offered by the server)", retry=False)
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        shown = "; ".join(f"{_header_text(r, 80)} ({code} {say(msg)})" for r, (code, msg) in list(exc.recipients.items())[:3])
+        return DeliveryError(f"all {len(exc.recipients)} recipients refused: {shown}", retry=False)
+    if isinstance(exc, smtplib.SMTPResponseException):
+        code, text = int(exc.smtp_code), say(exc.smtp_error)
+        if code == 535 or (isinstance(exc, smtplib.SMTPAuthenticationError) and code != 530):
+            return DeliveryError(f"{code}: the server rejected the user name or password ({text})", retry=False)
+        hint = ""
+        if code == 530:
+            hint = " — the server wants STARTTLS or a sign-in first"
+        elif "5.7.60" in text:
+            hint = " — this account may not send as that From address"
+        elif code in (550, 554) and ("5.7.1" in text or "relay" in text.lower()):
+            hint = " — the server may require From to match the account, or relaying is not allowed from this address"
+        return DeliveryError(f"{code}: {text}{hint}", retry=400 <= code < 500)
+    if isinstance(exc, smtplib.SMTPServerDisconnected):
+        return DeliveryError(f"connection failed: server closed the connection ({say(exc)})", retry=True)
+    if isinstance(exc, smtplib.SMTPException):
+        return DeliveryError(f"SMTP error: {say(exc)}", retry=False)
+    if isinstance(exc, UnicodeError):
+        return DeliveryError("an address, user name or password contains characters this server cannot accept", retry=False)
+    if isinstance(exc, OSError):
+        return DeliveryError(f"connection failed: {say(getattr(exc, 'strerror', None) or exc)}", retry=True)
+    return DeliveryError(f"unexpected error: {type(exc).__name__}: {say(exc)}", retry=False)
+
+
+def _smtp_login(smtp: smtplib.SMTP, user: str, password: str) -> None:
+    if user.isascii() and password.isascii():
+        smtp.login(user, password)  # picks CRAM-MD5, PLAIN or LOGIN from what the server offers
+        return
+    smtp.ehlo_or_helo_if_needed()
+    if "PLAIN" not in smtp.esmtp_features.get("auth", "").upper().split():
+        raise DeliveryError("the user name or password has characters outside ASCII and the server does not offer AUTH PLAIN", retry=False)
+    code, reply = smtp.docmd("AUTH", "PLAIN " + base64.b64encode(f"\0{user}\0{password}".encode()).decode())
+    if code != 235:
+        raise smtplib.SMTPAuthenticationError(code, reply)
+
+
+def _smtp_send(channel: dict[str, Any], payload: dict[str, Any], timeout: float = SMTP_TIMEOUT_S, smtp_override: Any = None) -> str:
+    """One connection per message: connect, EHLO, STARTTLS, AUTH, send, QUIT. Returns the acceptance detail."""
+    host, port, security = channel["host"], int(channel["port"]), channel["security"]
+    message = build_message(channel, payload)
+    recipients = [*channel["to"], *channel["cc"], *channel["bcc"]]
+    smtp: smtplib.SMTP | None = None
+    try:
+        if smtp_override:  # tests only: connect here, but still verify the certificate against the configured host name
+            target = (str(smtp_override[0]), int(smtp_override[1])) if not isinstance(smtp_override, str) else (smtp_override.rpartition(":")[0], int(smtp_override.rpartition(":")[2]))
+        else:
+            target = (_check_addr(host, port), port)
+        helo = payload.get("instance")
+        helo = helo if helo and MAIL_HOST.fullmatch(helo) else None
+        context = _tls_context(channel) if security != "none" else None
+        if security == "tls":
+            smtp = smtplib.SMTP_SSL(local_hostname=helo, timeout=timeout, context=context)
+        else:
+            smtp = smtplib.SMTP(local_hostname=helo, timeout=timeout)
+        smtp._host = host  # certificate host name; the socket goes to the address checked above (no second DNS lookup)
+        smtp.connect(*target)
+        smtp.ehlo()
+        if security == "starttls":
+            smtp.starttls(context=context)  # raises SMTPNotSupportedError when not offered: never falls back to plain text
+            smtp.ehlo()
+        if channel["auth"] == "login":
+            _smtp_login(smtp, channel["username"], channel["password"])
+        refused = smtp.sendmail(channel["from_addr"], recipients, message.as_bytes())
+    except (smtplib.SMTPException, OSError, UnicodeError, DeliveryError) as exc:
+        raise _smtp_error(exc) from None
+    finally:
+        if smtp is not None:
+            try:
+                smtp.quit()
+            except Exception:
+                smtp.close()
+    if refused:
+        shown = "; ".join(f"{_header_text(r, 80)} ({code} {_header_text(msg.decode(errors='replace') if isinstance(msg, bytes) else msg, 120)})" for r, (code, msg) in list(refused.items())[:3])
+        return f"partial: {len(refused)} of {len(recipients)} recipients refused: {shown}"
+    return f"Accepted by {host}:{port} for {len(recipients)} recipient{'s' if len(recipients) != 1 else ''}"
+
+
+def _http_post(url: str, body: bytes, headers: dict[str, str], timeout: float) -> tuple[int, str, str | None]:
+    request = urllib.request.Request(url, body, {"User-Agent": _agent(), **headers}, method="POST")
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout) as response:
+            return response.status, response.read(4000).decode(errors="replace"), response.headers.get("Retry-After")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(2000).decode(errors="replace"), exc.headers.get("Retry-After") if exc.headers else None
+    except (urllib.error.URLError, OSError) as exc:
+        raise DeliveryError(f"connection failed: {_header_text(getattr(exc, 'reason', exc), 120)}", retry=True) from None
+
+
+def _retry_after(value: str | None) -> float | None:
+    try:
+        return min(float(value), 300.0) if value else None
+    except ValueError:
+        return None
+
+
+def _graph_token(channel: dict[str, Any], timeout: float = SMTP_TIMEOUT_S, endpoints: dict[str, str] | None = None) -> str:
+    """OAuth2 client-credentials token, cached in memory until five minutes before it expires."""
+    login = (endpoints or {}).get("login") or GRAPH_LOGIN
+    key = hashlib.sha256("\0".join((channel["tenant_id"], channel["client_id"], channel["client_secret"], login)).encode()).hexdigest()
+    with _GRAPH_LOCK:
+        cached = _GRAPH_TOKENS.get(key)
+        if cached and time.time() < cached[1] - 300:
+            return cached[0]
+    form = urlencode({"grant_type": "client_credentials", "client_id": channel["client_id"], "client_secret": channel["client_secret"], "scope": GRAPH_SCOPE}).encode()
+    status, body, retry_after = _http_post(f"{login}/{quote(channel['tenant_id'], safe='')}/oauth2/v2.0/token", form, {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}, timeout)
+    try:
+        data = json.loads(body)
+    except ValueError:
+        data = {}
+    if status == 200 and isinstance(data, dict) and data.get("access_token"):
+        with _GRAPH_LOCK:
+            _GRAPH_TOKENS[key] = (str(data["access_token"]), time.time() + float(data.get("expires_in") or 3600))
+        return str(data["access_token"])
+    error = str(data.get("error") or "") if isinstance(data, dict) else ""
+    detail = _header_text(data.get("error_description") if isinstance(data, dict) else "", 150)
+    retry = status == 429 or status >= 500
+    if error == "invalid_client":
+        raise DeliveryError("client secret rejected or expired (invalid_client): create a new secret in Entra ID and enter it again", retry=False)
+    if error == "unauthorized_client" or "AADSTS700016" in detail:
+        raise DeliveryError("the application (client) ID is not known in this tenant (unauthorized_client)", retry=False)
+    if "AADSTS90002" in detail or "AADSTS900023" in detail:
+        raise DeliveryError("the Directory (tenant) ID was not found", retry=False)
+    raise DeliveryError(f"token request failed: HTTP {status} {_header_text(error, 40)} {detail}".strip(), retry=retry, retry_after=_retry_after(retry_after) if retry else None)
+
+
+def _graph_send(channel: dict[str, Any], payload: dict[str, Any], timeout: float = SMTP_TIMEOUT_S, endpoints: dict[str, str] | None = None) -> str:
+    """Microsoft Graph sendMail with the MIME message (Bcc in the headers: Graph has no envelope)."""
+    api = (endpoints or {}).get("api") or GRAPH_API
+    token = _graph_token(channel, timeout, endpoints)
+    body = base64.b64encode(build_message(channel, payload, include_bcc=True).as_bytes())
+    status, reply, retry_after = _http_post(f"{api}/users/{quote(channel['sender'], safe='@')}/sendMail", body, {"Authorization": f"Bearer {token}", "Content-Type": "text/plain"}, timeout)
+    if status in (200, 202):
+        return f"Accepted by Microsoft 365 ({status})"
+    try:
+        error = json.loads(reply).get("error", {})
+        detail = _header_text(f"{error.get('code', '')} {error.get('message', '')}", 160)
+    except (ValueError, AttributeError):
+        detail = _header_text(reply, 160)
+    if status == 401:
+        with _GRAPH_LOCK:
+            _GRAPH_TOKENS.clear()
+        raise DeliveryError("HTTP 401: the access token was rejected; fetching a new one", retry=True)
+    hint = {
+        400: " — the message was refused; check the From address and recipients",
+        403: " — Mail.Send is not granted, or the sender mailbox is outside the application's RBAC scope",
+        404: " — the sender mailbox was not found (use its user principal name)",
+    }.get(status, "")
+    raise DeliveryError(f"HTTP {status}: {detail}{hint}".strip(), retry=status in (429, 503, 504), retry_after=_retry_after(retry_after))
+
+
+def send_email(
+    channel: dict[str, Any],
+    payload: dict[str, Any],
+    timeout: float = SMTP_TIMEOUT_S,
+    endpoints: dict[str, str] | None = None,
+    smtp_override: Any = None,
+) -> str:
+    """Deliver one rendered email; returns what the server said. `endpoints` and `smtp_override` redirect traffic in tests only."""
+    try:
+        if channel.get("transport") == "graph":
+            return _graph_send(channel, payload, timeout, endpoints)
+        return _smtp_send(channel, payload, timeout, smtp_override)
+    except DeliveryError:
+        raise
+    except Exception as exc:  # a bug or odd input must become a logged failure, never a silent dead sender thread
+        raise _smtp_error(exc) from None
+
+
 # ------------------------------------------------------------------ settings
 def _int(data: dict[str, Any], key: str, low: int, high: int, label: str) -> int:
     try:
@@ -306,7 +1129,7 @@ def normalise_channel(data: dict[str, Any], previous: dict[str, dict[str, Any]])
         raise ValueError("each destination must be an object")
     kind = data.get("type")
     if kind not in TYPES:
-        raise ValueError("destination type must be Microsoft Teams, Slack or Telegram")
+        raise ValueError("destination type must be Microsoft Teams, Slack, Telegram or email")
     cid = data.get("id") if isinstance(data.get("id"), str) and ID.fullmatch(data["id"]) else secrets.token_hex(4)
     name = _name(data.get("name"), "Destination")
     old = previous.get(cid) if previous.get(cid, {}).get("type") == kind else {}
@@ -324,6 +1147,8 @@ def normalise_channel(data: dict[str, Any], previous: dict[str, dict[str, Any]])
         if kind == "slack" and (host not in SLACK_HOSTS or not parsed.path.startswith("/services/")):
             raise ValueError(f"{name}: this is not a Slack incoming webhook URL (expected https://hooks.slack.com/services/…)")
         channel["url"] = url
+    elif kind == "email":
+        channel.update(normalise_email(data, old, name))
     else:
         token = str(data.get("bot_token") or "").strip() or old.get("bot_token", "")
         chat = str(data.get("chat_id") or "").strip()
@@ -412,8 +1237,12 @@ def normalise(data: dict[str, Any], previous: dict[str, Any]) -> dict[str, Any]:
 
 
 def public_channel(channel: dict[str, Any]) -> dict[str, Any]:
+    view = {k: v for k, v in channel.items() if k not in SECRET_FIELDS}
+    if channel.get("type") == "email":
+        # never a hint: _hint() would echo the first and last characters of a password
+        secret = channel.get("client_secret") if channel.get("transport") == "graph" else channel.get("password")
+        return {**view, "hint": "", "configured": channel.get("auth") == "none" or bool(secret)}
     secret = channel.get("url") or channel.get("bot_token") or ""
-    view = {k: v for k, v in channel.items() if k not in ("url", "bot_token")}
     return {**view, "hint": _hint(secret), "configured": bool(secret)}
 
 
@@ -425,12 +1254,14 @@ class Notifier:
         streams: Callable[[], list[dict[str, Any]]],
         *,
         send: Callable[[str, dict[str, Any] | None], str] = http_request,
+        send_email: Callable[[dict[str, Any], dict[str, Any]], str] = send_email,
         clock: Callable[[], float] = time.time,
         threaded: bool = True,
     ) -> None:
         self.path = Path(path)
         self.streams = streams
         self.send = send
+        self.send_email = send_email
         self.clock = clock
         self.threaded = threaded
         self.lock = threading.RLock()
@@ -478,6 +1309,9 @@ class Notifier:
             if revision is not None and revision != self.revision:
                 raise ValueError("notification settings were changed elsewhere; reload the page")
             cfg = normalise(data, self.settings)
+            for channel in cfg["channels"]:
+                if channel["type"] == "email" and channel.get("tls_verify") is False and channel.get("security") != "none":
+                    LOG.warning("email destination %r does not verify the server certificate (insecure)", channel["name"])
             raw = json.dumps(cfg, indent=2) + "\n"
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(f".{os.getpid()}.tmp")
@@ -730,6 +1564,7 @@ class Notifier:
             "ts": now,
             "link": self._link(cfg, f"alarms/{sid}"),
             "code": "INPUT_DOWN" if down else "INPUT_RESTORED",
+            "since": state["down_since"],
         }
         targets: set[str] = set()
         for rule in self._rules(cfg):
@@ -773,7 +1608,8 @@ class Notifier:
             text = f"Last: {sample['text']}" if sample["text"] else ""
             first_meta = sample["meta"][0]
         meta = [first_meta, f"{_when(window['first'])} – {time.strftime('%H:%M:%S', time.localtime(window['last']))}", instance(cfg)]
-        return {**sample, "severity": "repeat", "title": title, "text": text, "meta": meta, "ts": window["last"] or sample["ts"]}
+        ts = window["last"] or sample["ts"]
+        return {**sample, "severity": "repeat", "title": title, "text": text, "meta": meta, "ts": ts, "since": ts - rule["repeat_window_s"]}
 
     def _flush(self, cfg: dict[str, Any], now: float, flush_all: bool) -> None:
         channels = {c["id"]: c for c in cfg["channels"] if c["enabled"]}
@@ -787,9 +1623,12 @@ class Notifier:
             if not flush_all and now - items[0]["queued"] < cfg["group_window_s"]:
                 continue
             times = self.sent_times.setdefault(cid, deque())
-            while times and now - times[0] >= 60:
+            interval = channel.get("min_interval_s", 0) if channel["type"] == "email" else 0
+            while times and now - times[0] >= max(60, interval):
                 times.popleft()
-            if len(times) >= cfg["max_per_minute"] and not flush_all:
+            if interval and times and now - times[-1] < interval and not flush_all:
+                continue  # email pacing: everything meanwhile stays pending and goes out in the next mail
+            if sum(1 for t in times if now - t < 60) >= cfg["max_per_minute"] and not flush_all:
                 continue
             times.append(now)
             self.pending[cid] = []
@@ -821,18 +1660,21 @@ class Notifier:
             thread.start()
         sender.put(job)
 
-    def _deliver(self, channel: dict[str, Any], url: str, payload: dict[str, Any], title: str, subject: str, count: int, attempts: int = 3) -> str | None:
+    def _deliver(self, channel: dict[str, Any], url: str, payload: dict[str, Any], title: str, subject: str, count: int, attempts: int = 3, result: dict[str, Any] | None = None) -> str | None:
         error = ""
         for attempt in range(1, attempts + 1):
             try:
-                self.send(url, payload)
-                self._log(channel["id"], channel["name"], "sent", f"{subject} — {title}" if subject else title, count, "", attempt)
+                detail = self.send_email(channel, payload) if channel["type"] == "email" else self.send(url, payload)
+                if result is not None:
+                    result["detail"] = detail
+                note = detail if channel["type"] == "email" and str(detail).startswith("partial:") else ""
+                self._log(channel["id"], channel["name"], "sent", f"{subject} — {title}" if subject else title, count, note, attempt)
                 with self.lock:
                     stats = self.stats.setdefault(channel["id"], {"sent": 0, "failed": 0})
                     stats.update(sent=stats["sent"] + 1, last_ok=self.clock(), last_error="")
                 return None
             except DeliveryError as exc:
-                error = str(exc).replace(channel.get("bot_token") or "\0", "<token>")
+                error = _scrub(str(exc), channel)
                 if not exc.retry or attempt == attempts:
                     break
                 if self.threaded and self.stop_event.wait(min(exc.retry_after or 2 * attempt, 60)):
@@ -857,9 +1699,35 @@ class Notifier:
 
     # -------------------------------------------------------------- test messages
     def test(self, data: dict[str, Any]) -> dict[str, Any]:
+        data = dict(data)
+        test_to = data.pop("test_to", "")
         with self.lock:
             cfg = self.settings
             channel = normalise_channel(data, {c["id"]: c for c in cfg["channels"]})
+        if channel["type"] == "email":
+            if str(test_to or "").strip():
+                one = _addresses(test_to, channel["name"])
+                if len(one) != 1:
+                    raise ValueError(f"{channel['name']}: “Send test to” takes one email address")
+                channel = {**channel, "to": one, "cc": [], "bcc": []}
+            now = self.clock()
+            item = {
+                "severity": "info",
+                "subject": "Example input",
+                "title": "Example — not a real alarm",
+                "text": "This row shows where an alarm would appear. Nothing is wrong.",
+                "meta": ["EXAMPLE", _when(now)],
+                "ts": now,
+                "link": self._link(cfg, "notifications"),
+                "code": "EXAMPLE",
+                "priority": 3,
+            }
+            payload = render_email(channel, [item], cfg, test=_email_test_rows(channel))
+            result: dict[str, Any] = {}
+            error = self._deliver(channel, "", payload, "Test email", "", 1, attempts=1, result=result)
+            if error:
+                raise ValueError(f"{TYPES[channel['type']]} rejected the test: {error}")
+            return {"ok": True, "detail": result.get("detail", "")}
         item = {
             "severity": "ok",
             "subject": instance(cfg),
@@ -874,3 +1742,25 @@ class Notifier:
         if error:
             raise ValueError(f"{TYPES[channel['type']]} rejected the test: {error}")
         return {"ok": True}
+
+    def preview(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Render a sample email for the draft destination without sending anything; no secret is needed or returned."""
+        draft = dict(data.get("channel") or {})
+        sample = data.get("sample", "burst")
+        if draft.get("type") != "email":
+            raise ValueError("preview is available for email destinations")
+        if sample not in ("single", "burst"):
+            raise ValueError("sample must be single or burst")
+        if not draft.get("name"):
+            draft["name"] = "Email"
+        with self.lock:
+            cfg = self.settings
+        # nothing is sent, so a missing secret is not an error here (the response never contains one)
+        for field in ("password", "client_secret"):
+            if not str(draft.get(field) or "").strip():
+                draft[field] = "preview-only"
+        channel = normalise_channel(draft, {})
+        now = self.clock()
+        payload = render_email(channel, _sample_items(cfg, sample, now), cfg)
+        message = build_message(channel, payload)
+        return {"subject": payload["subject"], "text": payload["text"], "html": payload["html"], "bytes": len(message.as_bytes())}

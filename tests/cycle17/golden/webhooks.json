@@ -1,0 +1,889 @@
+{
+ "public": [
+  {
+   "configured": true,
+   "enabled": true,
+   "hint": "prod-12.westus.logic.azure.com/\u2026TSIG",
+   "id": "aaaaaaaa",
+   "name": "T",
+   "type": "teams"
+  },
+  {
+   "configured": true,
+   "enabled": true,
+   "hint": "hooks.slack.com/\u2026XXXX",
+   "id": "bbbbbbbb",
+   "name": "S",
+   "type": "slack"
+  },
+  {
+   "chat_id": "-1001234567890",
+   "configured": true,
+   "enabled": true,
+   "hint": "123456789:\u2026sawQ",
+   "id": "cccccccc",
+   "name": "G",
+   "thread_id": 3,
+   "type": "telegram"
+  }
+ ],
+ "slack/many/link": [
+  "https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXXXXXXXXXXXXXX",
+  {
+   "attachments": [
+    {
+     "blocks": [
+      {
+       "text": {
+        "text": "*\ud83d\udd34 11 notifications \u00b7 11 sources*\n\ud83d\udd34 in0 \u2014 No signal\n\ud83d\udd34 in5 \u2014 No signal\n\ud83d\udd34 in10 \u2014 No signal\n\ud83d\udfe0 in1 \u2014 No signal\n\ud83d\udfe0 in6 \u2014 No signal\n\ud83d\udd01 in4 \u2014 No signal\n\ud83d\udd01 in9 \u2014 No signal\n\ud83d\udd35 in2 \u2014 No signal\n+3 more",
+        "type": "mrkdwn"
+       },
+       "type": "section"
+      },
+      {
+       "elements": [
+        {
+         "text": "Nov 14 17:13:20 EST \u2013 17:13:30 \u00b7 probe \u00b7 <http://10.0.0.1/#alarms|Open in StreamInsight>",
+         "type": "mrkdwn"
+        }
+       ],
+       "type": "context"
+      }
+     ],
+     "color": "#c33d32"
+    }
+   ],
+   "text": "\ud83d\udd34 11 notifications \u00b7 11 sources"
+  }
+ ],
+ "slack/many/nolink": [
+  "https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXXXXXXXXXXXXXX",
+  {
+   "attachments": [
+    {
+     "blocks": [
+      {
+       "text": {
+        "text": "*\ud83d\udd34 11 notifications \u00b7 11 sources*\n\ud83d\udd34 in0 \u2014 No signal\n\ud83d\udd34 in5 \u2014 No signal\n\ud83d\udd34 in10 \u2014 No signal\n\ud83d\udfe0 in1 \u2014 No signal\n\ud83d\udfe0 in6 \u2014 No signal\n\ud83d\udd01 in4 \u2014 No signal\n\ud83d\udd01 in9 \u2014 No signal\n\ud83d\udd35 in2 \u2014 No signal\n+3 more",
+        "type": "mrkdwn"
+       },
+       "type": "section"
+      },
+      {
+       "elements": [
+        {
+         "text": "Nov 14 17:13:20 EST \u2013 17:13:30 \u00b7 probe",
+         "type": "mrkdwn"
+        }
+       ],
+       "type": "context"
+      }
+     ],
+     "color": "#c33d32"
+    }
+   ],
+   "text": "\ud83d\udd34 11 notifications \u00b7 11 sources"
+  }
+ ],
+ "slack/no-link/link": [
+  "https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXXXXXXXXXXXXXX",
+  {
+   "attachments": [
+    {
+     "blocks": [
+      {
+       "text": {
+        "text": "*\ud83d\udd34 HBO &lt;East&gt; \u2014 No signal*\nNo packets &amp; more",
+        "type": "mrkdwn"
+       },
+       "type": "section"
+      },
+      {
+       "elements": [
+        {
+         "text": "P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC",
+         "type": "mrkdwn"
+        }
+       ],
+       "type": "context"
+      }
+     ],
+     "color": "#c33d32"
+    }
+   ],
+   "text": "\ud83d\udd34 HBO <East> \u2014 No signal"
+  }
+ ],
+ "slack/no-link/nolink": [
+  "https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXXXXXXXXXXXXXX",
+  {
+   "attachments": [
+    {
+     "blocks": [
+      {
+       "text": {
+        "text": "*\ud83d\udd34 HBO &lt;East&gt; \u2014 No signal*\nNo packets &amp; more",
+        "type": "mrkdwn"
+       },
+       "type": "section"
+      },
+      {
+       "elements": [
+        {
+         "text": "P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC",
+         "type": "mrkdwn"
+        }
+       ],
+       "type": "context"
+      }
+     ],
+     "color": "#c33d32"
+    }
+   ],
+   "text": "\ud83d\udd34 HBO <East> \u2014 No signal"
+  }
+ ],
+ "slack/ok/link": [
+  "https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXXXXXXXXXXXXXX",
+  {
+   "attachments": [
+    {
+     "blocks": [
+      {
+       "text": {
+        "text": "*\u2705 HBO &lt;East&gt; \u2014 Input restored*\nNo packets &amp; more",
+        "type": "mrkdwn"
+       },
+       "type": "section"
+      },
+      {
+       "elements": [
+        {
+         "text": "P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC \u00b7 <http://10.0.0.1/#alarms/hbo|Open in StreamInsight>",
+         "type": "mrkdwn"
+        }
+       ],
+       "type": "context"
+      }
+     ],
+     "color": "#167b5b"
+    }
+   ],
+   "text": "\u2705 HBO <East> \u2014 Input restored"
+  }
+ ],
+ "slack/ok/nolink": [
+  "https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXXXXXXXXXXXXXX",
+  {
+   "attachments": [
+    {
+     "blocks": [
+      {
+       "text": {
+        "text": "*\u2705 HBO &lt;East&gt; \u2014 Input restored*\nNo packets &amp; more",
+        "type": "mrkdwn"
+       },
+       "type": "section"
+      },
+      {
+       "elements": [
+        {
+         "text": "P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC \u00b7 <http://10.0.0.1/#alarms/hbo|Open in StreamInsight>",
+         "type": "mrkdwn"
+        }
+       ],
+       "type": "context"
+      }
+     ],
+     "color": "#167b5b"
+    }
+   ],
+   "text": "\u2705 HBO <East> \u2014 Input restored"
+  }
+ ],
+ "slack/single/link": [
+  "https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXXXXXXXXXXXXXX",
+  {
+   "attachments": [
+    {
+     "blocks": [
+      {
+       "text": {
+        "text": "*\ud83d\udd34 HBO &lt;East&gt; \u2014 No signal*\nNo packets &amp; more",
+        "type": "mrkdwn"
+       },
+       "type": "section"
+      },
+      {
+       "elements": [
+        {
+         "text": "P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC \u00b7 <http://10.0.0.1/#alarms/hbo|Open in StreamInsight>",
+         "type": "mrkdwn"
+        }
+       ],
+       "type": "context"
+      }
+     ],
+     "color": "#c33d32"
+    }
+   ],
+   "text": "\ud83d\udd34 HBO <East> \u2014 No signal"
+  }
+ ],
+ "slack/single/nolink": [
+  "https://hooks.slack.com/services/T000/B000/XXXXXXXXXXXXXXXXXXXXXXXX",
+  {
+   "attachments": [
+    {
+     "blocks": [
+      {
+       "text": {
+        "text": "*\ud83d\udd34 HBO &lt;East&gt; \u2014 No signal*\nNo packets &amp; more",
+        "type": "mrkdwn"
+       },
+       "type": "section"
+      },
+      {
+       "elements": [
+        {
+         "text": "P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC \u00b7 <http://10.0.0.1/#alarms/hbo|Open in StreamInsight>",
+         "type": "mrkdwn"
+        }
+       ],
+       "type": "context"
+      }
+     ],
+     "color": "#c33d32"
+    }
+   ],
+   "text": "\ud83d\udd34 HBO <East> \u2014 No signal"
+  }
+ ],
+ "teams/many/link": [
+  "https://prod-12.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?sig=SECRETSIG",
+  {
+   "attachments": [
+    {
+     "content": {
+      "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+      "actions": [
+       {
+        "title": "Open in StreamInsight",
+        "type": "Action.OpenUrl",
+        "url": "http://10.0.0.1/#alarms"
+       }
+      ],
+      "body": [
+       {
+        "bleed": true,
+        "items": [
+         {
+          "size": "Medium",
+          "text": "\ud83d\udd34 11 notifications \u00b7 11 sources",
+          "type": "TextBlock",
+          "weight": "Bolder",
+          "wrap": true
+         }
+        ],
+        "style": "attention",
+        "type": "Container"
+       },
+       {
+        "spacing": "Small",
+        "text": "\ud83d\udd34 in0 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udd34 in5 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udd34 in10 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udfe0 in1 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udfe0 in6 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udd01 in4 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udd01 in9 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udd35 in2 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "+3 more",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "isSubtle": true,
+        "size": "Small",
+        "spacing": "Small",
+        "text": "Nov 14 17:13:20 EST \u2013 17:13:30 \u00b7 probe",
+        "type": "TextBlock",
+        "wrap": true
+       }
+      ],
+      "msteams": {
+       "width": "Full"
+      },
+      "type": "AdaptiveCard",
+      "version": "1.4"
+     },
+     "contentType": "application/vnd.microsoft.card.adaptive",
+     "contentUrl": null
+    }
+   ],
+   "type": "message"
+  }
+ ],
+ "teams/many/nolink": [
+  "https://prod-12.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?sig=SECRETSIG",
+  {
+   "attachments": [
+    {
+     "content": {
+      "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+      "body": [
+       {
+        "bleed": true,
+        "items": [
+         {
+          "size": "Medium",
+          "text": "\ud83d\udd34 11 notifications \u00b7 11 sources",
+          "type": "TextBlock",
+          "weight": "Bolder",
+          "wrap": true
+         }
+        ],
+        "style": "attention",
+        "type": "Container"
+       },
+       {
+        "spacing": "Small",
+        "text": "\ud83d\udd34 in0 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udd34 in5 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udd34 in10 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udfe0 in1 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udfe0 in6 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udd01 in4 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udd01 in9 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "\ud83d\udd35 in2 \u2014 No signal",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "spacing": "None",
+        "text": "+3 more",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "isSubtle": true,
+        "size": "Small",
+        "spacing": "Small",
+        "text": "Nov 14 17:13:20 EST \u2013 17:13:30 \u00b7 probe",
+        "type": "TextBlock",
+        "wrap": true
+       }
+      ],
+      "msteams": {
+       "width": "Full"
+      },
+      "type": "AdaptiveCard",
+      "version": "1.4"
+     },
+     "contentType": "application/vnd.microsoft.card.adaptive",
+     "contentUrl": null
+    }
+   ],
+   "type": "message"
+  }
+ ],
+ "teams/no-link/link": [
+  "https://prod-12.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?sig=SECRETSIG",
+  {
+   "attachments": [
+    {
+     "content": {
+      "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+      "body": [
+       {
+        "bleed": true,
+        "items": [
+         {
+          "size": "Medium",
+          "text": "\ud83d\udd34 HBO <East> \u2014 No signal",
+          "type": "TextBlock",
+          "weight": "Bolder",
+          "wrap": true
+         }
+        ],
+        "style": "attention",
+        "type": "Container"
+       },
+       {
+        "spacing": "Small",
+        "text": "No packets & more",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "isSubtle": true,
+        "size": "Small",
+        "spacing": "Small",
+        "text": "P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC",
+        "type": "TextBlock",
+        "wrap": true
+       }
+      ],
+      "msteams": {
+       "width": "Full"
+      },
+      "type": "AdaptiveCard",
+      "version": "1.4"
+     },
+     "contentType": "application/vnd.microsoft.card.adaptive",
+     "contentUrl": null
+    }
+   ],
+   "type": "message"
+  }
+ ],
+ "teams/no-link/nolink": [
+  "https://prod-12.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?sig=SECRETSIG",
+  {
+   "attachments": [
+    {
+     "content": {
+      "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+      "body": [
+       {
+        "bleed": true,
+        "items": [
+         {
+          "size": "Medium",
+          "text": "\ud83d\udd34 HBO <East> \u2014 No signal",
+          "type": "TextBlock",
+          "weight": "Bolder",
+          "wrap": true
+         }
+        ],
+        "style": "attention",
+        "type": "Container"
+       },
+       {
+        "spacing": "Small",
+        "text": "No packets & more",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "isSubtle": true,
+        "size": "Small",
+        "spacing": "Small",
+        "text": "P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC",
+        "type": "TextBlock",
+        "wrap": true
+       }
+      ],
+      "msteams": {
+       "width": "Full"
+      },
+      "type": "AdaptiveCard",
+      "version": "1.4"
+     },
+     "contentType": "application/vnd.microsoft.card.adaptive",
+     "contentUrl": null
+    }
+   ],
+   "type": "message"
+  }
+ ],
+ "teams/ok/link": [
+  "https://prod-12.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?sig=SECRETSIG",
+  {
+   "attachments": [
+    {
+     "content": {
+      "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+      "actions": [
+       {
+        "title": "Open in StreamInsight",
+        "type": "Action.OpenUrl",
+        "url": "http://10.0.0.1/#alarms/hbo"
+       }
+      ],
+      "body": [
+       {
+        "bleed": true,
+        "items": [
+         {
+          "size": "Medium",
+          "text": "\u2705 HBO <East> \u2014 Input restored",
+          "type": "TextBlock",
+          "weight": "Bolder",
+          "wrap": true
+         }
+        ],
+        "style": "good",
+        "type": "Container"
+       },
+       {
+        "spacing": "Small",
+        "text": "No packets & more",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "isSubtle": true,
+        "size": "Small",
+        "spacing": "Small",
+        "text": "P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC",
+        "type": "TextBlock",
+        "wrap": true
+       }
+      ],
+      "msteams": {
+       "width": "Full"
+      },
+      "type": "AdaptiveCard",
+      "version": "1.4"
+     },
+     "contentType": "application/vnd.microsoft.card.adaptive",
+     "contentUrl": null
+    }
+   ],
+   "type": "message"
+  }
+ ],
+ "teams/ok/nolink": [
+  "https://prod-12.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?sig=SECRETSIG",
+  {
+   "attachments": [
+    {
+     "content": {
+      "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+      "actions": [
+       {
+        "title": "Open in StreamInsight",
+        "type": "Action.OpenUrl",
+        "url": "http://10.0.0.1/#alarms/hbo"
+       }
+      ],
+      "body": [
+       {
+        "bleed": true,
+        "items": [
+         {
+          "size": "Medium",
+          "text": "\u2705 HBO <East> \u2014 Input restored",
+          "type": "TextBlock",
+          "weight": "Bolder",
+          "wrap": true
+         }
+        ],
+        "style": "good",
+        "type": "Container"
+       },
+       {
+        "spacing": "Small",
+        "text": "No packets & more",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "isSubtle": true,
+        "size": "Small",
+        "spacing": "Small",
+        "text": "P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC",
+        "type": "TextBlock",
+        "wrap": true
+       }
+      ],
+      "msteams": {
+       "width": "Full"
+      },
+      "type": "AdaptiveCard",
+      "version": "1.4"
+     },
+     "contentType": "application/vnd.microsoft.card.adaptive",
+     "contentUrl": null
+    }
+   ],
+   "type": "message"
+  }
+ ],
+ "teams/single/link": [
+  "https://prod-12.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?sig=SECRETSIG",
+  {
+   "attachments": [
+    {
+     "content": {
+      "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+      "actions": [
+       {
+        "title": "Open in StreamInsight",
+        "type": "Action.OpenUrl",
+        "url": "http://10.0.0.1/#alarms/hbo"
+       }
+      ],
+      "body": [
+       {
+        "bleed": true,
+        "items": [
+         {
+          "size": "Medium",
+          "text": "\ud83d\udd34 HBO <East> \u2014 No signal",
+          "type": "TextBlock",
+          "weight": "Bolder",
+          "wrap": true
+         }
+        ],
+        "style": "attention",
+        "type": "Container"
+       },
+       {
+        "spacing": "Small",
+        "text": "No packets & more",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "isSubtle": true,
+        "size": "Small",
+        "spacing": "Small",
+        "text": "P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC",
+        "type": "TextBlock",
+        "wrap": true
+       }
+      ],
+      "msteams": {
+       "width": "Full"
+      },
+      "type": "AdaptiveCard",
+      "version": "1.4"
+     },
+     "contentType": "application/vnd.microsoft.card.adaptive",
+     "contentUrl": null
+    }
+   ],
+   "type": "message"
+  }
+ ],
+ "teams/single/nolink": [
+  "https://prod-12.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?sig=SECRETSIG",
+  {
+   "attachments": [
+    {
+     "content": {
+      "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+      "actions": [
+       {
+        "title": "Open in StreamInsight",
+        "type": "Action.OpenUrl",
+        "url": "http://10.0.0.1/#alarms/hbo"
+       }
+      ],
+      "body": [
+       {
+        "bleed": true,
+        "items": [
+         {
+          "size": "Medium",
+          "text": "\ud83d\udd34 HBO <East> \u2014 No signal",
+          "type": "TextBlock",
+          "weight": "Bolder",
+          "wrap": true
+         }
+        ],
+        "style": "attention",
+        "type": "Container"
+       },
+       {
+        "spacing": "Small",
+        "text": "No packets & more",
+        "type": "TextBlock",
+        "wrap": true
+       },
+       {
+        "isSubtle": true,
+        "size": "Small",
+        "spacing": "Small",
+        "text": "P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC",
+        "type": "TextBlock",
+        "wrap": true
+       }
+      ],
+      "msteams": {
+       "width": "Full"
+      },
+      "type": "AdaptiveCard",
+      "version": "1.4"
+     },
+     "contentType": "application/vnd.microsoft.card.adaptive",
+     "contentUrl": null
+    }
+   ],
+   "type": "message"
+  }
+ ],
+ "telegram/many/link": [
+  "https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ/sendMessage",
+  {
+   "chat_id": "-1001234567890",
+   "link_preview_options": {
+    "is_disabled": true
+   },
+   "message_thread_id": 3,
+   "parse_mode": "HTML",
+   "text": "<b>\ud83d\udd34 11 notifications \u00b7 11 sources</b>\n\ud83d\udd34 in0 \u2014 No signal\n\ud83d\udd34 in5 \u2014 No signal\n\ud83d\udd34 in10 \u2014 No signal\n\ud83d\udfe0 in1 \u2014 No signal\n\ud83d\udfe0 in6 \u2014 No signal\n\ud83d\udd01 in4 \u2014 No signal\n\ud83d\udd01 in9 \u2014 No signal\n\ud83d\udd35 in2 \u2014 No signal\n+3 more\n<i>Nov 14 17:13:20 EST \u2013 17:13:30 \u00b7 probe</i>\n<a href=\"http://10.0.0.1/#alarms\">Open in StreamInsight</a>"
+  }
+ ],
+ "telegram/many/nolink": [
+  "https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ/sendMessage",
+  {
+   "chat_id": "-1001234567890",
+   "link_preview_options": {
+    "is_disabled": true
+   },
+   "message_thread_id": 3,
+   "parse_mode": "HTML",
+   "text": "<b>\ud83d\udd34 11 notifications \u00b7 11 sources</b>\n\ud83d\udd34 in0 \u2014 No signal\n\ud83d\udd34 in5 \u2014 No signal\n\ud83d\udd34 in10 \u2014 No signal\n\ud83d\udfe0 in1 \u2014 No signal\n\ud83d\udfe0 in6 \u2014 No signal\n\ud83d\udd01 in4 \u2014 No signal\n\ud83d\udd01 in9 \u2014 No signal\n\ud83d\udd35 in2 \u2014 No signal\n+3 more\n<i>Nov 14 17:13:20 EST \u2013 17:13:30 \u00b7 probe</i>"
+  }
+ ],
+ "telegram/no-link/link": [
+  "https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ/sendMessage",
+  {
+   "chat_id": "-1001234567890",
+   "link_preview_options": {
+    "is_disabled": true
+   },
+   "message_thread_id": 3,
+   "parse_mode": "HTML",
+   "text": "<b>\ud83d\udd34 HBO &lt;East&gt; \u2014 No signal</b>\nNo packets &amp; more\n<i>P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC</i>"
+  }
+ ],
+ "telegram/no-link/nolink": [
+  "https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ/sendMessage",
+  {
+   "chat_id": "-1001234567890",
+   "link_preview_options": {
+    "is_disabled": true
+   },
+   "message_thread_id": 3,
+   "parse_mode": "HTML",
+   "text": "<b>\ud83d\udd34 HBO &lt;East&gt; \u2014 No signal</b>\nNo packets &amp; more\n<i>P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC</i>"
+  }
+ ],
+ "telegram/ok/link": [
+  "https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ/sendMessage",
+  {
+   "chat_id": "-1001234567890",
+   "link_preview_options": {
+    "is_disabled": true
+   },
+   "message_thread_id": 3,
+   "parse_mode": "HTML",
+   "text": "<b>\u2705 HBO &lt;East&gt; \u2014 Input restored</b>\nNo packets &amp; more\n<i>P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC</i>\n<a href=\"http://10.0.0.1/#alarms/hbo\">Open in StreamInsight</a>"
+  }
+ ],
+ "telegram/ok/nolink": [
+  "https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ/sendMessage",
+  {
+   "chat_id": "-1001234567890",
+   "link_preview_options": {
+    "is_disabled": true
+   },
+   "message_thread_id": 3,
+   "parse_mode": "HTML",
+   "text": "<b>\u2705 HBO &lt;East&gt; \u2014 Input restored</b>\nNo packets &amp; more\n<i>P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC</i>\n<a href=\"http://10.0.0.1/#alarms/hbo\">Open in StreamInsight</a>"
+  }
+ ],
+ "telegram/single/link": [
+  "https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ/sendMessage",
+  {
+   "chat_id": "-1001234567890",
+   "link_preview_options": {
+    "is_disabled": true
+   },
+   "message_thread_id": 3,
+   "parse_mode": "HTML",
+   "text": "<b>\ud83d\udd34 HBO &lt;East&gt; \u2014 No signal</b>\nNo packets &amp; more\n<i>P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC</i>\n<a href=\"http://10.0.0.1/#alarms/hbo\">Open in StreamInsight</a>"
+  }
+ ],
+ "telegram/single/nolink": [
+  "https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ/sendMessage",
+  {
+   "chat_id": "-1001234567890",
+   "link_preview_options": {
+    "is_disabled": true
+   },
+   "message_thread_id": 3,
+   "parse_mode": "HTML",
+   "text": "<b>\ud83d\udd34 HBO &lt;East&gt; \u2014 No signal</b>\nNo packets &amp; more\n<i>P1 \u00b7 NO_SIGNAL \u00b7 Oct 29 14:03:21 UTC</i>\n<a href=\"http://10.0.0.1/#alarms/hbo\">Open in StreamInsight</a>"
+  }
+ ]
+}

@@ -267,5 +267,27 @@ class IntegrationTests(unittest.TestCase):
                 store.db.close()
 
 
+class EmailDestinationTests(unittest.TestCase):
+    EMAIL = {"type": "email", "name": "NOC email", "host": "smtp.example.com", "username": "alerts@example.com",
+             "password": "pw-from-the-test", "to": "ops@example.com"}
+
+    def test_saved_redacted_routed_and_sent_through_the_email_transport(self):
+        with tempfile.TemporaryDirectory() as d:
+            mails = []
+            notifier = Notifier(Path(d) / "n.json", list, send=lambda url, payload: "ok",
+                                send_email=lambda channel, payload: mails.append((channel, payload)) or "ok",
+                                clock=lambda: 1_000_000.0, threaded=False)
+            saved = notifier.save({**settings(), "channels": [{**self.EMAIL, "id": "aaaaaaaa"}]})
+            channel = saved["settings"]["channels"][0]
+            self.assertNotIn("pw-from-the-test", json.dumps(saved))
+            self.assertEqual((channel["type"], channel["transport"], channel["port"], channel["hint"], channel["configured"]), ("email", "smtp", 587, "", True))
+            self.assertEqual(stat.S_IMODE((Path(d) / "n.json").stat().st_mode), 0o600)
+            notifier.submit("alarm", {"ts": 1_000_000.0, "stream_id": "hbo", "priority": 1, "code": "CC_error", "message": "CC", "pid": 256, "value": None})
+            notifier.tick()
+            self.assertEqual(len(mails), 1)
+            self.assertEqual(mails[0][0]["password"], "pw-from-the-test")
+            self.assertIn("Continuity errors", mails[0][1]["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5652,13 +5652,27 @@ async function loadHealth() {
 
 /* ------------------------------------------------------------ notifications */
 const NT = { data: null, channel: null, rule: null, generalDirty: false };
-const NT_TYPES = { teams: 'Microsoft Teams', slack: 'Slack', telegram: 'Telegram' };
+const NT_TYPES = { teams: 'Microsoft Teams', slack: 'Slack', telegram: 'Telegram', email: 'Email' };
 const NT_GUIDE = '/notifications-guide.html';
 const NT_HELP = {
   teams: `In Teams open the channel’s ••• menu → <b>Workflows</b> → “Send webhook alerts to a channel”, then copy the webhook URL. <a href="${NT_GUIDE}#teams" target="_blank" rel="noopener">Step-by-step</a>`,
   slack: `Create a Slack app with <b>Incoming Webhooks</b>, add it to a channel and copy the <span class="mono">https://hooks.slack.com/services/…</span> URL. <a href="${NT_GUIDE}#slack" target="_blank" rel="noopener">Step-by-step</a>`,
   telegram: `Create a bot with <b>@BotFather</b>, add it to your group or channel, then look up the chat ID. <a href="${NT_GUIDE}#telegram" target="_blank" rel="noopener">Step-by-step</a>`,
+  email: `Use your mail server (an internal relay, on-premises Exchange or any SMTP service). The password is stored on this server only and is never shown again. <a href="${NT_GUIDE}#email" target="_blank" rel="noopener">Step-by-step</a>`,
+  email_graph: `Sends through Microsoft 365 with an app registration, so no mailbox password is needed. <a href="${NT_GUIDE}#email-m365" target="_blank" rel="noopener">Step-by-step</a>`,
 };
+const NT_SMTP_PORT = { starttls: 587, tls: 465, none: 25 };
+const NT_SECURITY = { starttls: 'STARTTLS', tls: 'TLS', none: 'no encryption' };
+const NT_EMAIL_RE = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:localhost|(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)$/;
+const ntEmailOk = (a) => NT_EMAIL_RE.test(a) && a.split('@')[0].length <= 64 && !a.includes('..') && a.length <= 318;
+const ntRecipients = (c) => [...(c.to || []), ...(c.cc || []), ...(c.bcc || [])];
+function ntEmailTarget(c) {
+  const n = ntRecipients(c).length,
+    people = `${n} recipient${n === 1 ? '' : 's'}`;
+  return c.transport === 'graph'
+    ? `Microsoft 365 · ${c.sender} · ${people}`
+    : `${c.host}:${c.port} · ${NT_SECURITY[c.security] || c.security} · ${c.auth === 'login' ? 'as ' + c.username : 'relay, no sign-in'} · ${people}`;
+}
 const NT_REPEAT = { 0: 'every alarm', 60: '1 min', 300: '5 min', 900: '15 min', 1800: '30 min', 3600: '1 h', 14400: '4 h', 86400: '24 h' };
 const ntCfg = () => NT.data.settings;
 const ntClone = () => JSON.parse(JSON.stringify(ntCfg()));
@@ -5727,15 +5741,22 @@ function renderNotifications() {
               ? `<span class="nt-ok">✓ delivered ${esc(fmtTime(s.last_ok))}</span>`
               : 'No messages yet',
           rules = usedBy(c.id),
-          target = c.type === 'telegram' ? `chat ${c.chat_id}${c.thread_id ? ' · topic ' + c.thread_id : ''} · bot ${c.hint}` : c.hint;
+          target =
+            c.type === 'telegram'
+              ? `chat ${c.chat_id}${c.thread_id ? ' · topic ' + c.thread_id : ''} · bot ${c.hint}`
+              : c.type === 'email'
+                ? ntEmailTarget(c)
+                : c.hint,
+          listed = c.type === 'email' ? ntRecipients(c).slice(0, 10).join('\n') + (ntRecipients(c).length > 10 ? `\n… and ${ntRecipients(c).length - 10} more` : '') : '',
+          unverified = c.type === 'email' && c.transport === 'smtp' && c.security !== 'none' && !c.tls_verify;
         return `<article class="nt-card ${c.type} ${c.enabled ? '' : 'off'}"><header>${ntKind(c.type)}<strong>${esc(c.name)}</strong>
 <label class="nt-switch small" title="Enable or pause this destination"><input type="checkbox" data-ch-toggle="${c.id}" ${c.enabled ? 'checked' : ''}><span></span></label></header>
-<div class="nt-meta">${esc(target)}</div><div>${status}</div>
+<div class="nt-meta" ${listed ? `title="${esc(listed).replace(/"/g, '&quot;')}"` : ''}>${esc(target)}${unverified ? ' <span class="nt-tag nt-tag-warn">TLS not verified</span>' : ''}</div><div>${status}</div>
 <div class="nt-meta">${rules.length ? 'Used by: ' + esc(rules.join(', ')) : 'Not used by any rule yet'}</div>
 <footer><button type="button" data-ch-test="${c.id}">Send test</button><span class="spacer"></span><button type="button" data-ch-edit="${c.id}">Edit</button><button type="button" class="danger-text" data-ch-del="${c.id}">Delete</button></footer></article>`;
       })
       .join('') ||
-    `<div class="nt-empty">No destinations yet. Add a Microsoft Teams, Slack or Telegram destination, then a rule that uses it. <a href="${NT_GUIDE}" target="_blank" rel="noopener">How to get a webhook URL or bot token</a></div>`;
+    `<div class="nt-empty">No destinations yet. Add a Microsoft Teams, Slack, Telegram or email destination, then a rule that uses it. <a href="${NT_GUIDE}" target="_blank" rel="noopener">How to get a webhook URL, bot token or mail server</a></div>`;
   const channelNames = new Map(cfg.channels.map((c) => [c.id, c]));
   $('#nt-rules').innerHTML =
     cfg.rules
@@ -5849,11 +5870,11 @@ function renderNotifications() {
       }),
   );
 }
-async function ntTest(channel) {
+async function ntTest(channel, testTo = '') {
   return api('/api/notifications/test', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ channel }),
+    body: JSON.stringify({ channel, ...(testTo ? { test_to: testTo } : {}) }),
   });
 }
 $('#nt-enabled').onchange = () => {
@@ -5876,10 +5897,124 @@ $('#nt-general').onsubmit = (ev) => {
 $$('#nt-channel-dialog [data-close], #nt-rule-dialog [data-close]').forEach((b) => (b.onclick = () => b.closest('dialog').close()));
 
 /* destination dialog */
+NT.recip = { to: [], cc: [], bcc: [] };
+NT.portEdited = false;
+function ntEmailSaved() {
+  return NT.channel && NT.channel.type === 'email' ? NT.channel : null;
+}
+function ntChipsRender() {
+  const all = ntRecipients(NT.recip),
+    invalid = all.filter((a) => !ntEmailOk(a)).length;
+  for (const key of ['to', 'cc', 'bcc']) {
+    const box = $(`[data-chips-box="${key}"]`),
+      input = box.querySelector('input');
+    box.querySelectorAll('.nt-chip').forEach((c) => c.remove());
+    NT.recip[key].forEach((addr, i) => {
+      const bad = !ntEmailOk(addr),
+        chip = document.createElement('span'),
+        label = document.createElement('span'),
+        remove = document.createElement('button');
+      chip.className = 'nt-chip' + (bad ? ' bad' : '');
+      chip.title = bad ? `“${addr}” is not a valid email address` : addr;
+      label.textContent = (bad ? '⚠ ' : '') + addr;
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', `Remove ${addr}`);
+      remove.onclick = () => {
+        NT.recip[key].splice(i, 1);
+        ntChipsRender();
+        input.focus();
+      };
+      chip.append(label, remove);
+      box.insertBefore(chip, input);
+    });
+  }
+  const note = $('#nt-recip-note');
+  note.classList.toggle('nt-bad', invalid > 0 || all.length > 50);
+  note.textContent = invalid
+    ? `${invalid} address${invalid === 1 ? ' is' : 'es are'} not valid. Fix or remove the red entries.`
+    : all.length > 50
+      ? `${all.length} recipients: at most 50 are allowed.`
+      : `${all.length} of 50 recipients`;
+}
+function ntChipAdd(key, text) {
+  for (const part of String(text).split(/[,;\s]+/)) {
+    const addr = part.trim();
+    if (!addr || ntRecipients(NT.recip).some((a) => a.toLowerCase() === addr.toLowerCase())) continue;
+    NT.recip[key].push(addr);
+  }
+  ntChipsRender();
+}
+$$('[data-chip-input]').forEach((input) => {
+  const key = input.dataset.chipInput,
+    commit = () => {
+      if (input.value.trim()) ntChipAdd(key, input.value);
+      input.value = '';
+    };
+  input.onkeydown = (ev) => {
+    if (['Enter', ',', ';'].includes(ev.key) || (ev.key === ' ' && input.value.trim())) {
+      ev.preventDefault();
+      commit();
+    } else if (ev.key === 'Backspace' && !input.value && NT.recip[key].length) {
+      NT.recip[key].pop();
+      ntChipsRender();
+    }
+  };
+  input.onpaste = (ev) => {
+    const text = ev.clipboardData?.getData('text');
+    if (text && /[,;\s]/.test(text.trim())) {
+      ev.preventDefault();
+      ntChipAdd(key, text);
+    }
+  };
+  input.onblur = commit;
+});
+document.addEventListener('click', (ev) => {
+  const box = ev.target.closest?.('[data-chips-box]');
+  if (box && ev.target === box) box.querySelector('input').focus();
+});
+function ntEmailUi() {
+  const f = $('#nt-channel-form').elements,
+    saved = ntEmailSaved(),
+    graph = f.transport.value === 'graph',
+    login = f.auth.value === 'login';
+  $$('#nt-channel-form [data-tr]').forEach((el) => el.classList.toggle('hidden', (el.dataset.tr === 'graph') !== graph));
+  $$('#nt-channel-form [data-auth]').forEach((el) => el.classList.toggle('hidden', !login));
+  $('#nt-channel-help').innerHTML = graph ? NT_HELP.email_graph : NT_HELP.email;
+  $('#nt-insecure-warn').hidden = !f.insecure.checked;
+  if (!NT.portEdited) f.port.value = '';
+  f.port.placeholder = String(NT_SMTP_PORT[f.security.value]);
+  f.host.required = !graph;
+  f.username.required = !graph && login;
+  for (const name of ['tenant_id', 'client_id', 'sender']) f[name].required = graph;
+  // a saved password / client secret is kept only while the server and account stay the same (the server enforces the same rule)
+  const same = saved && saved.transport === (graph ? 'graph' : 'smtp'),
+    port = f.port.value ? Number(f.port.value) : NT_SMTP_PORT[f.security.value],
+    changed = !same
+      ? true
+      : graph
+        ? f.tenant_id.value.trim() !== saved.tenant_id || f.client_id.value.trim() !== saved.client_id
+        : f.host.value.trim().toLowerCase() !== saved.host ||
+          port !== saved.port ||
+          f.username.value.trim() !== saved.username ||
+          f.security.value !== saved.security ||
+          !f.insecure.checked !== saved.tls_verify,
+    kept = same && saved.configured && (graph || saved.auth === 'login') && !changed,
+    secret = graph ? f.client_secret : f.password;
+  secret.required = (graph || login) && !kept;
+  secret.placeholder = kept
+    ? 'Saved — leave blank to keep'
+    : same && saved.configured && (graph || saved.auth === 'login')
+      ? `Enter the ${graph ? 'client secret' : 'password'} again: the ${graph ? 'tenant or application' : 'server or account'} changed`
+      : '';
+  const user = f.username.value.trim();
+  f.from_addr.placeholder = (graph ? f.sender.value.trim() : NT_EMAIL_RE.test(user) ? user : '') || 'alerts@example.com';
+}
 function channelType() {
   const form = $('#nt-channel-form'),
     type = form.elements.type.value || 'teams';
   $$('#nt-channel-form [data-for]').forEach((el) => el.classList.toggle('hidden', !el.dataset.for.split(' ').includes(type)));
+  $('#nt-channel-dialog').classList.toggle('wide', type === 'email');
   $('#nt-channel-help').innerHTML = NT_HELP[type];
   const saved = NT.channel && NT.channel.type === type;
   form.elements.url.placeholder = saved && type !== 'telegram'
@@ -5888,23 +6023,83 @@ function channelType() {
       ? 'https://hooks.slack.com/services/…'
       : 'https://….logic.azure.com/workflows/… or …powerplatform.com/…';
   form.elements.bot_token.placeholder = saved && type === 'telegram' ? `Saved (${NT.channel.hint}) — leave blank to keep` : '123456789:AA…';
-  form.elements.url.required = !saved && type !== 'telegram';
+  form.elements.url.required = !saved && type !== 'telegram' && type !== 'email';
   form.elements.bot_token.required = !saved && type === 'telegram';
   form.elements.chat_id.required = type === 'telegram';
+  if (type === 'email') {
+    ntEmailUi();
+    ntChipsRender();
+  } else {
+    for (const name of ['host', 'username', 'password', 'tenant_id', 'client_id', 'client_secret', 'sender']) form.elements[name].required = false;
+  }
 }
 function openChannel(channel) {
   NT.channel = channel || null;
-  const form = $('#nt-channel-form');
+  const form = $('#nt-channel-form'),
+    f = form.elements,
+    mail = channel?.type === 'email' ? channel : null;
   form.reset();
   $('#nt-channel-title').textContent = channel ? `Edit ${channel.name}` : 'Add destination';
-  form.elements.type.value = channel?.type || 'teams';
-  form.elements.name.value = channel?.name || '';
-  form.elements.enabled.checked = channel ? channel.enabled : true;
-  form.elements.chat_id.value = channel?.chat_id || '';
-  form.elements.thread_id.value = channel?.thread_id || '';
+  f.type.value = channel?.type || 'teams';
+  f.name.value = channel?.name || '';
+  f.enabled.checked = channel ? channel.enabled : true;
+  f.chat_id.value = channel?.chat_id || '';
+  f.thread_id.value = channel?.thread_id || '';
+  f.transport.value = mail?.transport || 'smtp';
+  f.host.value = mail?.host || '';
+  f.security.value = mail?.security || 'starttls';
+  NT.portEdited = !!mail && mail.transport === 'smtp' && mail.port !== NT_SMTP_PORT[mail.security];
+  f.port.value = NT.portEdited ? mail.port : '';
+  f.auth.value = mail?.auth || 'login';
+  f.username.value = mail?.username || '';
+  f.ca_pem.value = mail?.ca_pem || '';
+  f.insecure.checked = !!mail && mail.transport === 'smtp' && mail.tls_verify === false;
+  f.tenant_id.value = mail?.tenant_id || '';
+  f.client_id.value = mail?.client_id || '';
+  f.sender.value = mail?.sender || '';
+  f.from_addr.value = mail?.from_addr || '';
+  f.from_name.value = mail ? mail.from_name : 'StreamInsight';
+  f.reply_to.value = mail?.reply_to || '';
+  f.subject_prefix.value = mail ? mail.subject_prefix : '[StreamInsight]';
+  const interval = String(mail ? mail.min_interval_s : 60);
+  if (![...f.min_interval_s.options].some((o) => o.value === interval)) f.min_interval_s.add(new Option(`${interval} seconds`, interval));
+  f.min_interval_s.value = interval;
+  f.format.value = mail?.format || 'html';
+  f.test_to.value = '';
+  NT.recip = { to: [...(mail?.to || [])], cc: [...(mail?.cc || [])], bcc: [...(mail?.bcc || [])] };
+  $$('[data-chip-input]').forEach((i) => (i.value = ''));
   $('#nt-channel-status').textContent = '';
   channelType();
   $('#nt-channel-dialog').showModal();
+}
+function ntEmailDraft() {
+  const f = $('#nt-channel-form').elements,
+    graph = f.transport.value === 'graph';
+  for (const input of $$('[data-chip-input]')) if (input.value.trim()) ntChipAdd(input.dataset.chipInput, input.value), (input.value = '');
+  return {
+    transport: f.transport.value,
+    from_addr: f.from_addr.value.trim(),
+    from_name: f.from_name.value.trim(),
+    reply_to: f.reply_to.value.trim(),
+    to: [...NT.recip.to],
+    cc: [...NT.recip.cc],
+    bcc: [...NT.recip.bcc],
+    subject_prefix: f.subject_prefix.value.trim(),
+    min_interval_s: Number(f.min_interval_s.value),
+    format: f.format.value,
+    ...(graph
+      ? { tenant_id: f.tenant_id.value.trim(), client_id: f.client_id.value.trim(), client_secret: f.client_secret.value, sender: f.sender.value.trim() }
+      : {
+          host: f.host.value.trim(),
+          security: f.security.value,
+          port: f.port.value ? Number(f.port.value) : null,
+          auth: f.auth.value,
+          username: f.auth.value === 'login' ? f.username.value.trim() : '',
+          password: f.auth.value === 'login' ? f.password.value : '',
+          tls_verify: !f.insecure.checked,
+          ca_pem: f.ca_pem.value,
+        }),
+  };
 }
 function channelDraft() {
   const f = $('#nt-channel-form').elements,
@@ -5914,33 +6109,103 @@ function channelDraft() {
     type,
     name: f.name.value.trim(),
     enabled: f.enabled.checked,
-    ...(type === 'telegram'
-      ? { bot_token: f.bot_token.value.trim(), chat_id: f.chat_id.value.trim(), thread_id: f.thread_id.value ? Number(f.thread_id.value) : null }
-      : { url: f.url.value.trim() }),
+    ...(type === 'email'
+      ? ntEmailDraft()
+      : type === 'telegram'
+        ? { bot_token: f.bot_token.value.trim(), chat_id: f.chat_id.value.trim(), thread_id: f.thread_id.value ? Number(f.thread_id.value) : null }
+        : { url: f.url.value.trim() }),
   };
 }
+function ntEmailCheck(draft) {
+  const all = ntRecipients(draft);
+  if (!all.length) return 'Add at least one recipient.';
+  const bad = all.filter((a) => !ntEmailOk(a));
+  if (bad.length) return `“${bad[0]}” is not a valid email address.`;
+  if (all.length > 50) return `At most 50 recipients are allowed (there are ${all.length}).`;
+  return '';
+}
 $$('#nt-channel-form [name="type"]').forEach((r) => (r.onchange = channelType));
+$$('#nt-channel-form [name="transport"], #nt-channel-form [name="auth"], #nt-channel-form [name="insecure"]').forEach((el) => (el.onchange = ntEmailUi));
+$('#nt-channel-form [name="security"]').onchange = () => {
+  if (!NT.portEdited) $('#nt-channel-form').elements.port.value = '';
+  ntEmailUi();
+};
+$('#nt-channel-form [name="port"]').addEventListener('input', () => (NT.portEdited = !!$('#nt-channel-form').elements.port.value));
+$('#nt-channel-form').addEventListener('input', () => {
+  if ($('#nt-channel-form').elements.type.value === 'email') ntEmailUi();
+});
 $('#nt-add-channel').onclick = () => openChannel(null);
 $('#nt-channel-test').onclick = async () => {
   const status = $('#nt-channel-status'),
     draft = channelDraft();
   if (!draft.name) draft.name = NT_TYPES[draft.type];
   status.className = '';
-  status.textContent = 'Sending test message…';
+  if (draft.type === 'email') {
+    const problem = ntEmailCheck(draft);
+    if (problem) {
+      status.className = 'nt-bad';
+      status.textContent = '✕ ' + problem;
+      return;
+    }
+  }
+  status.textContent = draft.type === 'email' ? 'Sending test email…' : 'Sending test message…';
   try {
-    await ntTest(draft);
+    const result = await ntTest(draft, draft.type === 'email' ? $('#nt-channel-form').elements.test_to.value.trim() : '');
     status.className = 'nt-ok';
-    status.textContent = `✓ Test message sent to ${NT_TYPES[draft.type]} — check that it arrived.`;
+    status.textContent =
+      draft.type === 'email'
+        ? `✓ ${result.detail || 'Test email sent'}. Check that it arrived.`
+        : `✓ Test message sent to ${NT_TYPES[draft.type]} — check that it arrived.`;
   } catch (e) {
     status.className = 'nt-bad';
     status.textContent = '✕ ' + e.message;
   }
 };
+async function ntPreview() {
+  const status = $('#nt-channel-status'),
+    draft = channelDraft(),
+    sample = $('#nt-preview-dialog [name="preview-sample"]:checked').value;
+  if (!draft.name) draft.name = NT_TYPES.email;
+  try {
+    const mail = await api('/api/notifications/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel: draft, sample }),
+    });
+    $('#nt-preview-subject').textContent = mail.subject;
+    $('#nt-preview-frame').srcdoc = mail.html;
+    $('#nt-preview-text').textContent = mail.text;
+    $('#nt-preview-size').textContent = `${(mail.bytes / 1024).toFixed(1)} KB`;
+    ntPreviewPart();
+    if (!$('#nt-preview-dialog').open) $('#nt-preview-dialog').showModal();
+    status.textContent = '';
+  } catch (e) {
+    status.className = 'nt-bad';
+    status.textContent = '✕ ' + e.message;
+  }
+}
+function ntPreviewPart() {
+  const text = $('#nt-preview-dialog [name="preview-part"]:checked').value === 'text';
+  $('#nt-preview-frame').hidden = text;
+  $('#nt-preview-text').hidden = !text;
+}
+$('#nt-channel-preview').onclick = ntPreview;
+$$('#nt-preview-dialog [name="preview-part"]').forEach((r) => (r.onchange = ntPreviewPart));
+$$('#nt-preview-dialog [name="preview-sample"]').forEach((r) => (r.onchange = ntPreview));
+$('#nt-preview-close').onclick = () => $('#nt-preview-dialog').close();
 $('#nt-channel-form').onsubmit = async (ev) => {
   ev.preventDefault();
   const draft = channelDraft(),
     next = ntClone(),
     index = next.channels.findIndex((c) => c.id === draft.id);
+  if (draft.type === 'email') {
+    const problem = ntEmailCheck(draft);
+    if (problem) {
+      $('#nt-channel-status').className = 'nt-bad';
+      $('#nt-channel-status').textContent = '✕ ' + problem;
+      return;
+    }
+  }
   if (index >= 0) next.channels[index] = draft;
   else next.channels.push(draft);
   try {
