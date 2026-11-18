@@ -2,7 +2,7 @@
 image:
   # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/web-ui
   repository: ""
-  tag: ""                     # e.g. 1.1.0-<sha7>
+  tag: ""                     # e.g. 1.2.0-<sha7>
   pullPolicy: IfNotPresent
 
 replicaCount: 2

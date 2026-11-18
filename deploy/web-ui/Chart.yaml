@@ -3,4 +3,4 @@ name: web-ui
 description: StreamInsight static UI (monolith static/* at the baseline commit given to prepare-context.sh) on an unprivileged nginx; strangler step for the UI paths
 type: application
 version: 0.2.0
-appVersion: "1.1.0"
+appVersion: "1.2.0"

@@ -3,7 +3,7 @@
 # ./src is only read via `git archive`). app.js and the other static files are copied unchanged.
 # Usage: [BASELINE=<commit>] services/web-ui/prepare-context.sh [OUT_DIR]   (default OUT: build-context/web-ui)
 # BASELINE is the git commit whose src/streamscope/static is shipped. It defaults to HEAD, so run this on the commit
-# that contains the UI you want to release (1.1.0 needs the theme/icon commit; the old 1eab3b9 baseline has none of it).
+# that contains the UI you want to release (1.1.0 needs the theme/icon commit, 1.2.0 the email form commit d4a0425; the old 1eab3b9 baseline has none of it).
 # The resolved short sha is written into the build copy of the Dockerfile (ARG BASELINE) and the image label.
 set -euo pipefail
 BASELINE="${BASELINE:-HEAD}"

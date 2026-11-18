@@ -193,10 +193,10 @@ Needs legacy-core and the Gateway from cycle 0 (the new route sits beside the le
 
 ```bash
 aws ecr create-repository --repository-name streaminsight/web-ui --image-tag-mutability IMMUTABLE --region us-east-1
-BASELINE=b9bad56 services/web-ui/prepare-context.sh   # static/* from that commit, byte-identical (1.0.0 used 1eab3b9)
-deploy/kaniko/build.sh web-ui build-context/web-ui 1.1.0-b9bad56
+BASELINE=d4a0425 services/web-ui/prepare-context.sh   # static/* from that commit, byte-identical (1.0.0 used 1eab3b9, 1.1.0 b9bad56)
+deploy/kaniko/build.sh web-ui build-context/web-ui 1.2.0-d4a0425
 helm upgrade --install web-ui deploy/web-ui -n streaminsight-staging \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/web-ui --set image.tag=1.1.0-b9bad56 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/web-ui --set image.tag=1.2.0-d4a0425 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
 tests/cycle1/run-all.sh
 ```
 
@@ -219,7 +219,7 @@ deploy/pq-service/db-init.sh                              # role + Database CR i
 services/pq-service/prepare-context.sh                    # baseline 1eab3b9 streamscope + adapter -> build-context/pq-service
 deploy/kaniko/build.sh pq-service build-context/pq-service 1.0.0-<sha7>
 helm upgrade --install pq-service deploy/pq-service -n streaminsight-ingest \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/pq-service --set image.tag=1.1.0-b9bad56 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/pq-service --set image.tag=1.0.0-<sha7> --wait
 tests/cycle2/run-all.sh
 ```
 
@@ -248,7 +248,7 @@ deploy/media-batch/db-init.sh                             # role + Database CR i
 services/media-batch/prepare-context.sh                   # baseline 1eab3b9 streamscope + adapter -> build-context/media-batch
 deploy/kaniko/build.sh media-batch build-context/media-batch 1.0.0-<sha7>      # tag format <semver>-<sha7>
 helm upgrade --install media-batch deploy/media-batch -n streaminsight-ingest \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-batch --set image.tag=1.1.0-b9bad56 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-batch --set image.tag=1.0.0-<sha7> --wait
 tests/cycle3/run-all.sh
 ```
 
@@ -283,7 +283,7 @@ deploy/media-inspector/db-init.sh                         # role + Database CR i
 services/media-inspector/prepare-context.sh               # baseline 1eab3b9 streamscope + adapter -> build-context/media-inspector
 deploy/kaniko/build.sh media-inspector build-context/media-inspector 1.0.0-<sha7>     # tag format <semver>-<sha7>
 helm upgrade --install media-inspector deploy/media-inspector -n streaminsight-ingest \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-inspector --set image.tag=1.1.0-b9bad56 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-inspector --set image.tag=1.0.0-<sha7> --wait
 tests/cycle4/run-all.sh
 ```
 
@@ -332,7 +332,7 @@ DB=analysis ROLE=analysis APP_SECRET=ts-analysis-db COMMENT=ts-analysis deploy/t
 services/ts-analysis/prepare-context.sh                   # baseline 1eab3b9 streamscope + ts_analysis -> build-context/ts-analysis
 deploy/kaniko/build.sh ts-analysis build-context/ts-analysis 1.0.0-<sha7>             # tag format <semver>-<sha7>
 helm upgrade --install ts-analysis deploy/ts-analysis -n streaminsight-ingest \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/ts-analysis --set image.tag=1.1.0-b9bad56 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/ts-analysis --set image.tag=1.0.0-<sha7> --wait
 tests/cycle6/run-all.sh
 ```
 
@@ -402,7 +402,7 @@ deploy/media-catalog/db-init.sh                          # role + Database CR `c
 services/media-catalog/prepare-context.sh                # baseline 1eab3b9 streamscope + adapter -> build-context/media-catalog
 deploy/kaniko/build.sh media-catalog build-context/media-catalog 1.0.0-<sha7>      # tag format <semver>-<sha7>
 helm upgrade --install media-catalog deploy/media-catalog -n streaminsight-ingest \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-catalog --set image.tag=1.1.0-b9bad56 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-catalog --set image.tag=1.0.0-<sha7> --wait
 tests/cycle5/run-all.sh
 ```
 
@@ -476,9 +476,9 @@ services/legacy-bridge/prepare-context.sh                 # no baseline needed -
 deploy/kaniko/build.sh legacy-bridge build-context/legacy-bridge 1.0.0-<sha7>
 # 5. alarm-service first (route OFF), then the bridge (this sets window_start_ts)
 helm upgrade --install alarm-service deploy/alarm-service -n streaminsight-staging --set route.enabled=false \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/alarm-service --set image.tag=1.1.0-b9bad56 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/alarm-service --set image.tag=1.0.0-<sha7> --wait
 helm upgrade --install legacy-bridge deploy/legacy-bridge -n streaminsight-ingest \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-bridge --set image.tag=1.1.0-b9bad56 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-bridge --set image.tag=1.0.0-<sha7> --wait
 # 6. gate A, then the 24 h soak; only after the soak passes switch traffic:
 helm upgrade alarm-service deploy/alarm-service -n streaminsight-staging --reset-then-reuse-values --set route.enabled=true
 ```
@@ -545,7 +545,7 @@ helm upgrade --install source-registry deploy/source-registry -n streaminsight-s
 kubectl -n streaminsight-ingest get livesources
 # 4. probe-gateway (route OFF)
 helm upgrade --install probe-gateway deploy/probe-gateway -n streaminsight-staging --set route.enabled=false \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-gateway --set image.tag=1.1.0-b9bad56 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-gateway --set image.tag=1.0.0-<sha7> --wait
 # 5. gates G2-G11 against the Services, then switch traffic (both charts) and run G12-G14:
 helm upgrade source-registry deploy/source-registry -n streaminsight-staging --reset-then-reuse-values --set route.enabled=true
 helm upgrade probe-gateway deploy/probe-gateway -n streaminsight-staging --reset-then-reuse-values --set route.enabled=true
@@ -597,7 +597,7 @@ services/scte35-service/prepare-context.sh && deploy/kaniko/build.sh scte35-serv
 services/legacy-bridge/prepare-context.sh  && deploy/kaniko/build.sh legacy-bridge  build-context/legacy-bridge  1.1.0-<sha7>
 # 3. service first (route OFF), then the scte35 bridge. Do NOT upgrade the `legacy-bridge` (alarms) release here.
 helm upgrade --install scte35-service deploy/scte35-service -n streaminsight-staging --set route.enabled=false \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/scte35-service --set image.tag=1.1.0-b9bad56 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/scte35-service --set image.tag=1.0.0-<sha7> --wait
 helm upgrade --install legacy-bridge-scte35 deploy/legacy-bridge -n streaminsight-ingest --set nameOverride=legacy-bridge-scte35 \
   --set config.tables=scte35 --set config.resyncSubject=si.v1.legacy.bridge.resync.scte35 \
   --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-bridge --set image.tag=1.1.0-<sha7> --wait
@@ -669,12 +669,12 @@ export KUBECONFIG=<path>                       # never print it
 deploy/platform/install.sh                     # namespaces, PriorityClass, CRDs + policy, Gateway, CNPG + role Secrets + cluster, NATS + streams/KV, KEDA (site values: deploy/platform/site.env)
 deploy/kaniko/create-aws-secret.sh             # Secret kaniko-aws from the local aws profile
 deploy/kaniko/build.sh si-media-base services/si-media-base 1.0.0
-BASELINE=b9bad56 services/legacy-core/prepare-context.sh   # monolith 0.14.1 (UI theme + icon); 0.14.0 was 1eab3b9
-deploy/kaniko/build.sh legacy-core build-context/legacy-core 0.14.1-b9bad56 \
+BASELINE=d4a0425 services/legacy-core/prepare-context.sh   # monolith 0.15.0 (UI theme, icon, email); 0.14.1 was b9bad56, 0.14.0 1eab3b9
+deploy/kaniko/build.sh legacy-core build-context/legacy-core 0.15.0-d4a0425 \
   --build-arg BASE_IMAGE=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base:1.0.0
 kubectl -n streaminsight-ingest create secret generic legacy-core-config --from-file=config.json=<copy of production config>
 helm upgrade --install legacy-core deploy/legacy-core -n streaminsight-ingest \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-core --set image.tag=0.14.1-b9bad56 \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-core --set image.tag=0.15.0-d4a0425 \
   --set config.existingSecret=legacy-core-config
 LEGACY_IMAGE=<legacy-core ref> tests/cycle0/run-all.sh
 ```
@@ -708,7 +708,7 @@ services/metrics-service/prepare-context.sh && deploy/kaniko/build.sh metrics-se
 services/legacy-bridge/prepare-context.sh  && deploy/kaniko/build.sh legacy-bridge  build-context/legacy-bridge  1.2.0-<sha7>
 # 3. service first (route OFF, historyUrl unchanged), then the metrics bridge. Do NOT upgrade the alarm or scte35 bridge releases here.
 helm upgrade --install metrics-service deploy/metrics-service -n streaminsight-staging --set route.enabled=false \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/metrics-service --set image.tag=1.1.0-b9bad56 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/metrics-service --set image.tag=1.0.0-<sha7> --wait
 helm upgrade --install legacy-bridge-metrics deploy/legacy-bridge -n streaminsight-ingest --set nameOverride=legacy-bridge-metrics \
   --set config.tables=metrics\,pid_metrics\,srt_metrics --set config.resyncSubject=si.v1.legacy.bridge.resync.metrics \
   --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-bridge --set image.tag=1.2.0-<sha7> --wait

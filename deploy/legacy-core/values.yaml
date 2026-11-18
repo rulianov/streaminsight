@@ -2,7 +2,7 @@
 image:
   # Set to <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-core
   repository: ""
-  tag: ""                     # e.g. 0.14.1-b9bad56
+  tag: ""                     # e.g. 0.15.0-d4a0425
   pullPolicy: IfNotPresent
 
 replicaCount: 1               # fixed: the monolith is single-instance (SQLite, one global lock)
