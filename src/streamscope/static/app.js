@@ -9220,10 +9220,29 @@ const PqViewer = {
     }
     return best;
   },
+  // Median step of a time list (seconds), or null.
+  medianStep(times) {
+    const steps = [];
+    for (let k = 1; k < times.length && steps.length < 400; k++) if (times[k] > times[k - 1]) steps.push(times[k] - times[k - 1]);
+    return steps.length ? steps.sort((p, q) => p - q)[steps.length >> 1] : null;
+  },
   async resolve(row, i) {
     const r = row.r, f = r.frames, exact = this.exact(row);
-    const side = async (info, key, relative) => {
+    const side = async (info, key, relative, numbers, pairTimes) => {
       const index = await this.index(info.path, info.index);
+      if (!exact && numbers && numbers[i] != null && index.t?.length > 1) {
+        // Before v1.1 the result has no pts, but it keeps the scored picture number. A field-rate comparison
+        // (bwdif send_field: two pictures per coded frame) maps picture k to frame k/2, field k%2 exactly; picking
+        // by rounded time instead lands on ties half way between two frames and can show neighbours a frame apart.
+        const perFrame = Math.round((this.medianStep(index.t) || 0) / (this.medianStep(pairTimes) || Infinity));
+        if (perFrame === 1 || perFrame === 2) {
+          const k = numbers[i], n = perFrame === 2 ? Math.floor(k / 2) : k;
+          if (n >= 0 && n < index.count) {
+            return {path: info.path, stream: info.index, version: index.version, n, field: perFrame === 2 ? k % 2 : null,
+              count: index.count, deint: `deint=off&parity=${info.parity || 'auto'}`, name: info.name, t: index.pts[n] / 90000};
+          }
+        }
+      }
       const t = exact ? f[`${key}_pts`][i] : index.pts[0] / 90000 + relative;
       const n = this.pictureAt(index, t, relative);
       if (n == null) throw new Error(`No picture at ${fmtNum(t, 3)} s in ${info.name}`);
@@ -9231,7 +9250,10 @@ const PqViewer = {
       return {path: info.path, stream: info.index, version: index.version, n, field, count: index.count,
         deint: `deint=off&parity=${info.parity || 'auto'}`, name: info.name, t};
     };
-    const [a, b] = await Promise.all([side(r.reference, 'ref', f.ref_t[i]), side(r.output, 'out', f.t[i])]);
+    const [a, b] = await Promise.all([
+      side(r.reference, 'ref', f.ref_t[i], f.reference_frame, f.ref_t),
+      side(r.output, 'out', f.t[i], f.output_frame, f.t),
+    ]);
     return {a, b, exact};
   },
   spec(s, fmt = 'jpg', single = false) {
