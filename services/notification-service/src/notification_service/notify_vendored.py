@@ -83,6 +83,7 @@ HEALTH = {
     "NIC_DOWN": "Network interface down",
     "NIC_RX_DROPS": "NIC dropping packets",
     "NIC_RX_ERRORS": "NIC receive errors",
+    "TELEMETRY_LOSS": "Receiver telemetry lost",
     "SERVICE_START": "Service started",
     "SERVICE_STOP": "Service stopped",
 }

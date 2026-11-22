@@ -145,7 +145,7 @@ class HealthService(unittest.TestCase):
         self.assertEqual(sorted(c["claimName"] for c in claims.values()), ["media-inspector-cache", "si-media"])     # si-media once, shared by two mounts
         self.assertTrue(all(c["readOnly"] for c in claims.values()))
         mounts = [m for m in self.c["volumeMounts"] if m["mountPath"].startswith("/mnt/")]
-        self.assertEqual(len(mounts), 3)
+        self.assertEqual(len(mounts), 2)   # cycle 19: each PVC mounted once at its root
         self.assertTrue(all(m["readOnly"] for m in mounts))
 
     def test_env(self):
