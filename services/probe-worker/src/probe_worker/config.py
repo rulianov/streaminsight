@@ -19,6 +19,7 @@ DEFAULT_NATS_URL = "nats://nats.streaminsight-data.svc:4222"
 DEFAULT_CAPTURE_DIR = "/var/lib/streamscope/captures"
 KV_PRIMARY = "SOURCE_STATE"
 KV_SHADOW = "SOURCE_STATE_SHADOW"
+KV_DETAIL = "SOURCE_DETAIL"         # cycle 23 C3: pid_names / pid_packets / pes_timing of a state over 64 KiB (same key)
 RING_BUFFERS = ("memory", "disk")
 
 
@@ -62,6 +63,7 @@ class Settings:
     active: bool = True
     nats_url: str = DEFAULT_NATS_URL
     state_interval_s: float = 2.0
+    detail_bucket: str = KV_DETAIL     # PROBE_DETAIL_BUCKET; "" = off (the trimmed state only, as before)
     rcvbuf_bytes: int = 134217728
     max_capture_bytes: int | None = None
     srt_receiver: str = "auto"
@@ -118,6 +120,7 @@ class Settings:
             active=_bool(env, "PROBE_ACTIVE", True),
             nats_url=env.get("PROBE_NATS_URL") or DEFAULT_NATS_URL,
             state_interval_s=_number(env, "PROBE_STATE_INTERVAL_S", 2.0),
+            detail_bucket=env.get("PROBE_DETAIL_BUCKET", KV_DETAIL).strip(),
             rcvbuf_bytes=_number(env, "PROBE_RCVBUF_BYTES", 134217728, int),
             max_capture_bytes=int(max_capture) if max_capture and max_capture.strip() else None,
             srt_receiver=env.get("PROBE_SRT_RECEIVER") or "auto",

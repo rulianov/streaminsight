@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (cycle 23 W6 C3; the main session sets VERSION)
+- Status mode: a capped value's PID detail goes to KV `SOURCE_DETAIL/<CR name>` (`BRIDGE_DETAIL_BUCKET`, "" = off), and the
+  value points to it with `detail: {bucket, key, published_at = polled_at}`, the probe's contract. A failed detail write is
+  counted (`bridge_detail_errors_total`) and never fails the pass.
+
 ## 1.3.0
 - Migration cycle 10 (docs/cycle10-notification-service.md section 3). Two more releases of the same image; the alarms, scte35 and metrics releases are NOT upgraded by this cycle.
 - Table spec `events` (`BRIDGE_TABLES=events`, release `legacy-bridge-events`): legacy `events` rows (host health: SERVICE_START, HIGH_CPU, DISK_LOW, ... and `*_OK`)

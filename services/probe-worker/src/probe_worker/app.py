@@ -32,8 +32,9 @@ from .watchdog import Watchdog
 KV_MAX_BYTES = 64 * 1024
 DUPLICATE_RETRY_S = 30.0
 TRUNCATE_METRICS = ("pid_packets", "pes_timing")
+DETAIL_MAX_BYTES = 900 * 1024      # below the NATS default max_payload (1 MiB)
 ESSENTIAL_STATE = ("id", "name", "url", "status", "error", "pod", "pod_uid", "node", "boot", "cr_name", "shadow", "active", "published_at", "engine_hint",
-                   "receiver_restarts", "receiver_pid", "snapshot_age_s", "passphrase_set", "publisher_drops", "probe_meta_failures", "analysis_failures", "cgroup")
+                   "receiver_restarts", "receiver_pid", "snapshot_age_s", "passphrase_set", "publisher_drops", "probe_meta_failures", "analysis_failures", "cgroup", "detail")
 ACTIVE_FILE_POLL_S = 10.0
 
 
@@ -205,6 +206,7 @@ class Runtime:
         return state
 
     def encode_state(self, state: dict[str, Any]) -> bytes:
+        self._detail = None
         raw = json.dumps(state, separators=(",", ":"), default=str).encode()
         if len(raw) <= KV_MAX_BYTES:
             return raw
@@ -213,15 +215,42 @@ class Runtime:
             metrics.pop(key, None)
         trimmed = {**state, "metrics": metrics, "truncated": True}
         trimmed.pop("pid_names", None)
+        detail = self.encode_detail(state)
+        if detail is not None:
+            # cycle 23 C3: the dropped PID detail goes to KV <detail_bucket>/<cr name>; a reader merges it while its
+            # published_at equals the state's (health-service selection).
+            self._detail = detail
+            trimmed["detail"] = {"bucket": self.cfg.settings.detail_bucket, "key": self.cfg.cr_name,
+                                 "published_at": state.get("published_at")}
         raw = json.dumps(trimmed, separators=(",", ":"), default=str).encode()
         if len(raw) > KV_MAX_BYTES:                          # still too big (huge last_recording / error text): keep the contract fields only
             keep = {k: trimmed[k] for k in ESSENTIAL_STATE if k in trimmed}
             raw = json.dumps({**keep, "truncated": True}, separators=(",", ":"), default=str).encode()
         return raw
 
+    def encode_detail(self, state: dict[str, Any]) -> bytes | None:
+        """{cr_name, published_at, pid_names, metrics: {pid_packets, pes_timing}} for the detail bucket, or None (off,
+        shadow pod, or still over DETAIL_MAX_BYTES without pes_timing)."""
+        bucket = self.cfg.settings.detail_bucket
+        if not bucket or self.cfg.settings.shadow:
+            return None
+        metrics = state.get("metrics") or {}
+        doc = {"cr_name": self.cfg.cr_name, "published_at": state.get("published_at"), "pid_names": state.get("pid_names"),
+               "metrics": {key: metrics[key] for key in TRUNCATE_METRICS if key in metrics}}
+        raw = json.dumps(doc, separators=(",", ":"), default=str).encode()
+        if len(raw) > DETAIL_MAX_BYTES:
+            doc["metrics"].pop("pes_timing", None)
+            doc["truncated"] = True
+            raw = json.dumps(doc, separators=(",", ":"), default=str).encode()
+        return raw if len(raw) <= DETAIL_MAX_BYTES else None
+
     def publish_state(self, stopped: bool = False) -> None:
         state = self.state_value(stopped)
         self.bus.put_state(self.cfg.settings.kv_bucket, self.cfg.cr_name, self.encode_state(state))
+        detail, self._detail = getattr(self, "_detail", None), None
+        put_detail = getattr(self.bus, "put_detail", None)
+        if detail is not None and put_detail is not None:
+            put_detail(self.cfg.settings.detail_bucket, self.cfg.cr_name, detail)
         self._last_state_at = time.monotonic()
         self._last_signature = self._signature(state)
 

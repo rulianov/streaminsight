@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "si source detail (KV)",
+  "description": "cycle 23 C3: KV bucket SOURCE_DETAIL (PROBE_DETAIL_BUCKET), key = the LiveSource CR name. Written by a primary probe pod (and legacy-bridge status mode) only when its SOURCE_STATE value would exceed 64 KiB: the per-PID detail that the state value drops. At most 900 KiB; above that pes_timing is dropped too (truncated=true). Readers merge it into the state while published_at matches state.detail.published_at. The bucket needs the same TTL as SOURCE_STATE (90 s).",
+  "type": "object",
+  "required": ["cr_name", "published_at", "metrics"],
+  "properties": {
+    "cr_name": {"type": "string"},
+    "published_at": {"type": "number"},
+    "pid_names": {"type": ["object", "null"]},
+    "metrics": {"type": "object", "properties": {"pid_packets": {"type": "object"}, "pes_timing": {"type": "object"}}, "additionalProperties": false},
+    "truncated": {"const": true}
+  },
+  "additionalProperties": false
+}

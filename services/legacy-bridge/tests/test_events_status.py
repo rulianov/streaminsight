@@ -214,6 +214,47 @@ class StatusMode(unittest.TestCase):
         worst = json.loads(cap_value({"id": "a", "metrics": {"other": "z" * 100}}, 50))
         self.assertNotIn("metrics", worst)
 
+    def big(self, sid="hbo"):
+        return item(sid, metrics={"bitrate_bps": 5.0, "pid_packets": {str(i): i for i in range(8000)}, "pes_timing": {"x": "y" * 20000}},
+                    pid_names={str(i): "n" * 20 for i in range(500)})
+
+    def test_capped_value_moves_the_pid_detail_to_source_detail(self):
+        """cycle 23 C3: a large MPTS keeps its PID names and counts (probe contract, detail.kv.schema.json)."""
+        b, kv, _, _, _ = status_bridge([self.big(), item("small")])
+        self.assertEqual(b.run_pass(), 2)
+        name = cr_name("hbo")
+        state = kv.last("SOURCE_STATE", name)
+        self.assertTrue(state["truncated"])
+        self.assertEqual(state["detail"], {"bucket": "SOURCE_DETAIL", "key": name, "published_at": 2000.0})
+        detail = kv.last("SOURCE_DETAIL", name)
+        self.assertEqual((detail["cr_name"], detail["published_at"], len(detail["metrics"]["pid_packets"]), len(detail["pid_names"])),
+                         (name, 2000.0, 8000, 500))
+        self.assertEqual(detail["metrics"]["pes_timing"], {"x": "y" * 20000})
+        self.assertNotIn(("SOURCE_DETAIL", cr_name("small")), [(bk, k) for bk, k, _ in kv.puts])
+        self.assertNotIn("detail", kv.last("SOURCE_STATE", cr_name("small")))
+        # same document shape as the probe's (schema shipped with probe-worker)
+        schema = Path(__file__).resolve().parents[2] / "probe-worker" / "api" / "events" / "detail.kv.schema.json"
+        if schema.is_file():
+            allowed = set(json.loads(schema.read_text())["properties"])
+            self.assertLessEqual(set(detail), allowed)
+
+    def test_detail_write_failure_never_fails_the_pass_and_can_be_off(self):
+        b, kv, _, _, _ = status_bridge([self.big()])
+        real = kv.kv_put
+
+        def put(bucket, key, value):
+            if bucket == "SOURCE_DETAIL":
+                raise RuntimeError("no stream")
+            real(bucket, key, value)
+        kv.kv_put = put
+        self.assertEqual(b.run_pass(), 1)
+        self.assertIsNone(b.last_error)
+        self.assertTrue(kv.last("SOURCE_STATE", cr_name("hbo"))["truncated"])
+        b, kv, _, _, _ = status_bridge([self.big()], BRIDGE_DETAIL_BUCKET="")
+        b.run_pass()
+        self.assertNotIn("detail", kv.last("SOURCE_STATE", cr_name("hbo")))
+        self.assertEqual([bk for bk, _, _ in kv.puts], ["SOURCE_STATE", "SI_LEGACY_BRIDGE"])
+
     def test_consumer_side_contract(self):
         """What notification-service's Feeds expects from a bridge-fed entry (engine_hint legacy, polled_at) and from the heartbeat."""
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "notification-service" / "src"))
