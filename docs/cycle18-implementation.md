@@ -17,6 +17,7 @@ the cycles that edit the time helpers (`clockOptions`, `toLocalInput`, `alarmRan
 | `tests/cycle18/` | `test_admin_page.py` (offline), `ui/run_local.py` (real monolith on 127.0.0.1:18018 with two disabled fake inputs), `shots/` (11 screenshots). |
 | `tests/ui-theme/test_ui_theme.py` | `test_header_has_theme_switch` -> `test_admin_has_theme_switch` (select inside `#admin-display`, not in `<header>`); version pins dropped: the helm test reads `appVersion` from the chart, `test_versions_consistent` checks VERSION = chart appVersion and that the CHANGELOG starts with a version heading. |
 | `docs/ui-theme.md` | "How to switch": Admin > This browser. |
+| `tests/cycle1/02-tabs-load.sh` | Outside the design's file list, needed so the cluster regression keeps passing: the `admin` tab has no `<section id="admin">`, so the check maps it to `admin-display`. |
 
 ## Behaviour
 
