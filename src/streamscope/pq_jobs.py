@@ -15,7 +15,7 @@ import time
 import uuid
 from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import media
 
@@ -39,6 +39,10 @@ CSV_COLUMNS = {"t": "output_time_s", "ref_t": "reference_time_s", "output_frame"
                "psnr_cb": "psnr_cb_db", "psnr_cr": "psnr_cr_db", "ssim": "ssim", "ms_ssim": "ms_ssim",
                "similarity": "alignment_similarity"}
 MAX_ANCHORS = 50
+
+
+class FileInUse(ValueError):
+    """The file cannot be moved now (a running comparison decodes it)."""
 
 
 def _ratio(value: Any) -> float | None:
@@ -184,6 +188,8 @@ class PqJobs:
         self.current: str | None = None
         self.probes: dict[tuple[str, int, int], dict[str, Any]] = {}
         self.jobs: dict[str, dict[str, Any]] = {}
+        # old path -> current path of files moved out of the PQ inbox (stale selections and links still resolve)
+        self.moved: Callable[[str], Path | None] | None = None
         shutil.rmtree(self.root / "work", ignore_errors=True)  # FIFOs and logs of a run that was killed
         for path in self.root.glob("*.meta.json"):
             try:
@@ -211,6 +217,8 @@ class PqJobs:
         if not isinstance(value, str) or not value:
             raise ValueError("choose a file")
         path = Path(value).expanduser().resolve()
+        if not path.is_file() and self.moved is not None:
+            path = self.moved(str(path)) or path
         if not any(path.is_relative_to(root) for root in self.roots.values()) or path.is_relative_to(self.cache_dir):
             raise ValueError("the file is outside the picture-quality, capture and upload folders")
         if path.suffix.lower() not in VIDEO_EXTENSIONS or not path.is_file():
@@ -398,6 +406,40 @@ class PqJobs:
             ids = sorted(job["id"] for job in self.jobs.values() if job["status"] in ("queued", "running")
                          and (job["reference"]["path"] in paths or job["output"]["path"] in paths))
         return {"in_use": bool(ids), "reason": IN_USE_REASON if ids else "", "jobs": ids}
+
+    def relocate(self, old: Path, move: Callable[[], Path]) -> Path:
+        """Move a file that comparisons may reference (inbox pick-up) and rewrite every job that uses it.
+
+        Under the queue lock, so no job starts on the old path in between: refused (FileInUse) while a running job
+        decodes the file; queued, finished and failed jobs (and their result files, which reports and the frame
+        viewer read) get the new path, so existing results stay viewable after the move.
+        """
+        old_text = str(Path(old).resolve())
+        with self.lock:
+            running = sorted(job["id"] for job in self.jobs.values() if job["status"] == "running"
+                             and old_text in (job["reference"]["path"], job["output"]["path"]))
+            if running:
+                raise FileInUse(f"used by the running picture-quality comparison {', '.join(running)}")
+            new = Path(move()).resolve()
+            for job in self.jobs.values():
+                sides = [side for side in ("reference", "output") if job[side]["path"] == old_text]
+                if not sides:
+                    continue
+                for side in sides:
+                    job[side] = {**job[side], "path": str(new), "name": new.name}
+                self._save(job)
+                result_path = self.root / f"{job['id']}.result.json"
+                try:
+                    result = json.loads(result_path.read_text())
+                except (OSError, ValueError):
+                    continue
+                for side in sides:
+                    if isinstance(result.get(side), dict) and result[side].get("path") == old_text:
+                        result[side] = {**result[side], "path": str(new), "name": new.name}
+                temporary = result_path.with_suffix(".tmp")
+                temporary.write_text(json.dumps(result))
+                temporary.replace(result_path)
+        return new
 
     def _kill(self) -> None:
         if self.process and self.process.poll() is None:

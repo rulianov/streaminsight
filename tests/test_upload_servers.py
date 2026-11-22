@@ -602,6 +602,102 @@ class InboxTests(unittest.TestCase):
         self.assertTrue((self.root / "pq" / "outputs" / "e.mp4").is_file())
         self.assertEqual(os.stat(self.inbox / "encodes").st_mode & 0o777, 0o555)
 
+    # cycle 21 fix: comparisons that already reference the inbox path keep working after the pick-up
+    def pq_queue(self):
+        from streamscope.pq_jobs import PqJobs
+        pq = PqJobs(self.root / "cache", {"PQ references": self.root / "pq" / "references",
+                                          "PQ outputs": self.root / "pq" / "outputs", "PQ inbox": self.inbox})
+        pq.stop()   # no worker: jobs are inserted by hand below
+        self.watcher.relocate = pq.relocate
+        self.watcher.moved_file = self.root / "inbox-moved.json"
+        pq.moved = self.watcher.moved_path
+        return pq
+
+    def add_job(self, pq, job_id, status, reference, output, result=True):
+        job = {"id": job_id, "status": status, "created": time.time(), "progress": 0.0, "model": "hd",
+               "reference": {"path": str(reference), "name": Path(reference).name, "stream": 0, "scan": "auto"},
+               "output": {"path": str(output), "name": Path(output).name, "stream": 0, "scan": "auto"}}
+        pq.jobs[job_id] = job
+        pq._save(job)
+        if result:
+            (pq.root / f"{job_id}.result.json").write_text(json.dumps(
+                {"reference": {"path": str(reference), "name": Path(reference).name},
+                 "output": {"path": str(output), "name": Path(output).name}, "frames": {"vmaf": [90.0]}}))
+        return job
+
+    def test_pick_up_rewrites_comparisons_and_keeps_old_path_resolvable(self):
+        pq = self.pq_queue()
+        old = self.write("references/master.mov", age=120).resolve()
+        enc = self.write("other/enc.mp4", age=120).resolve()
+        elsewhere = self.root / "pq" / "outputs" / "x.mp4"
+        elsewhere.write_bytes(b"x")
+        self.add_job(pq, "1700000000-aaaaaaaa", "complete", old, enc)
+        self.add_job(pq, "1700000001-bbbbbbbb", "queued", enc, old, result=False)
+        self.add_job(pq, "1700000002-cccccccc", "failed", elsewhere, enc, result=False)
+        self.watcher.scan()
+        self.clock.now += 11
+        self.watcher.scan()
+        new = (self.root / "pq" / "references" / "master.mov").resolve()
+        self.assertTrue(new.is_file())
+        self.assertFalse(old.exists())
+        self.assertEqual(self.states()["master.mov"], "moved")
+        done = pq.get("1700000000-aaaaaaaa")
+        self.assertEqual(done["reference"]["path"], str(new))
+        self.assertEqual(done["result"]["reference"]["path"], str(new))          # reports and the viewer read this
+        self.assertEqual(done["output"]["path"], str(enc))                       # other/ stays in the inbox
+        self.assertEqual(pq.get("1700000001-bbbbbbbb")["output"]["path"], str(new))
+        self.assertEqual(pq.get("1700000002-cccccccc")["reference"]["path"], str(elsewhere))
+        on_disk = json.loads((pq.root / "1700000001-bbbbbbbb.meta.json").read_text())
+        self.assertEqual(on_disk["output"]["path"], str(new))
+        # a page or link still holding the inbox path
+        self.assertEqual(self.watcher.moved_path(str(old)), new)
+        self.assertEqual(pq.resolve(str(old)), new)
+        self.assertIsNone(self.watcher.moved_path(str(self.inbox / "never.mov")))
+        again = InboxWatcher(self.inbox, self.roots, self.manager.store, None, settings=lambda: self.settings,
+                             clock=self.clock, moved_file=self.root / "inbox-moved.json")
+        self.assertEqual(again.moved_path(str(old)), new)                          # survives a restart
+
+    def test_running_comparison_defers_the_move(self):
+        pq = self.pq_queue()
+        old = self.write("encodes/e.mp4", age=120).resolve()
+        ref = self.write("other/r.mov", age=120).resolve()
+        job = self.add_job(pq, "1700000003-dddddddd", "running", ref, old, result=False)
+        self.watcher.scan()
+        self.clock.now += 11
+        self.watcher.scan()
+        self.assertTrue(old.is_file())
+        record = next(f for f in self.watcher.list()["files"] if f["name"] == "e.mp4")
+        self.assertEqual(record["state"], "in-use")
+        self.assertIn("1700000003-dddddddd", record["error"])
+        self.assertEqual(self.manager.store.media_meta(str(old))["role"], "encode")
+        with self.assertRaisesRegex(ValueError, "running picture-quality comparison"):
+            self.watcher.move({"path": str(old), "target": "pq-outputs"})
+        self.clock.now += 30
+        self.watcher.scan()
+        self.assertTrue(old.is_file())                                             # still running
+        job["status"] = "complete"
+        self.watcher.scan()
+        new = (self.root / "pq" / "outputs" / "e.mp4").resolve()
+        self.assertTrue(new.is_file())
+        self.assertEqual(self.states()["e.mp4"], "moved")
+        self.assertEqual(pq.get("1700000003-dddddddd")["output"]["path"], str(new))
+        self.assertEqual(self.manager.store.media_meta(str(new))["role"], "encode")   # metadata carried over
+        self.assertIsNone(self.manager.store.media_meta(str(old)))
+
+    def test_manual_move_rewrites_comparisons(self):
+        pq = self.pq_queue()
+        old = self.write("other/o.mov", age=120).resolve()
+        self.add_job(pq, "1700000004-eeeeeeee", "complete", old, old)
+        self.watcher.scan()
+        self.clock.now += 11
+        self.watcher.scan()
+        result = self.watcher.move({"path": str(old), "target": "pq-references", "name": "o-master.mov"})
+        done = pq.get("1700000004-eeeeeeee")
+        self.assertEqual(done["reference"]["path"], result["path"])
+        self.assertEqual(done["output"]["name"], "o-master.mov")
+        self.assertEqual(done["result"]["output"]["path"], result["path"])
+        self.assertEqual(str(self.watcher.moved_path(str(old))), result["path"])
+
 
 # ---------------------------------------------------------------------------------------------- FTP child, for real
 try:

@@ -154,7 +154,15 @@ class ApiHandler(BaseHTTPRequestHandler):
     def _media(self, value: str | None) -> Path:
         if not value:
             raise ValueError("path is required")
-        return self.manager.resolve_media(value)
+        try:
+            return self.manager.resolve_media(value)
+        except ValueError:
+            # a page or link still holding a PQ inbox path of a file that was picked up since (cycle 21 fix)
+            inbox = getattr(type(self), "inbox", None)
+            moved = inbox.moved_path(value) if inbox is not None else None
+            if moved is None:
+                raise
+            return self.manager.resolve_media(moved)
 
     def _index(self, path: Path, stream: str | None) -> dict[str, Any]:
         return self.indexes.get(path, int(stream or 0), self.manager.cache_dir)
@@ -1162,7 +1170,9 @@ def main() -> None:
         library_roots.inbox, library_roots, manager.store, ApiHandler.tus.checksums,
         settings=lambda: ApiHandler.upload_servers.desired["inbox_settings"],
         on_closed=lambda reason: ApiHandler.upload_servers.set_closed(reason),
-        account_for=lambda name: ApiHandler.upload_servers.account_for(name))
+        account_for=lambda name: ApiHandler.upload_servers.account_for(name),
+        relocate=ApiHandler.pq.relocate, moved_file=data_dir / "inbox-moved.json")
+    ApiHandler.pq.moved = ApiHandler.inbox.moved_path
     ApiHandler.upload_servers = UploadServers(manager.settings, library_roots.inbox, data_dir,
                                               manager.config_path.parent, on_received=ApiHandler.inbox.ftp_received)
     ApiHandler.inbox.start()

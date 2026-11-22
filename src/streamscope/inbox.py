@@ -10,6 +10,13 @@ Then: metadata from `<file>.si.json` (consumed) > subfolder role > account defau
 `references/` -> pq/references and `encodes/` -> pq/outputs (never overwriting: a clash leaves the file in `conflict`);
 checksum queued; event UPLOAD_RECEIVED logged.
 
+Files that comparisons reference (cycle 21 fix): users often start a PQ comparison on an inbox file before it is picked
+up. Every move out of the inbox (auto or manual) goes through `PqJobs.relocate`: while a *running* comparison decodes
+the file the move waits (state `in-use`, retried every scan); otherwise the file is moved and, under the queue lock,
+every queued/finished/failed job and its result file get the new path (reports and the frame viewer read those). The
+old -> new path map is kept (`moved_file`, last MOVED_KEEP entries), so a page or link still holding the inbox path
+resolves to the moved file (`moved_path`, used by PQ submit and the media/frame API).
+
 Quota: above `quota_bytes`, or with less than MIN_FREE_BYTES + 10 GiB free, every inbox folder the app owns is set to
 0555 (stops writes from all four protocols) and the FTP child answers 552; it reopens (2775) below 90 %.
 """
@@ -27,6 +34,7 @@ from typing import Any, Callable
 
 from .library import INBOX_FOLDERS, LIBRARY_EXTENSIONS
 from .monitor import MIN_FREE_BYTES, clean_media_meta
+from .pq_jobs import FileInUse
 from .uploads import NameClash, finalize_file, fmt_bytes
 
 SCAN_S = 5.0
@@ -41,6 +49,7 @@ TEMP_SUFFIXES = (".part", ".filepart", ".tmp", ".partial", ".crdownload")
 MOVE_TARGETS = {"pq-references": "references", "pq-outputs": "outputs"}
 AUTO_MOVE = {"references": "pq-references", "encodes": "pq-outputs"}
 KEEP_MOVED_S = 3600.0
+MOVED_KEEP = 5000
 
 
 def is_temp(name: str) -> bool:
@@ -66,7 +75,9 @@ class InboxWatcher:
                  on_closed: Callable[[str | None], None] | None = None,
                  account_for: Callable[[str], dict[str, Any] | None] | None = None,
                  clock: Callable[[], float] = time.time,
-                 disk_usage: Callable[[Path], Any] = shutil.disk_usage) -> None:
+                 disk_usage: Callable[[Path], Any] = shutil.disk_usage,
+                 relocate: Callable[[Path, Callable[[], Path]], Path] | None = None,
+                 moved_file: Path | None = None) -> None:
         self.inbox = Path(inbox).resolve()
         self.roots = roots
         self.store = store
@@ -76,6 +87,15 @@ class InboxWatcher:
         self.account_for = account_for or (lambda name: None)
         self.clock = clock
         self.disk_usage = disk_usage
+        self.relocate = relocate
+        self.moved_file = Path(moved_file) if moved_file else None
+        self.moved: dict[str, list[Any]] = {}            # old inbox path -> [new path, moved at]
+        if self.moved_file is not None:
+            try:
+                data = json.loads(self.moved_file.read_text())
+                self.moved = {str(k): [str(v[0]), float(v[1])] for k, v in data.items()}
+            except (OSError, ValueError, TypeError, IndexError, AttributeError):
+                self.moved = {}
         self.lock = threading.RLock()
         self.files: dict[str, dict[str, Any]] = {}       # absolute path -> tracking record
         self.temps: dict[str, tuple[int, str]] = {}      # temp path -> (size, final name it belongs to)
@@ -158,6 +178,10 @@ class InboxWatcher:
                                   state="receiving", renamed=False)
                 if record["state"] in ("conflict", "failed"):
                     continue
+                if record.get("pending_target") and record.get("done"):
+                    if now - record["changed"] >= RENAME_CONFIRM_S:   # not while it is being rewritten
+                        self._pending_move(record)
+                    continue
                 ftp = self.ftp_done.pop(path, None)
                 if ftp is not None:
                     record["ftp"] = ftp
@@ -238,18 +262,20 @@ class InboxWatcher:
         target_id = AUTO_MOVE.get(folder) if settings.get("auto_move", True) and len(relative.parts) == 2 else None
         if target_id:
             try:
-                final = self._move(path, target_id, path.name)
+                final = self._do_move(path, target_id, path.name)
                 record.update(state="moved", target=target_id, moved_to=str(final), moved_at=self.clock())
             except NameClash as exc:
                 record.update(state="conflict", error=str(exc))
             except OSError as exc:
                 record.update(state="failed", error=f"cannot move: {exc}")
+            except FileInUse as exc:      # a running comparison decodes it: moved when it has finished
+                record.update(state="in-use", pending_target=target_id, error=str(exc))
         self.store.update_media_meta(str(final.resolve()), meta)
         record["meta_title"] = meta["title"]
         record["protocol"], record["account"] = protocol, account_name
         if warning:
             record["warning"] = warning
-        if self.checksums is not None:
+        if self.checksums is not None and record["state"] != "in-use":   # an in-use file is hashed once moved
             self.checksums.submit(final.resolve())
         try:
             where = f" -> {record['target']}" if record.get("target") else ""
@@ -258,6 +284,75 @@ class InboxWatcher:
         except Exception:
             pass
         return record
+
+    def _pending_move(self, record: dict[str, Any]) -> None:
+        """Retry an auto-move that waited for a running comparison (scan, under the lock)."""
+        path, target_id = Path(record["path"]), record["pending_target"]
+        try:
+            final = self._do_move(path, target_id, path.name)
+        except NameClash as exc:
+            record.update(state="conflict", error=str(exc), pending_target=None)
+            return
+        except OSError as exc:
+            record.update(state="failed", error=f"cannot move: {exc}", pending_target=None)
+            return
+        except FileInUse as exc:
+            record.update(state="in-use", error=str(exc))
+            return
+        self._carry_meta(path, final)
+        if self.checksums is not None:
+            self.checksums.submit(final)
+        record.update(state="moved", target=target_id, moved_to=str(final), moved_at=self.clock(), error="",
+                      pending_target=None)
+
+    def _carry_meta(self, old: Path, new: Path) -> None:
+        row = self.store.media_meta(str(old))
+        if row:
+            fields = {k: row[k] for k in ("title", "reference", "description", "source", "role", "tags",
+                                          "settings", "origin", "raw") if k in row}
+            self.store.update_media_meta(str(new), fields)
+            self.store.delete_capture_meta(str(old))
+
+    def _do_move(self, path: Path, target_id: str, name: str) -> Path:
+        """Move out of the inbox through the PQ queue (jobs rewritten, refused while one runs) and remember it."""
+        old = path.resolve()
+        mover = lambda: self._move(path, target_id, name)  # noqa: E731
+        final = Path(self.relocate(old, mover) if self.relocate is not None else mover()).resolve()
+        with self.lock:
+            for key, value in self.moved.items():          # chains: a file moved again keeps its first name working
+                if value[0] == str(old):
+                    value[0] = str(final)
+            self.moved[str(old)] = [str(final), self.clock()]
+            if len(self.moved) > MOVED_KEEP:
+                for key in sorted(self.moved, key=lambda k: self.moved[k][1])[: len(self.moved) - MOVED_KEEP]:
+                    del self.moved[key]
+            self._save_moved()
+        return final
+
+    def _save_moved(self) -> None:
+        if self.moved_file is None:
+            return
+        try:
+            temporary = self.moved_file.with_suffix(".tmp")
+            temporary.write_text(json.dumps(self.moved))
+            temporary.replace(self.moved_file)
+        except OSError as exc:
+            print(f"inbox watcher: cannot save the moved-file map: {exc}")
+
+    def moved_path(self, value: Any) -> Path | None:
+        """Current path of a file that was moved out of the inbox (None when unknown or gone again)."""
+        if not isinstance(value, str) or not value or "\0" in value:
+            return None
+        try:
+            key = str(Path(value).expanduser().resolve())
+        except (OSError, RuntimeError):
+            return None
+        with self.lock:
+            entry = self.moved.get(key)
+        if entry is None:
+            return None
+        current = Path(entry[0])
+        return current if current.is_file() else None
 
     def _move(self, path: Path, target_id: str, name: str) -> Path:
         root = self.roots.get(target_id)
@@ -311,15 +406,11 @@ class InboxWatcher:
             from .uploads import safe_name
             from .pq_jobs import VIDEO_EXTENSIONS
             name = safe_name(data.get("name") or path.name, VIDEO_EXTENSIONS)
-            final = self._move(path, target, name)          # NameClash -> 409 in the route
-            row = self.store.media_meta(str(path))
-            if row:
-                fields = {k: row[k] for k in ("title", "reference", "description", "source", "role", "tags",
-                                              "settings", "origin", "raw") if k in row}
-                self.store.update_media_meta(str(final), fields)
-                self.store.delete_capture_meta(str(path))
+            final = self._do_move(path, target, name)       # NameClash -> 409; running comparison -> 400
+            self._carry_meta(path, final)
             if record is not None:
-                record.update(state="moved", target=target, moved_to=str(final), moved_at=self.clock(), error="")
+                record.update(state="moved", target=target, moved_to=str(final), moved_at=self.clock(), error="",
+                              pending_target=None)
         return {"moved": True, "path": str(final), "target": target}
 
     # ------------------------------------------------------------------ quota
