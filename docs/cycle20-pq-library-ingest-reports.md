@@ -26,7 +26,9 @@ Facts were read on 2026-11-21 with read-only commands only (code in the worktree
 | D1 | Metadata model | **Extend the existing `capture_meta` table** (same table, same path key) with `role`, `tags`, `settings`, `raw`, `origin`, `sha256`. One row per file, used by TS Analyzer, PQ, Inspector and reports | The TS Analyzer descriptions the user wants reused are already in this table. Every PQ root except `pq/` is also a TS root, so a file titled in TS Analyzer shows the same title in PQ with no copy and no sync. A second table would need a merge rule forever |
 | D2 | Owner (containers) | **media-catalog** owns metadata and the unified library listing (`/api/library*`). pq-service never calls the catalog for listing; the UI joins by path | This is already the catalog's data (plan row 9). Keeping pq-service out of the listing path avoids a new synchronous dependency on the hot page load |
 | D3 | Library listing | New `GET /api/library` over **all** roots (captures, uploads, `pq/references`, `pq/outputs`, `pq/inbox`, enabled in-place sources) with `kinds` flags (`ts`, `pq`). `/api/files` and `/api/pq/files` stay as they are (additive `meta` keys only in `/api/files`) | One listing for both pages, without breaking the parity contracts of cycles 2 and 5 |
-| D4 | Large files | **Combination, in this order of preference for multi-GB/TB raw sources:** (1) **reference in place** from a read-only mounted share (kernel NFS/SMB mount on the monolith host; CSI NFS/SMB PV in Kubernetes); (2) **inbox drop folder** filled with `rsync --partial`/`scp`/SMB copy by the user; (3) **pull import** from SFTP, FTP/FTPS and SMB servers through app-managed **ingest sources** (enable/disable, browse, resumable, checksum); (4) **tus resumable browser upload** for files up to tens of GB | Copying a TB source is the cost to avoid: the lab disk has 25 GB free. Kernel mounts give page cache and random access, which FFmpeg needs twice per comparison (fingerprint pass, then scoring pass). An app-run FTP/SFTP/SMB **server** is rejected (section 6.1) |
+| D4 | Large files | **Combination, in this order of preference for multi-GB/TB raw sources:** (1) **reference in place** from a read-only mounted share (kernel NFS/SMB mount on the monolith host; CSI NFS/SMB PV in Kubernetes); (2) **built-in upload servers** (SFTP, FTPS/FTP, SMB, NFS) writing into the local **PQ inbox**, each enabled/disabled by the admin (section 6A, revised after the user's answer 20.2); (3) **pull import** from SFTP, FTP/FTPS and SMB servers through app-managed **ingest sources** (enable/disable, browse, resumable, checksum); (4) **tus resumable browser upload** for files up to tens of GB | Copying a TB source is the cost to avoid when it already sits on a share: kernel mounts give page cache and random access, which FFmpeg needs twice per comparison. When the masters must live on the app's own disk, users push them with standard tools over the protocol they have (section 6A) |
+| D13 | Upload servers (monolith) | **SFTP** = the host's OpenSSH (`internal-sftp`, chrooted upload accounts); **FTPS/FTP** = `pyftpdlib` in a child process of the app (no root); **SMB** = Samba; **NFS** = kernel NFS server. System daemons are configured only by a **root-owned helper triggered by a systemd path unit** from a desired-state file the app writes; a root-owned policy file limits what the helper may do | The service runs as `streamscope` with `NoNewPrivileges=true`, so `sudo` cannot work from it, and the venv is owned by `streamscope`, so root must never run code from it. A path unit + stdlib-only helper needs no sudoers, no polkit rule and no D-Bus client in the app |
+| D14 | Upload servers (Kubernetes) | One optional Deployment per protocol in the `media-ingest` chart (`-sftp`, `-ftp`, `-smb`), each mounting the `pq/inbox` subPath of `si-media`, exposed by a `LoadBalancer` Service (k3s ServiceLB, cloud LBs; NodePort as fallback). **No NFS server pod**: the NFS backend that holds `si-media` is the NFS upload endpoint | A kernel NFS server in a pod needs privileged mode and host kernel modules, which managed clouds do not allow; the storage system already serves NFS |
 | D5 | Ingest owner (containers) | New service **`media-ingest`** (sources, browse, transfers, checksum jobs). It writes into `si-media` through `.staging` + rename and registers metadata with the catalog over `PUT /v1/files/meta` | It holds remote credentials and needs open egress to customer file servers: isolating it keeps the catalog's NetworkPolicy and Secret surface unchanged. Transfers are long and bandwidth-bound and scale differently from the catalog API |
 | D6 | Mounting from the app | **The app never mounts.** In the monolith, mounts are made by the administrator (`/etc/fstab` or autofs, read-only) and registered as a `folder` source. In Kubernetes, mounts are PVs from `csi-driver-nfs` (present) or `csi-driver-smb` (optional platform add-on) | `mount(2)` needs `CAP_SYS_ADMIN`; the service runs unprivileged under `ProtectSystem=strict`, and a privileged pod would break the platform's PSA and portability rules |
 | D7 | Userspace clients | SFTP: `paramiko`; FTP/FTPS: stdlib `ftplib` (`FTP_TLS`, `REST` resume); SMB 2/3: `smbprotocol` (pure Python). NFS: **no userspace client** (mount only). All are optional extras; a missing library disables only that source type | All are pip-installable wheels; `ftplib` needs nothing. A userspace NFS client would mean a C library (libnfs) that is not in the Rocky 9 repos we checked |
@@ -202,7 +204,7 @@ Compatibility: old jobs have no `batch`; the UI treats each as its own set. Old 
 
 | Option | Verdict | Reason |
 |---|---|---|
-| App acts as **server** (embedded FTP/SFTP/SMB server or a drop share served by the app) | **Rejected** | Opens listening ports and an authentication surface in an app that has no user authentication; needs privileged ports or extra Services/LoadBalancers per cloud; duplicates what the host (sshd) or the NAS already does better. The **inbox folder** gives the same user experience without a server in the app |
+| App acts as **server** (FTP/SFTP/SMB/NFS into the local disk) | **Adopted after the user's answer 20.2**, as section 6A | First rejected for attack surface. The user's masters will often live on the app's own disk, so the inbox needs a push endpoint. 6A limits the risk: off by default, separate upload accounts, allowed client networks, write-only inbox, quota, root actions only through a policy-limited helper |
 | App **mounts** NFS/SMB itself | **Rejected** | Needs root/`CAP_SYS_ADMIN` (monolith runs unprivileged with `ProtectSystem=strict`; pods would need `privileged`) |
 | Admin-mounted share + **folder source, in place** | **Recommended for large/raw sources** | Zero copy; kernel page cache; FFmpeg random access; read-only mount protects masters. Monolith: `/etc/fstab` or autofs, `ro`. Kubernetes: static PV with `csi-driver-nfs` (already installed) or `csi-driver-smb` (optional add-on), `readOnly: true` |
 | Inbox drop folder | **Recommended** | Users copy with `rsync --partial --append-verify` (resumable, checksummed), `scp`, or an SMB/NFS share of the same folder on the NAS. The app lists it as root "Inbox", ignores hidden and `*.part` files and files modified less than 60 s ago, and offers "Move to references/outputs" with metadata |
@@ -278,6 +280,147 @@ Compatibility: old jobs have no `batch`; the UI treats each as its own set. Old 
 * Roots: in-place folder sources are added to `MonitorManager.media_roots` and `PqJobs.roots` at runtime through one `LibraryRoots` object both consult (today both lists are fixed at start, `monitor.py:1701`, `app.py:779`).
 * Inbox: `pq/inbox` is created at start next to `pq/references` and `pq/outputs` and becomes a PQ root labelled "PQ inbox".
 
+## 6A. Built-in upload servers (revision after the user's answer 20.2)
+
+User answer: masters will be "on the same disk or remote location which can be connected over nfs/smb/ftp. If it is on the same disk then app should have ftp/nfs/smb server to allow to upload files to the disk." Section 6 covers the remote case. This section adds push endpoints into the local disk that the admin can turn on and off.
+
+Extra lab facts (read-only, 2026-11-21): unit `streamscope.service` has `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`, `ReadWritePaths=/tsanalyser/lib/streamscope /etc/streamscope`, `AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE`; process domain `unconfined_service_t`; **SELinux Enforcing**; **firewalld inactive**; `/tsanalyser` is **ext4** (no project quota mount option); OpenSSH 9.9p1, `sshd_config` has `Include /etc/ssh/sshd_config.d/*.conf` on line 15 (read first, first value wins); only port 22 listens of 21/22/445/2049/111; no `/etc/samba/smb.conf`, no exports; `/opt/streamscope` and its venv are owned by `streamscope`; uid/gid `streamscope` = 996. Available: `samba 4.24.5`, `nfs-utils 2.5.4`, `vsftpd 3.0.5`, `policycoreutils-python-utils 3.6`; `pyftpdlib` is not packaged (pip).
+
+### 6A.1 Protocol choices
+
+| Protocol | Monolith implementation | Why this one | Rejected alternative |
+|---|---|---|---|
+| **SFTP** (recommended default) | Host **OpenSSH** already running on port 22: `Match User` block with `ChrootDirectory`, `ForceCommand internal-sftp -u 0002`, no TTY/forwarding. Upload accounts are system users `siup-<name>` (nologin, group `streamscope`) | One port, encrypted, key or password, resume in WinSCP/FileZilla/`sftp reput`/`lftp`; `scp` in OpenSSH 9 uses the SFTP protocol, so `scp` works too; no new daemon or port | paramiko server in the app (we would have to write the SFTP file handling ourselves, and it is slower) |
+| **FTPS / FTP** | **`pyftpdlib`** (`TLS_FTPHandler`), run as a **child process of the app** (`python -m streamscope.ftpserver`), user `streamscope`, port 21 (the unit already grants `CAP_NET_BIND_SERVICE`), passive ports 50000-50049. Explicit TLS is **required by default** (`tls_control_required`, `tls_data_required`); plain FTP is opt-in per server with a red "clear text" badge (many broadcast encoders can only push plain FTP). Virtual accounts in the app's config. `on_file_received` marks the file complete at once ([pyftpdlib API](https://pyftpdlib.readthedocs.io/en/latest/api.html)) | No root and no system account; enable/disable is starting/stopping the child; the files are owned by `streamscope` | `vsftpd` (needs the helper, PAM or virtual-user DB files, and gives no upload-complete hook) |
+| **SMB** | **Samba** (`smbd` only), one share `[pq-inbox]`, `force user = streamscope`, `force group = streamscope`, `valid users = @siup-smb` (accounts `siup-<name>`), `hosts allow`, `server min protocol = SMB3` in the share include, `smb encrypt = desired` | Drag and drop from Windows Explorer and macOS Finder | Running smbd as `streamscope` (not supported for multi-user authentication) |
+| **NFS** | Kernel **NFS server** (`nfs-server.service`), export of the inbox only: `rw,sync,all_squash,anonuid=996,anongid=996,no_subtree_check,sec=sys` to the allowed networks. Clients should mount with NFSv4 (TCP 2049 only) | Fastest path from Linux hosts and transcode farms; files are owned by `streamscope` | Userspace NFS servers (NFS-Ganesha: heavy and not needed) |
+
+**NFS has no user authentication** (`sec=sys`): access is by client IP only. The UI says so next to the switch, and NFS needs a non-empty allowed-network list to be enabled (see 6A.11 Q7).
+
+### 6A.2 Privilege model (monolith)
+
+The app may not run anything as root: `NoNewPrivileges=true` blocks `sudo`/setuid, and the venv is writable by `streamscope`, so root must never import from it. Design:
+
+```
+app (streamscope) --writes--> /etc/streamscope/upload-servers.json          desired state, 0640 streamscope
+                  --writes--> /etc/streamscope/upload-servers.secrets.json  pending passwords only, 0600 streamscope
+systemd: streamscope-upload-servers.path  (PathChanged= both files)  -> streamscope-upload-servers.service (Type=oneshot, User=root)
+root helper: /usr/local/libexec/streamscope-upload-servers  (root:root 0755, /usr/bin/python3 -I, stdlib only)
+   reads policy  /etc/streamscope-helper/policy.json  (root:root 0644; NOT under ReadWritePaths, so the app cannot change it)
+   applies only what the policy allows, then writes /run/streamscope-upload-servers/status.json (0644) and consumes the secrets
+app reads status.json and shows it
+```
+
+* **Policy file** (root-owned, written once by the admin install script): `inbox` (the only path that may be shared, e.g. `/tsanalyser/lib/streamscope/pq/inbox`), `protocols` the admin permits (`["sftp","smb","nfs"]`), `max_accounts` (8), account prefix `siup-`, `allowed_networks_max` (CIDRs the app may choose from, default the RFC 1918 ranges), `manage_units` per daemon (`true` only if the helper owns that daemon on this host: if the host already exports other NFS shares or Samba shares, the helper only adds or removes **its own** export/share and never stops the daemon), `firewall` (`auto` | `off`).
+* **Helper actions** (each idempotent; any validation error -> status `error` with the reason, nothing half-applied for that protocol):
+  * Accounts: `useradd --system --no-create-home --shell /sbin/nologin --gid streamscope siup-<name>` (+ supplementary group `siup-smb` for SMB); `chpasswd` from the pending secret; `smbpasswd -s -a` for SMB accounts; `userdel` / `smbpasswd -x` on removal. Only names with the prefix are ever touched. SFTP public keys go to `/etc/ssh/streamscope_keys/<user>` (root:root 0644).
+  * SFTP: `/etc/ssh/sshd_config.d/40-streamscope-upload.conf` (shown below), chroot `/srv/streamscope-upload` (root:root 0755, required by `ChrootDirectory`) with the inbox bind-mounted at `/srv/streamscope-upload/inbox` by a generated `srv-streamscope\x2dupload-inbox.mount` unit; `sshd -t` must pass before `systemctl reload sshd`.
+  * SMB: `/etc/samba/streamscope.conf` (the share) and one `include = /etc/samba/streamscope.conf` line appended to `/etc/samba/smb.conf` once; `testparm -s` must pass; `systemctl enable --now smb` or `reload`.
+  * NFS: `/etc/exports.d/streamscope.exports`; `exportfs -ra`; `systemctl enable --now nfs-server` when owned.
+  * SELinux (Enforcing): `semanage fcontext -a -t samba_share_t '<inbox>(/.*)?'` + `restorecon -R <inbox>` once, when SMB is first enabled (smbd may only write `samba_share_t`; the kernel NFS server and the unconfined app and sftp sessions are not affected). The lab test checks `ausearch -m avc` stays empty.
+  * Firewall: when firewalld is active and `firewall: auto`, rich rules per allowed CIDR for `ssh` (already open), `ftp` + `50000-50049/tcp`, `samba` (445/tcp), `nfs` (2049/tcp). On the lab firewalld is **inactive**: the status says "firewalld is not running: these ports are reachable from every network that can reach the host; per-protocol allow lists still apply".
+  * Disable = remove its own export/share/Match block, reload, stop owned daemons; accounts stay (disabled with `usermod -L` and `smbpasswd -d`) until deleted.
+* **Rate limit**: the path unit uses `TriggerLimitIntervalSec=10`, `TriggerLimitBurst=5`; the app debounces writes by 2 s.
+
+SFTP drop-in written by the helper (the trailing `Match all` closes the block, because the include is read at the top of `sshd_config`; negated CIDRs need the `*,` prefix per [Red Hat Bugzilla 756861](https://bugzilla.redhat.com/show_bug.cgi?id=756861) [single source]; CIDR in `Match Address` per [sshd_config(5)](https://man.openbsd.org/sshd_config)):
+
+```
+Match Group siup-sftp
+    ChrootDirectory /srv/streamscope-upload
+    ForceCommand internal-sftp -u 0002 -d /inbox
+    AuthorizedKeysFile /etc/ssh/streamscope_keys/%u
+    PasswordAuthentication yes
+    AllowTcpForwarding no
+    X11Forwarding no
+    PermitTTY no
+Match Group siup-sftp Address *,!192.0.2.0/24,!203.0.113.0/24
+    DenyUsers *
+Match all
+```
+
+### 6A.3 Inbox layout, ownership and permissions
+
+* `pq/inbox/` (setgid `2775 streamscope:streamscope`) with fixed subfolders `references/`, `encodes/`, `other/`; uploads into a subfolder get that role by default.
+* Files arrive owned by `streamscope` (FTP, SMB force user, NFS all_squash) or by `siup-<name>:streamscope` mode 0664 (SFTP umask 0002 + setgid dir), so the app can always read, rename and delete them.
+* All servers expose **only** the inbox. Delete/rename by uploaders is allowed inside the inbox (to retry a bad upload); nothing outside it is reachable (chroot, share path, export path, pyftpdlib home = inbox).
+* Users never write into `pq/references` or `pq/outputs` directly: picking up moves files there (6A.5).
+
+### 6A.4 Accounts, secrets, allowed networks, quota
+
+* **Accounts** are upload-only identities, separate from everything else: name `[a-z][a-z0-9-]{1,23}` (system user `siup-<name>`), protocols (`sftp`, `smb`, `ftp`), password and/or SSH public keys, default role and tags, optional subfolder (`inbox/<sub>`; for FTP the home, for SFTP/SMB a convention only). Max 8 (policy).
+* **Secrets are write-only**: FTP passwords are stored only as `hashlib.scrypt` hashes in `upload-servers.json`; SFTP/SMB passwords are written to `upload-servers.secrets.json` and **deleted by the helper after it applied them** (the system keeps only the shadow hash and the Samba NT hash). The API returns `password_set: true` and never a value; the "leave blank to keep" rule of `notify.py` applies.
+* **Allowed networks** per protocol (CIDR list, must be inside `policy.allowed_networks_max`; empty = protocol cannot be enabled for NFS, = "any private network" for the others). Enforced by: FTP in the app (connection refused before the banner), sshd `Match ... Address`, Samba `hosts allow`, the NFS export client list, and firewalld rules when firewalld runs.
+* **Quota** (ext4 has no project quota without a remount, so it is enforced by the app): `inbox_quota_bytes` (default 200 GiB, capped at free space minus `MIN_FREE_BYTES` minus a 10 GiB margin). The watcher (6A.5) sums the inbox every 5 s. Over the quota, or free space under the reserve, the inbox **closes**: the app sets every inbox directory to `0555` (it owns them; this stops writes from all four protocols at once) and FTP answers `552 Upload quota exceeded`. It reopens (`2775`) below 90%. Files already open keep writing, so the overshoot is bounded by the margin. The status and the Health page disk card show "Inbox closed: quota".
+
+### 6A.5 Detecting finished uploads and picking them into the library
+
+Module `streamscope/inbox.py`, class `InboxWatcher` (thread in the app; in containers inside media-ingest, leader-elected with a PostgreSQL advisory lock):
+
+1. **Scan** every 5 s (polling, not inotify: inotify does not see writes made by other NFS clients, which is exactly the Kubernetes case and the NFS-server case). Ignored: hidden names, `*.part`, `*.filepart` (WinSCP), `*.tmp`, `~$*`, rsync temp names (`.<name>.XXXXXX`), sidecars.
+2. **Complete** when one of these holds:
+   * FTP: `on_file_received` from the FTP child (sent over a local pipe), immediately;
+   * a file appears by **rename** into a final name (most SFTP/SMB clients upload to a temp name and rename): complete after a 10 s confirmation of unchanged size;
+   * otherwise **quiet period**: size and mtime unchanged for `inbox_quiet_s` (default 60 s; NFS and SMB clients can pause, so it is configurable per protocol).
+   The UI shows "receiving" (growing), "settling" (quiet timer running) and "ready".
+3. **Metadata**, first match wins per field: a sidecar `<file name>.si.json` (`{title, description, reference, role, tags, settings}`, <= 64 KiB, validated by `clean_media_meta`; consumed and removed), then the subfolder role, then the account defaults (FTP knows the account; for SFTP the file owner `siup-<name>`; for SMB/NFS the owner is `streamscope`, so only subfolder/sidecar apply), then `title` = file stem. `origin = {kind:"upload-server", protocol, account?, client?}` (client IP known for FTP only). `source` = "Uploaded over <protocol> by <account>".
+4. **Pick up**: when `inbox_auto_move` is on (default on), `references/` -> `pq/references`, `encodes/` -> `pq/outputs`, `other/` stays in the inbox (still a PQ root). A rename on the same filesystem; a **name clash is never overwritten** (answer 20.5): the file stays in the inbox with state `conflict` and actions "Rename and move" / "Keep in inbox".
+5. A SHA-256 checksum job is queued (low I/O priority) and the event `UPLOAD_RECEIVED` (`store.event`, source `upload-server`) is logged, so a notification rule can announce it.
+6. Library rows from the inbox show a "new" badge until their metadata is edited or the file is used in a comparison.
+
+### 6A.6 API (both runtimes; owner in containers: media-ingest, HTTPRoute `PathPrefix /api/upload-servers` and `PathPrefix /api/inbox`)
+
+| Method + path | Body / response |
+|---|---|
+| `GET /api/upload-servers` | `{helper:{installed, version, policy:{protocols, max_accounts, allowed_networks_max}}, servers:{sftp|ftp|smb|nfs:{enabled, state:"off"|"applying"|"running"|"error", error?, allowed_networks, options, endpoint:{host, port, path|share|export, tls_fingerprint?, host_key_fingerprints?}, firewall}}, accounts:[{name, protocols, password_set, keys:[fingerprints], default_role, default_tags, subfolder, locked}], inbox:{path, used_bytes, quota_bytes, closed, reason?}}` |
+| `PUT /api/upload-servers/{protocol}` | `{enabled, allowed_networks, options}`; options: FTP `{plain_allowed, passive_ports:[start,end], masquerade_address?, cert?:"self-signed"|"path"}`, SMB `{encrypt:"desired"|"required"}`, NFS `{}`, SFTP `{password_auth}` -> 202 + state `applying` (helper protocols) or 200 (FTP) |
+| `POST /api/upload-servers/accounts`, `PUT|DELETE /api/upload-servers/accounts/{name}` | account fields; `password` write-only; `ssh_keys` list of OpenSSH public keys (validated: type and base64 only) |
+| `PUT /api/upload-servers/inbox` | `{quota_bytes, quiet_s, auto_move}` |
+| `GET /api/inbox` | `{files:[{path, name, size, mtime, state:"receiving"|"settling"|"ready"|"conflict"|"moved", protocol?, account?, target?}]}` |
+| `POST /api/inbox/move` | `{path, target:"pq-references"|"pq-outputs", name?}` -> moved path (409 on clash) |
+
+Errors are 400 with verbatim texts, e.g. `NFS needs at least one allowed network`, `the system helper is not installed; see the install steps`, `<cidr> is outside the networks the administrator allows`, `at most 8 upload accounts`. A protocol not in the policy is listed with `state: "not permitted"`.
+
+### 6A.7 Container version
+
+| Item | Design |
+|---|---|
+| Pods | Optional Deployments in the **`media-ingest`** chart, 1 replica each (an upload session must stay on one pod; FTP control and data connections must too): `media-ingest-sftp` (Debian `openssh-server`, `internal-sftp`, chroot `/srv/upload` with the inbox mounted at `/srv/upload/inbox`), `media-ingest-ftp` (media-ingest image, `python -m media_ingest ftp`, the same `streamscope.ftpserver` module from the baseline, non-root uid 10001, container port 2121), `media-ingest-smb` (Debian `samba`, `force user` = 10001). All mount **`si-media` subPath `pq/inbox`** read-write: the same files the library, pq-service and the inbox watcher see |
+| Privileges | FTP: non-root, all capabilities dropped. SFTP and SMB need root inside the container to switch user and chroot: `runAsUser: 0`, `capabilities: drop ALL, add [SYS_CHROOT, SETUID, SETGID, CHOWN, DAC_OVERRIDE, NET_BIND_SERVICE]`, read-only root filesystem with emptyDir for `/run` and `/var/lib/samba`. Allowed in `streaminsight-ingest` (PSA privileged); on a cluster that enforces PSA `restricted` only the FTP pod runs, and the chart refuses to render the other two unless `uploadServers.allowRootPods=true` |
+| Exposure | Service type `LoadBalancer` per pod (k3s ServiceLB puts it on node host ports ([K3s networking services](https://docs.k3s.io/networking/networking-services)); EKS/GKE/AKS/OKE create a cloud LB; pass cloud "internal LB" annotations through `service.annotations`), fallback `NodePort`. Ports: SFTP **2222** (22 is the node's sshd), FTP 21 + passive 30000-30019 (each listed as a Service port with `port = targetPort`, `masquerade_address` = the LB address, a required value when FTP is on), SMB 445. `externalTrafficPolicy: Local` so the servers see client IPs, and `loadBalancerSourceRanges` = the allowed networks. Gateway API is not used (TCPRoute is not in the standard channel) |
+| NFS | **No NFS server pod.** The NFS server that backs `si-media` is the NFS upload endpoint: the admin exports `<si-media export>/pq/inbox` to the allowed networks with squash to uid/gid 10001 on the NAS; the chart value `uploadServers.nfs.externalPath` is shown in the UI. On clouds whose `si-media` is a managed file service (EFS, Filestore, Azure Files, OCI File Storage) the same applies with that service's access rules |
+| Enable/disable at runtime | media-ingest scales the Deployment 0 <-> 1 through the Kubernetes API (Role: `get/patch` on `deployments/scale` and `services` for these three names only). Disabled = 0 replicas, Service kept |
+| Accounts | Secret `si-upload-accounts` (keys `<name>.passwd` as SHA-512 crypt hashes for sshd, `<name>.ntlm` for Samba, `<name>.scrypt` for FTP, `<name>.keys` public keys), written by media-ingest with the CAS pattern; the pods' entrypoints re-render users when the mounted Secret changes (kubelet sync, up to about a minute) |
+| Watcher | Runs in the main `media-ingest` pod (leader by advisory lock), polls the inbox on NFS; the FTP pod posts completions to `POST /internal/inbox/received` (cluster-internal, NetworkPolicy from the FTP pod only) |
+| NetworkPolicy | Ingress to the three server pods from the allowed CIDRs on their ports only; egress none except DNS and (FTP) media-ingest |
+| Scaling | Not autoscaled: one session per pod by design and the inbox is bandwidth-bound; the signal to watch is the transfer rate versus the NFS link |
+
+### 6A.8 Monolith install (admin, one time, as root; what will be installed on the lab)
+
+Install script `packaging/upload-servers/install.sh` (new, in the repo; run by an admin as root, never by the app). It is idempotent and prints every change:
+
+* RPMs (only for the protocols the admin permits): `samba samba-common-tools` (SMB; `pdbedit`/`smbpasswd`), `nfs-utils` (NFS), `policycoreutils-python-utils` (`semanage`, needed for the SMB SELinux label). `openssh-server` is already installed. No `vsftpd`.
+* pip into the app venv (as `streamscope`): `pyftpdlib`, `pyOpenSSL` (FTPS). These are new compared with the approved list (paramiko, smbprotocol, WeasyPrint): see question Q7.
+* Files: `/usr/local/libexec/streamscope-upload-servers` (helper), `/etc/systemd/system/streamscope-upload-servers.{path,service}`, `/etc/streamscope-helper/policy.json` (from the admin's answers), groups `siup-sftp` and `siup-smb`, `/srv/streamscope-upload` (root:root 0755), `pq/inbox/{references,encodes,other}` (2775 streamscope).
+* `systemctl enable --now streamscope-upload-servers.path`. No daemon is started and no port is opened until a protocol is enabled in the UI.
+* No change to `streamscope.service` (FTP uses the existing `CAP_NET_BIND_SERVICE`).
+* Uninstall: `install.sh --remove` disables all protocols, removes its files, accounts and the SELinux rule, and leaves the RPMs.
+
+### 6A.9 UI placement
+
+* **Admin page (cycle 18)** gets two sub-sections, inserted in `#admin-nav` after "Inputs": **"Upload servers"** (`admin-uploads`, `#admin/uploads`) and **"File sources"** (`admin-sources`, `#admin/sources`). Both are server-wide settings with credentials, which cycle 18 puts in Admin.
+  * Upload servers: one card per protocol (switch, state chip, endpoint line to copy such as `sftp://host:22/inbox`, `\\host\pq-inbox`, `host:/tsanalyser/lib/streamscope/pq/inbox`, `ftps://host:21`, TLS/host-key fingerprints, allowed networks, protocol options, "clear text" or "no authentication" warnings); an accounts table with a dialog `#upload-account-dialog`; an inbox card (path, usage bar against the quota, quiet period, auto-move, "closed" banner); a "helper not installed" empty state with the exact install command.
+  * File sources: the source list and `#ingest-source-dialog` from section 6 move here (create, edit, test, enable/disable, credentials).
+* **Picture quality page** keeps the user tasks: "Add files" menu = Upload (tus) / Import from a source (`#ingest-browse-dialog`, browse and import only, with a link "Manage sources in Admin") / **"Upload with SFTP, FTP, SMB or NFS"** (a popover listing only the **enabled** endpoints and the inbox subfolder convention, or "No upload server is enabled; an admin can enable one in Admin > Upload servers"). The library shows inbox files with state chips (receiving, settling, ready, conflict) and the "new" badge.
+
+### 6A.10 Security summary
+
+Off by default; every protocol separately permitted by a root-owned policy and enabled by the admin; upload accounts are separate system/virtual users that cannot log in to a shell; chroot/share/export expose only the inbox; allowed networks enforced in each server and in firewalld when it runs; FTP requires TLS unless plain is explicitly allowed; NFS needs an allowed-network list and is labelled "no authentication"; quota closes the inbox; the root helper is stdlib-only, root-owned, outside the app's writable paths, validates against the policy, runs `sshd -t`/`testparm`/`exportfs` checks before reloads, and only touches its own files, users with the `siup-` prefix and units listed in the policy. Uploaded files are data only: never executed, sidecars parsed as JSON with size limits, names cleaned by the library rules. The app still has no login (cycle 18 decision 18.1): anyone who can open the UI can enable these servers within the policy, which is why the policy exists.
+
+### 6A.11 Questions for this revision (recommended default in brackets)
+
+* Q7 Install the server-side packages on the lab when 0.16.0 is deployed: RPMs `samba samba-common-tools nfs-utils policycoreutils-python-utils`, pip `pyftpdlib pyOpenSSL`, plus the root helper and its systemd path unit. [Yes, with policy `protocols = ["sftp","ftp","smb","nfs"]`, all switched off until enabled in Admin.]
+* Q8 Allowed client networks for the lab. [The two host subnets, `192.0.2.0/24` and `203.0.113.0/24`; NFS only from `192.0.2.0/24`.]
+
 ## 7. PQ reports (request 3.5)
 
 ### 7.1 Template (JSON, `version: 1`)
@@ -333,7 +476,7 @@ Reports call `thumbnail_pair(job_doc, result, output_picture: int, width: int = 
 
 UI identifiers changed (for ordering with the parallel Admin, Health, PQ viewing/alignment (cycle 21), live-stream reports and E2E audit designs):
 
-* `index.html`: whole `<section id="quality">` (lines ~915-1064) restructured; `#meta-dialog` (~2080-2105) extended; `#analysis .toolbar-actions` (~868-899) gets the "Compare picture quality" button and `accept` of `#upload-file` unchanged; new `#upload-queue` (inside `<main>`, after the views), new dialogs `#pq-report-dialog`, `#ingest-source-dialog`, `#ingest-browse-dialog`.
+* `index.html`: whole `<section id="quality">` (lines ~915-1064) restructured; `#meta-dialog` (~2080-2105) extended; `#analysis .toolbar-actions` (~868-899) gets the "Compare picture quality" button and `accept` of `#upload-file` unchanged; new `#upload-queue` (inside `<main>`, after the views), new dialogs `#pq-report-dialog`, `#ingest-browse-dialog`. Admin (W9, after cycle 18 A is merged): two buttons appended to `#admin-nav` (`data-admin="uploads"`, `data-admin="sources"`), new sections `#admin-uploads` and `#admin-sources` inserted after `#admin-server`, dialogs `#upload-account-dialog` and `#ingest-source-dialog` (moved from PQ to Admin). In `app.js`, `ADMIN_VIEWS` (cycle 18 `show()`) gains `uploads:'admin-uploads', sources:'admin-sources'`; new `loadAdminUploads`, `renderUploadServers`, `saveUploadServer`, `uploadAccount*`, `loadAdminSources`.
 * `app.js`: PQ block `const PQ ...` through `window.addEventListener('resize', drawPqChart)` (~6312-6652) rewritten: `loadPq`, `renderPqFiles` -> `renderPqLibrary`, `pqProbe` (kept), `togglePqOutput`, `renderPqSelected`, `#pq-form` submit, `loadPqJobs`, `renderPqJobs` -> `renderPqSets`, `showPqResults`, `renderPqResults`, `drawPqChart` (legend/tooltip names; cycle 21 owns any frame viewer hooks on this chart: **cycle 21 must merge after W2 or rebase onto it**), new `drawPqRateQuality`, `drawPqCdf`, `pqReport*`, `ingest*`. Files block: `loadFiles` (~2384, option label), `openMetaDialog`, `editCaptureMeta`, `uploadCapture`, `#upload-file` handler (~3797-3893). New helpers `mediaName`, `tusUpload`. Line 48 `drawPqChart()` call kept.
 * `styles.css`: `.pq-*` rules, new `.chip-role-*`, `.upload-queue`, `.lib-*`, report dialog; tokens only.
 
@@ -347,11 +490,12 @@ UI identifiers changed (for ordering with the parallel Admin, Health, PQ viewing
 | **W5 Ingest** | `ingest.py`, `/api/ingest/*`; new service `services/media-ingest`, chart `deploy/media-ingest`, DB init, NetworkPolicy, examples | `src/streamscope/ingest.py`, `app.py` routes, `tests/test_ingest.py`; `services/media-ingest/**`, `deploy/media-ingest/**`, `tests/cycle20/ingest-*` | W1, W3 (staging/finalize helpers) |
 | **W6 Reports** | `pq_report.py`, `pq_reports.py`, `/api/pq/report*`; pq-service report tables, worker, ScaledJob, image layer | `src/streamscope/pq_report.py`, `pq_reports.py`, `app.py` routes, `tests/test_pq_report.py` + goldens; `services/pq-service/**`, `deploy/pq-service/**` | W4 (same service; sequential with W4 in pq-service) |
 | **W7 E2E links** | "Compare picture quality", "Transport analysis", W7b markers (gated) | UI files (by the W2 owner) | W2 |
+| **W9 Upload servers** (section 6A) | Monolith: `streamscope/ftpserver.py` (pyftpdlib child), `streamscope/inbox.py` (`InboxWatcher`, sidecars, pick-up, quota close), `streamscope/upload_servers.py` (desired state, secrets file, status reader, validation), `app.py` routes `/api/upload-servers*`, `/api/inbox*`; root side `packaging/upload-servers/{install.sh, streamscope-upload-servers (helper), streamscope-upload-servers.path, streamscope-upload-servers.service, policy.example.json, templates/*}`; UI Admin sections (after cycle 18 A). Containers: `services/media-ingest/**` (ftp entrypoint, watcher, scale/Secret writers), `services/media-ingest/images/{sftp,smb}/` (Dockerfiles + entrypoints), `deploy/media-ingest/**` (`uploadServers.*` values, Deployments, Services, NetworkPolicies, Role). Tests `tests/test_upload_servers.py`, `tests/test_inbox.py`, `tests/test_upload_helper.py`, `tests/cycle20/upload-*` | W1, W5 (media-ingest skeleton); cycle 18 A merged |
 | **W8 optional** | (a) header-less `.yuv` with `raw` metadata (probe and decoder input options in `pq_jobs.probe` and `pq._decoder` via `-f rawvideo -video_size -pix_fmt -framerate`; coordinate with cycle 21, which also edits `pq.py`); (b) `remoteMedia` in-place mounts in six charts | `pq.py`, `pq_jobs.py`; `deploy/*/values.yaml` + templates | W1, W5; cycle 21 merged |
 
 `app.py` is touched by W1, W3, W4, W5, W6: each adds a **contiguous block of `elif` branches** in `do_GET`/`do_POST`/`do_PUT`/`do_DELETE` and one constructor line in `main`; merge order W1 -> W4 -> W3 -> W5 -> W6 resolves trivially. Shared docs (`docs/migration-plan.md` Appendix A rows for `/api/library*`, `/api/ingest*`; `deploy/README.md`; `deploy/platform/site.env` `INSTALL_SMB_CSI`) are edited by the main session only.
 
-Recommended coding order: W1 + W4 in parallel -> W3 -> W2 (with W7) -> W1c -> W5 -> W6 -> W8. Deploy order in the cluster: media-catalog 1.2.0 -> pq-service 1.1.0 -> media-ingest 1.0.0 -> legacy-core 0.16.0 -> web-ui 1.3.0 (UI last, it feature-detects new endpoints).
+Recommended coding order: W1 + W4 in parallel -> W3 -> W2 (with W7) -> W1c -> W5 -> W9 -> W6 -> W8. W9's root helper and `install.sh` can be coded in parallel with W5 (they share no files); its Admin UI part waits for cycle 18 A. Deploy order in the cluster: media-catalog 1.2.0 -> pq-service 1.1.0 -> media-ingest 1.0.0 -> legacy-core 0.16.0 -> web-ui 1.3.0 (UI last, it feature-detects new endpoints).
 
 ### 8.1 Versions
 
@@ -364,6 +508,10 @@ Recommended coding order: W1 + W4 in parallel -> W3 -> W2 (with W7) -> W1c -> W5
 | pq-service | 1.0.0 | **1.1.0** | 0.1.0 -> 0.2.0 (report ScaledJob, TriggerAuthentication reuse, `PQ_CATALOG_URL`, `remoteMedia`) |
 | media-ingest | - | **1.0.0** | new 0.1.0 |
 | platform | - | optional `INSTALL_SMB_CSI=false` | main session |
+| upload-server images (W9, new, built by Kaniko) | - | `media-ingest-sftp` **1.0.0**, `media-ingest-smb` **1.0.0** (Debian bookworm-slim + `openssh-server` / `samba`); the FTP server runs from the `media-ingest` image | part of the `media-ingest` chart 0.1.0 (`uploadServers.{sftp,ftp,smb}.enabled=false` by default) |
+| monolith packaging (W9) | - | `packaging/upload-servers` helper version 1 (reported in `/api/upload-servers` `helper.version`; the app refuses a helper whose major version differs) | - |
+
+Version numbers in this table are proposals; the main session assigns the final numbers at merge time.
 
 ## 9. Test plan
 
@@ -373,9 +521,10 @@ Recommended coding order: W1 + W4 in parallel -> W3 -> W2 (with W7) -> W1c -> W5
 * `tests/test_pq.py` (extend): submit with `batch_name`, `batch` append, unknown batch, snapshot cap, rename/delete batch, CSV name from titles; old job docs without `batch` load.
 * `tests/test_uploads.py`: tus create/HEAD/PATCH/DELETE, 409 offset, resume after a simulated crash, expiry, PQ target collision 409, free-space 507 (monkeypatched `shutil.disk_usage`), quota, extension rules per target, metadata keys.
 * `tests/test_ingest.py`: path confinement (traversal cases incl. `..\\`, URL-encoded, NUL), SSRF deny list (loopback, `169.254.169.254`, IPv6-mapped IPv4, DNS answer changing between calls), secrets never in API output or logs, resume offset logic and hash re-computation, collision states, watch stability rule. Protocol clients tested against a `FolderClient`-backed fake plus an in-process paramiko `ServerInterface` SFTP stub (skipped when paramiko is absent).
+* W9 `tests/test_upload_servers.py`, `tests/test_inbox.py`, `tests/test_upload_helper.py`: desired-state validation (CIDRs outside the policy, NFS without networks, account names, key formats, 9th account); FTP passwords stored only as scrypt hashes and never in API output or logs; secrets file consumed by the helper; helper renders golden `40-streamscope-upload.conf`, `streamscope.conf` (Samba), `streamscope.exports` from fixtures and refuses any path other than `policy.inbox`, any user without the `siup-` prefix, and a policy-disallowed protocol (helper run against a temp root with `sshd -t`/`testparm`/`exportfs`/`systemctl` stubbed); watcher states (receiving, settling, ready) with a fake clock, rename fast path, FTP `on_file_received`, ignored temp names, sidecar parsing limits and hostile values, subfolder roles, clash -> `conflict`, quota close/reopen with `chmod` checks; pyftpdlib child on localhost with FTPS required (plain login refused), passive range, allowed-network refusal, 552 when closed (skipped without pyftpdlib).
 * `tests/test_pq_report.py`: model building from fixture results (2 encodes, interlaced and progressive), worst-segment selection (non-overlap, edge windows), downsampling keeps the min, golden HTML (`tests/goldens/pq-report/*.html`, fixed clock and ids), CSV columns, XLSX sheets opened with openpyxl, PDF skipped without WeasyPrint, HTML escaping of hostile titles (`<img onerror>`, U+202E).
 * Service tests: media-catalog parity re-baselined (new `meta` keys), `test_identity.py` pins for the new reused functions; pq-service store tests for batch updates and report queue; media-ingest unit tests mirror `test_ingest.py` with the PG store and Secret CAS.
-* **UI screenshot tests** like `tests/ui-theme` (fixtures served by a stub server, both themes, desktop 1440 px and mobile 375 px): `pq-empty-{light,dark}`, `pq-library-{light,dark}`, `pq-new-comparison`, `pq-sets-running` (phase + ETA), `pq-results-{per-picture,rate-quality,distribution}`, `pq-report-dialog`, `meta-dialog-extended`, `ingest-sources`, `upload-queue`; `contrast.py` on new chip colours; `test_accessibility.py` extended (labels on new inputs, dialog focus).
+* **UI screenshot tests** like `tests/ui-theme` (fixtures served by a stub server, both themes, desktop 1440 px and mobile 375 px): `pq-empty-{light,dark}`, `pq-library-{light,dark}`, `pq-new-comparison`, `pq-sets-running` (phase + ETA), `pq-results-{per-picture,rate-quality,distribution}`, `pq-report-dialog`, `meta-dialog-extended`, `admin-sources`, `admin-uploads-{off,running,helper-missing}` (light and dark), `upload-account-dialog`, `pq-add-files-servers-popover`, `upload-queue`; `contrast.py` on new chip colours; `test_accessibility.py` extended (labels on new inputs, dialog focus).
 
 **Lab verification** (only after the user approves deploying 0.16.0 to the lab host; the host is read-only for this design):
 
@@ -385,7 +534,14 @@ Recommended coding order: W1 + W4 in parallel -> W3 -> W2 (with W7) -> W1c -> W5
 4. Admin mounts a read-only NFS share and adds it as an in-place folder source; a comparison runs from it without copying (`df` unchanged).
 5. Submit a set of 3 encodes against the ProRes master with names and tags; sets view, phases, ETA, ranking, rate-quality chart; rename and delete the set.
 6. Generate Summary and Full technical reports in HTML, XLSX, CSV and (if installed) PDF; open in a browser and Excel; check names, descriptions and settings appear in tables, legends and metadata sections.
-7. Container cluster (one cycle at a time per CLAUDE.md): same steps through the gateway; rolling update of media-ingest during an import (resumes), rollback of media-catalog to 1.1.0 (listing still works, extended fields kept in PG), pq-service rollback to 1.0.0 (old jobs and new jobs listed; batch fields ignored), KEDA `pq-report` scales 0 -> 1 -> 0.
+7. **Upload servers on the lab host** (W9; needs approval Q7): run `packaging/upload-servers/install.sh` as root, which installs `samba samba-common-tools nfs-utils policycoreutils-python-utils`, the helper, the path unit and the policy; pip installs `pyftpdlib pyOpenSSL` into the venv. Check: nothing listens on 21/445/2049 and `sshd -T` is unchanged until a protocol is enabled. Then, per protocol, enable in Admin > Upload servers with allowed networks `192.0.2.0/24`:
+   * SFTP: create account `lab1` (key), `sftp -P 22 siup-lab1@host`, `put` a 20 GB ProRes into `references/`, kill the client at 50%, `reput` resumes; after the rename the file moves to `pq/references` with the account's tags; `ssh siup-lab1@host` gets no shell; from a host outside the allowed list the login is denied (`sshd -T -C user=siup-lab1,addr=<other>,host=x` shows `denyusers *`).
+   * FTPS: `lftp -e 'set ftp:ssl-force true; put big.mov'`, completion is immediate (`on_file_received`); plain FTP refused until "plain allowed" is set; passive range 50000-50049 used.
+   * SMB: from Windows/macOS copy a file into `\\host\pq-inbox\encodes`; settles after the quiet period, moves to `pq/outputs`; `ausearch -m avc -ts recent` is empty; `testparm -s` passes.
+   * NFS: from a Linux client `mount -t nfs4 host:/tsanalyser/lib/streamscope/pq/inbox /mnt/x`, `cp`; the file is owned by `streamscope`; a client outside the list gets `access denied`.
+   * Sidecar `<file>.si.json` sets name and description; a name clash leaves the file in `conflict`; filling the inbox past a 5 GiB test quota closes it for all four protocols and reopens it under 90%.
+   * Disable each protocol: the port closes (`ss -ltn`), the Match block/share/export is gone, accounts are locked; `install.sh --remove` leaves the host as before (RPMs kept).
+8. Container cluster (one cycle at a time per CLAUDE.md): same steps through the gateway; rolling update of media-ingest during an import (resumes), rollback of media-catalog to 1.1.0 (listing still works, extended fields kept in PG), pq-service rollback to 1.0.0 (old jobs and new jobs listed; batch fields ignored), KEDA `pq-report` scales 0 -> 1 -> 0. Upload servers: enable SFTP/FTP/SMB from Admin (Deployments scale 0 -> 1, ServiceLB exposes 2222/21+30000-30019/445 on the node), upload into the inbox, the watcher in media-ingest picks the file up on NFS after the quiet period, the FTP completion arrives at once; disabling scales to 0; a restricted-PSA test namespace renders only the FTP pod.
 
 ## 10. Trade-offs
 
@@ -398,6 +554,12 @@ Recommended coding order: W1 + W4 in parallel -> W3 -> W2 (with W7) -> W1c -> W5
 | No in-app mounts; admin mounts + CSI | Unprivileged, portable | Adding an in-place share needs an admin step (fstab or Helm values) |
 | Userspace SFTP/SMB import | Runtime enable/disable from the UI | Throughput of pure-Python clients is lower than kernel mounts (not measured here; paramiko SFTP is commonly slower than OpenSSH); the lab test measures it and the UI recommends mounts for TB files |
 | Reports inside pq-service | Reuses PQ data ownership and job pattern | If the parallel live-stream-reports design proposes a generic report service, the renderer (pure functions) moves there with the same API |
+| Upload servers on the host (6A) vs only remote pulls | Users push from any desktop or encoder with standard tools; masters can live on the app's own disk as the user asked | Root-level host changes (through the policy-limited helper), four more listening services, and uploaders share the disk with captures (quota needed) |
+| OpenSSH and Samba as system daemons vs in-app servers | Mature, fast, audited servers; SFTP reuses port 22 | Needs the one-time root install and the helper; SELinux labelling for Samba |
+| pyftpdlib in the app vs vsftpd | No root; immediate completion hook; virtual users | A Python FTP server is slower than vsftpd for very high rates (child process keeps it away from the monitoring loop); FTP throughput is measured in the lab test |
+| Polling watcher with quiet period vs inotify | Works for NFS clients and in Kubernetes on NFS | Up to `inbox_quiet_s` delay for SMB/NFS uploads; FTP and rename-style uploads are faster |
+| App-level quota (chmod close) vs filesystem project quota | No remount of `/tsanalyser` | Bounded overshoot while open files keep writing |
+| No NFS server pod in Kubernetes | Portable; no privileged pods | NFS upload depends on the storage backend's own export configuration |
 | WeasyPrint for PDF | Server-side, no headless browser | Adds Pango; layout fidelity is good for print CSS but not identical to Chrome |
 
 ## 11. Questions for the user (recommended default in brackets)
@@ -408,3 +570,5 @@ Recommended coding order: W1 + W4 in parallel -> W3 -> W2 (with W7) -> W1c -> W5
 4. **Support header-less `.yuv` files** (needs width, height, pixel format and frame rate per file; touches `pq.py`, after cycle 21)? [Yes, as optional W8a; recommend Y4M/MOV/MXF meanwhile.]
 5. **Name collision in PQ folders** on upload or import. [Refuse and ask the user to rename; never overwrite a master.]
 6. **Report paper size default.** [US Letter, since production runs in America/New_York; A4 selectable per template.]
+7. **(revision 20.2) Server-side packages and helper on the lab:** RPMs `samba samba-common-tools nfs-utils policycoreutils-python-utils`, pip `pyftpdlib pyOpenSSL`, root helper + systemd path unit + policy. [Yes; every protocol stays off until enabled in Admin.]
+8. **(revision 20.2) Allowed client networks on the lab.** [`192.0.2.0/24` and `203.0.113.0/24`; NFS only from `192.0.2.0/24`.]
