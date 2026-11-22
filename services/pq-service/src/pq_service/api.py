@@ -93,6 +93,8 @@ def make_handler(catalog: Catalog, store: Any, cfg: Config) -> type[BaseHTTPRequ
                 self._json({"status": "ok"})
             elif path == "/readyz":
                 self._ready()
+            elif path == "/v1/in-use":
+                self._json(catalog.in_use(query.get("path")))
             elif path == "/api/pq/files":
                 self._json(catalog.files())
             elif path == "/api/pq/probe":
@@ -136,6 +138,17 @@ def make_handler(catalog: Catalog, store: Any, cfg: Config) -> type[BaseHTTPRequ
         def _delete(self) -> None:
             if re.fullmatch(rf"/api/pq/jobs/{JOB_ID_PATH}", self.path):
                 self._json(catalog.delete(self.path.rsplit("/", 1)[-1]))
+            elif re.fullmatch(rf"/api/pq/batches/{JOB_ID_PATH}", self.path):
+                self._json(catalog.delete_batch(self.path.rsplit("/", 1)[-1]))
+            else:
+                self._json({"error": "not found"}, 404)
+
+        def do_PUT(self) -> None:
+            self._guard(time.time(), self._put)
+
+        def _put(self) -> None:
+            if re.fullmatch(rf"/api/pq/batches/{JOB_ID_PATH}", self.path):
+                self._json(catalog.rename_batch(self.path.rsplit("/", 1)[-1], self._request_json()))
             else:
                 self._json({"error": "not found"}, 404)
 

@@ -527,6 +527,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._tus(lambda: self.tus.terminate(TUS_UPLOAD_PATH.fullmatch(path).group(1)))
             elif re.fullmatch(r"/api/pq/jobs/[0-9a-f-]+", self.path):
                 self._json(self.pq.delete(self.path.rsplit("/", 1)[-1]))
+            # PQ comparison sets (cycle 20 W4)
+            elif re.fullmatch(r"/api/pq/batches/[0-9a-f-]+", self.path):
+                self._json(self.pq.delete_batch(self.path.rsplit("/", 1)[-1]))
             elif self.path == "/api/capture":
                 self._json(self.manager.delete_capture(self._request_json()["path"]))
             elif self.path == "/api/capture/trigger":
@@ -582,6 +585,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if self.headers.get_content_type() != "application/json":
                     raise ValueError("send the metadata as application/json")
                 self._json(self.library.put_meta(data))
+            # PQ comparison sets (cycle 20 W4)
+            elif re.fullmatch(r"/api/pq/batches/[0-9a-f-]+", path):
+                self._json(self.pq.rename_batch(path.rsplit("/", 1)[-1], self._request_json()))
             else:
                 self.close_connection = True
                 self._json({"error": "not found"}, 404)

@@ -54,6 +54,28 @@ class MemoryStore:
             row = self.rows.pop(job_id, None)
             return row["status"] if row else None
 
+    def batch_name(self, batch: str) -> str | None:
+        with self.lock:
+            rows = sorted((r["created"], r["doc"].get("batch_name") or "") for r in self.rows.values()
+                          if r["doc"].get("batch") == batch)
+            return rows[0][1] if rows else None
+
+    def batch_ids(self, batch: str) -> list[str]:
+        with self.lock:
+            return sorted(i for i, r in self.rows.items() if r["doc"].get("batch") == batch)
+
+    def rename_batch(self, batch: str, name: str) -> list[str]:
+        with self.lock:
+            ids = self.batch_ids(batch)
+            for i in ids:
+                self.rows[i]["doc"]["batch_name"] = name
+            return ids
+
+    def active_using(self, paths: list[str]) -> list[str]:
+        with self.lock:
+            return sorted(i for i, r in self.rows.items() if r["status"] in ("queued", "running")
+                          and (r["doc"]["reference"]["path"] in paths or r["doc"]["output"]["path"] in paths))
+
     def reap(self, stale_s: float, max_attempts: int) -> tuple[list[str], list[str]]:
         with self.lock:
             now, requeued, failed = time.time(), [], []
@@ -95,6 +117,8 @@ class MemoryStore:
             if not row or row["worker"] != pod:
                 return False
             doc = self._clean(job)
+            if "batch_name" in row["doc"]:   # a rename while the job ran survives the final save
+                doc["batch_name"] = row["doc"]["batch_name"]
             row.update(status=doc["status"], doc=doc)
             if doc["status"] == "queued":
                 row.update(worker=None, heartbeat_at=None)

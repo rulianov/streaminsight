@@ -225,6 +225,92 @@ class ApiBase:
         self.assertFalse(result.exists())
         self.assertEqual(self.j("GET", "/api/pq/jobs")[1], [])
 
+    # ------------------------------------------------------------------ comparison sets (cycle 20 W4)
+    def test_sets_submit_append_rename_delete(self):
+        meta = {"title": "Master 4K", "role": "reference", "tags": ["UHD"], "settings": [["encoder", "x265"]]}
+        status, docs, _ = self.post_jobs([{"path": str(self.out), "meta": {"title": "Enc A"}}, {"path": str(self.out2)}],
+                                         reference={"path": str(self.ref), "meta": meta}, batch_name=" Ladder ")
+        self.assertEqual(status, 202)
+        batch = docs[0]["id"]
+        self.assertEqual({(d["batch"], d["batch_name"]) for d in docs}, {(batch, "Ladder")})
+        self.assertEqual(docs[0]["reference"]["meta"], meta)
+        self.assertEqual(docs[0]["output"]["meta"], {"title": "Enc A"})
+        self.assertNotIn("meta", docs[1]["output"])
+        status, more, _ = self.post_jobs(batch=batch)
+        self.assertEqual((status, more[0]["batch"], more[0]["batch_name"]), (202, batch, "Ladder"))
+        self.assertEqual(self.post_jobs(batch="1234567890-deadbeef")[:2], (400, {"error": "comparison set not found"}))
+        status, renamed, _ = self.j("PUT", f"/api/pq/batches/{batch}", {"name": "Ladder v2"})
+        ids = sorted([d["id"] for d in docs] + [more[0]["id"]])
+        self.assertEqual((status, renamed), (200, {"batch": batch, "batch_name": "Ladder v2", "jobs": ids}))
+        self.assertEqual({d["batch_name"] for d in self.j("GET", "/api/pq/jobs")[1]}, {"Ladder v2"})
+        status, single, _ = self.post_jobs()                       # another set
+        status, deleted, _ = self.j("DELETE", f"/api/pq/batches/{batch}")
+        self.assertEqual((status, deleted), (200, {"batch": batch, "deleted": ids}))
+        self.assertEqual([d["id"] for d in self.j("GET", "/api/pq/jobs")[1]], [single[0]["id"]])
+
+    def test_sets_errors(self):
+        for method, path, body, error in (
+                ("PUT", "/api/pq/batches/1234567890-deadbeef", {"name": "x"}, "comparison set not found"),
+                ("PUT", "/api/pq/batches/123", {"name": "x"}, "comparison set not found"),
+                ("DELETE", "/api/pq/batches/1234567890-deadbeef", None, "comparison set not found"),
+                ("PUT", "/api/pq/batches/1234567890-deadbeef", {}, "name is required"),
+                ("PUT", "/api/pq/batches/1234567890-deadbeef", {"name": "x" * 121},
+                 "comparison set name is longer than 120 characters")):
+            self.assertEqual(self.j(method, path, body)[:2], (400, {"error": error}), (method, path, body))
+        self.assertEqual(self.j("PUT", "/api/pq/jobs", {})[:2], (404, {"error": "not found"}))
+
+    def test_set_and_snapshot_validation_matches_legacy(self):
+        legacy_cache = Path(tempfile.mkdtemp())
+        legacy = PqJobs(legacy_cache, dict(self.roots), None)
+        legacy.cache_dir = (self.tmp / "cache").resolve()
+        ref, out = {"path": str(self.ref)}, {"path": str(self.out)}
+        cases = [{"reference": ref, "outputs": [out], "batch": "1234567890-deadbeef"},
+                 {"reference": ref, "outputs": [out], "batch": 5},
+                 {"reference": ref, "outputs": [out], "batch_name": "x" * 121},
+                 {"reference": ref, "outputs": [out], "batch_name": []},
+                 {"reference": ref | {"meta": {"title": "x" * 121}}, "outputs": [out]},
+                 {"reference": ref | {"meta": {"settings": [[f"k{n}", "v" * 200] for n in range(20)]}}, "outputs": [out]},
+                 {"reference": ref, "outputs": [out | {"meta": {"role": "boss"}}]},
+                 {"reference": ref, "outputs": [out | {"meta": {"tags": [f"t{n}" for n in range(17)]}}]},
+                 {"reference": ref, "outputs": [out | {"meta": {"tags": ["a;b"]}}]},
+                 {"reference": ref, "outputs": [out | {"meta": {"settings": [["k", "v"]] * 25}}]},
+                 {"reference": ref, "outputs": [out | {"meta": "x"}]}]
+        try:
+            for body in cases:
+                with self.assertRaises(ValueError) as ctx:
+                    legacy.submit(body)
+                self.assertEqual(self.j("POST", "/api/pq/jobs", body)[:2], (400, {"error": str(ctx.exception)}), body)
+        finally:
+            legacy.stop()
+        self.assertEqual(self.j("GET", "/api/pq/jobs")[1], [])
+
+    def test_in_use(self):
+        q = "/v1/in-use?path="
+        self.assertEqual(self.j("GET", q + str(self.ref))[:2], (200, {"in_use": False, "reason": "", "jobs": []}))
+        _, docs, _ = self.post_jobs()
+        status, doc, _ = self.j("GET", q + str(self.tmp / "references" / "." / "ref.mov"))
+        self.assertEqual((status, doc), (200, {"in_use": True, "jobs": [docs[0]["id"]],
+                                               "reason": "wait for the picture-quality comparison that uses this file"}))
+        self.assertTrue(self.j("GET", q + str(self.out))[1]["in_use"])
+        self.assertFalse(self.j("GET", q + str(self.out2))[1]["in_use"])
+        claimed = self.store.claim("pod-x")                         # running still counts
+        self.assertTrue(self.j("GET", q + str(self.ref))[1]["in_use"])
+        claimed.update(status="complete", progress=1.0, finished=1.0)
+        self.store.save_from_worker(claimed, "pod-x")
+        self.assertFalse(self.j("GET", q + str(self.ref))[1]["in_use"])
+        self.assertEqual(self.j("GET", "/v1/in-use")[:2], (400, {"error": "path is required"}))
+
+    def test_csv_name_from_snapshot_titles(self):
+        doc = job_doc(created=1_700_000_000.0)
+        doc["output"]["meta"] = {"title": "Encode #1 (6 Mb/s)"}
+        self.store.insert_jobs([doc])
+        claimed = self.store.claim("pod-x")
+        claimed.update(status="complete", progress=1.0, finished=1.0)
+        self.store.save_from_worker(claimed, "pod-x")
+        (self.tmp / "results" / f"{doc['id']}.result.json").write_text(json.dumps(RESULT))
+        headers = self.req("GET", f"/api/pq/jobs/{doc['id']}/csv")[1]
+        self.assertEqual(headers["content-disposition"], "attachment; filename*=UTF-8''vmaf-Encode-1-6-Mb-s-vs-ref.csv")
+
     def test_health_and_ready(self):
         self.assertEqual(self.req("GET", "/healthz")[0], 200)
         self.assertEqual(self.req("GET", "/readyz")[0], 200)

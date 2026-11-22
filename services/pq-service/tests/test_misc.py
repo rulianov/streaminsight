@@ -27,6 +27,17 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Config.from_env(bad)
 
+    def test_signature_cache_dir(self):
+        from pathlib import Path
+        from pq_service.adapters import RunAdapter
+        self.assertEqual(Config.from_env({}).sig_cache_dir, "/var/lib/streamscope/cache")
+        self.assertEqual(Config.from_env({"PQ_CACHE_EXCLUDE": "/c"}).sig_cache_dir, "/c")
+        self.assertEqual(Config.from_env({"PQ_SIG_CACHE_DIR": ""}).sig_cache_dir, "")
+        import tempfile
+        work = Path(tempfile.mkdtemp())
+        self.assertEqual(RunAdapter(job_doc(), work, 1, None, work, "p", "").cache_dir, work / "sig-cache")
+        self.assertEqual(RunAdapter(job_doc(), work, 1, None, work, "p", "/c").cache_dir, Path("/c"))
+
     def test_main_usage(self):
         self.assertEqual(main(["bogus"]), 2)
 

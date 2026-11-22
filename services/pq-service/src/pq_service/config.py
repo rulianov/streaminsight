@@ -29,6 +29,7 @@ class Config:
     reap_interval_s: float
     max_attempts: int
     pod_name: str
+    sig_cache_dir: str = ""
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -53,6 +54,9 @@ class Config:
             reap_interval_s=float(e.get("PQ_REAP_INTERVAL_S", "30")),
             max_attempts=int(e.get("PQ_MAX_ATTEMPTS", "3")),
             pod_name=e.get("POD_NAME") or socket.gethostname(),
+            # alignment signature cache (cycle 21); default: the shared streamscope cache (read-only mount: reads
+            # hit what legacy-core cached, writes are skipped). "" = per-pod cache in the work dir.
+            sig_cache_dir=e.get("PQ_SIG_CACHE_DIR", e.get("PQ_CACHE_EXCLUDE", "/var/lib/streamscope/cache")),
         )
 
     def require_db(self) -> None:

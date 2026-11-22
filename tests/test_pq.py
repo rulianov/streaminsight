@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -11,6 +12,9 @@ from pathlib import Path
 import numpy as np
 
 from streamscope import pq
+from unittest import mock
+
+from streamscope import pq_jobs
 from streamscope.pq_jobs import PqJobs
 
 
@@ -171,6 +175,215 @@ class MediaTests(unittest.TestCase):
         finally:
             jobs.stop()
 
+
+class IdlePqJobs(PqJobs):
+    """PqJobs without the run thread: jobs stay queued (no FFmpeg needed)."""
+
+    def _loop(self) -> None:
+        pass
+
+
+FAKE_PROBE = {"format": "mov", "duration": 10.0, "streams": [{"index": 0, "codec": "h264", "width": 1920,
+                                                              "height": 1080, "rate": 25.0}]}
+
+
+class ComparisonSetTests(unittest.TestCase):
+    """Cycle 20 W4: batch, batch_name, metadata snapshots, set rename/delete, in-use check."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name).resolve()
+        for name in ("references", "outputs", "cache"):
+            (self.root / name).mkdir()
+        self.ref = self.root / "references" / "master.mov"
+        self.outs = [self.root / "outputs" / f"enc-{n}.mp4" for n in range(3)]
+        for path in (self.ref, *self.outs):
+            path.write_bytes(b"x")
+        patcher = mock.patch.object(pq_jobs, "probe", return_value=FAKE_PROBE)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.jobs = self.make()
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def make(self) -> PqJobs:
+        return IdlePqJobs(self.root / "cache", {"PQ references": self.root / "references",
+                                                "PQ outputs": self.root / "outputs"})
+
+    def submit(self, outputs=None, **extra):
+        data = {"reference": {"path": str(self.ref)},
+                "outputs": [{"path": str(p)} for p in (outputs or self.outs[:2])], **extra}
+        return self.jobs.submit(data)
+
+    def test_one_submit_is_one_set(self):
+        created = self.submit(batch_name="  Ladder\x07 A ")
+        self.assertEqual({job["batch"] for job in created}, {created[0]["id"]})
+        self.assertEqual({job["batch_name"] for job in created}, {"Ladder A"})
+        self.assertNotIn("meta", created[0]["reference"])
+        listed = {job["id"]: job for job in self.jobs.list()}
+        self.assertEqual(listed[created[1]["id"]]["batch"], created[0]["id"])
+        single = self.submit(outputs=[self.outs[2]])  # default name is empty, the batch is still the first job
+        self.assertEqual((single[0]["batch"], single[0]["batch_name"]), (single[0]["id"], ""))
+
+    def test_append_to_a_set_takes_its_name(self):
+        first = self.submit(batch_name="Campaign")
+        more = self.submit(outputs=[self.outs[2]], batch=first[0]["id"], batch_name="ignored")
+        self.assertEqual((more[0]["batch"], more[0]["batch_name"]), (first[0]["id"], "Campaign"))
+        for bad in ("1234567890-deadbeef", "nonsense", 7):
+            with self.assertRaisesRegex(ValueError, "^comparison set not found$"):
+                self.submit(batch=bad)
+        self.assertEqual(len(self.jobs.list()), 3)  # nothing created by the refused calls
+
+    def test_batch_name_limits(self):
+        with self.assertRaisesRegex(ValueError, "longer than 120"):
+            self.submit(batch_name="x" * 121)
+        with self.assertRaisesRegex(ValueError, "must be text"):
+            self.submit(batch_name=5)
+
+    def test_metadata_snapshot(self):
+        meta = {"title": "Master\n 4K", "role": "reference", "tags": ["UHD", "uhd", " ladder "],
+                "settings": [["encoder", "x265"], ["bitrate", "12M"]], "description": "ignored"}
+        created = self.jobs.submit({"reference": {"path": str(self.ref), "meta": meta},
+                                    "outputs": [{"path": str(self.outs[0]), "meta": {"title": "Enc 0"}},
+                                                {"path": str(self.outs[1])}]})
+        self.assertEqual(created[0]["reference"]["meta"], {"title": "Master 4K", "role": "reference",
+                                                           "tags": ["UHD", "ladder"],
+                                                           "settings": [["encoder", "x265"], ["bitrate", "12M"]]})
+        self.assertEqual(created[0]["output"]["meta"], {"title": "Enc 0"})  # partial: only the keys sent
+        self.assertNotIn("meta", created[1]["output"])
+        saved = json.loads((self.root / "cache" / "pq-jobs" / f"{created[0]['id']}.meta.json").read_text())
+        self.assertEqual(saved["output"]["meta"]["title"], "Enc 0")
+
+    def test_metadata_snapshot_errors(self):
+        cases = [({"settings": [[f"k{n}", "v" * 200] for n in range(20)]}, "^metadata snapshot too large$"),
+                 ({"title": "x" * 121}, "^title is longer than 120 characters$"),
+                 ({"role": "boss"}, "^role must be one of: reference, encode, capture, other$"),
+                 ({"tags": [str(n) for n in range(17)]}, "^at most 16 tags$"),
+                 ({"tags": ["bad;tag"]}, '^tag "bad;tag" is not allowed$'),
+                 ({"settings": [["k", "v"]] * 25}, "^at most 24 encoder settings$"),
+                 ({"settings": [["k"]]}, "pair"),
+                 ("text", "must be an object")]
+        for meta, error in cases:
+            with self.subTest(meta=meta), self.assertRaisesRegex(ValueError, error):
+                self.jobs.submit({"reference": {"path": str(self.ref)},
+                                  "outputs": [{"path": str(self.outs[0]), "meta": meta}]})
+        self.assertEqual(self.jobs.list(), [])
+
+    def test_rename_and_delete_set(self):
+        first = self.submit(batch_name="Old")
+        other = self.submit(outputs=[self.outs[2]])
+        batch = first[0]["batch"]
+        result = self.jobs.rename_batch(batch, {"name": "New\x00 name"})
+        self.assertEqual(result, {"batch": batch, "batch_name": "New name", "jobs": sorted(j["id"] for j in first)})
+        self.assertEqual({j["batch_name"] for j in self.jobs.list() if j["batch"] == batch}, {"New name"})
+        self.assertEqual(self.jobs.get(other[0]["id"])["batch_name"], "")
+        reloaded = self.make()  # persisted in *.meta.json
+        self.assertEqual({reloaded.get(j["id"])["batch_name"] for j in first}, {"New name"})
+        with self.assertRaisesRegex(ValueError, "^name is required$"):
+            self.jobs.rename_batch(batch, {})
+        for bad in ("1234567890-deadbeef", "../x"):
+            with self.assertRaisesRegex(ValueError, "^comparison set not found$"):
+                self.jobs.rename_batch(bad, {"name": "x"})
+            with self.assertRaisesRegex(ValueError, "^comparison set not found$"):
+                self.jobs.delete_batch(bad)
+        deleted = self.jobs.delete_batch(batch)
+        self.assertEqual(deleted, {"batch": batch, "deleted": sorted(j["id"] for j in first)})
+        self.assertEqual([j["id"] for j in self.jobs.list()], [other[0]["id"]])
+        self.assertFalse(list((self.root / "cache" / "pq-jobs").glob(f"{first[0]['id']}*")))
+
+    def test_delete_set_cancels_the_running_job(self):
+        first = self.submit()
+        running = first[0]["id"]
+        self.jobs.jobs[running]["status"] = "running"
+        self.jobs.current = running
+        with mock.patch.object(self.jobs, "_kill") as kill:
+            self.jobs.delete_batch(first[0]["batch"])
+        kill.assert_called_once()
+        self.assertEqual(self.jobs.list(), [])
+
+    def test_old_job_docs_load_and_list(self):
+        old = {"id": "1700000000-abcdef12", "status": "complete", "progress": 1.0, "created": 1700000000.0,
+               "reference": {"path": str(self.ref), "name": "master.mov", "stream": 0, "scan": "auto"},
+               "output": {"path": str(self.outs[0]), "name": "enc-0.mp4", "stream": 0, "scan": "auto"},
+               "model": "hd", "max_duration_s": 3600, "manual_offset_s": None, "extended": False}
+        (self.root / "cache" / "pq-jobs" / f"{old['id']}.meta.json").write_text(json.dumps(old))
+        jobs = self.make()
+        self.assertEqual(jobs.list(), [old])
+        self.assertEqual(pq_jobs.csv_name(old), "vmaf-enc-0-vs-master.csv")
+        with self.assertRaisesRegex(ValueError, "comparison set not found"):
+            jobs.rename_batch(old["id"], {"name": "x"})  # an old job is not a set
+
+    def test_csv_name_uses_snapshot_titles(self):
+        job = {"reference": {"name": "m.mov", "meta": {"title": "Master: 4K / HDR"}},
+               "output": {"name": "e.mp4", "meta": {"title": "Encode #1 (6 Mb/s)"}}}
+        self.assertEqual(pq_jobs.csv_name(job), "vmaf-Encode-1-6-Mb-s-vs-Master-4K-HDR.csv")
+        job["output"]["meta"]["title"] = "///"
+        self.assertEqual(pq_jobs.csv_name(job), "vmaf-e-vs-Master-4K-HDR.csv")
+
+    def test_in_use(self):
+        self.assertEqual(self.jobs.in_use(str(self.ref)), {"in_use": False, "reason": "", "jobs": []})
+        created = self.submit()
+        result = self.jobs.in_use(str(self.root / "references" / "." / "master.mov"))
+        self.assertTrue(result["in_use"])
+        self.assertEqual(result["reason"], "wait for the picture-quality comparison that uses this file")
+        self.assertEqual(result["jobs"], sorted(j["id"] for j in created))
+        self.assertEqual(self.jobs.in_use(str(self.outs[1]))["jobs"], [created[1]["id"]])
+        for job in self.jobs.jobs.values():
+            job["status"] = "complete"
+        self.assertFalse(self.jobs.in_use(str(self.ref))["in_use"])
+        with self.assertRaisesRegex(ValueError, "path is required"):
+            self.jobs.in_use("")
+
+
+class ComparisonSetRouteTests(unittest.TestCase):
+    """PUT/DELETE /api/pq/batches/{batch} in app.py."""
+
+    def test_routes(self):
+        import http.client
+        from http.server import ThreadingHTTPServer
+        from streamscope.app import ApiHandler
+
+        calls = []
+
+        class FakePq:
+            def rename_batch(self, batch, data):
+                calls.append(("rename", batch, data))
+                if batch == "1234567890-deadbeef":
+                    raise ValueError("comparison set not found")
+                return {"batch": batch, "batch_name": data["name"], "jobs": [batch]}
+
+            def delete_batch(self, batch):
+                calls.append(("delete", batch))
+                return {"batch": batch, "deleted": [batch]}
+
+        from types import SimpleNamespace
+        with mock.patch.object(ApiHandler, "pq", FakePq(), create=True), \
+                mock.patch.object(ApiHandler, "manager", SimpleNamespace(settings={}), create=True):
+            server = ThreadingHTTPServer(("127.0.0.1", 0), ApiHandler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                def call(method, path, body=None):
+                    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                    conn.request(method, path, body=json.dumps(body) if body is not None else None,
+                                 headers={"Content-Type": "application/json"})
+                    response = conn.getresponse()
+                    result = response.status, json.loads(response.read())
+                    conn.close()
+                    return result
+
+                self.assertEqual(call("PUT", "/api/pq/batches/1700000000-abcdef12", {"name": "Set"}),
+                                 (200, {"batch": "1700000000-abcdef12", "batch_name": "Set",
+                                        "jobs": ["1700000000-abcdef12"]}))
+                self.assertEqual(call("PUT", "/api/pq/batches/1234567890-deadbeef", {"name": "x"}),
+                                 (400, {"error": "comparison set not found"}))
+                self.assertEqual(call("DELETE", "/api/pq/batches/1700000000-abcdef12"),
+                                 (200, {"batch": "1700000000-abcdef12", "deleted": ["1700000000-abcdef12"]}))
+                self.assertEqual(call("PUT", "/api/pq/other", {})[0], 404)
+            finally:
+                server.shutdown()
+                server.server_close()
+        self.assertEqual([c[0] for c in calls], ["rename", "rename", "delete"])
 
 if __name__ == "__main__":
     unittest.main()

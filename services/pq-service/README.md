@@ -24,7 +24,11 @@ the plain attributes `PqJobs` methods use, and calls the original functions unbo
 `PQ_DB_URL` (required), `PQ_DB_SCHEMA` (public), `PQ_ROOTS` (JSON `[[label, path], ...]`, ordered),
 `PQ_CACHE_EXCLUDE`, `PQ_RESULTS_DIR`, `PQ_WORK_DIR`, `PQ_THREADS` (6), `PQ_HTTP_PORT`, `PQ_HEARTBEAT_S` (2),
 `PQ_STALE_S` (90), `PQ_REAP_INTERVAL_S` (30), `PQ_MAX_ATTEMPTS` (3), `PQ_AUTO_MIGRATE=1` (API migrates at start),
-`POD_NAME`. Logs are JSON lines on stdout.
+`POD_NAME`, `PQ_SIG_CACHE_DIR` (alignment signature cache of cycle 21; default `PQ_CACHE_EXCLUDE`, the read-only
+shared cache: hits are reused, writes are skipped; empty = per-pod cache in `PQ_WORK_DIR`). Logs are JSON lines on stdout.
+
+Comparison sets (cycle 20 W4): `PUT /api/pq/batches/{batch}` `{name}`, `DELETE /api/pq/batches/{batch}`, and the
+internal in-use check `GET /v1/in-use?path=` -> `{in_use, reason, jobs}` (media-catalog `CAT_INUSE_URLS`).
 
 ## Tests (offline)
 

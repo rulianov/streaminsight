@@ -53,7 +53,7 @@ def run_worker(cfg: Config, store: Any, install_signals: bool = True, on_adapter
         log("worker.idle", msg="nothing queued")
         return 0
     log("job.claimed", id=job["id"], pod=cfg.pod_name, output=job["output"]["name"], reference=job["reference"]["name"])
-    adapter = RunAdapter(job, cfg.work_dir, cfg.threads, store, cfg.results_dir, cfg.pod_name)
+    adapter = RunAdapter(job, cfg.work_dir, cfg.threads, store, cfg.results_dir, cfg.pod_name, cfg.sig_cache_dir)
 
     def on_term(signum: int, _frame: Any) -> None:
         log("worker.sigterm", id=job["id"])

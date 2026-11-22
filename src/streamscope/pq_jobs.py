@@ -105,6 +105,40 @@ def _anchors(value: Any) -> list[dict[str, int]]:
     return sorted(result, key=lambda a: a["output_frame"])
 
 
+# Comparison sets (cycle 20 D8). Per-side metadata snapshots (D9) are cleaned in _side (clean_meta_snapshot).
+JOB_ID_RE = re.compile(r"[0-9]{10}-[0-9a-f]{8}")
+MAX_BATCH_NAME = 120
+IN_USE_REASON = "wait for the picture-quality comparison that uses this file"
+
+
+def _plain(value: Any, limit: int, label: str) -> str:
+    """One line of text: control characters dropped, trimmed, at most `limit` characters."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be text")
+    value = "".join(c for c in value if c.isprintable()).strip()
+    if len(value) > limit:
+        raise ValueError(f"{label} is longer than {limit} characters")
+    return value
+
+
+def clean_batch_name(value: Any) -> str:
+    return _plain(value, MAX_BATCH_NAME, "comparison set name")
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"-{2,}", "-", re.sub(r"[^A-Za-z0-9._+-]", "-", text)).strip("-.")[:80]
+
+
+def csv_name(job: dict[str, Any]) -> str:
+    """vmaf-<output>-vs-<reference>.csv: snapshot title (slugified) when present, else the file stem as before."""
+    def label(side: dict[str, Any]) -> str:
+        title = _slug((side.get("meta") or {}).get("title") or "")
+        return title or Path(side["name"]).stem
+    return f"vmaf-{label(job['output'])}-vs-{label(job['reference'])}.csv"
+
+
 def _summary_line(result: dict[str, Any]) -> dict[str, Any]:
     summary, alignment = result["summary"], result["alignment"]
     output = result["output"]
@@ -258,15 +292,25 @@ class PqJobs:
         if type(convert) is not bool:
             raise ValueError("allow_rate_conversion must be true or false")
         anchors = _anchors(data.get("anchors"))
+        batch_name = clean_batch_name(data.get("batch_name"))
+        batch = data.get("batch")
+        if batch is not None and (not isinstance(batch, str) or not JOB_ID_RE.fullmatch(batch)):
+            raise ValueError("comparison set not found")
         created = []
         with self.lock:
             if sum(job["status"] in ("queued", "running") for job in self.jobs.values()) + len(outputs) > MAX_QUEUED:
                 raise ValueError("too many comparisons are waiting; wait for some to finish")
+            if batch is not None:
+                batch_name = self._batch_name(batch)  # appended jobs take the set's current name
+                if batch_name is None:
+                    raise ValueError("comparison set not found")
             for output in outputs:
                 job = {"id": f"{int(time.time())}-{uuid.uuid4().hex[:8]}", "status": "queued", "progress": 0.0,
                        "created": time.time(), "reference": reference, "output": output, "model": model,
                        "max_duration_s": duration, "manual_offset_s": offset, "extended": extended,
                        "allow_rate_conversion": convert, "anchors": anchors}
+                batch = batch or job["id"]
+                job.update(batch=batch, batch_name=batch_name)
                 self.jobs[job["id"]] = job
                 self._save(job)
                 created.append(job)
@@ -294,8 +338,7 @@ class PqJobs:
         columns = [column for column in CSV_COLUMNS if column in frames]
         writer.writerow([CSV_COLUMNS[column] for column in columns])
         writer.writerows(zip(*(frames[column] for column in columns)))
-        name = f"vmaf-{Path(job['output']['name']).stem}-vs-{Path(job['reference']['name']).stem}.csv"
-        return name, buffer.getvalue().encode()
+        return csv_name(job), buffer.getvalue().encode()
 
     def delete(self, job_id: str) -> dict[str, Any]:
         with self.lock:
@@ -307,6 +350,54 @@ class PqJobs:
         for suffix in (".meta.json", ".result.json"):
             (self.root / f"{job_id}{suffix}").unlink(missing_ok=True)
         return {"deleted": job_id}
+
+    # ---------------------------------------------------------------- comparison sets, in-use check
+    def _batch_name(self, batch: str) -> str | None:
+        """Name of an existing set, None when no job has this batch id (caller holds self.lock)."""
+        for job in self.jobs.values():
+            if job.get("batch") == batch:
+                return job.get("batch_name") or ""
+        return None
+
+    def _batch_jobs(self, batch: Any) -> list[dict[str, Any]]:
+        if not isinstance(batch, str) or not JOB_ID_RE.fullmatch(batch):
+            raise ValueError("comparison set not found")
+        found = [job for job in self.jobs.values() if job.get("batch") == batch]
+        if not found:
+            raise ValueError("comparison set not found")
+        return found
+
+    def rename_batch(self, batch: Any, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict) or "name" not in data:
+            raise ValueError("name is required")
+        name = clean_batch_name(data["name"])
+        with self.lock:
+            found = self._batch_jobs(batch)
+            for job in found:  # the run loop holds the same dict, so a running job keeps the new name
+                job["batch_name"] = name
+                self._save(job)
+        return {"batch": batch, "batch_name": name, "jobs": sorted(job["id"] for job in found)}
+
+    def delete_batch(self, batch: Any) -> dict[str, Any]:
+        with self.lock:
+            ids = sorted(job["id"] for job in self._batch_jobs(batch))
+        deleted = []
+        for job_id in ids:
+            try:
+                deleted.append(self.delete(job_id)["deleted"])
+            except ValueError:  # deleted meanwhile
+                pass
+        return {"batch": batch, "deleted": deleted}
+
+    def in_use(self, value: Any) -> dict[str, Any]:
+        """Contract of `GET /v1/in-use?path=` (media-catalog InUseChecker): queued or running jobs using the file."""
+        if not isinstance(value, str) or not value:
+            raise ValueError("path is required")
+        paths = {value, str(Path(value).expanduser().resolve())}
+        with self.lock:
+            ids = sorted(job["id"] for job in self.jobs.values() if job["status"] in ("queued", "running")
+                         and (job["reference"]["path"] in paths or job["output"]["path"] in paths))
+        return {"in_use": bool(ids), "reason": IN_USE_REASON if ids else "", "jobs": ids}
 
     def _kill(self) -> None:
         if self.process and self.process.poll() is None:
