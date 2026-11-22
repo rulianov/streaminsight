@@ -129,6 +129,14 @@ $('#clock-format').onchange = () => {
   drawCharts(); drawAlarmChart(); refresh();
   if ($('#srt-dialog').open) renderSrt();
 };
+window.addEventListener('storage', (event) => {
+  if (event.key !== 'streaminsight.clockFormat') return;
+  clockFormat = ['24', '12'].includes(event.newValue) ? event.newValue : 'auto';
+  $('#clock-format').value = clockFormat;
+  $('#clock').textContent = fmtClock(new Date(), true);
+  drawCharts(); drawAlarmChart(); refresh();
+  if ($('#srt-dialog').open) renderSrt();
+});
 const fmtSec = (s) =>
   s == null
     ? '—'
@@ -153,10 +161,57 @@ function toast(m) {
   toast.t = setTimeout(() => (e.style.display = 'none'), 4500);
 }
 
+/* Admin (cycle 18). Each sub-section is its own .view; ADMIN_VIEWS maps the section key (hash #admin/<key>,
+   sub-nav data-admin) to the view id. To add a sub-section: one entry here, one sub-nav button, one <section class="view">
+   (docs/cycle18-implementation.md, "Adding an Admin sub-section"). */
+const ADMIN_VIEWS = {
+  display: 'admin-display',
+  notifications: 'notifications',
+  inputs: 'admin-inputs',
+  maintenance: 'admin-maintenance',
+  server: 'admin-server',
+};
+const ADMIN_LOADERS = {
+  'admin-inputs': () => loadAdminInputs(),
+  'admin-server': () => loadAdminServer(),
+};
+const adminSectionOf = (view) =>
+  Object.keys(ADMIN_VIEWS).find((key) => ADMIN_VIEWS[key] === view);
+function adminStoredSection() {
+  try {
+    const key = localStorage.getItem('streaminsight.adminSection');
+    return ADMIN_VIEWS[key] ? key : 'display';
+  } catch {
+    return 'display';
+  }
+}
+function showAdmin(section) {
+  show(section ? ADMIN_VIEWS[section] || ADMIN_VIEWS.display : 'admin');
+}
 function show(view) {
+  if (view === 'admin') view = ADMIN_VIEWS[adminStoredSection()];
+  const section = adminSectionOf(view);
+  const tab = section ? 'admin' : view;
   $$('.view,.tab').forEach((e) => e.classList.remove('active'));
   $('#' + view).classList.add('active');
-  $(`.tab[data-view="${view}"]`).classList.add('active');
+  $(`.tab[data-view="${tab}"]`).classList.add('active');
+  $('#admin-head').classList.toggle('hidden', !section);
+  $('#admin-nt-scope').classList.toggle('hidden', section !== 'notifications');
+  $$('#admin-nav button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.admin === section);
+    if (b.dataset.admin === section) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+  if (section) {
+    history.replaceState(null, '', '#admin/' + section);
+    try {
+      localStorage.setItem('streaminsight.adminSection', section);
+    } catch {
+      /* storage blocked: Admin opens on This browser */
+    }
+    ADMIN_LOADERS[view]?.();
+  } else if (/^#(admin|notifications)(\/|$)/.test(location.hash))
+    history.replaceState(null, '', location.pathname + location.search);
   if (view === 'inspector') requestAnimationFrame(() => Insp.render());
   if (view === 'analysis') loadFiles();
   if (view === 'alarms') loadAlarms();
@@ -168,6 +223,7 @@ function show(view) {
   if (view === 'quality') loadPq();
 }
 $$('.tab').forEach((b) => (b.onclick = () => show(b.dataset.view)));
+$$('#admin-nav button').forEach((b) => (b.onclick = () => showAdmin(b.dataset.admin)));
 $('#stream-search').oninput = renderStatus;
 $('#stream-sort').onchange = () => {
   state.streamSort = $('#stream-sort').value;
@@ -6651,10 +6707,81 @@ $('#pq-chart').addEventListener('mousemove', (event) => {
 $('#pq-chart').addEventListener('mouseleave', () => $('#pq-tip') && ($('#pq-tip').style.display = 'none'));
 window.addEventListener('resize', drawPqChart);
 
-/* deep links from notifications: #alarms/<input>, #health, #notifications */
+/* ------------------------------------------------------------ Admin (cycle 18) */
+async function loadAdminInputs() {
+  try {
+    const n = (await api('/api/status')).streams.length;
+    $('#admin-input-count').textContent = `${n} input${n === 1 ? '' : 's'} configured.`;
+  } catch (error) {
+    $('#admin-input-count').textContent = 'Input count unavailable: ' + error.message;
+  }
+}
+async function loadAdminServer() {
+  const [health, status] = await Promise.allSettled([api('/api/health?range=300'), api('/api/status')]);
+  const errors = [];
+  const h = health.status === 'fulfilled' && !health.value.error ? health.value : {};
+  if (health.status === 'rejected') errors.push('Server facts: ' + health.reason.message);
+  else if (health.value.error) errors.push('Server facts: ' + health.value.error);
+  if (status.status === 'rejected') errors.push('Retention: ' + status.reason.message);
+  const retention = status.status === 'fulfilled' ? status.value.retention_days : null;
+  const fact = (label, value) => `<dt>${esc(label)}</dt><dd>${esc(value ?? '—')}</dd>`;
+  $('#admin-server-facts').innerHTML =
+    fact('StreamInsight version', h.version) +
+    fact('Host', h.hostname) +
+    fact('Platform', h.platform) +
+    fact('Host uptime', h.uptime_s == null ? null : fmtDuration(h.uptime_s)) +
+    fact('StreamInsight uptime', h.service_uptime_s == null ? null : fmtDuration(h.service_uptime_s)) +
+    fact('History retention', retention == null ? null : `${retention} day${retention === 1 ? '' : 's'}`);
+  const disks = h.disks || [];
+  $('#admin-storage tbody').innerHTML = disks.length
+    ? disks.map((d) => `<tr><td>${esc(d.label)}</td><td class="mono">${esc(d.path)}</td></tr>`).join('')
+    : '<tr><td colspan="2" class="muted-text">Not reported yet.</td></tr>';
+  $('#admin-server-error').textContent = errors.join(' · ');
+}
+$('#admin-server-refresh').onclick = loadAdminServer;
+function resetAlarmView() {
+  for (const id of ['af-unit', 'at-layout', 'at-scale']) {
+    const select = $('#' + id);
+    select.value = ([...select.options].find((o) => o.defaultSelected) || select.options[0]).value;
+  }
+  $('#af-minutes').value = $('#af-minutes').defaultValue;
+  $('#af-minutes').max = 43200;
+  $('#at-overlap').checked = $('#at-overlap').defaultChecked;
+  $('#af-auto').checked = $('#af-auto').defaultChecked;
+  AF.inputs = new Set();
+  AF.hidden.clear();
+  AF.hiddenLanes.clear();
+  AF.sel.priorities = new Set();
+  AF.sel.codes = new Set();
+  AF.pid = '';
+  AF.pending = null;
+}
+$('#admin-reset-filters').onclick = () => {
+  try {
+    localStorage.removeItem('streamscope.alarmFilters');
+    localStorage.removeItem('streaminsight.adminSection');
+  } catch {
+    /* nothing stored */
+  }
+  resetAlarmView();
+  toast('Saved view filters cleared');
+};
+
+/* deep links from notifications: #alarms/<input>, #health, #notifications (= #admin/notifications), #admin/<section> */
 function openFromHash() {
   const [view, arg] = decodeURIComponent(location.hash.slice(1)).split('/');
-  if (!['overview', 'alarms', 'scte35', 'analysis', 'inspector', 'quality', 'health', 'notifications'].includes(view)) return;
+  if (!['overview', 'alarms', 'scte35', 'analysis', 'inspector', 'quality', 'health', 'notifications', 'admin'].includes(view)) return;
+  if (view === 'admin') return showAdmin(arg);
+  if (view === 'notifications') {
+    // links in already-sent messages; the browser has scrolled to <section id="notifications">, below the Admin heading
+    // (now or, on a fresh page load, once loading finishes): show the page from the top instead
+    showAdmin('notifications');
+    const top = () => scrollTo(0, 0);
+    top();
+    requestAnimationFrame(top);
+    if (document.readyState !== 'complete') addEventListener('load', () => setTimeout(top), { once: true });
+    return;
+  }
   if (view === 'alarms' && arg) {
     AF.inputs = new Set([arg]);
     AF.hiddenLanes.clear();

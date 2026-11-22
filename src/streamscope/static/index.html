@@ -20,7 +20,7 @@
         <span class="signal-mark"></span><strong>StreamInsight</strong
         ><span>Transport assurance</span>
       </div>
-      <div class="clock-controls"><label>Theme <select id="theme-select" aria-label="Colour theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><label>Clock <select id="clock-format" aria-label="Clock format"><option value="auto">System / browser</option><option value="24">24-hour</option><option value="12">12-hour</option></select></label><div id="clock"></div></div>
+      <div class="clock-controls"><div id="clock"></div></div>
     </header>
     <nav>
       <button class="tab active" data-view="overview">Overview</button>
@@ -32,12 +32,37 @@
       <button class="tab" data-view="inspector">Video Inspector</button>
       <button class="tab" data-view="quality">Picture quality</button>
       <button class="tab" data-view="health">Health</button>
-      <button class="tab" data-view="notifications">
-        Notifications <span id="nt-badge" class="badge hidden">off</span>
+      <button class="tab" data-view="admin">
+        Admin <span id="nt-badge" class="badge hidden">off</span>
       </button>
       <button id="add-stream" class="primary">+ Add input</button>
     </nav>
     <main>
+      <!-- Admin (cycle 18): shared heading and sub-nav, shown only while an Admin view is active.
+           Adding a sub-section: docs/cycle18-implementation.md, "Adding an Admin sub-section". -->
+      <div id="admin-head" class="admin-head hidden">
+        <div class="fleet-head">
+          <div>
+            <p class="eyebrow">ADMINISTRATION</p>
+            <h1>Admin</h1>
+            <p class="muted-text">
+              Anyone who can open StreamInsight can change these settings.
+              Restrict network access to the server.
+            </p>
+          </div>
+        </div>
+        <nav id="admin-nav" class="subnav" aria-label="Admin sections">
+          <button type="button" data-admin="display">This browser</button
+          ><button type="button" data-admin="notifications">Notifications</button
+          ><button type="button" data-admin="inputs">Inputs</button
+          ><button type="button" data-admin="maintenance">Maintenance</button
+          ><button type="button" data-admin="server">Server</button>
+        </nav>
+        <p id="admin-nt-scope" class="admin-scope-line hidden">
+          <span class="scope-chip">Server-wide</span> Stored on the server;
+          affects every user and every message sent.
+        </p>
+      </div>
       <section id="overview" class="view active">
         <div class="fleet-head">
           <div>
@@ -94,13 +119,6 @@
               <option value="bitrate">Bitrate</option>
             </select></label
           >
-          <div class="toolbar-actions">
-            <button id="import-inputs" type="button">↑ Import inputs</button
-            ><select id="export-format" aria-label="Export spreadsheet format">
-              <option value="xls">XLS</option>
-              <option value="xlsx">XLSX</option></select
-            ><button id="export-inputs" type="button">↓ Export inputs</button>
-          </div>
           <span id="fleet-sync" class="mono">Live · 1 s thumbnails</span>
         </div>
         <div id="streams" class="stream-grid"></div>
@@ -503,6 +521,141 @@
         </section>
       </section>
 
+      <section id="admin-display" class="view admin-view">
+        <div class="admin-section-head">
+          <h2>This browser <span class="scope-chip">This browser</span></h2>
+          <p class="muted-text">
+            Display preferences stored in this browser only (no server call).
+            Other browsers and other users are not affected.
+          </p>
+        </div>
+        <div class="admin-grid">
+          <label class="admin-field"
+            ><span>Theme</span
+            ><select id="theme-select" aria-label="Colour theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+            <small>System follows the light or dark setting of this computer.</small></label
+          >
+          <label class="admin-field"
+            ><span>Clock format</span
+            ><select id="clock-format" aria-label="Clock format"><option value="auto">System / browser</option><option value="24">24-hour</option><option value="12">12-hour</option></select>
+            <small>Header clock, tables and charts on this page.</small></label
+          >
+        </div>
+        <div class="admin-actions">
+          <button type="button" id="admin-reset-filters">Reset saved view filters</button>
+          <span class="muted-text"
+            >Forgets the saved Alarms filters (range, inputs, types, layout) and
+            the last Admin section. Theme and clock format are kept.</span
+          >
+        </div>
+      </section>
+
+      <section id="admin-inputs" class="view admin-view">
+        <div class="admin-section-head">
+          <h2>Inputs <span class="scope-chip">Server-wide</span></h2>
+          <p class="muted-text">
+            Bulk import and export of the input list. Single inputs are added
+            with <b>+ Add input</b> and edited from their card on the Overview.
+          </p>
+          <p id="admin-input-count" class="mono"></p>
+        </div>
+        <div class="admin-actions">
+          <button id="import-inputs" type="button">↑ Import inputs</button>
+          <span class="muted-text"
+            >Upload an XLS or XLSX sheet. The changes are previewed and applied
+            only after you confirm.</span
+          >
+        </div>
+        <div class="admin-actions">
+          <label class="admin-inline"
+            ><span>Format</span
+            ><select id="export-format" aria-label="Export spreadsheet format">
+              <option value="xls">XLS</option>
+              <option value="xlsx">XLSX</option></select
+            ></label
+          ><button id="export-inputs" type="button">↓ Export inputs</button>
+          <span class="muted-text"
+            >URLs can contain SRT passphrases or other credentials. Keep the
+            spreadsheet private.</span
+          >
+        </div>
+      </section>
+
+      <section id="admin-maintenance" class="view admin-view">
+        <div class="admin-section-head">
+          <h2>Maintenance <span class="scope-chip">Server-wide</span></h2>
+          <p class="muted-text">
+            Delete stored records from the database. Capture files and input
+            settings are kept; monitoring continues.
+          </p>
+        </div>
+        <div class="admin-actions">
+          <button id="clean-database" type="button">Clean database</button>
+          <span class="muted-text"
+            >Delete one analysis report, the history of one input, or all
+            analyses, alarms, SCTE-35 events and metrics. You confirm by typing
+            DELETE.</span
+          >
+        </div>
+        <p class="muted-text">
+          The history of a single input can also be deleted from its details on
+          the Overview (<b>Delete history…</b>).
+        </p>
+      </section>
+
+      <section id="admin-server" class="view admin-view">
+        <div class="admin-section-head">
+          <div class="graph-head">
+            <h2>
+              Server <span class="scope-chip">Server-wide</span
+              ><span class="scope-chip">Read-only</span>
+            </h2>
+            <button
+              id="admin-server-refresh"
+              type="button"
+              class="icon"
+              title="Refresh server facts"
+              aria-label="Refresh server facts"
+            >
+              ↻
+            </button>
+          </div>
+          <p class="muted-text">
+            These settings are read when the server starts. Change them in
+            <span class="mono">/etc/streamscope/config.json</span> and restart
+            the service (single server), or in the Helm values (Kubernetes).
+            Disk usage is on the <a href="#health">Health</a> page.
+          </p>
+        </div>
+        <p id="admin-server-error" role="alert"></p>
+        <dl id="admin-server-facts" class="kv admin-kv"></dl>
+        <h3>Storage locations</h3>
+        <div class="table-wrap">
+          <table id="admin-storage" class="kv-table">
+            <thead><tr><th scope="col">Location</th><th scope="col">Path</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <h3>Restart-only settings</h3>
+        <div class="table-wrap">
+          <table id="admin-restart-keys" class="kv-table">
+            <thead><tr><th scope="col">Key</th><th scope="col">Default</th><th scope="col">What it sets</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">http_bind, http_port</td><td class="mono">0.0.0.0, 8098</td><td>Address and port of the web server</td></tr>
+              <tr><td class="mono">access_log</td><td class="mono">false</td><td>HTTP request log</td></tr>
+              <tr><td class="mono">database</td><td class="mono">required</td><td>SQLite database file (its folder is listed above as Database)</td></tr>
+              <tr><td class="mono">capture_dir, upload_dir, cache_dir</td><td class="mono">required, &lt;capture_dir&gt;/uploads, &lt;database folder&gt;/cache</td><td>Where captures, uploads and analysis caches are written</td></tr>
+              <tr><td class="mono">media_dirs</td><td class="mono">[]</td><td>Extra media folders offered for analysis</td></tr>
+              <tr><td class="mono">pq_dir, pq_threads</td><td class="mono">&lt;database folder&gt;/pq, auto</td><td>Picture quality job folder and worker threads</td></tr>
+              <tr><td class="mono">retention_days</td><td class="mono">30</td><td>Days of history kept before pruning (current value above)</td></tr>
+              <tr><td class="mono">max_upload_bytes</td><td class="mono">built-in limit</td><td>Largest accepted upload</td></tr>
+              <tr><td class="mono">max_capture_bytes, rcvbuf_bytes, srt_receiver</td><td class="mono">built-in, built-in, auto</td><td>Capture size limit, socket receive buffer, SRT receiver tool</td></tr>
+              <tr><td class="mono">notifications_file</td><td class="mono">&lt;database folder&gt;/notifications.json</td><td>Where notification settings are kept (edited on Admin &gt; Notifications)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section id="alarms" class="view">
         <div class="section-head">
           <div>
@@ -887,7 +1040,6 @@
             >
               Delete capture
             </button>
-            <button id="clean-database">Clean database</button>
             <label class="upload"
               >Upload TS<input
                 id="upload-file"

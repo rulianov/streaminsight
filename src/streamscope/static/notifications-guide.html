@@ -102,7 +102,7 @@
 
       <section id="overview">
         <h2>1. How notifications work</h2>
-        <p>Open the <b>Notifications</b> tab. Everything is configured there; no file editing or restart is needed.</p>
+        <p>Open <b>Admin</b> → <b>Notifications</b>. Everything is configured there; no file editing or restart is needed.</p>
         <ul>
           <li><b>Destinations</b> are where messages go: a Teams channel or chat, a Slack channel, a Telegram group, channel or private chat, or a list of email addresses. You can add several of each.</li>
           <li><b>Rules</b> decide <i>what</i> is sent <i>where</i>. Each rule picks:
@@ -154,7 +154,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
         </ol>
         <h3>Add it to StreamInsight</h3>
         <ol>
-          <li><b>Notifications</b> → <b>+ Add destination</b> → <b>Microsoft Teams</b>.</li>
+          <li><b>Admin</b> → <b>Notifications</b> → <b>+ Add destination</b> → <b>Microsoft Teams</b>.</li>
           <li>Name it (for example <i>NOC Teams</i>) and paste the URL into <b>Webhook URL</b>.</li>
           <li>Select <b>Send test</b>. A green card “Test notification” appears in the channel within a few seconds.</li>
           <li>Select <b>Save destination</b>.</li>
@@ -183,7 +183,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
         </ol>
         <h3>Add it to StreamInsight</h3>
         <ol>
-          <li><b>Notifications</b> → <b>+ Add destination</b> → <b>Slack</b>.</li>
+          <li><b>Admin</b> → <b>Notifications</b> → <b>+ Add destination</b> → <b>Slack</b>.</li>
           <li>Name it and paste the URL. Select <b>Send test</b> — a message with a green bar appears in the channel.</li>
           <li>Select <b>Save destination</b>.</li>
         </ol>
@@ -219,7 +219,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
         <p><b>Forum topics (optional):</b> in a group with topics, open the topic, right-click any message → <b>Copy message link</b>. The link looks like <code>https://t.me/c/1234567890/<b>42</b>/1001</code>; the number after the group (<b>42</b>) is the <b>Topic ID</b>.</p>
         <h3>Step 4 — add it to StreamInsight</h3>
         <ol>
-          <li><b>Notifications</b> → <b>+ Add destination</b> → <b>Telegram</b>.</li>
+          <li><b>Admin</b> → <b>Notifications</b> → <b>+ Add destination</b> → <b>Telegram</b>.</li>
           <li>Paste the <b>Bot token</b> and <b>Chat ID</b>; add the <b>Topic ID</b> only for forum groups.</li>
           <li><b>Send test</b>, then <b>Save destination</b>.</li>
         </ol>
@@ -362,7 +362,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
 
       <section id="troubleshooting">
         <h2>11. Troubleshooting</h2>
-        <p>Every delivery is listed under <b>Recent deliveries</b> on the Notifications page, and the last error is shown on each destination card. Failed deliveries are retried up to three times (Telegram and Teams “slow down” answers are respected).</p>
+        <p>Every delivery is listed under <b>Recent deliveries</b> on <b>Admin</b> → <b>Notifications</b>, and the last error is shown on each destination card. Failed deliveries are retried up to three times (Telegram and Teams “slow down” answers are respected).</p>
         <table>
           <tr><th>Message</th><th>Cause and fix</th></tr>
           <tr><td>connection failed: … timed out / Name or service not known</td><td>The server cannot reach the app. Check DNS and that the firewall allows outbound HTTPS (section 2).</td></tr>
