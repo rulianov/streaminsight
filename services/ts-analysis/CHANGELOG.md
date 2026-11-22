@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.1 (chart 0.3.1)
+- Fix: `POST /api/analyze` (and `POST /v1/analyses`) answered 400 `{"error": "'database'"}` for every path outside the media roots. The
+  monolith 0.16 `resolve_media` checks PQ folders for such paths and reads `settings["pq_dir"]`, falling back to `settings["database"]`,
+  which the service's duck-typed manager did not have. `adapters.Files` now provides `settings["pq_dir"]` (`TA_PQ_DIR`, default
+  `/var/lib/streamscope/pq`, chart `pqDir`) and `cache_dir` (`TA_CACHE_DIR`, default `/var/lib/streamscope/cache`), so the answers match
+  the monolith again: video files in `<pq_dir>/references|outputs|inbox` are accepted, everything else outside the roots gets
+  "path is outside the configured media directories".
+- Parity with the monolith 0.16 gzip of JSON (`_send_json_bytes`): the `GET /api/analyses` relays of legacy bytes and the partial lists
+  are gzipped like `_json` (over `GZIP_MIN_BYTES`, when accepted, `Vary: Accept-Encoding`); requests forwarded to legacy-core carry the
+  client's `Accept-Encoding`, and `Content-Encoding`/`Vary` are relayed.
+- Identity pins re-reviewed against the current baseline (`_json`, `_media`, `resolve_media`, `do_GET/do_POST/do_DELETE`; new pins for
+  `_send_json_bytes`, `_accepts_gzip`); the analysis branches of the monolith handlers are unchanged. Tests no longer name a baseline
+  commit. A worker test asserts that the child analysis runs the cycle 23 W1 TR 101 290 rules (40 ms PCR limit, video/audio-only PTS rule).
+
 ## 1.3.0 (release 1.2, 2026-11-22)
 - No code change. Rebuilt on baseline d8d1c6d (monolith 0.16.0, cycles 18-23: TR 101 290 correctness, live PID_error, alarm codes).
 

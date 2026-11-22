@@ -24,6 +24,7 @@ class LegacyStub:
 
     def __init__(self):
         self.calls = []
+        self.request_headers = []
         self.routes = {}
         outer = self
 
@@ -37,6 +38,7 @@ class LegacyStub:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(length) if length else b""
                 outer.calls.append((self.command, self.path, body))
+                outer.request_headers.append(dict(self.headers))
                 key = (self.command, self.path.split("?")[0])
                 status, headers, payload = outer.routes.get(key, (404, {}, b'{"error":"not found"}'))
                 self.send_response(status)
@@ -83,7 +85,8 @@ class ApiBase:
         self.start(self.stub.url)
 
     def start(self, legacy_url, store=None):
-        env = {"TA_DB_URL": "x", "TA_LEGACY_URL": legacy_url, "TA_MEDIA_ROOTS": json.dumps([str(self.tmp / "captures")])}
+        env = {"TA_DB_URL": "x", "TA_LEGACY_URL": legacy_url, "TA_MEDIA_ROOTS": json.dumps([str(self.tmp / "captures")]),
+               "TA_PQ_DIR": str(self.tmp / "pq"), "TA_CACHE_DIR": str(self.tmp / "cache")}
         self.cfg = Config.from_env(env)
         self.meta = MetaCache("x", fetch=lambda: {str(self.ts): {"title": "T"}})
         self.ctx = make_context(self.cfg, store or self.store, self.meta)
@@ -185,6 +188,57 @@ class MergeTests(ApiBase):
         self.assertEqual(len(self.stub.calls), calls)
 
 
+class GzipTests(ApiBase):
+    """1.3.1: JSON answers go through the monolith's _send_json_bytes (cycle 23): gzip over GZIP_MIN_BYTES when accepted."""
+    GZ = {"Accept-Encoding": "gzip"}
+
+    def big_legacy(self):
+        rows = [{**LEG_ROWS[0], "id": 100 + n, "path": f"/p/{'x' * 40}{n}.ts"} for n in range(200)]
+        raw = json.dumps(rows, separators=(",", ":")).encode()
+        self.stub.routes[("GET", "/api/analyses")] = (200, {}, raw)
+        return raw
+
+    def test_legacy_bytes_are_gzipped_like_the_monolith(self):
+        import gzip
+        from streamscope.app import GZIP_MIN_BYTES
+        raw = self.big_legacy()
+        self.assertGreater(len(raw), GZIP_MIN_BYTES)
+        s, h, b = self.req("GET", "/api/analyses", headers=self.GZ)
+        self.assertEqual((s, h["content-encoding"], h["vary"], h["cache-control"]), (200, "gzip", "Accept-Encoding", "no-store"))
+        self.assertEqual(gzip.decompress(b), raw)
+        s, h, b = self.req("GET", "/api/analyses")                                          # not accepted: plain, Vary kept
+        self.assertEqual((s, b, h.get("content-encoding"), h["vary"]), (200, raw, None, "Accept-Encoding"))
+        self.assertNotIn("accept-encoding", {k.lower() for k in self.stub.request_headers[-1]})  # the merge reads plain JSON
+
+    def test_merged_and_partial_lists_are_gzipped(self):
+        import gzip
+        self.big_legacy()
+        self.store.create(str(self.ts), ts=5000.0)
+        s, h, b = self.req("GET", "/api/analyses", headers=self.GZ)
+        self.assertEqual((s, h["content-encoding"], len(json.loads(gzip.decompress(b)))), (200, "gzip", 201))
+        self.stub.httpd.shutdown(); self.stub.httpd.server_close()
+        rows = [self.store.create(str(self.ts), ts=6000.0 + n) for n in range(60)]
+        s, h, b = self.req("GET", "/api/analyses", headers=self.GZ)
+        self.assertEqual((s, h["x-si-partial"], h["content-encoding"]), (200, "legacy-core", "gzip"))
+        self.assertEqual(len(json.loads(gzip.decompress(b))), len(rows) + 1)
+        self.stub = LegacyStub()                                                            # for tearDown
+
+    def test_small_answers_stay_plain(self):
+        s, h, b = self.req("GET", "/api/analyses", headers=self.GZ)
+        self.assertEqual((s, h.get("content-encoding"), h.get("vary")), (200, None, None))
+        self.assertEqual(json.loads(b), LEG_ROWS)
+
+    def test_forward_passes_accept_encoding_and_relays_the_encoding(self):
+        import gzip
+        payload = gzip.compress(b'{"id":29}')
+        self.stub.routes[("GET", "/api/analysis/29")] = (200, {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"}, payload)
+        s, h, b = self.req("GET", "/api/analysis/29", headers=self.GZ)
+        self.assertEqual(self.stub.request_headers[-1].get("Accept-Encoding"), "gzip")
+        self.assertEqual((s, h["content-encoding"], h["vary"], b), (200, "gzip", "Accept-Encoding", payload))
+        self.req("GET", "/api/analysis/29")
+        self.assertNotIn("Accept-Encoding", self.stub.request_headers[-1])
+
+
 class ForwardTests(ApiBase):
     def test_detail_below_base_is_forwarded_verbatim(self):
         self.stub.routes[("GET", "/api/analysis/29")] = (200, {"Cache-Control": "no-store"}, b'{"id":29,"result":{"b":1,"a":2}}')
@@ -250,6 +304,31 @@ class SubmitTests(ApiBase):
         for payload, err in (({}, "'path'"), ({"path": "/etc/passwd"}, "path is outside the configured media directories"),
                              ({"path": str(self.tmp / "captures" / "nope.ts")}, "file does not exist")):
             self.assertEqual(self.j("POST", "/api/analyze", payload)[:2], (400, {"error": err}))
+
+    def test_post_analyze_accepts_pq_video_files_like_the_monolith(self):
+        """Monolith 0.16 resolve_media: video files in <pq_dir>/references|outputs|inbox are media too (1.3.0 answered "'database'")."""
+        from streamscope.monitor import MonitorManager
+        pq = self.tmp / "pq"
+        for folder in ("references", "outputs", "inbox", "other"):
+            (pq / folder).mkdir(parents=True)
+        ok = [write_ts(pq / f / "clip.ts") for f in ("references", "outputs", "inbox")]
+        (pq / "references" / "clip.mxf").write_bytes(b"x")
+        ok.append(pq / "references" / "clip.mxf")
+        bad = [pq / "other" / "clip.ts", pq / "references" / "notes.txt"]
+        for path in bad:
+            path.write_bytes(b"x")
+        # the monolith's own answer: the unmodified resolve_media on a manager whose pq_dir is <dirname(database)>/pq
+        legacy = type("M", (), {"media_roots": [(self.tmp / "captures").resolve()], "cache_dir": self.tmp / "cache",
+                                "settings": {"database": str(self.tmp / "streamscope.db")}})()
+        for path in ok:
+            s, body, _ = self.j("POST", "/api/analyze", {"path": str(path)})
+            self.assertEqual(s, 202, path)
+            self.assertEqual(self.store.get(body["analysis_id"])["path"], str(MonitorManager.resolve_media(legacy, path)))
+        for path in bad:
+            with self.assertRaises(ValueError) as cm:
+                MonitorManager.resolve_media(legacy, path)
+            self.assertEqual(str(cm.exception), "path is outside the configured media directories")
+            self.assertEqual(self.j("POST", "/api/analyze", {"path": str(path)})[:2], (400, {"error": str(cm.exception)}))
 
     def test_v1_post_returns_id(self):
         s, body, _ = self.j("POST", "/v1/analyses", {"path": str(self.ts)})

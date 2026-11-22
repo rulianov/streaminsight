@@ -7,7 +7,8 @@ import socket
 from typing import Any
 from urllib.parse import urlparse
 
-RELAYED = ("Content-Type", "Cache-Control", "Content-Disposition")
+# Content-Encoding/Vary: legacy-core >= 0.16 gzips large JSON answers when the forwarded request accepts it (cycle 23)
+RELAYED = ("Content-Type", "Cache-Control", "Content-Disposition", "Content-Encoding", "Vary")
 
 
 class LegacyUnavailable(Exception):
@@ -21,14 +22,15 @@ class LegacyClient:
         self.https = parsed.scheme == "https"
         self.connect_timeout = connect_timeout
 
-    def request(self, method: str, target: str, body: bytes | None = None, read_timeout: float = 5.0
-                ) -> tuple[int, dict[str, str], bytes]:
+    def request(self, method: str, target: str, body: bytes | None = None, read_timeout: float = 5.0,
+                extra_headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], bytes]:
         cls = http.client.HTTPSConnection if self.https else http.client.HTTPConnection
         conn = cls(self.host, self.port, timeout=self.connect_timeout)
         try:
             conn.connect()
             conn.sock.settimeout(read_timeout)
             headers = {"Content-Type": "application/json", "Content-Length": str(len(body))} if body is not None else {}
+            headers.update(extra_headers or {})
             conn.request(method, target, body=body, headers=headers)
             resp = conn.getresponse()
             payload = resp.read()
@@ -41,8 +43,11 @@ class LegacyClient:
         finally:
             conn.close()
 
-    def forward(self, method: str, target: str, body: bytes | None = None) -> tuple[int, dict[str, str], bytes]:
-        return self.request(method, target, body, read_timeout=70.0)
+    def forward(self, method: str, target: str, body: bytes | None = None,
+                accept_encoding: str | None = None) -> tuple[int, dict[str, str], bytes]:
+        """The client's Accept-Encoding goes along, so legacy-core answers exactly what it would answer the client."""
+        extra = {"Accept-Encoding": accept_encoding} if accept_encoding else None
+        return self.request(method, target, body, read_timeout=70.0, extra_headers=extra)
 
     def list(self, query: str) -> bytes:
         status, _, payload = self.request("GET", "/api/analyses" + (f"?{query}" if query else ""))

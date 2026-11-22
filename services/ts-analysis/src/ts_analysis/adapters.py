@@ -11,6 +11,8 @@ from typing import Any, Callable
 
 from streamscope.monitor import MonitorManager
 
+from .config import DEFAULT_CACHE_DIR, DEFAULT_PQ_DIR
+
 META_TTL_S = 10.0
 
 
@@ -64,13 +66,19 @@ class StoreAdapter:
 
 
 class Files:
-    """Duck-typed MonitorManager for ApiHandler: resolve_media (reads only media_roots), store, settings."""
+    """Duck-typed MonitorManager for ApiHandler: resolve_media, store, settings, cache_dir.
+
+    resolve_media reads `media_roots` and, for a path outside them (monolith 0.16, PQ files), `settings["pq_dir"]` and
+    `cache_dir`. Without `pq_dir` it falls back to `settings["database"]`, which a service has not got (1.3.0 answered
+    {"error": "'database'"} for every path outside the media roots)."""
     resolve_media = MonitorManager.resolve_media
 
-    def __init__(self, roots: list[str] | tuple[str, ...], store: Any) -> None:
+    def __init__(self, roots: list[str] | tuple[str, ...], store: Any, pq_dir: str | Path = DEFAULT_PQ_DIR,
+                 cache_dir: str | Path = DEFAULT_CACHE_DIR) -> None:
         self.media_roots = [Path(r).resolve() for r in roots]
         self.store = store
-        self.settings = {"access_log": False}
+        self.settings = {"access_log": False, "pq_dir": str(pq_dir or DEFAULT_PQ_DIR)}
+        self.cache_dir = Path(cache_dir or DEFAULT_CACHE_DIR)
 
 
 def list_item(row: dict[str, Any], meta: MetaCache) -> dict[str, Any]:

@@ -8,6 +8,10 @@ import socket
 from dataclasses import dataclass
 
 DEFAULT_MEDIA_ROOTS = ["/var/lib/streamscope/captures", "/var/lib/streamscope/uploads"]
+# Since monolith 0.16 resolve_media also accepts video files in <pq_dir>/references, /outputs and /inbox (settings["pq_dir"],
+# else <dirname(settings["database"])>/pq, i.e. /var/lib/streamscope/pq on the legacy layout).
+DEFAULT_PQ_DIR = "/var/lib/streamscope/pq"
+DEFAULT_CACHE_DIR = "/var/lib/streamscope/cache"     # legacy cache_dir: files under it are never media
 DEFAULT_LEGACY_URL = "http://legacy-core.streaminsight-ingest.svc.cluster.local"
 DEFAULT_FILES_URL = "http://traefik.kube-system.svc.cluster.local/api/files"
 DEFAULT_NATS_URL = "nats://nats.streaminsight-data.svc:4222"
@@ -40,6 +44,8 @@ class Config:
     retention_days: int
     version: str
     pod_name: str
+    pq_dir: str = DEFAULT_PQ_DIR
+    cache_dir: str = DEFAULT_CACHE_DIR
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -74,6 +80,8 @@ class Config:
             retention_days=int(e.get("TA_RETENTION_DAYS", "30")),
             version=e.get("TA_VERSION") or _version(),
             pod_name=e.get("POD_NAME") or socket.gethostname(),
+            pq_dir=e.get("TA_PQ_DIR") or DEFAULT_PQ_DIR,
+            cache_dir=e.get("TA_CACHE_DIR") or DEFAULT_CACHE_DIR,
         )
 
     def require_db(self) -> None:
