@@ -33,6 +33,20 @@ class Store:
 
     READERS = 4
 
+    # Cycle 20 W1: shared media metadata. Added to `capture_meta` when missing (older databases), constant defaults only.
+    MEDIA_META_COLUMNS = {
+        "role": "TEXT NOT NULL DEFAULT ''",
+        "tags": "TEXT NOT NULL DEFAULT '[]'",
+        "settings": "TEXT NOT NULL DEFAULT '[]'",
+        "raw": "TEXT NOT NULL DEFAULT '{}'",
+        "origin": "TEXT NOT NULL DEFAULT '{}'",
+        "sha256": "TEXT NOT NULL DEFAULT ''",
+        "sha256_size": "INTEGER NOT NULL DEFAULT 0",
+        "sha256_mtime": "REAL NOT NULL DEFAULT 0",
+    }
+    MEDIA_META_JSON = {"tags": [], "settings": [], "raw": {}, "origin": {}}
+    MEDIA_META_FIELDS = ("title", "reference", "description", "source", *MEDIA_META_COLUMNS)
+
     def __init__(self, path: str | Path, retention_days: int = 30) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,6 +110,10 @@ class Store:
         for column in self.NETWORK_COLUMNS:
             if column not in existing:
                 self.db.execute(f"ALTER TABLE metrics ADD COLUMN {column} REAL")
+        meta_columns = {row[1] for row in self.db.execute("PRAGMA table_info(capture_meta)")}
+        for column, spec in self.MEDIA_META_COLUMNS.items():
+            if column not in meta_columns:
+                self.db.execute(f"ALTER TABLE capture_meta ADD COLUMN {column} {spec}")
         self.db.execute(
             "UPDATE analyses SET status='failed', error='Service restarted before analysis completed' WHERE status='running'"
         )
@@ -543,7 +561,86 @@ class Store:
     def capture_meta(self) -> dict[str, dict[str, Any]]:
         with self.lock:
             rows = self.db.execute("SELECT * FROM capture_meta").fetchall()
-        return {row["path"]: dict(row) for row in rows}
+        return {row["path"]: self._meta_row(row) for row in rows}
+
+    # ------------------------------------------------------------ media metadata (cycle 20 W1)
+    @classmethod
+    def _meta_row(cls, row: sqlite3.Row) -> dict[str, Any]:
+        """A capture_meta row with its JSON columns decoded (a damaged value reads as the empty default)."""
+        item = dict(row)
+        for key, default in cls.MEDIA_META_JSON.items():
+            try:
+                value = json.loads(item.get(key) or "null")
+            except ValueError:
+                value = None
+            item[key] = value if isinstance(value, type(default)) else type(default)()
+        return item
+
+    def media_meta(self, path: str) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.db.execute("SELECT * FROM capture_meta WHERE path=?", (path,)).fetchone()
+        return self._meta_row(row) if row else None
+
+    def update_media_meta(self, path: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """Partial upsert: only the given columns change (fields must be cleaned by the caller)."""
+        unknown = set(fields) - set(self.MEDIA_META_FIELDS)
+        if unknown:
+            raise ValueError(f"unknown metadata field {sorted(unknown)[0]}")
+        values = {
+            key: json.dumps(value, separators=(",", ":")) if key in self.MEDIA_META_JSON else value
+            for key, value in fields.items()
+        }
+        now = time.time()
+        columns = ["path", *values, "created", "updated"]
+        update = ", ".join([*(f"{key}=excluded.{key}" for key in values), "updated=excluded.updated"])
+        with self.lock:
+            self.db.execute(
+                f"INSERT INTO capture_meta({','.join(columns)}) VALUES({','.join('?' * len(columns))}) "
+                f"ON CONFLICT(path) DO UPDATE SET {update}",
+                (path, *values.values(), now, now),
+            )
+            self.db.commit()
+            row = self.db.execute("SELECT * FROM capture_meta WHERE path=?", (path,)).fetchone()
+        return self._meta_row(row)
+
+    def bulk_media_meta(
+        self,
+        paths: list[str],
+        set_fields: dict[str, Any] | None = None,
+        tags_add: list[str] | None = None,
+        tags_remove: list[str] | None = None,
+        max_tags: int = 16,
+    ) -> int:
+        """Same change on many files in one transaction; tags compare case-insensitively. Returns the number of paths."""
+        set_fields = dict(set_fields or {})
+        if set(set_fields) - {"role"}:
+            raise ValueError("only role can be set in bulk")
+        removed = {tag.casefold() for tag in tags_remove or []}
+        now = time.time()
+        with self.lock:
+            for path in dict.fromkeys(paths):
+                row = self.db.execute("SELECT tags FROM capture_meta WHERE path=?", (path,)).fetchone()
+                try:
+                    tags = json.loads(row["tags"]) if row else []
+                except ValueError:
+                    tags = []
+                tags = [tag for tag in tags if isinstance(tag, str) and tag.casefold() not in removed]
+                for tag in tags_add or []:
+                    if tag.casefold() not in {t.casefold() for t in tags}:
+                        tags.append(tag)
+                if len(tags) > max_tags:
+                    self.db.rollback()  # all or nothing
+                    raise ValueError(f"at most {max_tags} tags")
+                values = {**set_fields, "tags": json.dumps(tags, separators=(",", ":"))}
+                columns = ["path", *values, "created", "updated"]
+                update = ", ".join([*(f"{key}=excluded.{key}" for key in values), "updated=excluded.updated"])
+                self.db.execute(
+                    f"INSERT INTO capture_meta({','.join(columns)}) VALUES({','.join('?' * len(columns))}) "
+                    f"ON CONFLICT(path) DO UPDATE SET {update}",
+                    (path, *values.values(), now, now),
+                )
+            self.db.commit()
+        return len(dict.fromkeys(paths))
 
     def delete_capture_meta(self, path: str) -> None:
         with self.lock:

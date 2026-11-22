@@ -112,6 +112,120 @@ def clean_capture_meta(data: dict[str, Any]) -> dict[str, str]:
             raise ValueError(f"{key} is longer than {limit} characters")
         result[key] = value
     return result
+
+
+# Cycle 20 W1: extended media metadata (role, tags, encoder settings, raw format), shared by TS Analyzer, PQ and reports.
+MEDIA_ROLES = ("reference", "encode", "capture", "other")
+MEDIA_TAG_RE = re.compile(r"[A-Za-z0-9 _.:/+-]{1,32}")
+MEDIA_MAX_TAGS = 16
+MEDIA_MAX_SETTINGS = 24
+MEDIA_SETTING_LIMITS = (32, 200)
+RAW_SCANS = ("progressive", "tff", "bff")
+
+
+def _plain_text(value: Any, name: str, limit: int) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be text")
+    value = "".join(c for c in value if c.isprintable()).strip()
+    if len(value) > limit:
+        raise ValueError(f"{name} is longer than {limit} characters")
+    return value
+
+
+def clean_media_meta(data: dict[str, Any], partial: bool = True) -> dict[str, Any]:
+    """Validate the user-editable media metadata (design cycle 20, 2.1). With partial=True only the keys present
+    are returned, so a caller can update just those; otherwise missing keys get their empty default.
+    Unknown keys are refused. `clean_capture_meta` (pinned by media-catalog) is unchanged and used for the text fields."""
+    if not isinstance(data, dict):
+        raise ValueError("metadata must be an object")
+    allowed = ("title", "reference", "description", "role", "tags", "settings", "raw")
+    unknown = [key for key in data if key not in allowed]
+    if unknown:
+        raise ValueError(f"unknown field {unknown[0]}")
+    result: dict[str, Any] = {}
+    texts = clean_capture_meta({key: data.get(key) for key in CAPTURE_META_LIMITS})
+    for key in CAPTURE_META_LIMITS:
+        if key in data or not partial:
+            result[key] = texts[key]
+    if "role" in data or not partial:
+        role = data.get("role") or ""
+        if role not in ("", *MEDIA_ROLES):
+            raise ValueError(f"role must be one of: {', '.join(MEDIA_ROLES)}")
+        result["role"] = role
+    if "tags" in data or not partial:
+        result["tags"] = clean_media_tags(data.get("tags") or [])
+    if "settings" in data or not partial:
+        settings = data.get("settings") or []
+        if not isinstance(settings, list):
+            raise ValueError("encoder settings must be a list of [key, value] pairs")
+        if len(settings) > MEDIA_MAX_SETTINGS:
+            raise ValueError(f"at most {MEDIA_MAX_SETTINGS} encoder settings")
+        pairs = []
+        for item in settings:
+            if isinstance(item, dict):
+                item = [item.get("key", ""), item.get("value", "")]
+            if not isinstance(item, (list, tuple)) or len(item) != 2:
+                raise ValueError("encoder settings must be a list of [key, value] pairs")
+            key = _plain_text(item[0], "encoder setting name", MEDIA_SETTING_LIMITS[0])
+            value = _plain_text(item[1], f"encoder setting {key or 'value'}", MEDIA_SETTING_LIMITS[1])
+            if key or value:
+                if not key:
+                    raise ValueError("every encoder setting needs a name")
+                pairs.append([key, value])
+        result["settings"] = pairs
+    if "raw" in data or not partial:
+        result["raw"] = clean_raw_format(data.get("raw") or {})
+    return result
+
+
+def clean_media_tags(tags: Any) -> list[str]:
+    if not isinstance(tags, list):
+        raise ValueError("tags must be a list")
+    result: list[str] = []
+    for tag in tags:
+        if not isinstance(tag, str):
+            raise ValueError("tags must be text")
+        tag = " ".join(tag.split())
+        if not tag:
+            continue
+        if not MEDIA_TAG_RE.fullmatch(tag):
+            raise ValueError(f'tag "{tag[:40]}" is not allowed')
+        if tag.casefold() not in {t.casefold() for t in result}:
+            result.append(tag)
+    if len(result) > MEDIA_MAX_TAGS:
+        raise ValueError(f"at most {MEDIA_MAX_TAGS} tags")
+    return result
+
+
+def clean_raw_format(raw: Any) -> dict[str, Any]:
+    """Header-less .yuv description: {} or {width, height, pix_fmt, fps, scan}."""
+    if not isinstance(raw, dict):
+        raise ValueError("raw format must be an object")
+    if not raw:
+        return {}
+    unknown = [key for key in raw if key not in ("width", "height", "pix_fmt", "fps", "scan")]
+    if unknown:
+        raise ValueError(f"unknown raw format field {unknown[0]}")
+    width, height = raw.get("width"), raw.get("height")
+    if type(width) is not int or type(height) is not int or not (16 <= width <= 16384 and 16 <= height <= 16384):
+        raise ValueError("raw format needs a width and height of 16 to 16384 pixels")
+    pix_fmt = raw.get("pix_fmt")
+    if not isinstance(pix_fmt, str) or not re.fullmatch(r"[a-z0-9_]{2,24}", pix_fmt):
+        raise ValueError("raw format needs a pixel format such as yuv420p")
+    fps = raw.get("fps")
+    if isinstance(fps, str) and re.fullmatch(r"\d{1,6}/\d{1,6}", fps):
+        numerator, denominator = (int(part) for part in fps.split("/"))
+        rate = numerator / denominator if denominator else 0
+    elif type(fps) in (int, float):
+        rate = float(fps)
+    else:
+        rate = 0
+    if not 1 <= rate <= 300:
+        raise ValueError("raw format needs a frame rate of 1 to 300 (number or 30000/1001)")
+    scan = raw.get("scan") or "progressive"
+    if scan not in RAW_SCANS:
+        raise ValueError(f"raw scan must be one of: {', '.join(RAW_SCANS)}")
+    return {"width": width, "height": height, "pix_fmt": pix_fmt, "fps": fps, "scan": scan}
 DEFAULT_MAX_RECORD_BYTES = 50 << 30
 MAX_PENDING_BYTES = 256 << 20
 
