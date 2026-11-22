@@ -18,6 +18,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HS_BASELINE_HEALTH=/opt/health-
 USER 10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM
-LABEL org.opencontainers.image.title="health-service" streaminsight.baseline="d8d1c6d"
+LABEL org.opencontainers.image.title="health-service" streaminsight.baseline="a605732"
 ENTRYPOINT ["python", "-m", "health_service"]
 CMD ["run"]

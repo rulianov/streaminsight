@@ -16,6 +16,6 @@ RUN pip install --no-cache-dir -c constraints.txt . \
 USER 10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM
-LABEL org.opencontainers.image.title="media-inspector" streaminsight.baseline="d8d1c6d"
+LABEL org.opencontainers.image.title="media-inspector" streaminsight.baseline="a605732"
 ENTRYPOINT ["python", "-m", "media_inspector"]
 CMD ["api"]

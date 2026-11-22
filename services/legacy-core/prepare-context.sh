@@ -2,10 +2,10 @@
 # Assemble the legacy-core Kaniko build context from the git baseline commit (never from the
 # working tree, and ./src is only read via `git archive`).
 # Usage: [BASELINE=<commit>] services/legacy-core/prepare-context.sh [OUT_DIR]   (default OUT: build-context/legacy-core)
-# BASELINE defaults to 7a24218 (monolith 0.16.2); older: 0.14.1 b9bad56 only from the ui-theme-icon commit on;
+# BASELINE defaults to a605732 (monolith 0.17.0); older: 0.14.1 b9bad56 only from the ui-theme-icon commit on;
 # pass BASELINE=1eab3b9 to rebuild the old 0.14.0 image. The resolved short sha goes into the image label.
 set -euo pipefail
-BASELINE="${BASELINE:-7a24218}"
+BASELINE="${BASELINE:-a605732}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 OUT="${1:-$ROOT/build-context/legacy-core}"
 git -C "$ROOT" cat-file -e "${BASELINE}^{commit}" || { echo "baseline $BASELINE not found" >&2; exit 1; }
