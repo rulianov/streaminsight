@@ -2672,7 +2672,7 @@ async function loadFiles() {
         r.files
           .map(
             (f) =>
-              `<option value="${esc(f.path)}">${f.meta?.title ? esc(f.meta.title) + (f.meta.reference ? ` [${esc(f.meta.reference)}]` : '') + ' · ' : ''}${esc(f.name)} · ${fmtBytes(f.size)}</option>`,
+              `<option value="${esc(f.path)}">${f.meta?.title ? esc(mediaName(f)) + (f.meta.reference ? ` [${esc(f.meta.reference)}]` : '') + ' · ' : ''}${PQ_ROLES[f.meta?.role] ? `[${PQ_ROLES[f.meta.role].toLowerCase()}] ` : ''}${esc(f.name)} · ${fmtBytes(f.size)}</option>`,
           )
           .join('');
       if (current) sel.value = current;
@@ -2689,6 +2689,7 @@ function updateCaptureDelete() {
   );
   $('#delete-capture').disabled = !file?.deletable;
   $('#download-ts').disabled = !file;
+  $('#analyze-compare-pq').disabled = !file;
   $('#download-pcap').disabled = !file?.pcap_available;
   $('#download-pcap').title = file?.pcap_available
     ? 'Download the original PCAP'
@@ -3174,7 +3175,7 @@ function renderReport() {
   $('#report-head').innerHTML =
     `<div class="section-head"><div><h2>${esc(cap.title || r.name || a.path.split('/').pop())}${cap.reference ? ` <span class="badge">ID ${esc(cap.reference)}</span>` : ''}</h2><p class="mono">${esc(a.path)}</p>${cap.source ? `<p class="muted-text">${esc(cap.source)}</p>` : ''}${cap.description ? `<p class="capture-desc">${esc(cap.description)}</p>` : ''}
 <div class="capture-links"><a href="${url}&format=ts" download>↓ TS / original</a>${file?.pcap_available ? `<a href="${url}&format=pcap" download>↓ PCAP</a>` : '<span class="muted-text" title="No original packet capture exists for this TS recording">PCAP not recorded</span>'}<button id="edit-meta" type="button">${cap.title || cap.description ? 'Edit name / description' : 'Add name / description'}</button></div></div>
-<div class="toolbar-actions"><button data-open="a">Inspect video as A</button><button data-open="b">as B</button><button id="reanalyze">Re-analyze</button><button id="dl-json">Download JSON</button></div></div>
+<div class="toolbar-actions"><button data-open="a">Inspect video as A</button><button data-open="b">as B</button><button id="reanalyze">Re-analyze</button><button id="report-compare-pq" type="button" title="Open Picture quality with this file preselected">Compare picture quality</button><button id="dl-json">Download JSON</button></div></div>
 ${legacy ? '<p style="color:var(--amber);margin-top:8px">This analysis was produced by an older analyzer version. Re-analyze to add scan type (progressive/interlaced), PCR and buffer graphs, and byte-accurate decoder buffer checks.</p>' : ''}
 <div class="kpis">${[
       ['Size', fmtBytes(r.size)],
@@ -3204,6 +3205,7 @@ ${legacy ? '<p style="color:var(--amber);margin-top:8px">This analysis was produ
     (b) => (b.onclick = () => Insp.open(b.dataset.open, a.path)),
   );
   $('#reanalyze').onclick = () => analyzePath(a.path);
+  $('#report-compare-pq').onclick = () => pqOpenWith(a.path);
   $('#edit-meta').onclick = () => editCaptureMeta(a.path, cap);
   $('#dl-json').onclick = () => {
     const blob = new Blob([JSON.stringify(r, null, 2)], {
@@ -4073,20 +4075,56 @@ async function analyzePath(path) {
   }
 }
 $('#analyze-btn').onclick = () => analyzePath($('#analyze-file').value);
-let metaSave = null;
-function openMetaDialog({ heading, file, meta = {}, submit, onSave }) {
+let metaSave = null,
+  metaExtended = false;
+/* Name / ID / description of any media file. `extended` (cycle 20, shared library) adds role, tags and encoder settings,
+   saved through PUT /api/library/meta by the caller's onSave. */
+function openMetaDialog({ heading, file, meta = {}, submit, onSave, extended = false, autoRole = '' }) {
   const form = $('#meta-form');
   form.reset();
   $('#meta-heading').textContent = heading;
   $('#meta-file').textContent = file;
   for (const key of ['title', 'reference', 'description'])
     form.elements[key].value = meta[key] || '';
+  metaExtended = extended;
+  $('#meta-more').classList.toggle('hidden', !extended);
+  if (extended) {
+    const auto = autoRole || meta.effective_role || '';
+    $('#meta-role').options[0].textContent = `Automatic (from the folder${auto && !meta.role ? `: ${PQ_ROLES[auto] || auto}` : ''})`;
+    $('#meta-role').value = meta.role || '';
+    $('#meta-tags').value = (meta.tags || []).join(', ');
+    $('#meta-settings-rows').innerHTML = '';
+    (meta.settings || []).forEach(([k, v]) => metaSettingRow(k, v));
+    const origin = meta.origin || {},
+      bits = [];
+    if (meta.source) bits.push(meta.source);
+    else if (origin.kind) bits.push(`Origin: ${origin.kind}${origin.remote_path ? ` (${origin.remote_path})` : ''}`);
+    if (meta.sha256) bits.push(`SHA-256 ${meta.sha256.slice(0, 16)}…${meta.sha256_verified ? ' (verified)' : ' (file changed since)'}`);
+    $('#meta-origin').textContent = bits.join(' · ');
+    $('#meta-more').open = !!(meta.role || meta.tags?.length || meta.settings?.length);
+  }
   $('#meta-submit').textContent = submit;
   $('#meta-error').textContent = '';
   metaSave = onSave;
   $('#meta-dialog').showModal();
   form.elements.title.focus();
 }
+function metaSettingRow(key = '', value = '') {
+  const row = document.createElement('div');
+  row.className = 'lib-setting-row';
+  row.innerHTML = `<input data-k list="meta-setting-keys" maxlength="32" aria-label="Setting" placeholder="setting" value="${esc(key)}"/><input data-v maxlength="200" aria-label="Value" placeholder="value" value="${esc(value)}"/><button type="button" class="icon" aria-label="Remove this setting" title="Remove">×</button>`;
+  row.querySelector('button').onclick = () => {
+    const next = row.nextElementSibling?.querySelector('input') || $('#meta-settings-add');
+    row.remove();
+    next.focus();
+  };
+  $('#meta-settings-rows').append(row);
+  return row;
+}
+$('#meta-settings-add').onclick = () => {
+  if ($$('#meta-settings-rows .lib-setting-row').length >= 24) return ($('#meta-error').textContent = 'At most 24 encoder settings');
+  metaSettingRow().querySelector('input').focus();
+};
 $('#close-meta').onclick = $('#cancel-meta').onclick = () =>
   $('#meta-dialog').close();
 $('#meta-form').onsubmit = async (e) => {
@@ -4097,6 +4135,13 @@ $('#meta-form').onsubmit = async (e) => {
       reference: f.get('reference'),
       description: f.get('description'),
     };
+  if (metaExtended) {
+    data.role = f.get('role') || '';
+    data.tags = pqParseTags(f.get('tags'));
+    data.settings = $$('#meta-settings-rows .lib-setting-row')
+      .map((row) => [row.querySelector('[data-k]').value.trim(), row.querySelector('[data-v]').value.trim()])
+      .filter(([k, v]) => k || v);
+  }
   $('#meta-submit').disabled = true;
   try {
     await metaSave(data);
@@ -4107,22 +4152,40 @@ $('#meta-form').onsubmit = async (e) => {
     $('#meta-submit').disabled = false;
   }
 };
-function editCaptureMeta(path, meta) {
+async function editCaptureMeta(path, meta) {
+  // The shared library (cycle 20) stores role, tags and settings too; older servers only have /api/capture/meta.
+  let full = null,
+    library = false;
+  try {
+    full = await api('/api/library/meta?path=' + encodeURIComponent(path));
+    library = true;
+  } catch {
+    /* no library on this server, or the file is outside it */
+  }
   openMetaDialog({
     heading: 'Recording details',
     file: path,
-    meta,
+    meta: full || meta,
+    extended: library,
     submit: 'Save',
     onSave: async (data) => {
-      await api('/api/capture/meta', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path, ...data }),
-      });
+      if (library)
+        await api('/api/library/meta', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path, ...data }),
+        });
+      else
+        await api('/api/capture/meta', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path, ...data }),
+        });
       toast('Recording details saved');
       await Promise.all([loadFiles(), loadAnalyses()]);
       if (state.report?.path === path) await openReport(state.report.id);
       Insp.refreshNames();
+      if (PQ.loaded) loadLibrary();
     },
   });
 }
@@ -7417,42 +7480,461 @@ $('#nt-rule-form').onsubmit = async (ev) => {
 };
 loadNotifications();
 
-/* ------------------------------------------------------------ picture quality */
+/* ------------------------------------------------------------ picture quality
+   Cycle 20 W2 (docs/cycle20-pq-library-ingest-reports.md section 1.2): library with shared metadata (/api/library),
+   three-step new comparison, comparison sets (batch) with ranking and progress phases, results with per-picture,
+   rate-quality and distribution charts, and the report builder (/api/pq/report*, feature-detected).
+   Cycle 21 W4 mounts its viewer in #pq-viewer and draws on #pq-chart through PQ.hooks (draw, click). */
 const PQ = {files: [], probes: new Map(), selected: new Map(), jobs: [], overlay: new Set(), results: new Map(),
-  metric: 'vmaf', timer: null, models: {}, rows: [], loaded: false};
+  metric: 'vmaf', view: 'frames', timer: null, models: {}, maxSeconds: 3600, maxOutputs: 12, rows: [], loaded: false,
+  loading: null, picked: new Set(), libPicked: new Set(), openSets: new Set(), seenSets: new Set(), editing: null,
+  renaming: null, appendTo: null, sig: '', resultTitle: '', setLimit: 15, uploadTarget: 'pq-outputs',
+  hooks: {draw: [], click: []}};
+const Lib = {available: null, files: [], roots: [], facets: {tags: [], roles: {}}, byPath: new Map(), truncated: false, error: ''};
 const PQ_METRICS = {vmaf: ['VMAF', 2], vmaf_neg: ['VMAF NEG', 2], psnr_y: ['PSNR-Y (dB)', 2], ssim: ['SSIM', 4], ms_ssim: ['MS-SSIM', 4]};
+const PQ_ROLES = {reference: 'Reference', encode: 'Encode', capture: 'Capture', other: 'Other'};
+const PQ_SCANS = {auto: 'Scan: auto', progressive: 'Progressive', tff: 'Interlaced TFF', bff: 'Interlaced BFF'};
 const pqScan = (order) => (order === 'progressive' ? 'progressive' : ['tt', 'bb', 'tb', 'bt'].includes(order) ? `interlaced (container tag ${order}; checked from the pictures when compared)` : 'scan checked from the pictures when compared');
 const pqStream = (s) => `#${s.index} ${s.codec || '?'} ${s.width}×${s.height} ${s.fps ? fmtNum(s.fps, 3) + ' fps' : ''} ${s.bit_depth}-bit ${s.pix_fmt || ''} · ${pqScan(s.field_order)}`;
-const pqLabel = (f) => `${f.root} · ${f.relative} (${fmtBytes(f.size)})`;
-async function loadPq() {
-  try {
-    const f = await api('/api/pq/files');
-    PQ.files = f.files;
-    PQ.models = f.models;
-    const root = (label) => f.roots.find((r) => r.label === label)?.path || '';
-    $('#pq-roots').innerHTML = `Copy sources to <code>${esc(root('PQ references'))}</code> and encoded outputs to <code>${esc(root('PQ outputs'))}</code> on this server (for example <code>scp master.mov root@server:${esc(root('PQ references'))}/</code>), then press Refresh. Live captures and uploaded files are listed too. Any video FFmpeg reads: MOV/MXF (ProRes, DNxHD, v210 and other uncompressed), MP4, MKV, MPEG-TS, Y4M, raw H.264/HEVC/VVC. Files must be readable by the service user; up to ${f.max_seconds / 60} minutes are compared per file.`;
-    if (!$('#pq-model').options.length)
+const pqStreamShort = (s) => `${s.codec || '?'} ${s.width}×${s.height}${s.field_order === 'progressive' ? 'p' : ['tt', 'bb', 'tb', 'bt'].includes(s.field_order) ? 'i' : ''} ${s.fps ? fmtNum(s.fps, s.fps % 1 ? 3 : 0) + ' fps' : ''} ${s.bit_depth}-bit`;
+/* Display name of a media file everywhere (PQ, TS Analyzer selects, reports): the title if set, else the file stem. */
+function mediaStem(name) {
+  const base = String(name || '').split('/').pop();
+  return base.replace(/\.[^.]+$/, '') || base;
+}
+function mediaName(file) {
+  const title = String(file?.meta?.title || '').trim();
+  return title || mediaStem(file?.name || file?.path);
+}
+const pqFile = (side) => Lib.byPath.get(side?.path);
+/* Live metadata wins; the job's snapshot (cycle 20 D9) keeps history readable after a rename or delete. */
+const pqSideName = (side) => (pqFile(side) ? mediaName(pqFile(side)) : String(side?.meta?.title || '').trim() || mediaStem(side?.name));
+const pqSideMeta = (side) => pqFile(side)?.meta || side?.meta || {};
+const pqRoleChip = (role) => `<span class="chip-role chip-role-${PQ_ROLES[role] ? role : 'none'}">${PQ_ROLES[role] || 'No role'}</span>`;
+const pqTags = (tags) => (tags || []).map((t) => `<span class="lib-tag">${esc(t)}</span>`).join('');
+const pqIsTs = (path) => /\.(ts|m2ts|mts|trp|mpg|mpeg)$/i.test(path || '');
+/* TS Analyzer can open it: the library knows (kinds.ts: TS extension in a TS root); without it, the extension decides. */
+const pqTsOk = (path) => (Lib.byPath.get(path)?.kinds ? !!Lib.byPath.get(path).kinds.ts : pqIsTs(path));
+const pqModelShort = (key) => (PQ.models[key] || key || '').split(':')[0];
+function pqParseTags(text) {
+  const seen = new Set();
+  return String(text || '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()));
+}
+function pqDur(s) {
+  if (s == null || !isFinite(s)) return '—';
+  if (s < 60) return 'less than a minute';
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
+}
+
+/* ---- loading */
+function loadPq() {
+  if (!PQ.loading) PQ.loading = loadPqNow().finally(() => (PQ.loading = null));
+  return PQ.loading;
+}
+async function loadPqNow() {
+  if (!PQ.loaded) {
+    try {
+      const f = await api('/api/pq/files'); // viewing models and limits (and the files of servers without /api/library)
+      PQ.models = f.models;
+      PQ.maxSeconds = f.max_seconds || 3600;
+      PQ.maxOutputs = f.max_outputs || 12;
       $('#pq-model').innerHTML = Object.entries(f.models).map(([key, label]) => `<option value="${key}">${esc(label)}</option>`).join('');
-    renderPqFiles();
-  } catch (e) {
-    $('#pq-roots').textContent = e.message;
+      $('#pq-max-duration').max = PQ.maxSeconds;
+      PQ.legacy = f;
+      PQ.loaded = true;
+    } catch (e) {
+      Lib.error = e.message;
+    }
   }
+  await loadLibrary();
+  pqReportDetect();
   await loadPqJobs();
 }
-function renderPqFiles() {
-  const reference = $('#pq-reference'),
-    current = reference.value,
-    filter = $('#pq-output-filter').value.toLowerCase();
-  reference.innerHTML = '<option value="">Choose the source…</option>' + PQ.files.map((f) => `<option value="${esc(f.path)}">${esc(pqLabel(f))}</option>`).join('');
-  if (PQ.files.some((f) => f.path === current)) reference.value = current;
-  $('#pq-outputs').innerHTML =
-    PQ.files
-      .filter((f) => f.path !== reference.value && pqLabel(f).toLowerCase().includes(filter))
-      .map((f) => `<label class="check"><input type="checkbox" value="${esc(f.path)}" ${PQ.selected.has(f.path) ? 'checked' : ''}/> ${esc(f.relative)} <small>${esc(f.root)} · ${fmtBytes(f.size)} · ${fmtTime(f.mtime)}</small></label>`)
-      .join('') || '<p class="muted-text">No other video files found.</p>';
-  $$('#pq-outputs input').forEach((box) => (box.onchange = () => togglePqOutput(box.value, box.checked)));
-  renderPqSelected();
+async function loadLibrary() {
+  let data;
+  try {
+    data = await api('/api/library?kind=pq');
+    Lib.available = true;
+    Lib.error = '';
+  } catch (e) {
+    if (!/not found/i.test(e.message)) {
+      Lib.error = e.message;
+      return renderPqLibrary();
+    }
+    // Server without the shared library (before cycle 20): plain PQ file list, no metadata editing.
+    Lib.available = false;
+    try {
+      const f = PQ.legacy && Date.now() - (PQ.legacyAt || 0) < 1000 ? PQ.legacy : await api('/api/pq/files');
+      PQ.legacyAt = Date.now();
+      data = {
+        roots: f.roots.map((r) => ({id: r.label, label: r.label, path: r.path, kind: 'local', hint: r.path, kinds: {pq: true}})),
+        files: f.files.map((x) => ({...x, root_label: x.root, kinds: {pq: true, ts: pqIsTs(x.name)},
+          meta: {title: '', tags: [], settings: [], effective_role: ''}, deletable: false})),
+        facets: {tags: [], roles: {}},
+      };
+    } catch (x) {
+      Lib.error = x.message;
+      return renderPqLibrary();
+    }
+  }
+  Lib.files = data.files;
+  Lib.roots = data.roots || [];
+  Lib.facets = data.facets || {tags: [], roles: {}};
+  Lib.truncated = !!data.truncated;
+  Lib.byPath = new Map(Lib.files.map((f) => [f.path, f]));
+  PQ.files = Lib.files;
+  for (const path of [...PQ.libPicked]) if (!Lib.byPath.has(path)) PQ.libPicked.delete(path);
+  renderPqLibrary();
+  renderPqForm();
+  if (PQ.jobs.length) renderPqSets();
 }
+
+/* ---- library */
+function pqRootHint() {
+  const refs = Lib.roots.find((r) => r.id === 'pq-references'),
+    outs = Lib.roots.find((r) => r.id === 'pq-outputs'),
+    inbox = Lib.roots.find((r) => r.kind === 'inbox');
+  const parts = [];
+  if (refs || outs)
+    parts.push(`Masters go to <code>${esc(refs?.path || '')}</code>, encodes to <code>${esc(outs?.path || '')}</code>`);
+  if (inbox) parts.push(`or drop them into the inbox <code>${esc(inbox.path)}</code> (subfolders <code>references</code>, <code>encodes</code>, <code>other</code> set the role)`);
+  return parts.length
+    ? `${parts.join(', ')}. Copy with <code>scp</code>, <code>rsync</code> or any file transfer to the server, then press Refresh. Browser uploads resume after a dropped connection but suit files up to tens of GB; for larger masters copy them to the server.`
+    : 'Copy files to the picture-quality folders on the server, then press Refresh.';
+}
+function pqShowCopyHint(lead = '') {
+  const box = $('#pq-copy-hint');
+  box.innerHTML = `<div>${lead ? `<b>${esc(lead)}</b> ` : ''}${pqRootHint()}</div><button type="button" class="icon" aria-label="Close the hint">×</button>`;
+  box.classList.remove('hidden');
+  box.querySelector('button').onclick = () => box.classList.add('hidden');
+  box.querySelector('button').focus();
+}
+function pqLibShown() {
+  const q = $('#pq-lib-q').value.trim().toLowerCase(),
+    role = $('#pq-lib-role').value,
+    tag = $('#pq-lib-tag').value.toLowerCase(),
+    root = $('#pq-lib-root').value;
+  return Lib.files.filter((f) => {
+    const m = f.meta || {};
+    if (role && (m.effective_role || 'none') !== role) return false;
+    if (root && f.root !== root) return false;
+    if (tag && !(m.tags || []).some((t) => t.toLowerCase() === tag)) return false;
+    if (q) {
+      const text = [f.name, f.relative, m.title, m.reference, m.description, ...(m.tags || []), ...(m.settings || []).map((s) => s.join(' '))].join(' ').toLowerCase();
+      if (!text.includes(q)) return false;
+    }
+    return true;
+  });
+}
+function renderPqLibrary() {
+  const tagSel = $('#pq-lib-tag'),
+    rootSel = $('#pq-lib-root'),
+    keepTag = tagSel.value,
+    keepRoot = rootSel.value;
+  tagSel.innerHTML = '<option value="">All tags</option>' + (Lib.facets.tags || []).map(([t, n]) => `<option value="${esc(t)}">${esc(t)} (${n})</option>`).join('');
+  tagSel.value = keepTag;
+  tagSel.disabled = !(Lib.facets.tags || []).length;
+  rootSel.innerHTML = '<option value="">All locations</option>' + Lib.roots.filter((r) => r.kinds?.pq !== false).map((r) => `<option value="${esc(r.id)}">${esc(r.label)}</option>`).join('');
+  rootSel.value = keepRoot;
+  $('#pq-tag-list').innerHTML = (Lib.facets.tags || []).map(([t]) => `<option value="${esc(t)}"></option>`).join('');
+  const empty = $('#pq-lib-empty'),
+    wrap = $('#pq-lib-wrap'),
+    filters = $('#pq-lib-filters');
+  if (Lib.error && !Lib.files.length) {
+    $('#pq-lib-count').textContent = '';
+    empty.innerHTML = `<p class="pq-warn">The file list could not be read: ${esc(Lib.error)}</p><div class="lib-empty-actions"><button type="button" data-empty="retry">Try again</button></div>`;
+    empty.classList.remove('hidden');
+    wrap.classList.add('hidden');
+    filters.classList.add('hidden');
+    return pqLibBindEmpty();
+  }
+  if (!Lib.files.length) {
+    $('#pq-lib-count').textContent = 'No video files yet';
+    empty.innerHTML = `<h3>Add your first files</h3><p>Picture quality compares an encode (or a capture) with its master. Add the master and one or more encodes to start.</p>
+<div class="lib-empty-actions"><button type="button" class="primary" data-empty="pq-references">Upload a master…</button><button type="button" data-empty="pq-outputs">Upload encodes…</button><button type="button" data-empty="copy">Copy large files to the server…</button></div>
+<p class="muted-text">Live captures and TS uploads appear here too once they exist.</p>`;
+    empty.classList.remove('hidden');
+    wrap.classList.add('hidden');
+    filters.classList.add('hidden');
+    $('#pq-lib-selbar').classList.add('hidden');
+    return pqLibBindEmpty();
+  }
+  empty.classList.add('hidden');
+  wrap.classList.remove('hidden');
+  filters.classList.remove('hidden');
+  const shown = pqLibShown(),
+    roles = Lib.facets.roles || {},
+    refPath = $('#pq-reference').value;
+  $('#pq-lib-count').textContent = `${shown.length === Lib.files.length ? '' : `${shown.length} of `}${Lib.files.length} file${Lib.files.length === 1 ? '' : 's'} · ${roles.reference || 0} reference${roles.reference === 1 ? '' : 's'}, ${roles.encode || 0} encode${roles.encode === 1 ? '' : 's'}, ${roles.capture || 0} capture${roles.capture === 1 ? '' : 's'}${Lib.truncated ? ' · list cut at the newest files' : ''}${Lib.available === false ? ' · names and roles need a newer server' : ''}`;
+  $('#pq-lib-rows').innerHTML =
+    shown
+      .map((f) => {
+        const m = f.meta || {},
+          name = mediaName(f),
+          isRef = refPath === f.path,
+          isEnc = PQ.selected.has(f.path),
+          folder = f.relative && f.relative.includes('/') ? ' · ' + f.relative.slice(0, f.relative.lastIndexOf('/')) : '';
+        const action = isRef
+          ? `<button type="button" data-act="unref" aria-pressed="true" title="Chosen as the reference of the new comparison">Reference ✓</button>`
+          : isEnc
+            ? `<button type="button" data-act="unenc" aria-pressed="true" title="Chosen as an encode of the new comparison">Encode ✓</button>`
+            : m.effective_role === 'reference'
+              ? `<button type="button" data-act="ref">Use as reference</button>`
+              : `<button type="button" data-act="enc">Add as encode</button>`;
+        return `<tr data-path="${esc(f.path)}"${isRef || isEnc ? ' class="lib-in-use"' : ''}><td class="lib-pick"><input type="checkbox" data-pick ${PQ.libPicked.has(f.path) ? 'checked' : ''} aria-label="Select ${esc(name)}"/></td>
+<td class="wrap lib-name"><b>${esc(name)}</b>${m.reference ? ` <span class="badge">ID ${esc(m.reference)}</span>` : ''}<small class="mono">${esc(f.name)} · ${esc(f.root_label || f.root)}${esc(folder)}</small>${m.description ? `<small class="lib-desc">${esc(m.description)}</small>` : ''}</td>
+<td>${pqRoleChip(m.effective_role)}</td><td class="wrap lib-tags">${pqTags(m.tags)}</td><td class="num">${fmtBytes(f.size)}</td><td class="mono">${fmtTime(f.mtime)}</td>
+<td class="nowrap lib-actions">${action}${Lib.available ? `<button type="button" data-act="edit" aria-expanded="${PQ.editing === f.path}">Edit</button>` : ''}${f.kinds?.ts ? '<button type="button" data-act="ts" title="Transport analysis of this file in TS Analyzer">TS</button>' : ''}${f.delete_api === '/api/library/file' ? `<button type="button" data-act="delete" class="danger-text" aria-label="Delete ${esc(name)}" title="Delete this file">×</button>` : ''}</td></tr>${PQ.editing === f.path ? pqEditRow(f) : ''}`;
+      })
+      .join('') || `<tr><td colspan="7" class="muted-text">No file matches the filters. <button type="button" class="link" data-act="clear-filters">Clear filters</button></td></tr>`;
+  $('#pq-lib-all').checked = shown.length > 0 && shown.every((f) => PQ.libPicked.has(f.path));
+  pqLibSelbar();
+  const edit = $('#pq-lib-rows .lib-edit-row');
+  if (edit && !edit.contains(document.activeElement) && PQ.focusEdit) {
+    PQ.focusEdit = false;
+    edit.querySelector('[data-k="title"]').focus();
+  }
+}
+function pqLibBindEmpty() {
+  $$('#pq-lib-empty [data-empty]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const what = b.dataset.empty;
+        if (what === 'retry') return loadPq();
+        if (what === 'copy') return pqShowCopyHint();
+        pqPickUpload(what);
+      }),
+  );
+}
+function pqEditRow(f) {
+  const m = f.meta || {},
+    auto = Lib.roots.find((r) => r.id === f.root)?.default_role;
+  return `<tr class="lib-edit-row" data-edit="${esc(f.path)}"><td></td><td colspan="6"><div class="lib-edit" role="group" aria-label="Edit ${esc(mediaName(f))}">
+<label>Name<input data-k="title" maxlength="120" value="${esc(m.title || '')}" placeholder="${esc(mediaStem(f.name))}"/></label>
+<label>Role<select data-k="role"><option value="">Automatic${auto ? ` (${PQ_ROLES[auto] || auto})` : ''}</option>${Object.entries(PQ_ROLES).map(([k, v]) => `<option value="${k}" ${m.role === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+<label>Tags<input data-k="tags" list="pq-tag-list" value="${esc((m.tags || []).join(', '))}" placeholder="comma separated"/></label>
+<label>ID / ticket<input data-k="reference" maxlength="64" value="${esc(m.reference || '')}"/></label>
+<label class="lib-edit-desc">Description<textarea data-k="description" rows="2" maxlength="2000">${esc(m.description || '')}</textarea></label>
+<div class="lib-edit-actions"><span class="pq-warn" data-err role="alert"></span><button type="button" data-act="more">Encoder settings…</button><button type="button" data-act="cancel-edit">Cancel</button><button type="button" class="primary" data-act="save-edit">Save</button></div></div></td></tr>`;
+}
+function pqLibSelbar() {
+  const n = PQ.libPicked.size;
+  $('#pq-lib-selbar').classList.toggle('hidden', !n);
+  $('#pq-lib-selcount').textContent = `${n} selected`;
+  $$('#pq-lib-selbar [data-bulk="tag-add"], #pq-lib-selbar [data-bulk="tag-remove"], #pq-bulk-role, #pq-bulk-tag').forEach((el) => (el.disabled = !Lib.available));
+}
+async function pqSaveEdit(path) {
+  const row = $(`#pq-lib-rows .lib-edit-row[data-edit="${CSS.escape(path)}"]`),
+    val = (k) => row.querySelector(`[data-k="${k}"]`).value;
+  const body = {path, title: val('title').trim(), reference: val('reference').trim(), description: val('description'), role: val('role'), tags: pqParseTags(val('tags'))};
+  try {
+    const saved = await api('/api/library/meta', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const f = Lib.byPath.get(path);
+    if (f) f.meta = {...f.meta, ...saved};
+    PQ.editing = null;
+    toast(`Saved ${mediaName(f || {path})}`);
+    await loadLibrary(); // facets and roles
+    $(`#pq-lib-rows tr[data-path="${CSS.escape(path)}"] [data-act="edit"]`)?.focus();
+  } catch (e) {
+    row.querySelector('[data-err]').textContent = e.message;
+  }
+}
+function pqEditMore(path) {
+  const f = Lib.byPath.get(path);
+  if (!f) return;
+  openMetaDialog({
+    heading: 'File details',
+    file: f.path,
+    meta: f.meta,
+    extended: true,
+    autoRole: Lib.roots.find((r) => r.id === f.root)?.default_role,
+    submit: 'Save',
+    onSave: async (data) => {
+      await api('/api/library/meta', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({path, ...data})});
+      PQ.editing = null;
+      toast(`Saved ${data.title || mediaStem(f.name)}`);
+      await loadLibrary();
+    },
+  });
+}
+async function pqDeleteFile(path) {
+  const f = Lib.byPath.get(path);
+  if (!f || !confirm(`Delete ${mediaName(f)} (${fmtBytes(f.size)})?\n\n${f.path}\n\nThe file is removed from the server. This cannot be undone. Comparisons already made keep their results.`)) return;
+  try {
+    await api('/api/library/file', {method: 'DELETE', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({path})});
+    PQ.selected.delete(path);
+    PQ.libPicked.delete(path);
+    if ($('#pq-reference').value === path) $('#pq-reference').value = '';
+    toast(`Deleted ${f.name}`);
+    await loadLibrary();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+$('#pq-lib-rows').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-act]');
+  if (!button) return;
+  const act = button.dataset.act,
+    path = button.closest('[data-path], [data-edit]')?.dataset.path || button.closest('[data-edit]')?.dataset.edit;
+  if (act === 'clear-filters') {
+    $('#pq-lib-q').value = $('#pq-lib-role').value = $('#pq-lib-tag').value = $('#pq-lib-root').value = '';
+    return renderPqLibrary();
+  }
+  if (act === 'ref') return pqSetReference(path, true);
+  if (act === 'unref') return pqSetReference('', false);
+  if (act === 'enc') return togglePqOutput(path, true);
+  if (act === 'unenc') return togglePqOutput(path, false);
+  if (act === 'ts') return pqTransport(path);
+  if (act === 'delete') return pqDeleteFile(path);
+  if (act === 'edit') {
+    PQ.editing = PQ.editing === path ? null : path;
+    PQ.focusEdit = !!PQ.editing;
+    return renderPqLibrary();
+  }
+  if (act === 'cancel-edit') {
+    PQ.editing = null;
+    renderPqLibrary();
+    return $(`#pq-lib-rows tr[data-path="${CSS.escape(path)}"] [data-act="edit"]`)?.focus();
+  }
+  if (act === 'save-edit') return pqSaveEdit(path);
+  if (act === 'more') return pqEditMore(path);
+});
+$('#pq-lib-rows').addEventListener('keydown', (event) => {
+  const row = event.target.closest('.lib-edit-row');
+  if (!row) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    row.querySelector('[data-act="cancel-edit"]').click();
+  } else if (event.key === 'Enter' && event.target.tagName === 'INPUT') {
+    event.preventDefault();
+    pqSaveEdit(row.dataset.edit);
+  }
+});
+$('#pq-lib-rows').addEventListener('change', (event) => {
+  if (!event.target.matches('[data-pick]')) return;
+  const path = event.target.closest('[data-path]').dataset.path;
+  event.target.checked ? PQ.libPicked.add(path) : PQ.libPicked.delete(path);
+  $('#pq-lib-all').checked = pqLibShown().every((f) => PQ.libPicked.has(f.path));
+  pqLibSelbar();
+});
+$('#pq-lib-all').onchange = () => {
+  for (const f of pqLibShown()) $('#pq-lib-all').checked ? PQ.libPicked.add(f.path) : PQ.libPicked.delete(f.path);
+  renderPqLibrary();
+};
+['#pq-lib-q', '#pq-lib-role', '#pq-lib-tag', '#pq-lib-root'].forEach((id) => ($(id)[id === '#pq-lib-q' ? 'oninput' : 'onchange'] = renderPqLibrary));
+async function pqBulk(body, done) {
+  try {
+    const r = await api('/api/library/meta/bulk', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({paths: [...PQ.libPicked], ...body})});
+    toast(`${done} on ${r.updated} file${r.updated === 1 ? '' : 's'}`);
+    await loadLibrary();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+$('#pq-lib-selbar').addEventListener('click', (event) => {
+  const what = event.target.closest('button[data-bulk]')?.dataset.bulk;
+  if (!what) return;
+  const paths = [...PQ.libPicked],
+    tag = $('#pq-bulk-tag').value.trim();
+  if (what === 'clear') {
+    PQ.libPicked.clear();
+    return renderPqLibrary();
+  }
+  if (what === 'reference') {
+    if (paths.length !== 1) return toast('Tick exactly one file to use it as the reference');
+    return pqSetReference(paths[0], true);
+  }
+  if (what === 'encodes') {
+    const ref = $('#pq-reference').value;
+    paths.filter((p) => p !== ref).forEach((p) => togglePqOutput(p, true));
+    return pqScrollToForm();
+  }
+  if (!tag) return $('#pq-bulk-tag').focus(), toast('Type the tag first');
+  pqBulk(what === 'tag-add' ? {tags_add: [tag]} : {tags_remove: [tag]}, what === 'tag-add' ? `Tag "${tag}" added` : `Tag "${tag}" removed`);
+});
+$('#pq-bulk-role').onchange = () => {
+  const role = $('#pq-bulk-role').value;
+  $('#pq-bulk-role').value = '';
+  if (role) pqBulk({role}, `Role set to ${PQ_ROLES[role].toLowerCase()}`);
+};
+$('#pq-bulk-tag').onkeydown = (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    $('#pq-lib-selbar [data-bulk="tag-add"]').click();
+  }
+};
+
+/* ---- add files (tus uploads into the PQ folders; W5/W9 may add import and upload-server items to #pq-add-menu) */
+function pqMenu(open) {
+  const menu = $('#pq-add-menu'),
+    button = $('#pq-add-files');
+  menu.hidden = !open;
+  button.setAttribute('aria-expanded', String(open));
+  if (open) menu.querySelector('[role="menuitem"]')?.focus();
+}
+$('#pq-add-files').onclick = () => pqMenu($('#pq-add-menu').hidden);
+$('#pq-add-menu').addEventListener('keydown', (event) => {
+  const items = $$('#pq-add-menu [role="menuitem"]'),
+    i = items.indexOf(document.activeElement);
+  if (event.key === 'Escape') {
+    pqMenu(false);
+    $('#pq-add-files').focus();
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    items[(i + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+  } else if (event.key === 'Tab') pqMenu(false);
+});
+document.addEventListener('click', (event) => {
+  if (!$('#pq-add-menu').hidden && !event.target.closest('.pq-menu-wrap')) pqMenu(false);
+});
+$('#pq-add-menu').addEventListener('click', (event) => {
+  const item = event.target.closest('[role="menuitem"]');
+  if (!item) return;
+  pqMenu(false);
+  if (item.dataset.upload) pqPickUpload(item.dataset.upload);
+  else if (item.dataset.menu === 'copy-hint') pqShowCopyHint();
+});
+function pqPickUpload(target) {
+  PQ.uploadTarget = target;
+  $('#pq-upload-file').click();
+}
+function pqUpload(file, meta, target) {
+  tusUpload(file, meta, target).then(
+    async () => {
+      toast(`Uploaded ${meta.title || file.name}`);
+      await loadLibrary();
+    },
+    (e) => e.message !== 'cancelled' && toast(e.message),
+  );
+}
+$('#pq-upload-file').onchange = async (event) => {
+  const files = [...event.target.files],
+    target = PQ.uploadTarget,
+    role = {'pq-references': 'reference', 'pq-outputs': 'encode'}[target] || '';
+  event.target.value = '';
+  if (!files.length) return;
+  if (!(await tusAvailable())) return pqShowCopyHint('This server does not accept uploads from the browser.');
+  if (files.length > 1) {
+    files.forEach((f) => pqUpload(f, {title: mediaStem(f.name)}, target));
+    return toast(`${files.length} uploads started; name and tag them in the library when they are done`);
+  }
+  const f = files[0];
+  openMetaDialog({
+    heading: `Upload to ${TUS_TARGETS[target] || target}`,
+    file: `${f.name} · ${fmtBytes(f.size)}`,
+    meta: {title: mediaStem(f.name), role},
+    extended: true,
+    autoRole: role,
+    submit: 'Upload',
+    onSave: async (data) => pqUpload(f, data, target),
+  });
+};
+
+/* ---- new comparison: 1 reference, 2 encodes, 3 settings */
 function pqProbe(path) {
   if (!PQ.probes.has(path))
     PQ.probes.set(path, api('/api/pq/probe?path=' + encodeURIComponent(path)).catch((e) => {
@@ -7461,13 +7943,60 @@ function pqProbe(path) {
     }));
   return PQ.probes.get(path);
 }
+function renderPqForm() {
+  const reference = $('#pq-reference'),
+    current = reference.value,
+    option = (f) => `<option value="${esc(f.path)}">${esc(mediaName(f))}${f.meta?.title ? ` · ${esc(f.name)}` : ''} · ${fmtBytes(f.size)}</option>`;
+  const refs = Lib.files.filter((f) => f.meta?.effective_role === 'reference'),
+    others = Lib.files.filter((f) => f.meta?.effective_role !== 'reference');
+  reference.innerHTML =
+    `<option value="">${Lib.files.length ? 'Choose the master…' : 'No files yet: add a master first'}</option>` +
+    (refs.length ? `<optgroup label="References">${refs.map(option).join('')}</optgroup>` : '') +
+    (others.length ? `<optgroup label="${refs.length ? 'Other files' : 'All files'}">${others.map(option).join('')}</optgroup>` : '');
+  if (current && !Lib.byPath.has(current)) reference.insertAdjacentHTML('beforeend', `<option value="${esc(current)}">${esc(mediaStem(current))}</option>`);
+  reference.value = current;
+  renderPqOutputs();
+  renderPqSelected();
+}
+function renderPqOutputs() {
+  const refPath = $('#pq-reference').value,
+    ref = Lib.byPath.get(refPath),
+    filter = $('#pq-output-filter').value.trim().toLowerCase(),
+    all = $('#pq-all-roles').checked,
+    sameTags = $('#pq-same-tags').checked,
+    refTags = new Set((ref?.meta?.tags || []).map((t) => t.toLowerCase()));
+  $('#pq-same-tags').disabled = !refTags.size;
+  $('#pq-same-tags').parentElement.title = refTags.size ? '' : 'The reference has no tags';
+  const candidates = Lib.files.filter((f) => f.path !== refPath);
+  const shown = candidates.filter((f) => {
+    const m = f.meta || {};
+    if (!all && !PQ.selected.has(f.path) && !['encode', 'capture', ''].includes(m.effective_role || '')) return false;
+    if (sameTags && refTags.size && !(m.tags || []).some((t) => refTags.has(t.toLowerCase()))) return false;
+    return !filter || [mediaName(f), f.name, ...(m.tags || [])].join(' ').toLowerCase().includes(filter);
+  });
+  $('#pq-outputs').innerHTML = shown.length
+    ? shown
+        .map((f) => `<label class="check pq-pick"><input type="checkbox" value="${esc(f.path)}" ${PQ.selected.has(f.path) ? 'checked' : ''}/><span><b>${esc(mediaName(f))}</b> ${pqRoleChip(f.meta?.effective_role)}${pqTags(f.meta?.tags)}<small class="mono">${esc(f.name)} · ${fmtBytes(f.size)} · ${fmtTime(f.mtime)}</small></span></label>`)
+        .join('')
+    : `<p class="muted-text pq-empty-line">${candidates.length ? `No ${all ? '' : 'encode or capture '}file matches.${all ? '' : ' Tick “Show all files” to pick any file.'}` : 'Add encodes to the library first (Add files ▸ Upload encodes).'}</p>`;
+}
+$('#pq-outputs').addEventListener('change', (event) => {
+  if (event.target.matches('input[type="checkbox"]')) togglePqOutput(event.target.value, event.target.checked);
+});
 async function togglePqOutput(path, on) {
+  if (!path) return;
   if (!on) {
     PQ.selected.delete(path);
-    return renderPqSelected();
+    return pqFormChanged();
   }
-  PQ.selected.set(path, {stream: null, scan: 'auto', info: null});
-  renderPqSelected();
+  if (PQ.selected.has(path)) return;
+  if (path === $('#pq-reference').value) return toast('This file is the reference; choose another reference first');
+  if (PQ.selected.size >= PQ.maxOutputs) {
+    pqFormChanged();
+    return toast(`At most ${PQ.maxOutputs} encodes per comparison set`);
+  }
+  PQ.selected.set(path, {stream: null, scan: 'auto', info: null, adv: false});
+  pqFormChanged();
   try {
     const info = await pqProbe(path),
       item = PQ.selected.get(path);
@@ -7476,139 +8005,539 @@ async function togglePqOutput(path, on) {
   } catch (e) {
     toast(e.message);
     PQ.selected.delete(path);
-    renderPqFiles();
   }
+  pqFormChanged();
+}
+function pqFormChanged() {
+  renderPqOutputs();
   renderPqSelected();
+  if (!$('#pq-lib-wrap').classList.contains('hidden') && !$('#pq-lib-rows').contains(document.activeElement?.closest('.lib-edit-row'))) {
+    const focused = document.activeElement?.closest('#pq-lib-rows tr[data-path]')?.dataset.path,
+      act = document.activeElement?.dataset?.act;
+    renderPqLibrary();
+    if (focused && act) $(`#pq-lib-rows tr[data-path="${CSS.escape(focused)}"] .lib-actions button`)?.focus();
+  }
 }
 function renderPqSelected() {
-  const scans = {auto: 'Scan: auto', progressive: 'Progressive', tff: 'Interlaced TFF', bff: 'Interlaced BFF'};
-  $('#pq-selected').innerHTML = [...PQ.selected]
-    .map(([path, item]) => `<div data-path="${esc(path)}"><span title="${esc(path)}">${esc(path.split('/').pop())}${item.info ? '' : ' · reading…'}</span><select data-k="stream" aria-label="Video stream">${(item.info?.streams || []).map((s) => `<option value="${s.index}" ${s.index === item.stream ? 'selected' : ''}>${esc(pqStream(s))}</option>`).join('')}</select><select data-k="scan" aria-label="Scan">${Object.entries(scans).map(([value, text]) => `<option value="${value}" ${value === item.scan ? 'selected' : ''}>${text}</option>`).join('')}</select></div>`)
-    .join('');
-  $$('#pq-selected select').forEach(
-    (select) =>
-      (select.onchange = () => {
-        const item = PQ.selected.get(select.closest('[data-path]').dataset.path);
-        item[select.dataset.k] = select.dataset.k === 'stream' ? +select.value : select.value;
-      }),
-  );
+  $('#pq-selected').innerHTML = PQ.selected.size
+    ? [...PQ.selected]
+        .map(([path, item]) => {
+          const f = Lib.byPath.get(path) || {path, name: path.split('/').pop()},
+            s = item.info?.streams.find((x) => x.index === item.stream);
+          return `<div class="pq-enc" data-path="${esc(path)}"><div class="pq-enc-main"><b title="${esc(f.name)}">${esc(mediaName(f))}</b><small class="mono">${item.info ? esc(s ? pqStreamShort(s) : 'no video stream') : 'reading…'}${item.info?.streams.length > 1 ? ` · stream #${item.stream} of ${item.info.streams.length}` : ''}</small></div>
+<details class="pq-adv pq-enc-adv" ${item.adv ? 'open' : ''}><summary>Advanced</summary><div class="field-row"><label>Video stream<select data-k="stream">${(item.info?.streams || []).map((x) => `<option value="${x.index}" ${x.index === item.stream ? 'selected' : ''}>${esc(pqStream(x))}</option>`).join('')}</select></label><label>Scan<select data-k="scan">${Object.entries(PQ_SCANS).map(([value, text]) => `<option value="${value}" ${value === item.scan ? 'selected' : ''}>${text}</option>`).join('')}</select></label></div></details>
+<button type="button" class="icon pq-enc-remove" data-remove aria-label="Remove ${esc(mediaName(f))} from the comparison" title="Remove">×</button></div>`;
+        })
+        .join('')
+    : '<p class="muted-text pq-empty-line">No encode chosen yet. Tick files below, or press “Add as encode” in the library.</p>';
+  $$('#pq-selected .pq-enc').forEach((row) => {
+    const item = PQ.selected.get(row.dataset.path);
+    row.querySelector('details').ontoggle = (e) => (item.adv = e.target.open);
+    row.querySelectorAll('select').forEach((select) => (select.onchange = () => {
+      item[select.dataset.k] = select.dataset.k === 'stream' ? +select.value : select.value;
+      if (select.dataset.k === 'stream') renderPqSelected();
+    }));
+    row.querySelector('[data-remove]').onclick = () => {
+      const next = row.nextElementSibling || row.previousElementSibling;
+      togglePqOutput(row.dataset.path, false);
+      (next && $(`#pq-selected .pq-enc[data-path="${CSS.escape(next.dataset.path || '')}"] [data-remove]`) || $('#pq-output-filter')).focus();
+    };
+  });
+  pqUpdateSteps();
 }
-$('#pq-reference').onchange = async () => {
+function pqAvgRun() {
+  const done = PQ.jobs.filter((j) => j.status === 'complete' && j.started && j.finished).slice(0, 10);
+  return done.length ? done.reduce((s, j) => s + (j.finished - j.started), 0) / done.length : null;
+}
+function pqUpdateSteps() {
+  const refPath = $('#pq-reference').value,
+    refReady = !!refPath && $('#pq-ref-stream').value !== '',
+    items = [...PQ.selected.values()],
+    ready = items.filter((i) => i.stream != null).length,
+    n = items.length;
+  $('#pq-step-1').classList.toggle('done', refReady);
+  $('#pq-step-2').classList.toggle('done', n > 0 && ready === n);
+  $('#pq-step-3').classList.toggle('done', refReady && n > 0 && ready === n);
+  let text = '';
+  if (!refPath) text = 'Step 1: choose the master to compare against.';
+  else if (!refReady) text = 'Reading the reference…';
+  else if (!n) text = 'Step 2: add at least one encode.';
+  else if (ready < n) text = `Reading ${n - ready} encode${n - ready === 1 ? '' : 's'}…`;
+  else {
+    const avg = pqAvgRun(),
+      ahead = PQ.jobs.filter((j) => j.status === 'queued' || j.status === 'running').length;
+    text = `${n} comparison${n === 1 ? '' : 's'}${ahead ? ` after ${ahead} already queued or running` : ', starts right away'}.`;
+    text += avg ? ` Recent comparisons took about ${pqDur(avg)} each, so expect results in about ${pqDur(avg * (n + ahead))}.` : ' Time depends on length and resolution; you can leave this page meanwhile.';
+  }
+  $('#pq-estimate').textContent = text;
+  const submit = $('#pq-submit');
+  submit.disabled = !(refReady && n && ready === n);
+  submit.textContent = PQ.appendTo ? `Add ${n || ''} to the set`.replace('  ', ' ') : n > 1 ? `Start ${n} comparisons` : 'Start comparison';
+  const note = $('#pq-append-note');
+  note.classList.toggle('hidden', !PQ.appendTo);
+  if (PQ.appendTo) {
+    note.innerHTML = `Adding to the set <b>${esc(PQ.appendTo.name)}</b>. <button type="button" class="link" id="pq-append-cancel">Start a new set instead</button>`;
+    $('#pq-append-cancel').onclick = () => {
+      PQ.appendTo = null;
+      $('#pq-set-name').disabled = false;
+      pqUpdateSteps();
+    };
+  }
+  $('#pq-set-name').disabled = !!PQ.appendTo;
+  $('#pq-set-name').placeholder = refPath ? `e.g. ${pqSideName({path: refPath, name: refPath})} ladder ${new Date().toISOString().slice(0, 10)}` : 'e.g. Ladder test 2026-11-21';
+}
+async function pqSetReference(path, scroll) {
+  $('#pq-reference').value = path;
+  await pqReferenceChanged();
+  if (scroll) pqScrollToForm();
+}
+async function pqReferenceChanged() {
   const path = $('#pq-reference').value;
-  PQ.selected.delete(path);
-  renderPqFiles();
+  if (PQ.selected.delete(path)) toast('The new reference was removed from the encodes');
+  pqFormChanged();
   $('#pq-ref-stream').innerHTML = '';
   $('#pq-ref-info').textContent = path ? 'Reading…' : '';
+  pqUpdateSteps();
   if (!path) return;
   try {
     const info = await pqProbe(path);
+    if ($('#pq-reference').value !== path) return;
     $('#pq-ref-stream').innerHTML = info.streams.map((s) => `<option value="${s.index}">${esc(pqStream(s))}</option>`).join('');
-    $('#pq-ref-info').textContent = `${info.format} · ${info.duration ? fmtSec(info.duration) : 'unknown duration'}${info.streams.length ? '' : ' · no video stream'}`;
+    const s = info.streams[0],
+      f = Lib.byPath.get(path);
+    $('#pq-ref-info').innerHTML = `${s ? esc(pqStreamShort(s)) : '<span class="pq-warn">no video stream</span>'} · ${esc(info.format || '')} · ${info.duration ? fmtSec(info.duration) : 'unknown duration'}${info.streams.length > 1 ? ` · ${info.streams.length} video streams (see Stream and scan)` : ''}${f?.meta?.tags?.length ? ' · ' + pqTags(f.meta.tags) : ''}`;
   } catch (e) {
-    $('#pq-ref-info').textContent = e.message;
+    $('#pq-ref-info').innerHTML = `<span class="pq-warn">${esc(e.message)}</span>`;
   }
+  pqUpdateSteps();
+}
+function pqScrollToForm() {
+  pqFormOpen(true);
+  $('#pq-new').scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+function pqFormOpen(open) {
+  $('#pq-form').classList.toggle('hidden', !open);
+  $('#pq-new-toggle').setAttribute('aria-expanded', String(open));
+  $('#pq-new-toggle').textContent = open ? 'Hide' : 'Show';
+}
+$('#pq-new-toggle').onclick = () => pqFormOpen($('#pq-form').classList.contains('hidden'));
+$('#pq-new-btn').onclick = () => {
+  pqScrollToForm();
+  $('#pq-reference').focus({preventScroll: true});
 };
-$('#pq-output-filter').oninput = renderPqFiles;
-$('#pq-refresh').onclick = loadPq;
+$('#pq-reference').onchange = pqReferenceChanged;
+$('#pq-ref-stream').onchange = pqUpdateSteps;
+$('#pq-output-filter').oninput = renderPqOutputs;
+$('#pq-same-tags').onchange = $('#pq-all-roles').onchange = renderPqOutputs;
+$('#pq-refresh').onclick = () => {
+  PQR.checked = false;
+  loadPq();
+};
+function pqResetForm() {
+  $('#pq-reference').value = '';
+  PQ.selected.clear();
+  PQ.appendTo = null;
+  $('#pq-set-name').value = '';
+  $('#pq-form').elements.manual_offset_s.value = '';
+  pqReferenceChanged();
+}
+$('#pq-reset').onclick = pqResetForm;
+function pqSnapshot(path) {
+  const m = Lib.byPath.get(path)?.meta;
+  return m && Lib.available ? {title: m.title || '', role: m.effective_role || '', tags: m.tags || [], settings: m.settings || []} : undefined;
+}
 $('#pq-form').onsubmit = async (e) => {
   e.preventDefault();
   const f = e.target.elements,
-    outputs = [...PQ.selected].map(([path, item]) => ({path, stream: item.stream, scan: item.scan}));
-  if (!f.reference.value || f.ref_stream.value === '') return toast('Choose the reference and its video stream');
-  if (!outputs.length) return toast('Tick at least one output');
-  if (outputs.some((o) => o.stream == null)) return toast('Wait until every output has been read');
-  const body = {reference: {path: f.reference.value, stream: +f.ref_stream.value, scan: f.ref_scan.value},
-    outputs, model: f.model.value, max_duration_s: +f.max_duration_s.value, extended: f.extended.checked};
+    outputs = [...PQ.selected].map(([path, item]) => ({path, stream: item.stream, scan: item.scan, meta: pqSnapshot(path)}));
+  if (!f.reference.value || f.ref_stream.value === '') return toast('Choose the reference and wait until it has been read');
+  if (!outputs.length) return toast('Add at least one encode');
+  if (outputs.some((o) => o.stream == null)) return toast('Wait until every encode has been read');
+  const duration = +f.max_duration_s.value;
+  if (!(duration >= 5 && duration <= PQ.maxSeconds)) {
+    f.max_duration_s.focus();
+    return toast(`Compare between 5 and ${PQ.maxSeconds} seconds`);
+  }
+  const body = {reference: {path: f.reference.value, stream: +f.ref_stream.value, scan: f.ref_scan.value, meta: pqSnapshot(f.reference.value)},
+    outputs, model: f.model.value, max_duration_s: duration, extended: f.extended.checked};
+  if (PQ.appendTo) body.batch = PQ.appendTo.batch;
+  else body.batch_name = f.batch_name.value.trim();
   if (f.manual_offset_s.value.trim() !== '') body.manual_offset_s = +f.manual_offset_s.value;
+  $('#pq-submit').disabled = true;
   try {
     const created = await api('/api/pq/jobs', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-    toast(`${created.length} comparison(s) queued`);
+    const batch = created[0]?.batch || created[0]?.id;
+    toast(`${created.length} comparison${created.length === 1 ? '' : 's'} queued`);
     PQ.selected.clear();
-    renderPqFiles();
+    PQ.appendTo = null;
+    $('#pq-set-name').value = '';
+    pqFormChanged();
+    PQ.openSets.add(batch);
     await loadPqJobs();
+    $(`#pq-sets .pq-set[data-set="${CSS.escape(batch)}"]`)?.scrollIntoView({behavior: 'smooth', block: 'center'});
   } catch (x) {
     toast(x.message);
+    pqUpdateSteps();
   }
 };
+
+/* ---- comparison sets (jobs grouped by batch; old jobs without batch are their own set) */
 async function loadPqJobs() {
   clearTimeout(PQ.timer);
   try {
     PQ.jobs = await api('/api/pq/jobs');
-  } catch {
+  } catch (e) {
+    if (!PQ.jobs.length) $('#pq-sets').innerHTML = `<p class="pq-warn">Comparisons could not be read: ${esc(e.message)}</p>`;
     return;
   }
-  renderPqJobs();
+  const sig = PQ.jobs.map((j) => `${j.id}:${j.status}:${j.batch_name || ''}:${j.summary?.vmaf ?? ''}`).join('|');
+  // keep a half-typed set name: no full re-render while a text field of the sets has focus
+  const typing = document.activeElement?.closest('#pq-sets') && document.activeElement.matches('input:not([type="checkbox"]), textarea');
+  if (sig !== PQ.sig && !typing) {
+    PQ.sig = sig;
+    renderPqSets();
+  } else pqUpdateProgress();
+  pqUpdateSteps();
   if (PQ.jobs.some((j) => j.status === 'queued' || j.status === 'running') && $('#quality').classList.contains('active'))
     PQ.timer = setTimeout(loadPqJobs, 2000);
 }
-function renderPqJobs() {
-  const n = (v, d) => (v == null ? '—' : fmtNum(v, d));
-  $('#pq-jobs').innerHTML =
-    PQ.jobs
-      .map((j) => {
-        const s = j.summary || {},
-          done = j.status === 'complete',
-          status =
-            j.status === 'running'
-              ? `<span class="pq-bar"><i style="width:${Math.round(j.progress * 100)}%"></i></span>${Math.round(j.progress * 100)}%`
-              : j.status === 'failed'
-                ? `<span class="pq-warn">failed: ${esc(j.error || '')}</span>`
-                : esc(j.status);
-        return `<tr data-id="${esc(j.id)}"><td>${done ? `<input type="checkbox" data-overlay aria-label="Show in graph" ${PQ.overlay.has(j.id) ? 'checked' : ''}/>` : ''}</td><td class="mono">${fmtTime(j.created)}</td><td class="wrap">${esc(j.reference.name)}</td><td class="wrap">${esc(j.output.name)}${s.output_format ? `<br><small>${esc(s.output_format)}</small>` : ''}</td><td class="wrap">${status}${s.events ? ` · <span class="pq-warn">${s.events} sync event(s)</span>` : ''}</td><td class="num"><b>${n(s.vmaf, 2)}</b></td><td class="num">${n(s.vmaf_harmonic, 2)}</td><td class="num">${n(s.vmaf_p5, 2)}</td><td class="num">${n(s.vmaf_min, 2)}</td><td class="num">${n(s.psnr_y, 2)}</td><td class="num">${n(s.ssim, 4)}</td><td class="num">${n(s.ms_ssim, 4)}</td><td class="nowrap">${done ? '<button data-act="view">View</button> <button data-act="csv">CSV</button> ' : ''}<button data-act="delete" class="danger-text" title="${j.status === 'running' ? 'Cancel and delete' : 'Delete'}">×</button></td></tr>`;
+function pqPhase(p) {
+  return p < 0.25 ? 'Reading reference' : p < 0.4 ? 'Reading encode' : p < 0.45 ? 'Aligning' : 'Scoring';
+}
+function pqEta(job) {
+  if (!job.started) return null;
+  const elapsed = Date.now() / 1000 - job.started;
+  if (elapsed < 120 || job.progress <= 0.05) return null;
+  return (elapsed / job.progress) * (1 - job.progress);
+}
+function pqQueue() {
+  const queued = PQ.jobs.filter((j) => j.status === 'queued').sort((a, b) => a.created - b.created);
+  return new Map(queued.map((j, i) => [j.id, i + 1]));
+}
+function pqRunText(j) {
+  const eta = pqEta(j),
+    elapsed = j.started ? Date.now() / 1000 - j.started : 0;
+  return `<b>${pqPhase(j.progress)}</b> ${Math.round(j.progress * 100)}% · ${eta != null ? `about ${pqDur(eta)} left` : elapsed < 120 ? 'estimating time left…' : `running for ${pqDur(elapsed)}`}`;
+}
+function pqSets() {
+  const sets = new Map(),
+    queue = pqQueue();
+  for (const j of PQ.jobs) {
+    const key = j.batch || j.id;
+    if (!sets.has(key)) sets.set(key, {key, batch: j.batch || null, jobs: []});
+    sets.get(key).jobs.push(j);
+  }
+  return [...sets.values()]
+    .map((s) => {
+      const jobs = s.jobs,
+        done = jobs.filter((j) => j.status === 'complete'),
+        best = Math.max(...done.map((j) => j.summary?.vmaf ?? -Infinity)),
+        refs = [...new Set(jobs.map((j) => j.reference.path))],
+        first = jobs[jobs.length - 1];
+      const order = {complete: 0, running: 1, queued: 2, failed: 3};
+      jobs.sort((a, b) => order[a.status] - order[b.status] || (b.summary?.vmaf ?? 0) - (a.summary?.vmaf ?? 0) || (queue.get(a.id) || 0) - (queue.get(b.id) || 0));
+      const name = first.batch_name || (jobs.length === 1 ? `${pqSideName(first.output)} vs ${pqSideName(first.reference)}` : `${jobs.length} encodes vs ${pqSideName(first.reference)}`);
+      return {...s, name, named: !!first.batch_name, done, best: isFinite(best) ? best : null, refs, first, queue,
+        created: Math.max(...jobs.map((j) => j.created)), running: jobs.filter((j) => j.status === 'running').length,
+        queued: jobs.filter((j) => j.status === 'queued').length, failed: jobs.filter((j) => j.status === 'failed').length,
+        progress: jobs.reduce((sum, j) => sum + (j.status === 'running' ? j.progress : j.status === 'queued' ? 0 : 1), 0) / jobs.length};
+    })
+    .sort((a, b) => b.created - a.created);
+}
+function pqSetStatus(s) {
+  const n = s.jobs.length,
+    parts = [];
+  if (s.done.length === n) parts.push(`<span class="chip-status chip-ok">${n === 1 ? 'complete' : `all ${n} complete`}</span>`);
+  else parts.push(`<span class="chip-status">${s.done.length} of ${n} done</span>`);
+  if (s.running) parts.push(`<span class="chip-status chip-run">running</span>`);
+  if (s.queued) parts.push(`<span class="chip-status">${s.queued} queued</span>`);
+  if (s.failed) parts.push(`<span class="chip-status chip-bad">${s.failed} failed</span>`);
+  return parts.join('');
+}
+function renderPqSets() {
+  const box = $('#pq-sets'),
+    q = $('#pq-sets-q').value.trim().toLowerCase();
+  if (!PQ.jobs.length) {
+    box.innerHTML = `<div class="lib-empty"><h3>No comparisons yet</h3><p>Choose a master and its encodes in <b>New comparison</b>, then press Start. Results appear here, ranked, while they run.</p><div class="lib-empty-actions"><button type="button" data-empty-new>Start a comparison</button></div></div>`;
+    box.querySelector('[data-empty-new]').onclick = () => $('#pq-new-btn').click();
+    pqPickedButtons();
+    return;
+  }
+  const focusKey = pqFocusKey();
+  const all = pqSets(),
+    sets = all.filter((s) => !q || [s.name, ...s.jobs.flatMap((j) => [pqSideName(j.output), pqSideName(j.reference), j.output.name, j.reference.name])].join(' ').toLowerCase().includes(q));
+  const first = !PQ.seenSets.size;
+  for (const s of all) {
+    if (!PQ.seenSets.has(s.key) && (first ? s === all[0] || s.running || s.queued : true)) PQ.openSets.add(s.key);
+    PQ.seenSets.add(s.key);
+  }
+  const shown = sets.slice(0, PQ.setLimit),
+    n = (v, d) => (v == null ? '—' : fmtNum(v, d));
+  box.innerHTML =
+    shown
+      .map((s) => {
+        const refName = s.refs.length === 1 ? pqSideName(s.first.reference) : `${s.refs.length} references`;
+        const rows = s.jobs
+          .map((j) => {
+            const sm = j.summary || {},
+              meta = pqSideMeta(j.output),
+              rank = j.status === 'complete' && s.done.length > 1 ? s.done.slice().sort((a, b) => (b.summary?.vmaf ?? 0) - (a.summary?.vmaf ?? 0)).indexOf(j) + 1 : '';
+            const delta = j.status === 'complete' && s.best != null && sm.vmaf != null ? (s.best - sm.vmaf < 0.005 ? (s.done.length > 1 ? '<span class="chip-status chip-ok">best</span>' : '') : `−${fmtNum(s.best - sm.vmaf, 2)}`) : '';
+            const status =
+              j.status === 'complete'
+                ? `complete${sm.events ? ` · <span class="pq-warn">${sm.events} sync event${sm.events === 1 ? '' : 's'}</span>` : ''}${sm.warnings ? ` · <span class="pq-warn">${sm.warnings} warning${sm.warnings === 1 ? '' : 's'}</span>` : ''}`
+                : j.status === 'running'
+                  ? `<div class="pq-run" data-progress="${esc(j.id)}"><span class="pq-bar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(j.progress * 100)}"><i style="width:${Math.round(j.progress * 100)}%"></i></span><span class="pq-run-text">${pqRunText(j)}</span></div>`
+                  : j.status === 'queued'
+                    ? `queued · ${s.queue.get(j.id) === 1 ? 'next in line' : `#${s.queue.get(j.id)} in line`}`
+                    : '<span class="chip-status chip-bad">failed</span>';
+            return `<tr data-id="${esc(j.id)}" class="pq-row-${j.status}"><td><input type="checkbox" data-pick aria-label="Tick ${esc(pqSideName(j.output))}" ${PQ.picked.has(j.id) ? 'checked' : ''} ${j.status === 'complete' ? '' : 'disabled'}/></td>
+<td class="num">${rank}</td><td class="wrap pq-enc-cell"><b title="${esc(j.output.name)}">${esc(pqSideName(j.output))}</b> ${pqTags(meta.tags)}<small class="mono">${esc(j.output.name)}${sm.output_format ? ' · ' + esc(sm.output_format) : ''}</small></td>
+<td class="wrap">${status}</td><td class="num"><b>${n(sm.vmaf, 2)}</b></td><td class="num">${delta}</td><td class="num">${n(sm.vmaf_harmonic, 2)}</td><td class="num">${n(sm.vmaf_p5, 2)}</td><td class="num">${n(sm.vmaf_min, 2)}</td><td class="num">${n(sm.psnr_y, 2)}</td><td class="num">${n(sm.ssim, 4)}</td><td class="num">${n(sm.ms_ssim, 4)}</td>
+<td class="nowrap">${j.status === 'complete' ? '<button type="button" data-act="view">View</button><button type="button" data-act="csv" title="Per-picture scores as CSV">CSV</button>' : ''}${pqTsOk(j.output.path) ? '<button type="button" data-act="ts" title="Transport analysis of this encode in TS Analyzer">TS</button>' : ''}<button type="button" data-act="delete" class="danger-text" aria-label="${j.status === 'running' ? 'Cancel and delete' : 'Delete'} ${esc(pqSideName(j.output))}" title="${j.status === 'running' ? 'Cancel and delete' : 'Delete'}">×</button></td></tr>${
+              j.status === 'failed'
+                ? `<tr class="pq-fail-row" data-id="${esc(j.id)}"><td></td><td colspan="12"><details><summary>Why it failed</summary><pre class="pq-error">${esc(j.error || 'no message')}</pre></details><button type="button" data-act="rerun">Re-run</button></td></tr>`
+                : ''
+            }`;
+          })
+          .join('');
+        const active = s.running || s.queued;
+        return `<details class="pq-set${active ? ' pq-set-active' : ''}" data-set="${esc(s.key)}" ${PQ.openSets.has(s.key) ? 'open' : ''}>
+<summary><span class="pq-set-title"><b class="pq-set-name">${esc(s.name)}</b><span class="pq-set-meta">reference <b>${esc(refName)}</b> · ${esc(pqModelShort(s.first.model))} · ${fmtTime(s.created)}</span></span><span class="pq-set-status">${pqSetStatus(s)}${active ? `<span class="pq-bar pq-set-bar" data-set-bar="${esc(s.key)}"><i style="width:${Math.round(s.progress * 100)}%"></i></span>` : ''}</span></summary>
+<div class="pq-set-body">${PQ.renaming === s.key ? `<form class="pq-rename" data-rename="${esc(s.key)}"><label>Set name<input name="name" maxlength="120" value="${esc(s.first.batch_name || '')}" placeholder="${esc(s.name)}"/></label><button type="submit" class="primary">Save</button><button type="button" data-act="rename-cancel">Cancel</button></form>` : ''}
+<div class="table-wrap"><table class="pq-set-table"><thead><tr><th><span class="sr-only">Tick</span></th><th class="num" title="Rank by mean VMAF">#</th><th>Encode</th><th>Status</th><th class="num" title="Mean VMAF">VMAF</th><th class="num" title="Distance to the best mean VMAF of this set">Δ best</th><th class="num" title="Harmonic mean: weights bad pictures more">Harm.</th><th class="num" title="5th percentile: the worst 5% of pictures are at or below">5%</th><th class="num">Min</th><th class="num">PSNR-Y</th><th class="num">SSIM</th><th class="num">MS-SSIM</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>
+<div class="pq-set-actions">${s.done.length ? '<button type="button" class="primary" data-act="set-view">View results</button>' : ''}${s.done.length && PQR.available ? '<button type="button" data-act="set-report">Report…</button>' : ''}<button type="button" data-act="set-add">Add encodes</button>${s.failed ? `<button type="button" data-act="set-rerun">Re-run failed (${s.failed})</button>` : ''}${s.batch ? '<button type="button" data-act="set-rename">Rename</button>' : ''}<span class="spacer"></span><button type="button" class="danger-text" data-act="set-delete">${active ? 'Cancel and delete set' : 'Delete set'}</button></div></div></details>`;
       })
-      .join('') || '<tr><td colspan="13" class="muted-text">No comparisons yet.</td></tr>';
-  $$('#pq-jobs tr[data-id]').forEach((row) => {
-    const id = row.dataset.id,
-      job = PQ.jobs.find((j) => j.id === id);
-    const box = row.querySelector('[data-overlay]');
-    if (box)
-      box.onchange = () => {
-        const first = PQ.jobs.find((j) => PQ.overlay.has(j.id));
-        if (box.checked && first && (first.reference.path !== job.reference.path || first.model !== job.model)) {
-          box.checked = false;
-          return toast('Only comparisons of the same reference and viewing model can be overlaid');
-        }
-        box.checked ? PQ.overlay.add(id) : PQ.overlay.delete(id);
-        showPqResults();
-      };
-    row.querySelectorAll('[data-act]').forEach(
-      (button) =>
-        (button.onclick = async () => {
-          if (button.dataset.act === 'csv') location.href = `/api/pq/jobs/${encodeURIComponent(id)}/csv`;
-          if (button.dataset.act === 'view') {
-            PQ.overlay = new Set(PQ.jobs.filter((j) => j.status === 'complete' && j.reference.path === job.reference.path && j.model === job.model).map((j) => j.id));
-            renderPqJobs();
-            await showPqResults();
-            $('#pq-result').scrollIntoView({behavior: 'smooth'});
-          }
-          if (button.dataset.act === 'delete') {
-            if (!confirm(job.status === 'running' ? 'Cancel this comparison and delete it?' : 'Delete this comparison?')) return;
-            try {
-              await api(`/api/pq/jobs/${encodeURIComponent(id)}`, {method: 'DELETE'});
-              PQ.overlay.delete(id);
-              PQ.results.delete(id);
-              await loadPqJobs();
-              showPqResults();
-            } catch (e) {
-              toast(e.message);
-            }
-          }
-        }),
-    );
+      .join('') +
+    (sets.length > shown.length ? `<div class="pq-more"><button type="button" id="pq-more-sets">Show ${Math.min(15, sets.length - shown.length)} older sets (${sets.length - shown.length} more)</button></div>` : '') +
+    (!sets.length ? '<p class="muted-text">No set matches the filter.</p>' : '');
+  $$('#pq-sets details.pq-set').forEach((d) => (d.ontoggle = () => (d.open ? PQ.openSets.add(d.dataset.set) : PQ.openSets.delete(d.dataset.set))));
+  if ($('#pq-more-sets')) $('#pq-more-sets').onclick = () => {
+    PQ.setLimit += 15;
+    renderPqSets();
+  };
+  const rename = $('#pq-sets .pq-rename');
+  if (rename) {
+    const input = rename.elements.name;
+    if (PQ.focusRename) {
+      PQ.focusRename = false;
+      input.focus();
+      input.select();
+    }
+    rename.onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api(`/api/pq/batches/${encodeURIComponent(rename.dataset.rename)}`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name: input.value.trim()})});
+        PQ.renaming = null;
+        toast('Set renamed');
+        PQ.sig = '';
+        await loadPqJobs();
+      } catch (x) {
+        toast(x.message);
+      }
+    };
+    input.onkeydown = (e) => e.key === 'Escape' && (e.preventDefault(), rename.querySelector('[data-act="rename-cancel"]').click());
+  }
+  pqRestoreFocus(focusKey);
+  pqPickedButtons();
+}
+/* The 2 s refresh re-renders the sets; keep keyboard focus on the same control. */
+function pqFocusKey() {
+  const el = document.activeElement;
+  if (!el || !$('#pq-sets').contains(el)) return null;
+  return {set: el.closest('[data-set]')?.dataset.set, id: el.closest('tr[data-id]')?.dataset.id, act: el.dataset.act, pick: el.matches('[data-pick]'), summary: el.tagName === 'SUMMARY'};
+}
+function pqRestoreFocus(key) {
+  if (!key) return;
+  const set = key.set && $(`#pq-sets [data-set="${CSS.escape(key.set)}"]`);
+  if (!set) return;
+  const scope = key.id ? set.querySelector(`tr[data-id="${CSS.escape(key.id)}"]`) || set : set;
+  const el = key.summary ? set.querySelector('summary') : key.pick ? scope.querySelector('[data-pick]') : key.act && scope.querySelector(`[data-act="${key.act}"]`);
+  el?.focus({preventScroll: true});
+}
+function pqUpdateProgress() {
+  for (const j of PQ.jobs) {
+    if (j.status !== 'running') continue;
+    const el = $(`#pq-sets [data-progress="${CSS.escape(j.id)}"]`);
+    if (!el) continue;
+    el.querySelector('i').style.width = Math.round(j.progress * 100) + '%';
+    el.querySelector('.pq-bar').setAttribute('aria-valuenow', Math.round(j.progress * 100));
+    el.querySelector('.pq-run-text').innerHTML = pqRunText(j);
+  }
+  for (const s of pqSets()) {
+    const bar = $(`#pq-sets [data-set-bar="${CSS.escape(s.key)}"] i`);
+    if (bar) bar.style.width = Math.round(s.progress * 100) + '%';
+  }
+}
+function pqPickedButtons() {
+  for (const id of [...PQ.picked]) if (!PQ.jobs.some((j) => j.id === id && j.status === 'complete')) PQ.picked.delete(id);
+  const n = PQ.picked.size;
+  $('#pq-show-picked').disabled = !n;
+  $('#pq-show-picked').textContent = n ? `Show ${n} ticked` : 'Show ticked';
+  $('#pq-report-picked').disabled = !n;
+}
+function pqSetOf(key) {
+  return pqSets().find((s) => s.key === key);
+}
+async function pqRerun(job) {
+  const side = (x) => ({path: x.path, stream: x.stream, scan: x.scan, ...(x.meta ? {meta: x.meta} : {})});
+  const body = {reference: side(job.reference), outputs: [side(job.output)], model: job.model, max_duration_s: job.max_duration_s, extended: !!job.extended};
+  if (job.manual_offset_s != null) body.manual_offset_s = job.manual_offset_s;
+  if (job.allow_rate_conversion) body.allow_rate_conversion = true;
+  if (job.anchors?.length) body.anchors = job.anchors;
+  if (job.batch) body.batch = job.batch;
+  else body.batch_name = job.batch_name || '';
+  await api('/api/pq/jobs', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  await api(`/api/pq/jobs/${encodeURIComponent(job.id)}`, {method: 'DELETE'});
+}
+function pqAppend(s) {
+  const j = s.first,
+    f = $('#pq-form').elements;
+  PQ.appendTo = s.batch ? {batch: s.batch, name: s.name} : null;
+  if (!s.batch) $('#pq-set-name').value = s.name;
+  f.model.value = j.model;
+  f.max_duration_s.value = j.max_duration_s;
+  f.extended.checked = !!j.extended;
+  f.manual_offset_s.value = j.manual_offset_s ?? '';
+  pqSetReference(j.reference.path, true).then(() => {
+    if ($('#pq-ref-stream').querySelector(`option[value="${j.reference.stream}"]`)) $('#pq-ref-stream').value = j.reference.stream;
+    $('#pq-ref-scan').value = j.reference.scan || 'auto';
+    pqUpdateSteps();
+    $('#pq-output-filter').focus({preventScroll: true});
   });
 }
-async function showPqResults() {
-  const ids = PQ.jobs.filter((j) => PQ.overlay.has(j.id) && j.status === 'complete').map((j) => j.id);
-  $('#pq-result').classList.toggle('hidden', !ids.length);
-  if (!ids.length) return;
+$('#pq-sets').addEventListener('change', (event) => {
+  if (!event.target.matches('[data-pick]')) return;
+  const id = event.target.closest('tr[data-id]').dataset.id;
+  event.target.checked ? PQ.picked.add(id) : PQ.picked.delete(id);
+  pqPickedButtons();
+});
+$('#pq-sets').addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-act]');
+  if (!button) return;
+  const act = button.dataset.act,
+    setKey = button.closest('[data-set]')?.dataset.set,
+    s = setKey && pqSetOf(setKey),
+    id = button.closest('tr[data-id]')?.dataset.id,
+    job = id && PQ.jobs.find((j) => j.id === id);
   try {
-    for (const id of ids) if (!PQ.results.has(id)) PQ.results.set(id, (await api(`/api/pq/jobs/${encodeURIComponent(id)}`)).result);
+    if (act === 'view') await showPqResults(s.done.map((j) => j.id), {title: s.name, focus: id});
+    else if (act === 'csv') location.href = `/api/pq/jobs/${encodeURIComponent(id)}/csv`;
+    else if (act === 'ts') await pqTransport(job.output.path);
+    else if (act === 'delete') {
+      if (!confirm(job.status === 'running' ? `Cancel the comparison of ${pqSideName(job.output)} and delete it?` : `Delete the comparison of ${pqSideName(job.output)}?`)) return;
+      await api(`/api/pq/jobs/${encodeURIComponent(id)}`, {method: 'DELETE'});
+      pqForget([id]);
+      await loadPqJobs();
+    } else if (act === 'rerun') {
+      await pqRerun(job);
+      toast('Comparison queued again');
+      await loadPqJobs();
+    } else if (act === 'set-view') await showPqResults(s.done.map((j) => j.id), {title: s.name});
+    else if (act === 'set-report') pqReportOpen(s.done.map((j) => j.id), s.named ? s.name : '');
+    else if (act === 'set-add') pqAppend(s);
+    else if (act === 'set-rerun') {
+      for (const j of s.jobs.filter((x) => x.status === 'failed')) await pqRerun(j);
+      toast(`${s.failed} comparison${s.failed === 1 ? '' : 's'} queued again`);
+      await loadPqJobs();
+    } else if (act === 'set-rename') {
+      PQ.renaming = setKey;
+      PQ.focusRename = true;
+      renderPqSets();
+    } else if (act === 'rename-cancel') {
+      PQ.renaming = null;
+      renderPqSets();
+      $(`#pq-sets [data-set="${CSS.escape(setKey)}"] [data-act="set-rename"]`)?.focus();
+    } else if (act === 'set-delete') {
+      const active = s.running + s.queued;
+      if (!confirm(`Delete the set “${s.name}” and its ${s.jobs.length} comparison${s.jobs.length === 1 ? '' : 's'}?${active ? `\n\n${active} comparison${active === 1 ? ' is' : 's are'} still queued or running and will be cancelled.` : ''}\n\nThe files stay in the library.`)) return;
+      if (s.batch) await api(`/api/pq/batches/${encodeURIComponent(s.batch)}`, {method: 'DELETE'});
+      else for (const j of s.jobs) await api(`/api/pq/jobs/${encodeURIComponent(j.id)}`, {method: 'DELETE'});
+      pqForget(s.jobs.map((j) => j.id));
+      toast('Set deleted');
+      await loadPqJobs();
+    }
   } catch (e) {
+    toast(e.message);
+  }
+});
+function pqForget(ids) {
+  let shown = false;
+  for (const id of ids) {
+    shown = PQ.overlay.delete(id) || shown;
+    PQ.results.delete(id);
+    PQ.picked.delete(id);
+  }
+  if (shown) showPqResults([...PQ.overlay], {title: PQ.resultTitle, scroll: false});
+}
+$('#pq-sets-q').oninput = renderPqSets;
+$('#pq-show-picked').onclick = () => showPqResults([...PQ.picked], {title: `${PQ.picked.size} ticked comparisons`});
+$('#pq-report-picked').onclick = () => pqReportOpen([...PQ.picked], '');
+
+/* ---- TS Analyzer links (cycle 20 W7a). W7b (TR 101 290 markers on the per-picture chart) is not built: the TS analysis
+   keeps only counts and the first occurrence per error, on a PCR clock that is not the encode's picture timeline. */
+async function pqOpenWith(path) {
+  show('quality');
+  await loadPq();
+  const local = state.files.find((f) => f.path === path),
+    f = Lib.byPath.get(path) || Lib.files.find((x) => x.name === path.split('/').pop() && (!local || x.size === local.size));
+  if (!f) return toast('This file cannot be compared: it is not a video file in a picture-quality location');
+  if (f.meta?.effective_role === 'reference') await pqSetReference(f.path, true);
+  else {
+    await togglePqOutput(f.path, true);
+    pqScrollToForm();
+  }
+  toast(`${mediaName(f)} added as ${f.meta?.effective_role === 'reference' ? 'the reference' : 'an encode'}`);
+}
+async function pqTransport(path) {
+  const name = path.split('/').pop();
+  try {
+    const list = await api('/api/analyses?limit=500'),
+      hit = list.find((a) => a.path === path) || list.find((a) => a.path.split('/').pop() === name);
+    if (hit) {
+      show('analysis');
+      return openReport(hit.id);
+    }
+    if (!confirm(`${name} has no transport analysis yet. Analyze it now in TS Analyzer?`)) return;
+    show('analysis');
+    await analyzePath(path);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+$('#analyze-compare-pq').onclick = () => $('#analyze-file').value && pqOpenWith($('#analyze-file').value);
+
+/* ---- results */
+async function showPqResults(ids, opts = {}) {
+  ids = ids.filter((id) => PQ.jobs.some((j) => j.id === id && j.status === 'complete'));
+  PQ.overlay = new Set(ids);
+  $('#pq-result').classList.toggle('hidden', !ids.length);
+  if (!ids.length) {
+    PQ.rows = [];
+    return;
+  }
+  PQ.resultTitle = opts.title || '';
+  $('#pq-result-title').textContent = 'Loading results…';
+  try {
+    await Promise.all(ids.filter((id) => !PQ.results.has(id)).map(async (id) => PQ.results.set(id, (await api(`/api/pq/jobs/${encodeURIComponent(id)}`)).result)));
+  } catch (e) {
+    $('#pq-result-title').textContent = 'Results';
     return toast(e.message);
   }
-  PQ.rows = ids.map((id, i) => ({id, job: PQ.jobs.find((j) => j.id === id), r: PQ.results.get(id), color: COLORS[i % COLORS.length]}));
+  const job = (id) => PQ.jobs.find((j) => j.id === id);
+  ids.sort((a, b) => (job(b).summary?.vmaf ?? 0) - (job(a).summary?.vmaf ?? 0));
+  PQ.rows = ids.map((id, i) => ({id, job: job(id), r: PQ.results.get(id), color: COLORS[i % COLORS.length]}));
   renderPqResults();
+  if (opts.scroll !== false) $('#pq-result').scrollIntoView({behavior: 'smooth', block: 'start'});
 }
+function pqBitrate(row) {
+  const f = Lib.byPath.get(row.r.output.path) || Lib.byPath.get(row.job?.output.path),
+    o = row.r.output,
+    duration = o.duration || (o.pictures && o.rate ? o.pictures / o.rate : null);
+  return f && duration ? (f.size * 8) / duration : null;
+}
+const pqRate = (bps) => (bps == null ? '—' : bps >= 1e6 ? fmtNum(bps / 1e6, bps >= 1e7 ? 1 : 2) + ' Mb/s' : Math.round(bps / 1e3) + ' kb/s');
+const pqRowName = (row) => pqSideName(row.job?.output || row.r.output);
 function renderPqResults() {
   const rows = PQ.rows,
     first = rows[0].r,
@@ -7618,42 +8547,155 @@ function renderPqResults() {
     button.disabled = !has(button.dataset.metric);
     button.title = button.disabled ? 'Not computed: tick "Also VMAF NEG and MS-SSIM" when starting the comparison' : '';
   });
-  if (!has(PQ.metric)) {
-    PQ.metric = 'vmaf';
-    $$('#pq-metric button').forEach((b) => b.classList.toggle('active', b.dataset.metric === 'vmaf'));
-  }
-  $('#pq-result-title').textContent = `Reference: ${first.reference.name}`;
-  $('#pq-result-note').textContent = `${first.model_label} · compared at ${first.compare.width}×${first.compare.height} ${first.compare.bit_depth}-bit · x axis: output time · hover for per-picture values`;
-  $('#pq-legend').innerHTML = rows.map((row) => `<label><i${swatch(row.color)}></i>${esc(row.r.output.name)}</label>`).join('');
-  const align = (r) => r.alignment;
-  $('#pq-details').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Output</th><th>Format</th><th class="num">Pictures</th><th class="num">VMAF mean</th><th class="num">Harmonic</th><th class="num">1%</th><th class="num">5%</th><th class="num">Min</th><th class="num">VMAF NEG</th><th class="num">PSNR Y / Cb / Cr</th><th class="num">SSIM</th><th class="num">MS-SSIM</th><th class="num">Offset</th></tr></thead><tbody>${rows
-    .map(({r, color}) => {
-      const s = r.summary;
-      return `<tr><td><i class="pq-dot"${swatch(color)}></i> ${esc(r.output.name)}</td><td>${r.output.width}×${r.output.height}${r.output.interlaced ? 'i' : 'p'} ${fmtNum(r.output.rate / (r.output.interlaced ? 2 : 1), 3)} ${esc(r.output.codec || '')}</td><td class="num">${r.compare.frames}</td><td class="num"><b>${n(s.vmaf.mean)}</b></td><td class="num">${n(s.vmaf.harmonic_mean)}</td><td class="num">${n(s.vmaf.p1)}</td><td class="num">${n(s.vmaf.p5)}</td><td class="num">${n(s.vmaf.min)}</td><td class="num">${n(s.vmaf_neg?.mean)}</td><td class="num">${n(s.psnr_y.mean)} / ${n(s.psnr_cb.mean)} / ${n(s.psnr_cr.mean)}</td><td class="num">${n(s.ssim.mean, 4)}</td><td class="num">${n(s.ms_ssim?.mean, 4)}</td><td class="num">${align(r).offset_s != null ? fmtNum(align(r).offset_s, 3) + ' s' : '—'}</td></tr>`;
+  if (!has(PQ.metric)) PQ.metric = 'vmaf';
+  $$('#pq-metric button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.metric === PQ.metric);
+    b.setAttribute('aria-pressed', String(b.dataset.metric === PQ.metric));
+  });
+  const refs = [...new Set(rows.map(({r}) => r.reference.path))],
+    models = [...new Set(rows.map(({r}) => r.model))];
+  $('#pq-result-title').textContent = PQ.resultTitle || `Reference: ${pqSideName(rows[0].job?.reference || first.reference)}`;
+  $('#pq-result-note').textContent = `${rows.length} encode${rows.length === 1 ? '' : 's'} · reference ${refs.length === 1 ? pqSideName(rows[0].job?.reference || first.reference) : `${refs.length} different references`} · ${models.length === 1 ? first.model_label : 'different viewing models: scores are not comparable'} · compared at ${first.compare.width}×${first.compare.height} ${first.compare.bit_depth}-bit`;
+  $('#pq-legend').innerHTML = rows.map((row) => `<label title="${esc(row.r.output.name)}"><i${swatch(row.color)}></i>${esc(pqRowName(row))}</label>`).join('');
+  const best = Math.max(...rows.map(({r}) => r.summary.vmaf.mean));
+  $('#pq-details').innerHTML = `<div class="table-wrap"><table class="pq-summary"><thead><tr><th class="num">#</th><th>Encode</th><th>Format</th><th class="num" title="File size × 8 / duration">Bitrate</th><th class="num">Pictures</th><th class="num">VMAF mean</th><th class="num" title="Distance to the best mean VMAF">Δ best</th><th class="num">Harmonic</th><th class="num">1%</th><th class="num">5%</th><th class="num">Min</th><th class="num">VMAF NEG</th><th class="num">PSNR Y / Cb / Cr</th><th class="num">SSIM</th><th class="num">MS-SSIM</th><th class="num">Offset</th></tr></thead><tbody>${rows
+    .map((row, i) => {
+      const {r, color} = row,
+        s = r.summary,
+        meta = pqSideMeta(row.job?.output || r.output),
+        d = best - s.vmaf.mean;
+      return `<tr><td class="num">${i + 1}</td><td class="wrap pq-enc-cell"><i class="pq-dot"${swatch(color)}></i> <b>${esc(pqRowName(row))}</b> ${pqRoleChip(meta.effective_role || meta.role)}${pqTags(meta.tags)}<small class="mono">${esc(r.output.name)}</small></td><td>${r.output.width}×${r.output.height}${r.output.interlaced ? 'i' : 'p'} ${fmtNum(r.output.rate / (r.output.interlaced ? 2 : 1), 3)} ${esc(r.output.codec || '')}</td><td class="num">${pqRate(pqBitrate(row))}</td><td class="num">${r.compare.frames}</td><td class="num"><b>${n(s.vmaf.mean)}</b></td><td class="num">${rows.length > 1 ? (d < 0.005 ? '<span class="chip-status chip-ok">best</span>' : '−' + fmtNum(d, 2)) : ''}</td><td class="num">${n(s.vmaf.harmonic_mean)}</td><td class="num">${n(s.vmaf.p1)}</td><td class="num">${n(s.vmaf.p5)}</td><td class="num">${n(s.vmaf.min)}</td><td class="num">${n(s.vmaf_neg?.mean)}</td><td class="num">${n(s.psnr_y.mean)} / ${n(s.psnr_cb?.mean)} / ${n(s.psnr_cr?.mean)}</td><td class="num">${n(s.ssim.mean, 4)}</td><td class="num">${n(s.ms_ssim?.mean, 4)}</td><td class="num">${r.alignment.offset_s != null ? fmtNum(r.alignment.offset_s, 3) + ' s' : '—'}</td></tr>`;
     })
     .join('')}</tbody></table></div>${rows
-    .map(({r, color}) => {
-      const a = align(r);
-      return `<details class="pq-detail"><summary><i class="pq-dot"${swatch(color)}></i> ${esc(r.output.name)}: alignment, processing and warnings${r.warnings.length || a.events.length ? ` <span class="pq-warn">(${r.warnings.length + a.events.length})</span>` : ''}</summary>
-<p><b>Alignment:</b> ${a.manual ? 'manual offset, refined' : 'automatic'}, content match ${fmtNum(a.similarity, 4)} (next candidate ${fmtNum(a.separation, 4)} lower); reference starts ${fmtNum(a.offset_s, 3)} s ahead of the output; compared at ${fmtNum(a.rate, 3)} pictures/s${a.ref_step > 1 ? `, every ${a.ref_step}${a.ref_step === 2 ? 'nd' : 'th'} reference picture (phase ${a.phase})` : ''}${a.dis_step > 1 ? `, every ${a.dis_step}${a.dis_step === 2 ? 'nd' : 'th'} output picture (phase ${a.phase})` : ''}.</p>
-${a.events.length ? `<p class="pq-warn"><b>Sync events:</b> ${a.events.map((e) => `${esc(e.text)} at ${fmtSec(e.time)}`).join('; ')}. Pictures are re-paired after each event; the scores show what a viewer saw.</p>` : '<p>No pictures missing or repeated in the output.</p>'}
+    .map((row) => {
+      const {r, color} = row,
+        a = r.alignment,
+        meta = pqSideMeta(row.job?.output || r.output),
+        events = a.events || [];
+      return `<details class="pq-detail"><summary><i class="pq-dot"${swatch(color)}></i> ${esc(pqRowName(row))}: details, alignment and warnings${r.warnings.length || events.length ? ` <span class="pq-warn">(${r.warnings.length + events.length})</span>` : ''}</summary>
+${meta.description ? `<p class="capture-desc">${esc(meta.description)}</p>` : ''}${meta.settings?.length ? `<dl class="pq-settings">${meta.settings.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : ''}
+<p><b>Alignment:</b> ${a.manual ? 'manual offset, refined' : 'automatic'}, content match ${fmtNum(a.similarity, 4)}${a.separation != null ? ` (next candidate ${fmtNum(a.separation, 4)} lower)` : ''}; reference starts ${fmtNum(a.offset_s, 3)} s ahead of the encode; compared at ${fmtNum(a.rate, 3)} pictures/s${a.ref_step > 1 ? `, every ${a.ref_step}${a.ref_step === 2 ? 'nd' : 'th'} reference picture (phase ${a.phase})` : ''}${a.dis_step > 1 ? `, every ${a.dis_step}${a.dis_step === 2 ? 'nd' : 'th'} encode picture (phase ${a.phase})` : ''}.</p>
+${events.length ? `<p class="pq-warn"><b>Sync events:</b> ${events.map((e) => `${esc(e.text)} at ${fmtSec(e.time)}`).join('; ')}. Pictures are re-paired after each event; the scores show what a viewer saw.</p>` : '<p>No pictures missing or repeated in the encode.</p>'}
 ${r.warnings.map((w) => `<p class="pq-warn">⚠ ${esc(w)}</p>`).join('')}
-<p><b>Reference:</b> ${esc(r.reference.name)} · ${r.reference.width}×${r.reference.height} ${esc(r.reference.codec || '')} ${r.reference.bit_depth}-bit · ${r.reference.interlaced ? `interlaced ${r.reference.parity.toUpperCase()}` : 'progressive'} (${esc(r.reference.source)})<br><code>${esc(r.reference.filters)}</code></p>
-<p><b>Output:</b> ${esc(r.output.name)} · ${r.output.width}×${r.output.height} ${esc(r.output.codec || '')} ${r.output.bit_depth}-bit · ${r.output.interlaced ? `interlaced ${r.output.parity.toUpperCase()}` : 'progressive'} (${esc(r.output.source)})<br><code>${esc(r.output.filters)}</code></p>
-<p><b>Scorer:</b> <code>${esc(r.compare.vmaf_filter)}</code> · ${r.compare.threads} threads</p></details>`;
+<p><b>Reference:</b> ${esc(pqSideName(row.job?.reference || r.reference))} (${esc(r.reference.name)}) · ${r.reference.width}×${r.reference.height} ${esc(r.reference.codec || '')} ${r.reference.bit_depth}-bit · ${r.reference.interlaced ? `interlaced ${String(r.reference.parity).toUpperCase()}` : 'progressive'} (${esc(r.reference.source)})<br><code>${esc(r.reference.filters)}</code></p>
+<p><b>Encode:</b> ${esc(r.output.name)} · ${r.output.width}×${r.output.height} ${esc(r.output.codec || '')} ${r.output.bit_depth}-bit · ${r.output.interlaced ? `interlaced ${String(r.output.parity).toUpperCase()}` : 'progressive'} (${esc(r.output.source)})<br><code>${esc(r.output.filters)}</code></p>
+<p><b>Scorer:</b> <code>${esc(r.compare.vmaf_filter)}</code> · ${r.compare.threads} threads</p>
+<p class="pq-detail-actions"><button type="button" data-csv="${esc(row.id)}">Download CSV</button>${pqTsOk(r.output.path) ? `<button type="button" data-ts="${esc(r.output.path)}">Transport analysis</button>` : ''}</p></details>`;
     })
     .join('')}`;
+  $$('#pq-details [data-csv]').forEach((b) => (b.onclick = () => (location.href = `/api/pq/jobs/${encodeURIComponent(b.dataset.csv)}/csv`)));
+  $$('#pq-details [data-ts]').forEach((b) => (b.onclick = () => pqTransport(b.dataset.ts)));
+  pqShowView(PQ.view);
+}
+const PQ_HINTS = {
+  frames: 'x: encode time · hover for per-picture values · markers on top: sync events',
+  rq: 'x: bitrate (file size × 8 / duration) · y: mean of the metric · encodes sharing their first tag are joined',
+  cdf: 'x: metric · y: share of pictures at or below · a curve further right is better; its left tail shows the worst pictures',
+};
+function pqShowView(view) {
+  PQ.view = view;
+  $$('#pq-tabs [role="tab"]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.view === view);
+    b.setAttribute('aria-selected', String(b.dataset.view === view));
+    b.tabIndex = b.dataset.view === view ? 0 : -1;
+  });
+  $('#pq-chart').classList.toggle('hidden', view !== 'frames');
+  $('#pq-chart-rq').classList.toggle('hidden', view !== 'rq');
+  $('#pq-chart-cdf').classList.toggle('hidden', view !== 'cdf');
+  $('#pq-chart-hint').textContent = PQ_HINTS[view];
   drawPqChart();
 }
+$('#pq-tabs').addEventListener('click', (event) => {
+  const tab = event.target.closest('[role="tab"]');
+  if (tab) pqShowView(tab.dataset.view);
+});
+$('#pq-tabs').addEventListener('keydown', (event) => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const tabs = $$('#pq-tabs [role="tab"]'),
+    i = tabs.findIndex((t) => t.dataset.view === PQ.view),
+    next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (i + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+  pqShowView(tabs[next].dataset.view);
+  tabs[next].focus();
+});
+$('#pq-close-result').onclick = () => {
+  PQ.overlay.clear();
+  PQ.rows = [];
+  $('#pq-result').classList.add('hidden');
+  $('#pq-sets-band').scrollIntoView({behavior: 'smooth', block: 'start'});
+};
+$('#pq-report-result').onclick = () => pqReportOpen(PQ.rows.map((r) => r.id), PQ.resultTitle);
+/* Axes shared by the three charts: grid, tick labels, axis titles. Returns pixel mappers. */
+function pqAxes(x, w, h, o) {
+  const L = 60,
+    R = 14,
+    T = 12,
+    B = 26,
+    lx = (v) => (o.xlog ? Math.log10(v) : v),
+    px = (v) => L + ((w - L - R) * (lx(v) - lx(o.x0))) / (lx(o.x1) - lx(o.x0) || 1),
+    py = (v) => T + (h - T - B) * (1 - (v - o.y0) / (o.y1 - o.y0 || 1));
+  x.font = '11px monospace';
+  x.strokeStyle = chartGrid();
+  x.fillStyle = chartAxis();
+  x.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const v = o.y0 + ((o.y1 - o.y0) * i) / 4;
+    x.beginPath();
+    x.moveTo(L, py(v));
+    x.lineTo(w - R, py(v));
+    x.stroke();
+    x.fillText(o.yfmt(v), 4, py(v) + 4);
+  }
+  for (const v of o.xticks) {
+    const X = px(v);
+    x.beginPath();
+    x.moveTo(X, T);
+    x.lineTo(X, h - B);
+    x.stroke();
+    const label = o.xfmt(v);
+    x.fillText(label, Math.max(L - 10, Math.min(X - x.measureText(label).width / 2, w - R - x.measureText(label).width)), h - 8);
+  }
+  if (o.ytitle) {
+    x.fillStyle = chartText();
+    x.fillText(o.ytitle, L + 4, T + 10);
+  }
+  return {L, R, T, B, px, py};
+}
+function pqTip(event, text) {
+  let tip = $('#pq-tip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.id = 'pq-tip';
+    tip.className = 'pq-tip';
+    tip.setAttribute('role', 'tooltip');
+    document.body.append(tip);
+  }
+  if (!text) return (tip.style.display = 'none');
+  tip.textContent = text;
+  tip.style.display = 'block';
+  tip.style.left = Math.max(8, Math.min(event.clientX + 14, innerWidth - tip.offsetWidth - 8)) + 'px';
+  tip.style.top = Math.min(event.clientY + 14, innerHeight - tip.offsetHeight - 8) + 'px';
+}
+function pqFrameAt(r, t) {
+  const times = r.frames.t;
+  let low = 0,
+    high = times.length - 1;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    times[mid] < t ? (low = mid + 1) : (high = mid);
+  }
+  return low;
+}
 function drawPqChart() {
-  const c = $('#pq-chart');
   if (!PQ.rows.length || $('#pq-result').classList.contains('hidden')) return;
+  if (PQ.view === 'rq') return drawPqRateQuality();
+  if (PQ.view === 'cdf') return drawPqCdf();
+  const c = $('#pq-chart');
   const {w, h, dpr} = sizeCanvas(c);
   if (!w) return;
   const x = c.getContext('2d');
   x.scale(dpr, dpr);
   x.clearRect(0, 0, w, h);
-  x.font = '11px monospace';
   const metric = PQ.metric;
   let t1 = 1,
     lo = Infinity,
@@ -7671,22 +8713,9 @@ function drawPqChart() {
     lo -= pad;
     hi = metric === 'psnr_y' ? hi + pad : Math.min(1, hi + pad);
   }
-  const L = 60,
-    B = 22,
-    px = (t) => L + ((w - L - 8) * t) / t1,
-    py = (v) => 10 + (h - 10 - B) * (1 - (v - lo) / (hi - lo || 1));
-  x.strokeStyle = chartGrid();
-  x.fillStyle = chartAxis();
-  for (let i = 0; i <= 4; i++) {
-    const v = lo + ((hi - lo) * i) / 4;
-    x.beginPath();
-    x.moveTo(L, py(v));
-    x.lineTo(w, py(v));
-    x.stroke();
-    x.fillText(fmtNum(v, metric.startsWith('vmaf') || metric === 'psnr_y' ? 1 : 3), 4, py(v) + 4);
-    const t = (t1 * i) / 4;
-    x.fillText(fmtSec(t).slice(0, 8), Math.min(px(t) - 25, w - 60), h - 5);
-  }
+  const ax = pqAxes(x, w, h, {x0: 0, x1: t1, y0: lo, y1: hi, xticks: [0, 1, 2, 3, 4].map((i) => (t1 * i) / 4),
+      xfmt: (t) => fmtSec(t).slice(0, 8), yfmt: (v) => fmtNum(v, metric.startsWith('vmaf') || metric === 'psnr_y' ? 1 : 3)}),
+    {L, px, py} = ax;
   for (const {r, color} of PQ.rows) {
     if (!r.frames[metric]) continue;
     const t = r.frames.t,
@@ -7716,48 +8745,448 @@ function drawPqChart() {
     flush();
     x.stroke();
     x.fillStyle = tc(color);
-    for (const event of r.alignment.events) x.fillRect(px(event.time) - 1, 2, 3, 8);
+    for (const event of r.alignment.events || []) x.fillRect(px(event.time) - 1, 2, 3, 8);
   }
-  c._pq = {L, t1, px, w};
+  const rect = () => c.getBoundingClientRect();
+  c._pq = {...ax, t1, lo, hi, w, h, metric, ctx: x,
+    tAt: (clientX) => {
+      const t = ((clientX - rect().left - L) / (w - L - ax.R)) * t1;
+      return t < 0 || t > t1 ? null : t;
+    }};
+  for (const hook of PQ.hooks.draw) hook(x, c._pq);
 }
+function drawPqRateQuality() {
+  const c = $('#pq-chart-rq'),
+    {w, h, dpr} = sizeCanvas(c);
+  if (!w) return;
+  const x = c.getContext('2d');
+  x.scale(dpr, dpr);
+  x.clearRect(0, 0, w, h);
+  const metric = PQ.metric,
+    [label, decimals] = PQ_METRICS[metric];
+  const pts = PQ.rows
+    .map((row) => {
+      const meta = pqSideMeta(row.job?.output || row.r.output);
+      return {row, bps: pqBitrate(row), y: row.r.summary[metric]?.mean, group: (meta.tags || [])[0] || ''};
+    })
+    .filter((p) => p.bps && p.y != null);
+  const missing = PQ.rows.length - pts.length;
+  $('#pq-chart-hint').textContent = PQ_HINTS.rq + (missing ? ` · ${missing} encode${missing === 1 ? '' : 's'} without a known bitrate (file no longer in the library) not shown` : '');
+  if (!pts.length) {
+    x.fillStyle = chartAxis();
+    x.font = '13px sans-serif';
+    x.fillText('No bitrate is known for these encodes (their files are no longer in the library).', 20, h / 2);
+    c._rq = null;
+    return;
+  }
+  let b0 = Math.min(...pts.map((p) => p.bps)) / 1.25,
+    b1 = Math.max(...pts.map((p) => p.bps)) * 1.15,
+    y0 = Math.min(...pts.map((p) => p.y)),
+    y1 = Math.max(...pts.map((p) => p.y));
+  const xlog = b1 / b0 > 6;
+  if (metric.startsWith('vmaf')) [y0, y1] = [Math.max(0, Math.floor((y0 - 4) / 5) * 5), Math.min(100, Math.ceil((y1 + 2) / 5) * 5)];
+  else {
+    const pad = Math.max((y1 - y0) * 0.15, metric === 'psnr_y' ? 0.5 : 0.002);
+    [y0, y1] = [y0 - pad, metric === 'psnr_y' ? y1 + pad : Math.min(1, y1 + pad)];
+  }
+  let xticks = [];
+  if (xlog) for (let e = Math.floor(Math.log10(b0)); e <= Math.ceil(Math.log10(b1)); e++) for (const m of [1, 2, 5]) {
+    const v = m * 10 ** e;
+    if (v >= b0 && v <= b1) xticks.push(v);
+  }
+  if (!xlog || xticks.length < 2) xticks = [0, 1, 2, 3, 4].map((i) => b0 + ((b1 - b0) * i) / 4);
+  const {px, py} = pqAxes(x, w, h, {x0: b0, x1: b1, y0, y1, xlog, xticks, xfmt: pqRate, yfmt: (v) => fmtNum(v, metric.startsWith('vmaf') || metric === 'psnr_y' ? 1 : 3), ytitle: `mean ${label}`});
+  const groups = new Map();
+  const anyTag = pts.some((p) => p.group);
+  for (const p of pts) {
+    const key = anyTag ? p.group : '*';
+    if (!key) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }
+  x.strokeStyle = chartAxis();
+  x.lineWidth = 1.5;
+  x.setLineDash([4, 3]);
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => a.bps - b.bps);
+    x.beginPath();
+    list.forEach((p, i) => (i ? x.lineTo(px(p.bps), py(p.y)) : x.moveTo(px(p.bps), py(p.y))));
+    x.stroke();
+  }
+  x.setLineDash([]);
+  x.font = '12px sans-serif';
+  for (const p of pts) {
+    p.X = px(p.bps);
+    p.Y = py(p.y);
+    x.fillStyle = tc(p.row.color);
+    x.beginPath();
+    x.arc(p.X, p.Y, 5, 0, Math.PI * 2);
+    x.fill();
+    const text = pqRowName(p.row).slice(0, 30),
+      tw = x.measureText(text).width;
+    x.fillStyle = chartText();
+    x.fillText(text, p.X + 8 + tw > w - 14 ? p.X - 8 - tw : p.X + 8, p.Y - 6);
+  }
+  c._rq = {pts, label, decimals};
+}
+function drawPqCdf() {
+  const c = $('#pq-chart-cdf'),
+    {w, h, dpr} = sizeCanvas(c);
+  if (!w) return;
+  const x = c.getContext('2d');
+  x.scale(dpr, dpr);
+  x.clearRect(0, 0, w, h);
+  const metric = PQ.metric,
+    [label] = PQ_METRICS[metric],
+    series = PQ.rows
+      .filter(({r}) => r.frames[metric])
+      .map((row) => {
+        row.sorted ||= {};
+        row.sorted[metric] ||= Float64Array.from(row.r.frames[metric]).sort();
+        return {row, v: row.sorted[metric]};
+      });
+  if (!series.length) return;
+  let x0 = Math.min(...series.map((s) => s.v[0])),
+    x1 = Math.max(...series.map((s) => s.v[s.v.length - 1]));
+  if (metric.startsWith('vmaf')) [x0, x1] = [Math.max(0, Math.floor(x0 / 10) * 10), 100];
+  else {
+    const pad = Math.max((x1 - x0) * 0.05, metric === 'psnr_y' ? 0.2 : 0.001);
+    [x0, x1] = [x0 - pad, metric === 'psnr_y' ? x1 + pad : Math.min(1, x1 + pad)];
+  }
+  const d = metric.startsWith('vmaf') || metric === 'psnr_y' ? 1 : 3;
+  const {px, py, L, R} = pqAxes(x, w, h, {x0, x1, y0: 0, y1: 100, xticks: [0, 1, 2, 3, 4].map((i) => x0 + ((x1 - x0) * i) / 4), xfmt: (v) => fmtNum(v, d), yfmt: (v) => Math.round(v) + '%', ytitle: `share of pictures at or below (${label})`});
+  for (const {row, v} of series) {
+    x.strokeStyle = tc(row.color);
+    x.lineWidth = 1.6;
+    x.beginPath();
+    const step = Math.max(1, Math.floor(v.length / 1200));
+    x.moveTo(px(v[0]), py(0));
+    for (let i = 0; i < v.length; i += step) x.lineTo(px(v[i]), py(((i + 1) / v.length) * 100));
+    x.lineTo(px(v[v.length - 1]), py(100));
+    x.stroke();
+  }
+  c._cdf = {series, L, R, w, x0, x1, label, d};
+}
+$('#pq-chart').addEventListener('mousemove', (event) => {
+  const plot = $('#pq-chart')._pq;
+  if (!plot) return;
+  const t = plot.tAt(event.clientX);
+  if (t == null) return pqTip(event, '');
+  const [label, decimals] = PQ_METRICS[PQ.metric];
+  const lines = PQ.rows.filter(({r}) => r.frames[PQ.metric]).map((row) => {
+    const r = row.r,
+      i = pqFrameAt(r, t);
+    return `${pqRowName(row).slice(0, 34).padEnd(34)} ${label} ${fmtNum(r.frames[PQ.metric][i], decimals)}  enc #${r.frames.output_frame[i]} ↔ ref #${r.frames.reference_frame[i]} (${fmtSec(r.frames.ref_t[i])})`;
+  });
+  pqTip(event, `encode time ${fmtSec(t)}\n` + lines.join('\n'));
+});
+$('#pq-chart').addEventListener('click', (event) => {
+  const plot = $('#pq-chart')._pq;
+  if (!plot || !PQ.hooks.click.length) return;
+  const t = plot.tAt(event.clientX);
+  if (t == null) return;
+  const hits = PQ.rows.map((row) => ({row, index: pqFrameAt(row.r, t)}));
+  for (const hook of PQ.hooks.click) hook({t, hits, event});
+});
+$('#pq-chart-rq').addEventListener('mousemove', (event) => {
+  const plot = $('#pq-chart-rq')._rq;
+  if (!plot) return;
+  const rect = $('#pq-chart-rq').getBoundingClientRect(),
+    mx = event.clientX - rect.left,
+    my = event.clientY - rect.top,
+    p = plot.pts.find((q) => Math.hypot(q.X - mx, q.Y - my) < 10);
+  pqTip(event, p ? `${pqRowName(p.row)}\n${p.row.r.output.name}\nbitrate ${pqRate(p.bps)}\nmean ${plot.label} ${fmtNum(p.y, plot.decimals)}${p.group ? `\ntag ${p.group}` : ''}` : '');
+});
+$('#pq-chart-cdf').addEventListener('mousemove', (event) => {
+  const plot = $('#pq-chart-cdf')._cdf;
+  if (!plot) return;
+  const rect = $('#pq-chart-cdf').getBoundingClientRect(),
+    v = plot.x0 + ((event.clientX - rect.left - plot.L) / (plot.w - plot.L - plot.R)) * (plot.x1 - plot.x0);
+  if (v < plot.x0 || v > plot.x1) return pqTip(event, '');
+  const lines = plot.series.map(({row, v: sorted}) => {
+    let low = 0,
+      high = sorted.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      sorted[mid] <= v ? (low = mid + 1) : (high = mid);
+    }
+    return `${pqRowName(row).slice(0, 34).padEnd(34)} ${fmtNum((low / sorted.length) * 100, 1).padStart(5)}% of pictures`;
+  });
+  pqTip(event, `${plot.label} at or below ${fmtNum(v, plot.d)}\n${lines.join('\n')}`);
+});
+['#pq-chart', '#pq-chart-rq', '#pq-chart-cdf'].forEach((id) => $(id).addEventListener('mouseleave', (event) => pqTip(event, '')));
 $$('#pq-metric button').forEach(
   (button) =>
     (button.onclick = () => {
       PQ.metric = button.dataset.metric;
-      $$('#pq-metric button').forEach((b) => b.classList.toggle('active', b === button));
+      $$('#pq-metric button').forEach((b) => {
+        b.classList.toggle('active', b === button);
+        b.setAttribute('aria-pressed', String(b === button));
+      });
       drawPqChart();
     }),
 );
-$('#pq-chart').addEventListener('mousemove', (event) => {
-  const c = $('#pq-chart'),
-    plot = c._pq;
-  let tip = $('#pq-tip');
-  if (!plot) return;
-  if (!tip) {
-    tip = document.createElement('div');
-    tip.id = 'pq-tip';
-    tip.className = 'pq-tip';
-    document.body.append(tip);
-  }
-  const rect = c.getBoundingClientRect(),
-    t = ((event.clientX - rect.left - plot.L) / (plot.w - plot.L - 8)) * plot.t1;
-  if (t < 0 || t > plot.t1) return (tip.style.display = 'none');
-  const [label, decimals] = PQ_METRICS[PQ.metric];
-  const lines = PQ.rows.filter(({r}) => r.frames[PQ.metric]).map(({r}) => {
-    const times = r.frames.t;
-    let low = 0, high = times.length - 1;
-    while (low < high) {
-      const mid = (low + high) >> 1;
-      times[mid] < t ? (low = mid + 1) : (high = mid);
+
+/* ---- reports (cycle 20 W6 API, section 7; feature-detected: without /api/pq/reports/capabilities the buttons stay hidden) */
+const PQR = {available: false, checked: false, caps: {formats: [], thumbnails: false}, templates: [], reports: [], timer: null};
+const PQR_SECTIONS = [
+  ['cover', 'Cover page with title and notes', {notes: true}],
+  ['metadata', 'File details: names, descriptions, encoder settings', {fields: ['title', 'description', 'reference', 'role', 'tags', 'settings', 'origin', 'sha256', 'format']}],
+  ['summary_table', 'Summary table', {stats: ['mean', 'harmonic_mean', 'p1', 'p5', 'min', 'max'], sort: 'vmaf', delta_to_best: true}],
+  ['rate_quality', 'Rate-quality chart', {}],
+  ['per_frame', 'Per-picture chart', {smoothing_s: 0, one_chart_per_encode: false}],
+  ['distribution', 'Distribution (share of pictures at or below)', {}],
+  ['worst_segments', 'Worst segments', {count: 5, window_s: 2.0, thumbnails: false}],
+  ['thresholds', 'Pass / warn thresholds', {pass: 93, warn: 85}],
+  ['alignment', 'Alignment and sync events', {warnings: true, sync_events: true}],
+  ['method', 'Method and scorer settings', {}],
+];
+const PQR_FORMATS = {html: 'HTML (self-contained page)', pdf: 'PDF', xlsx: 'Excel (XLSX)', csv: 'CSV (zip)'};
+const PQR_BUILTIN = [
+  {id: 'builtin-summary', builtin: true, template: {version: 1, name: 'Summary', paper: 'letter', orientation: 'portrait', title: '{set name}', metrics: ['vmaf', 'psnr_y', 'ssim'],
+    sections: ['cover', 'metadata', 'summary_table', 'rate_quality', 'thresholds'], formats: ['html']}},
+  {id: 'builtin-full', builtin: true, template: {version: 1, name: 'Full technical', paper: 'letter', orientation: 'landscape', title: '{set name}', metrics: ['vmaf', 'vmaf_neg', 'psnr_y', 'psnr_cb', 'psnr_cr', 'ssim', 'ms_ssim'],
+    sections: PQR_SECTIONS.map(([type]) => type), formats: ['html', 'xlsx']}},
+  {id: 'builtin-data', builtin: true, template: {version: 1, name: 'Data only', paper: 'letter', orientation: 'portrait', title: '{set name}', metrics: ['vmaf', 'psnr_y', 'ssim'], sections: ['summary_table'], formats: ['csv', 'xlsx']}},
+];
+const pqrList = (data, key) => (Array.isArray(data) ? data : data?.[key] || []);
+async function pqReportDetect() {
+  if (PQR.checked) return;
+  PQR.checked = true;
+  let available = false;
+  try {
+    const r = await fetch('/api/pq/reports/capabilities');
+    if (r.ok) {
+      PQR.caps = {formats: ['html', 'csv', 'xlsx'], thumbnails: false, ...(await r.json())};
+      available = true;
     }
-    return `${r.output.name.slice(0, 32).padEnd(32)} ${label} ${fmtNum(r.frames[PQ.metric][low], decimals)}  out #${r.frames.output_frame[low]} ↔ ref #${r.frames.reference_frame[low]} (${fmtSec(r.frames.ref_t[low])})`;
+  } catch {
+    /* no report API on this server */
+  }
+  const changed = available !== PQR.available;
+  PQR.available = available;
+  $$('.pq-report-btn').forEach((b) => b.classList.toggle('hidden', !available));
+  $('#pq-reports').classList.toggle('hidden', !available);
+  if (changed) renderPqSets();
+  if (available) {
+    loadPqReportTemplates();
+    loadPqReports();
+  }
+}
+async function loadPqReportTemplates() {
+  try {
+    const list = pqrList(await api('/api/pq/report-templates'), 'templates').map((t) => ({id: t.id, builtin: !!t.builtin, template: t.template || t}));
+    // The server lists its built-in templates (Summary, Full technical, Data only); older lists may hold only saved ones.
+    PQR.templates = list.some((t) => t.builtin) ? list : [...PQR_BUILTIN, ...list];
+  } catch {
+    PQR.templates = PQR_BUILTIN;
+  }
+}
+function pqReportOpen(jobIds, title) {
+  if (!PQR.available) return;
+  const f = $('#pq-report-form'),
+    wanted = new Set(jobIds);
+  f.reset();
+  $('#pq-report-error').textContent = '';
+  const tplSel = $('#pq-report-template');
+  tplSel.innerHTML = PQR.templates.map((t, i) => `<option value="${i}">${esc(t.template.name || 'Template')}${t.builtin ? '' : ' (saved)'}</option>`).join('');
+  $('#pq-report-title').value = title || '';
+  $('#pq-report-title').placeholder = title || 'Name of the set (from the comparisons)';
+  const sets = pqSets().filter((s) => s.done.length);
+  $('#pq-report-jobs').innerHTML = sets
+    .map((s) => `<div class="pq-report-set"><b>${esc(s.name)}</b>${s.done.map((j) => `<label class="check"><input type="checkbox" name="job" value="${esc(j.id)}" ${wanted.has(j.id) ? 'checked' : ''}/> ${esc(pqSideName(j.output))} <small class="mono">VMAF ${fmtNum(j.summary?.vmaf, 2)}</small></label>`).join('')}</div>`)
+    .join('') || '<p class="muted-text">No completed comparison yet.</p>';
+  $('#pq-report-metrics').innerHTML = Object.entries({vmaf: 'VMAF', vmaf_neg: 'VMAF NEG', psnr_y: 'PSNR-Y', psnr_cb: 'PSNR-Cb', psnr_cr: 'PSNR-Cr', ssim: 'SSIM', ms_ssim: 'MS-SSIM'})
+    .map(([k, v]) => `<label class="check"><input type="checkbox" name="metric" value="${k}"/> ${v}</label>`)
+    .join('');
+  $('#pq-report-sections').innerHTML = PQR_SECTIONS.map(([type, text]) => {
+    let opts = '';
+    if (type === 'summary_table') opts = '<label class="check"><input type="checkbox" data-opt="delta_to_best" checked/> Δ to best</label>';
+    if (type === 'per_frame') opts = '<label class="check"><input type="checkbox" data-opt="one_chart_per_encode"/> One chart per encode</label>';
+    if (type === 'worst_segments')
+      opts = `<label class="lib-inline">Count<input type="number" data-opt="count" min="1" max="20" value="5"/></label><label class="lib-inline">Window (s)<input type="number" data-opt="window_s" min="0.2" max="30" step="0.1" value="2"/></label><label class="check" ${PQR.caps.thumbnails ? '' : 'title="Picture thumbnails become available after the PQ viewer update"'}><input type="checkbox" data-opt="thumbnails" ${PQR.caps.thumbnails ? '' : 'disabled'}/> Thumbnails${PQR.caps.thumbnails ? '' : ' (available after the PQ viewer update)'}</label>`;
+    if (type === 'thresholds') opts = '<label class="lib-inline">Pass ≥<input type="number" data-opt="pass" min="0" max="100" step="0.5" value="93"/></label><label class="lib-inline">Warn ≥<input type="number" data-opt="warn" min="0" max="100" step="0.5" value="85"/></label>';
+    return `<div class="pq-report-section" data-section="${type}"><label class="check"><input type="checkbox" name="section" value="${type}"/> ${esc(text)}</label>${opts ? `<div class="pq-report-opts">${opts}</div>` : ''}</div>`;
+  }).join('');
+  const formats = PQR.caps.formats || [];
+  $('#pq-report-formats').innerHTML = Object.entries(PQR_FORMATS)
+    .map(([k, v]) => `<label class="check"${formats.includes(k) ? '' : ' title="Not available on this server"'}><input type="checkbox" name="format" value="${k}" ${formats.includes(k) ? '' : 'disabled'}/> ${v}</label>`)
+    .join('');
+  $('#pq-report-pdf-hint').textContent = formats.includes('pdf') ? '' : "PDF output is not available on this server; use HTML and the browser's Save as PDF.";
+  pqReportApplyTemplate(0);
+  pqReportCount();
+  $('#pq-report-dialog').showModal();
+  tplSel.focus();
+}
+function pqReportApplyTemplate(index) {
+  const entry = PQR.templates[index];
+  if (!entry) return;
+  const t = entry.template,
+    sections = new Map((t.sections || []).map((s) => (typeof s === 'string' ? [s, {}] : [s.type, s])));
+  $('#pq-report-template').value = String(index);
+  $$('#pq-report-metrics input').forEach((b) => (b.checked = (t.metrics || ['vmaf']).includes(b.value)));
+  $$('#pq-report-sections [data-section]').forEach((box) => {
+    const s = sections.get(box.dataset.section);
+    box.querySelector('input[name="section"]').checked = !!s;
+    box.querySelectorAll('[data-opt]').forEach((o) => {
+      if (!s || !(o.dataset.opt in s) || o.disabled) return;
+      o.type === 'checkbox' ? (o.checked = !!s[o.dataset.opt]) : (o.value = s[o.dataset.opt]);
+    });
   });
-  tip.textContent = `output time ${fmtSec(t)}\n` + lines.join('\n');
-  tip.style.display = 'block';
-  tip.style.left = Math.min(event.clientX + 14, innerWidth - tip.offsetWidth - 8) + 'px';
-  tip.style.top = event.clientY + 14 + 'px';
-});
-$('#pq-chart').addEventListener('mouseleave', () => $('#pq-tip') && ($('#pq-tip').style.display = 'none'));
+  $$('#pq-report-formats input').forEach((b) => (b.checked = !b.disabled && (t.formats || ['html']).includes(b.value)));
+  if (!$$('#pq-report-formats input').some((b) => b.checked)) {
+    const html = $('#pq-report-formats input[value="html"]');
+    if (html && !html.disabled) html.checked = true;
+  }
+  $('#pq-report-paper').value = t.paper || 'letter';
+  $('#pq-report-orientation').value = t.orientation || 'portrait';
+  $('#pq-report-del-tpl').classList.toggle('hidden', !!entry.builtin || !entry.id);
+}
+function pqReportCount() {
+  const n = $$('#pq-report-jobs input[name="job"]:checked').length;
+  $('#pq-report-jobcount').textContent = `${n} chosen (at most 48)`;
+  $('#pq-report-sub').textContent = n ? `${n} comparison${n === 1 ? '' : 's'}; jobs of different references are grouped by reference.` : 'Choose at least one completed comparison.';
+}
+function pqReportCollect() {
+  const f = $('#pq-report-form'),
+    checked = (sel) => $$(sel).filter((b) => b.checked).map((b) => b.value),
+    metrics = checked('#pq-report-metrics input'),
+    jobIds = checked('#pq-report-jobs input[name="job"]');
+  const sections = $$('#pq-report-sections [data-section]')
+    .filter((box) => box.querySelector('input[name="section"]').checked)
+    .map((box) => {
+      const type = box.dataset.section,
+        base = {...PQR_SECTIONS.find(([t]) => t === type)[2]};
+      if (['summary_table', 'rate_quality', 'per_frame', 'distribution', 'worst_segments', 'thresholds'].includes(type)) base.metric = metrics.includes('vmaf') ? 'vmaf' : metrics[0];
+      if (type === 'summary_table') base.sort = base.metric;
+      box.querySelectorAll('[data-opt]').forEach((o) => (base[o.dataset.opt] = o.type === 'checkbox' ? o.checked : +o.value));
+      return {type, ...base};
+    });
+  const formats = checked('#pq-report-formats input');
+  const entry = PQR.templates[+$('#pq-report-template').value];
+  const error = !jobIds.length ? 'Choose at least one comparison.' : jobIds.length > 48 ? 'Choose at most 48 comparisons.' : !metrics.length ? 'Choose at least one metric.' : !sections.length ? 'Choose at least one section.' : !formats.length ? 'Choose at least one format.' : '';
+  return {error, jobIds, body: {template: {version: 1, name: entry?.template.name || 'Custom', paper: f.paper.value, orientation: f.orientation.value, title: entry?.template.title || '{set name}', metrics, sections, formats},
+    job_ids: jobIds, ...(f.title.value.trim() ? {title: f.title.value.trim()} : {}), ...(f.notes.value.trim() ? {notes: f.notes.value.trim()} : {})}};
+}
+$('#pq-report-template').onchange = () => pqReportApplyTemplate(+$('#pq-report-template').value);
+$('#pq-report-jobs').addEventListener('change', pqReportCount);
+$('#pq-report-close').onclick = $('#pq-report-cancel').onclick = () => $('#pq-report-dialog').close();
+$('#pq-report-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const {error, body} = pqReportCollect();
+  if (error) return ($('#pq-report-error').textContent = error);
+  $('#pq-report-generate').disabled = true;
+  try {
+    await api('/api/pq/reports', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    $('#pq-report-dialog').close();
+    toast('Report queued; it appears under Reports when it is ready');
+    await loadPqReports();
+    $('#pq-reports').scrollIntoView({behavior: 'smooth', block: 'start'});
+  } catch (e) {
+    $('#pq-report-error').textContent = e.message;
+  } finally {
+    $('#pq-report-generate').disabled = false;
+  }
+};
+$('#pq-report-preview').onclick = async () => {
+  const {error, body, jobIds} = pqReportCollect();
+  if (error) return ($('#pq-report-error').textContent = error);
+  if (jobIds.length > 12) return ($('#pq-report-error').textContent = 'Preview shows at most 12 comparisons; generate the report for more.');
+  const win = window.open('', '_blank');
+  try {
+    const r = await fetch('/api/pq/reports/preview', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...body, template: {...body.template, formats: ['html']}})});
+    const text = await r.text();
+    if (!r.ok) throw new Error((() => { try { return JSON.parse(text).error; } catch { return r.statusText; } })());
+    if (!win) throw new Error('The browser blocked the preview window; allow pop-ups for this page');
+    // Sandboxed frame without scripts: the report is data, never code running with this page's origin.
+    win.document.title = 'Report preview';
+    win.document.body.style.margin = '0';
+    const frame = win.document.createElement('iframe');
+    frame.setAttribute('sandbox', '');
+    frame.style.cssText = 'border:0;width:100%;height:100vh;display:block';
+    frame.srcdoc = text;
+    win.document.body.append(frame);
+  } catch (e) {
+    win?.close();
+    $('#pq-report-error').textContent = e.message;
+  }
+};
+$('#pq-report-save-tpl').onclick = async () => {
+  const {body} = pqReportCollect(),
+    name = prompt('Name of the new template', `${body.template.name} (copy)`);
+  if (!name || !name.trim()) return;
+  try {
+    await api('/api/pq/report-templates', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...body.template, name: name.trim()})});
+    await loadPqReportTemplates();
+    const i = PQR.templates.findIndex((t) => t.template.name === name.trim());
+    $('#pq-report-template').innerHTML = PQR.templates.map((t, k) => `<option value="${k}">${esc(t.template.name || 'Template')}${t.builtin ? '' : ' (saved)'}</option>`).join('');
+    if (i >= 0) pqReportApplyTemplate(i);
+    toast(`Template “${name.trim()}” saved`);
+  } catch (e) {
+    $('#pq-report-error').textContent = e.message;
+  }
+};
+$('#pq-report-del-tpl').onclick = async () => {
+  const entry = PQR.templates[+$('#pq-report-template').value];
+  if (!entry?.id || entry.builtin || !confirm(`Delete the template “${entry.template.name}”?`)) return;
+  try {
+    await api(`/api/pq/report-templates/${encodeURIComponent(entry.id)}`, {method: 'DELETE'});
+    await loadPqReportTemplates();
+    $('#pq-report-template').innerHTML = PQR.templates.map((t, k) => `<option value="${k}">${esc(t.template.name || 'Template')}${t.builtin ? '' : ' (saved)'}</option>`).join('');
+    pqReportApplyTemplate(0);
+  } catch (e) {
+    $('#pq-report-error').textContent = e.message;
+  }
+};
+$('#pq-report-new').onclick = () => pqReportOpen(PQ.rows.length ? PQ.rows.map((r) => r.id) : [...PQ.picked], PQ.resultTitle);
+async function loadPqReports() {
+  clearTimeout(PQR.timer);
+  if (!PQR.available) return;
+  try {
+    PQR.reports = pqrList(await api('/api/pq/reports'), 'reports');
+  } catch (e) {
+    $('#pq-reports-sub').textContent = e.message;
+    return;
+  }
+  renderPqReports();
+  if (PQR.reports.some((r) => r.status === 'queued' || r.status === 'running') && $('#quality').classList.contains('active'))
+    PQR.timer = setTimeout(loadPqReports, 3000);
+}
+function renderPqReports() {
+  const total = PQR.reports.reduce((s, r) => s + (r.size ?? r.bytes ?? 0), 0);
+  $('#pq-reports-sub').textContent = PQR.reports.length ? `${PQR.reports.length} report${PQR.reports.length === 1 ? '' : 's'} · ${fmtBytes(total)}` : 'Reports you generate are kept here until you delete them.';
+  $('#pq-reports-rows').innerHTML =
+    PQR.reports
+      .map((r) => {
+        const id = encodeURIComponent(r.id),
+          formats = r.formats || r.template?.formats || r.request?.template?.formats || [],
+          status =
+            r.status === 'complete'
+              ? '<span class="chip-status chip-ok">ready</span>'
+              : r.status === 'failed'
+                ? `<span class="chip-status chip-bad" title="${esc(r.error || '')}">failed</span>${r.error ? `<small class="pq-warn">${esc(r.error)}</small>` : ''}`
+                : `<span class="pq-bar"><i style="width:${Math.round((r.progress || 0) * 100)}%"></i></span>${esc(r.status)}${r.status === 'running' ? ` ${Math.round((r.progress || 0) * 100)}%` : ''}`;
+        const links = r.status === 'complete'
+          ? formats.map((k) => `<a href="/api/pq/reports/${id}/download?format=${encodeURIComponent(k)}" download>${esc(k.toUpperCase())}</a>`).join(' ') + (formats.includes('html') ? ` <a href="/api/pq/reports/${id}/download?format=html&inline=1" target="_blank" rel="noopener">Open</a>` : '')
+          : '';
+        return `<tr data-report="${esc(r.id)}"><td class="wrap"><b>${esc(r.title || r.template?.name || 'Report')}</b>${r.template?.name ? `<small class="mono">${esc(r.template.name)}</small>` : ''}</td><td class="wrap">${status}</td><td class="mono">${fmtTime(r.created)}</td><td class="num">${(r.job_ids || r.jobs || []).length || '—'}</td><td class="num">${fmtBytes(r.size ?? r.bytes ?? null)}</td><td class="pq-report-links">${links}</td><td><button type="button" class="danger-text" data-del-report aria-label="Delete report ${esc(r.title || '')}" title="Delete">×</button></td></tr>`;
+      })
+      .join('') || '<tr><td colspan="7" class="muted-text">No reports yet. Use Report… on a comparison set.</td></tr>';
+  $$('#pq-reports-rows [data-del-report]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        const id = b.closest('[data-report]').dataset.report;
+        if (!confirm('Delete this report and its files?')) return;
+        try {
+          await api(`/api/pq/reports/${encodeURIComponent(id)}`, {method: 'DELETE'});
+          await loadPqReports();
+        } catch (e) {
+          toast(e.message);
+        }
+      }),
+  );
+}
 window.addEventListener('resize', drawPqChart);
 
 /* ------------------------------------------------------------ Admin (cycle 18) */
