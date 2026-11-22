@@ -11,6 +11,7 @@ COPY pyproject.toml VERSION ./
 COPY src ./src
 COPY tests ./tests
 COPY api ./api
+COPY tools ./tools
 RUN pip install --no-cache-dir -c constraints.txt . \
  && python -c "import smtplib, ssl, streamscope.app, nats, psycopg, psycopg_pool, kubernetes, notification_service.run; import zoneinfo; zoneinfo.ZoneInfo('America/New_York'); print('notification-service import ok')" \
  && useradd -u 10001 -M -s /usr/sbin/nologin nt

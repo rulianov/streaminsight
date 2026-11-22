@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.2 (chart 0.3.2)
+- Packaging only: the image ships `tools/` (the in-image vendoring test runs the generator) and `api/openapi.yaml` states the image version.
+
 ## 1.2.1 (chart 0.3.1)
 - Tests only: `test_runtime.SignalTests` (self-SIGTERM) skip when signals are refused (default AppArmor profile, `tests/sigprobe.py`).
 

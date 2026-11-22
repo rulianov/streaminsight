@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: StreamInsight notification-service
-  version: 1.2.0
+  version: 1.2.2
   description: >
     The monolith's /api/notifications routes (same shapes, status codes and error texts; `path` is "postgresql:<schema>.settings") plus the additive
     /v1/notifications API. Every replica serves it; only the Lease holder sends. The route is OFF until the cluster gates pass.
