@@ -353,7 +353,7 @@
           <label>Subject<input name="subject" maxlength="120" placeholder="[StreamInsight] ${e(d.name)}: <period>" value="${e(s.subject)}" /></label>
         </div>
         <div class="report-inline"><span class="report-label">Email destinations</span>${
-          dests.length ? dests.map((x) => check('dest', x.id, (s.destinations || []).includes(x.id), x.name + (x.enabled ? '' : ' (disabled)'))).join('') : '<span class="report-hint">No email destination yet: add one in <a href="#admin/notifications">Admin → Notifications</a>.</span>'
+          dests.length ? dests.map((x) => check('dest', x.id, (s.destinations || []).includes(x.id), x.name + (x.enabled ? '' : ' (disabled)'))).join('') : '<span class="report-hint">No email destination yet: add one in <a href="#notifications">Notifications</a>.</span>'
         }</div>
         <div class="report-inline"><span class="report-label">Attach</span>${['pdf', 'xlsx', 'csv', 'html'].map((f) => check('attach', f, (s.attach || []).includes(f), FORMAT_LABEL[f])).join('')}
           ${caps.pdf ? '' : '<span class="report-hint">PDF is not installed on the server: mails attach XLSX and HTML instead.</span>'}</div>
@@ -361,7 +361,7 @@
           <button type="button" id="rp-send" ${d.id ? '' : 'disabled title="Save the report first"'}>Send now</button>
           <input type="email" name="test_to" placeholder="test@example.com" aria-label="Send a test to one address" />
           <button type="button" id="rp-send-test" ${d.id ? '' : 'disabled title="Save the report first"'}>Send test</button>
-          <span class="report-hint">Attachments up to 3 MB; larger files are linked when the StreamInsight address is set in Admin → Notifications.</span>
+          <span class="report-hint">Attachments up to 3 MB; larger files are linked when the StreamInsight address is set on the Notifications tab.</span>
         </div>
       </details>`;
     const form = $('#rp-editor');

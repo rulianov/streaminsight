@@ -34,9 +34,10 @@
       <button class="tab" data-view="quality">Picture quality</button>
       <button class="tab" data-view="health">Health</button>
       <button class="tab" data-view="reports">Reports</button>
-      <button class="tab" data-view="admin">
-        Admin <span id="nt-badge" class="badge hidden">off</span>
+      <button class="tab" data-view="notifications">
+        Notifications <span id="nt-badge" class="badge hidden">off</span>
       </button>
+      <button class="tab" data-view="admin">Admin</button>
       </div>
       <button id="add-stream" class="primary">+ Add input</button>
     </nav>
@@ -57,17 +58,12 @@
         </div>
         <nav id="admin-nav" class="subnav" aria-label="Admin sections">
           <button type="button" data-admin="display">This browser</button
-          ><button type="button" data-admin="notifications">Notifications</button
           ><button type="button" data-admin="inputs">Inputs</button
           ><button type="button" data-admin="maintenance">Maintenance</button
           ><button type="button" data-admin="server">Server</button
           ><button type="button" data-admin="uploads">Upload servers</button
           ><button type="button" data-admin="sources">File sources</button>
         </nav>
-        <p id="admin-nt-scope" class="admin-scope-line hidden">
-          <span class="scope-chip">Server-wide</span> Stored on the server;
-          affects every user and every message sent.
-        </p>
       </div>
       <section id="overview" class="view active">
         <div class="fleet-head">
@@ -691,7 +687,7 @@
               <tr><td class="mono">retention_days</td><td class="mono">30</td><td>Days of history kept before pruning (current value above)</td></tr>
               <tr><td class="mono">max_upload_bytes</td><td class="mono">built-in limit</td><td>Largest accepted upload</td></tr>
               <tr><td class="mono">max_capture_bytes, rcvbuf_bytes, srt_receiver</td><td class="mono">built-in, built-in, auto</td><td>Capture size limit, socket receive buffer, SRT receiver tool</td></tr>
-              <tr><td class="mono">notifications_file</td><td class="mono">&lt;database folder&gt;/notifications.json</td><td>Where notification settings are kept (edited on Admin &gt; Notifications)</td></tr>
+              <tr><td class="mono">notifications_file</td><td class="mono">&lt;database folder&gt;/notifications.json</td><td>Where notification settings are kept (edited on the Notifications tab)</td></tr>
             </tbody>
           </table>
         </div>

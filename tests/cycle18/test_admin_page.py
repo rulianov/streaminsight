@@ -20,7 +20,6 @@ SHOTS = Path(__file__).resolve().parent / "shots"
 
 SECTIONS = {  # data-admin key -> (view id, scope chips in the heading)
     "display": ("admin-display", ["This browser"]),
-    "notifications": ("notifications", None),  # existing section, unchanged; chip sits in #admin-nt-scope
     "inputs": ("admin-inputs", ["Server-wide"]),
     "maintenance": ("admin-maintenance", ["Server-wide"]),
     "server": ("admin-server", ["Server-wide", "Read-only"]),
@@ -105,16 +104,17 @@ class Header(unittest.TestCase):
 
 
 class Nav(unittest.TestCase):
-    def test_admin_tab_replaces_notifications_tab_and_carries_the_badge(self):
+    def test_notifications_keeps_its_own_tab_and_badge_admin_follows(self):
+        # The user kept Notifications as a top-level tab (2026-11-22); Admin holds the settings only.
         nav = INDEX.split("<nav>")[1].split("</nav>")[0]
-        self.assertNotIn('data-view="notifications"', nav)
         tabs = re.findall(r'<button class="tab[^"]*" data-view="(\w+)"', nav)
-        self.assertEqual(tabs, ["overview", "alarms", "scte35", "analysis", "inspector", "quality", "health", "reports", "admin"])  # cycle 22 adds Reports after Health
-        admin = re.search(r'<button class="tab" data-view="admin">(.*?)</button>', nav, re.S).group(1)
-        self.assertIn('id="nt-badge"', admin)
+        self.assertEqual(tabs, ["overview", "alarms", "scte35", "analysis", "inspector", "quality", "health", "reports", "notifications", "admin"])
+        notifications = re.search(r'<button class="tab" data-view="notifications">(.*?)</button>', nav, re.S).group(1)
+        self.assertIn('id="nt-badge"', notifications)
+        self.assertNotIn('nt-badge', re.search(r'<button class="tab" data-view="admin">(.*?)</button>', nav, re.S).group(1))
         self.assertLess(nav.index('data-view="admin"'), nav.index('id="add-stream"'))
 
-    def test_sub_nav_has_the_five_sections_in_order(self):
+    def test_sub_nav_has_the_sections_in_order_without_notifications(self):
         sub = re.search(r'<nav id="admin-nav" class="subnav" aria-label="Admin sections">(.*?)</nav>', INDEX, re.S)
         self.assertTrue(sub)
         self.assertEqual(re.findall(r'data-admin="(\w+)"', sub.group(1)), list(SECTIONS))
@@ -128,8 +128,7 @@ class Nav(unittest.TestCase):
             if chips:
                 heading = re.search(r"<h2>(.*?)</h2>", section(view), re.S).group(1)
                 self.assertEqual(re.findall(r'<span class="scope-chip">([^<]+)</span', heading), chips, view)
-        scope = re.search(r'<p id="admin-nt-scope"[^>]*>(.*?)</p>', INDEX, re.S).group(1)
-        self.assertIn('<span class="scope-chip">Server-wide</span>', scope)
+        self.assertNotIn('admin-nt-scope', INDEX)
 
     def test_new_sections_follow_notifications_and_notifications_block_is_unchanged(self):
         order = [INDEX.index('<section id="%s"' % v) for v in ["notifications"] + NEW_VIEWS + ["alarms"]]
@@ -161,7 +160,7 @@ class Moves(unittest.TestCase):
         looked_up = set(re.findall(r"""\$\(\s*['"`]#([\w-]+)""", JS)) | set(re.findall(r"""getElementById\(\s*['"]([\w-]+)""", JS))
         dynamic = {i for i in looked_up if i.endswith("-")}  # prefixes of computed ids, e.g. $('#badge-' + side)
         self.assertEqual(sorted(looked_up - dynamic - html_ids - created), [])
-        for needed in ("admin-head", "admin-nav", "admin-nt-scope", "admin-input-count", "admin-server-facts", "admin-storage",
+        for needed in ("admin-head", "admin-nav", "admin-input-count", "admin-server-facts", "admin-storage",
                        "admin-server-error", "admin-server-refresh", "admin-reset-filters"):
             self.assertIn(needed, looked_up & html_ids)
 
@@ -182,14 +181,15 @@ class Routing(unittest.TestCase):
         pairs = dict(re.findall(r"(\w+): '([\w-]+)'", m.group(1)))
         self.assertEqual(pairs, {k: v for k, (v, _) in SECTIONS.items()})
 
-    def test_open_from_hash_accepts_admin_and_the_notifications_alias(self):
+    def test_open_from_hash_opens_notifications_and_the_old_admin_alias(self):
         body = self.body("openFromHash")
         accepted = re.search(r"if \(!\[(.*?)\]\.includes\(view\)\) return;", body).group(1)
         names = re.findall(r"'(\w+)'", accepted)
         for name in ("overview", "alarms", "health", "notifications", "admin"):
             self.assertIn(name, names)
         self.assertIn("if (view === 'admin') return showAdmin(arg);", body)
-        self.assertIn("showAdmin('notifications')", body)
+        self.assertIn("if (view === 'admin' && arg === 'notifications') return show('notifications');", body)
+        self.assertNotIn("showAdmin('notifications')", body)
 
     def test_show_handles_tab_mapping_hash_and_storage(self):
         body = self.body("show")
@@ -198,7 +198,7 @@ class Routing(unittest.TestCase):
                        "localStorage.setItem('streaminsight.adminSection', section)", "setAttribute('aria-current', 'page')",
                        "if (view === 'notifications') loadNotifications();"):
             self.assertIn(needle, body)
-        self.assertRegex(body, r"else if \(/\^#\(admin\|notifications\)")
+        self.assertRegex(body, r"else if \(/\^#admin\(")
         self.assertIn("'admin-server': () => loadAdminServer()", JS)
         self.assertIn("$$('#admin-nav button').forEach((b) => (b.onclick = () => showAdmin(b.dataset.admin)));", JS)
         stored = self.body("adminStoredSection")
@@ -289,11 +289,10 @@ class Styles(unittest.TestCase):
 
 
 class Docs(unittest.TestCase):
-    def test_guide_points_to_admin_notifications(self):
-        self.assertNotIn("Open the <b>Notifications</b> tab", GUIDE)
-        self.assertNotIn("on the Notifications page", GUIDE)
-        self.assertIn("<b>Admin</b> → <b>Notifications</b>, and the last error", GUIDE)
-        self.assertEqual(GUIDE.count("<li><b>Admin</b> → <b>Notifications</b> → <b>+ Add destination</b>"), 3)
+    def test_guide_points_to_the_notifications_tab(self):
+        self.assertIn("Open the <b>Notifications</b> tab", GUIDE)
+        self.assertNotIn("<b>Admin</b> → <b>Notifications</b>", GUIDE)
+        self.assertEqual(GUIDE.count("<li><b>Notifications</b> → <b>+ Add destination</b>"), 3)
 
     def test_ui_theme_doc_names_the_new_location(self):
         self.assertIn("**Admin > This browser**", (ROOT / "docs/ui-theme.md").read_text())

@@ -356,7 +356,6 @@ function toast(m) {
    (docs/cycle18-implementation.md, "Adding an Admin sub-section"). */
 const ADMIN_VIEWS = {
   display: 'admin-display',
-  notifications: 'notifications',
   inputs: 'admin-inputs',
   maintenance: 'admin-maintenance',
   server: 'admin-server',
@@ -390,7 +389,6 @@ function show(view) {
   $('#' + view).classList.add('active');
   $(`.tab[data-view="${tab}"]`).classList.add('active');
   $('#admin-head').classList.toggle('hidden', !section);
-  $('#admin-nt-scope').classList.toggle('hidden', section !== 'notifications');
   $$('#admin-nav button').forEach((b) => {
     b.classList.toggle('active', b.dataset.admin === section);
     if (b.dataset.admin === section) b.setAttribute('aria-current', 'page');
@@ -404,7 +402,7 @@ function show(view) {
       /* storage blocked: Admin opens on This browser */
     }
     ADMIN_LOADERS[view]?.();
-  } else if (/^#(admin|notifications)(\/|$)/.test(location.hash))
+  } else if (/^#admin(\/|$)/.test(location.hash))
     history.replaceState(null, '', location.pathname + location.search);
   if (view === 'inspector') requestAnimationFrame(() => Insp.render());
   if (view === 'analysis') loadFiles();
@@ -10407,21 +10405,13 @@ async function ingestTransferAction(act, id, transfers) {
 }
 $('#admin-sources-refresh').onclick = () => loadAdminSources();
 
-/* deep links from notifications: #alarms/<input>, #health, #notifications (= #admin/notifications), #admin/<section> */
+/* deep links from notifications: #alarms/<input>, #health, #notifications, #admin/<section> (#admin/notifications, used
+   while Notifications sat under Admin, opens the Notifications tab) */
 function openFromHash() {
   const [view, arg] = decodeURIComponent(location.hash.slice(1)).split('/');
   if (!['overview', 'alarms', 'scte35', 'analysis', 'inspector', 'quality', 'health', 'notifications', 'admin', 'reports'].includes(view)) return;
+  if (view === 'admin' && arg === 'notifications') return show('notifications');
   if (view === 'admin') return showAdmin(arg);
-  if (view === 'notifications') {
-    // links in already-sent messages; the browser has scrolled to <section id="notifications">, below the Admin heading
-    // (now or, on a fresh page load, once loading finishes): show the page from the top instead
-    showAdmin('notifications');
-    const top = () => scrollTo(0, 0);
-    top();
-    requestAnimationFrame(top);
-    if (document.readyState !== 'complete') addEventListener('load', () => setTimeout(top), { once: true });
-    return;
-  }
   if (view === 'alarms' && arg) {
     AF.inputs = new Set([arg]);
     AF.hiddenLanes.clear();

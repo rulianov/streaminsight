@@ -92,3 +92,11 @@ Maintenance light, 05 Server dark, 06 narrow light (Server) / dark (This browser
 - Lab monolith 192.0.2.159 and the Kubernetes web-ui/legacy-core images (design 7.4): need the version bump and deploy by the main session.
 - Admin > Notifications with notification-service / health-service routes ON in the cluster (only the monolith endpoints were exercised).
 - The "off"/"!" badge on the Admin tab with real destinations (same element and `ntBadge()` code as before; no destination was created).
+
+## Correction (2026-11-22): Notifications stays a top-level tab
+
+The user did not ask for Notifications to move (the move was one of the batch-accepted design defaults). Notifications is
+again its own tab, right before Admin, and carries the `#nt-badge`; Admin's sub-nav no longer has a Notifications entry and
+the `#admin-nt-scope` line is removed. `#notifications` opens the tab; `#admin/notifications` (links written while it sat under
+Admin) opens it too. The guide and the Reports page point to the Notifications tab again. Theme, Clock, time zone, Inputs,
+Maintenance, Server, Upload servers and File sources stay in Admin.
