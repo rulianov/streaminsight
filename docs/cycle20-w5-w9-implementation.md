@@ -44,6 +44,17 @@ Nothing was run against the lab host, the cluster or ECR.
   consumed; hostile sidecars are ignored with a warning. `references/` -> PQ references, `encodes/` -> PQ outputs (clash ->
   `conflict`, manual move with a new name). Quota: closes (folders the app owns -> 0555, flag for FTP 552) at the quota or
   when free < 2 GiB + 10 GiB; reopens below 90 %. Moves out of a closed inbox open the folder for that move only.
+* **Inbox files used by comparisons (cycle 21 fix)**: users start PQ comparisons on inbox files before the pick-up, and
+  the move used to leave those jobs, their results, reports, the frame viewer and Inspector links on a path that no
+  longer existed. Every move out of the inbox (auto and manual) now goes through `PqJobs.relocate(old, move)`, under the
+  queue lock: while a **running** comparison decodes the file the move waits (state `in-use`, error names the job,
+  retried every scan once the file has been unchanged 10 s; a manual move answers 400); otherwise the file is moved and
+  every queued, finished and failed job (`reference/output.path`, `name`) and its `<id>.result.json` side paths are
+  rewritten, so reports and the viewer keep working. The old -> new map is kept in `<data>/inbox-moved.json` (last
+  5000 moves): `PqJobs.resolve` (submit with a stale selection) and the media/frame API (`ApiHandler._media`, open pages
+  and old Inspector links) fall back to it. Metadata written while the file waited is carried to the new path; the
+  checksum runs once, on the final path. Chosen over "never move a referenced file" because a referenced multi-GB master
+  would then stay in the inbox for good and count against the inbox quota.
 * **FTP child**: restarted on every account/option change; clients outside the allowed networks are dropped before the
   banner; TLS required unless "plain allowed"; permissions `elawdfm` (no download); `552 Upload quota exceeded` while closed.
   Self-signed ECDSA certificate in `<data>/upload-servers/` (fingerprint shown in Admin).
@@ -190,3 +201,5 @@ usual app rollback to 0.15.0. Check with the pre-state commands above.
 * The media-ingest PostgreSQL SQL (`PgStore`) and Kubernetes client (`KubeApi`) against real services; the chart was
   only rendered (`helm template`, `helm lint`).
 * Throughput of paramiko/pyftpdlib for large files (design asks the lab test to measure it).
+* Cycle 21 inbox fix: only the monolith (`inbox.py`, `pq_jobs.py`, `app.py`) was changed and tested offline; the
+  media-ingest container builds `InboxWatcher` without `relocate`, so it keeps moving without the rewrite until wired.
