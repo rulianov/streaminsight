@@ -33,8 +33,9 @@ class AlignmentTests(unittest.TestCase):
     def test_global_offset_and_noise(self):
         ref = moving_texture(900)
         noisy = np.clip(ref[137:737].astype(int) + np.random.default_rng(2).normal(0, 12, (600, 1296)), 0, 255)
-        found = pq.global_offset(ref, noisy.astype(np.uint8), 30)
+        found = pq.align(side(ref, 30), side(noisy.astype(np.uint8), 30), None)  # framealign (cycle 21)
         self.assertEqual(found["lag"], 137)
+        self.assertEqual(found["ref_frames"][:2], [137, 138])
         self.assertGreater(found["similarity"], .9)
         self.assertGreater(found["separation"], .02)
 
@@ -50,7 +51,7 @@ class AlignmentTests(unittest.TestCase):
         self.assertEqual([(e["kind"], e["frames"]) for e in result["events"]], [("repeated", 20)])
         long_gap = np.concatenate([ref[0:300], ref[600:900]])  # a 10 s outage in a capture
         result = pq.align(side(ref, 30), side(long_gap, 30), None)
-        self.assertEqual([(e["kind"], e["frames"]) for e in result["events"]], [("missing", 300)])
+        self.assertEqual([(e["kind"], e["frames"]) for e in result["events"]], [("jump", 300)])  # >= 1 s: outage
 
     def test_field_rate_reference_and_phase(self):
         ref = moving_texture(1200)  # e.g. 1080i deinterlaced to 59.94 pictures/s

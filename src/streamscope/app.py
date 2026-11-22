@@ -348,9 +348,20 @@ class ApiHandler(BaseHTTPRequestHandler):
                 search = float(data.get("search_s", 60))
                 if not math.isfinite(search) or not 1 <= search <= 120:
                     raise ValueError("Alignment search must be between 1 and 120 seconds")
+                convert = data.get("allow_rate_conversion", False)
+                if type(convert) is not bool:
+                    raise ValueError("allow_rate_conversion must be true or false")
+                anchors = data.get("anchors") or []
+                if not isinstance(anchors, list) or len(anchors) > 50 or not all(
+                        isinstance(item, dict) and all(type(item.get(key)) is int and item[key] >= 0
+                                                       for key in ("a_frame", "b_frame")) for item in anchors):
+                    raise ValueError("anchors must be a list of up to 50 {a_frame, b_frame} picture numbers")
+                # "method" keys the job cache, so results of the old constant-offset matcher are not reused.
                 self._json(self.jobs.request("align", {"a": str(self._media(data.get("a"))), "b": str(self._media(data.get("b"))),
                            "as": int(data.get("as", 0)), "bs": int(data.get("bs", 0)), "search_s": search,
-                           "cache_dir": str(self.manager.cache_dir)}), 202)
+                           "allow_rate_conversion": convert,
+                           "anchors": [{"a_frame": a["a_frame"], "b_frame": a["b_frame"]} for a in anchors],
+                           "method": "framealign-v2", "cache_dir": str(self.manager.cache_dir)}), 202)
             elif path == "/api/media/captions":
                 data = self._request_json()
                 self._json(self.jobs.request("captions", {"path": str(self._media(data.get("path"))),
