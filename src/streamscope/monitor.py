@@ -1919,6 +1919,54 @@ class MonitorManager:
             for stream_id, item in configured.items()
         ]
 
+    # /api/status (cycle 23 W4): per input the recent telemetry loss (cycle 19 tracker) and the errors of the last 15 minutes; `lite`
+    # leaves out what only input Details and the analyzer views read (per-PID packet counts, PES timing, error PIDs, PID names).
+    ERROR_WINDOW_S = 900
+    LITE_METRICS = ("pid_packets", "pes_timing", "error_pids")
+    LITE_STATE = ("pid_names",)
+
+    def _error_windows(self, ids: list[str], now: float) -> dict[str, dict[str, int]]:
+        with self.lock:
+            cached = getattr(self, "_error_cache", None)
+        if cached and now - cached[0] < 4.0 and set(ids) <= cached[2]:
+            return cached[1]
+        try:
+            counts = self.store.error_windows(ids, now - self.ERROR_WINDOW_S)
+        except Exception:  # noqa: BLE001 - /api/status must answer even when the store cannot (the cards then show since-start totals)
+            counts = {}
+        with self.lock:
+            self._error_cache = (now, counts, set(ids))
+        return counts
+
+    def status(self, lite: bool = False) -> dict[str, Any]:
+        now = time.time()
+        streams = self.streams()
+        telemetry = self.health_sampler.telemetry
+        errors = self._error_windows([item["id"] for item in streams if item.get("status") != "disabled"], now)
+        for item in streams:
+            item["telemetry_drops_recent"] = telemetry.recent(item["id"], now)
+            item["telemetry_drops_last_at"] = telemetry.last_at(item["id"])
+            window = errors.get(item["id"])
+            if window is not None:
+                item["cc_errors_15m"] = window["cc_errors"]
+                item["sync_errors_15m"] = window["sync_errors"]
+            if lite:
+                metrics = item.get("metrics")
+                if isinstance(metrics, dict):
+                    packets = metrics.get("pid_packets") or {}
+                    item["metrics"] = {k: v for k, v in metrics.items() if k not in self.LITE_METRICS}
+                    item["metrics"]["pid_active"] = sum(1 for count in packets.values() if count)
+                for key in self.LITE_STATE:
+                    item.pop(key, None)
+        return {
+            "streams": streams,
+            "retention_days": self.store.retention_days,
+            "server_time": now,
+            "telemetry_window_s": telemetry.window_s,
+            "error_window_s": self.ERROR_WINDOW_S,
+            "lite": lite,
+        }
+
     def validate_stream(self, data: dict[str, Any]) -> StreamConfig:
         known = {f for f in StreamConfig.__dataclass_fields__}
         unknown = sorted(set(data) - known)

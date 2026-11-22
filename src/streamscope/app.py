@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import mimetypes
 import math
@@ -22,6 +23,7 @@ from .media_jobs import MediaJobs
 from .pq_jobs import PqJobs
 
 MAX_UPLOAD_BYTES = 50 << 30
+GZIP_MIN_BYTES = 32 << 10          # JSON answers above this are gzipped when the client accepts it (cycle 23 U5)
 DECODE_SLOTS = threading.BoundedSemaphore(media.DECODE_CONCURRENCY)
 
 
@@ -99,12 +101,29 @@ class ApiHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _json(self, data: object, status: int = 200) -> None:
-        self._send(
-            json.dumps(data, separators=(",", ":"), default=str).encode(),
-            "application/json",
-            status,
-        )
+    def _json(self, data: object, status: int = 200, headers: dict[str, str] | None = None) -> None:
+        self._send_json_bytes(json.dumps(data, separators=(",", ":"), default=str).encode(), status, headers)
+
+    def _accepts_gzip(self) -> bool:
+        for part in (self.headers.get("Accept-Encoding") or "").split(","):
+            coding, _, params = part.strip().partition(";")
+            if coding.strip().lower() in ("gzip", "x-gzip"):
+                key, _, value = params.replace(" ", "").partition("=")
+                try:
+                    return key.lower() != "q" or float(value) > 0
+                except ValueError:
+                    return False
+        return False
+
+    def _send_json_bytes(self, body: bytes, status: int = 200, headers: dict[str, str] | None = None) -> None:
+        """A JSON body, gzipped (level 5) when it is larger than GZIP_MIN_BYTES and the request accepts gzip."""
+        out = {"Cache-Control": "no-store", **(headers or {})}
+        if len(body) > GZIP_MIN_BYTES:
+            out["Vary"] = "Accept-Encoding"
+            if self._accepts_gzip():
+                body = gzip.compress(body, 5, mtime=0)
+                out["Content-Encoding"] = "gzip"
+        self._send(body, "application/json", status, out)
 
     def _request_json(self) -> dict:
         length = int(self.headers.get("Content-Length", "0"))
@@ -131,12 +150,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         path, query = self._query()
         try:
             if path == "/api/status":
-                self._json(
-                    {
-                        "streams": self.manager.streams(),
-                        "retention_days": self.manager.store.retention_days,
-                    }
-                )
+                self._json(self.manager.status(lite=query.get("lite") == "1"))
             elif path == "/api/health":
                 range_s = min(max(float(query.get("range") or 900), 300), 30 * 86400)
                 self._json(self.manager.health(range_s))
@@ -193,11 +207,17 @@ class ApiHandler(BaseHTTPRequestHandler):
                         int(query["event_id"]) if query.get("event_id") else None
                     ),
                 }
-                self._json(
-                    self.manager.store.scte35_list(
-                        filters, min(int(query.get("limit", 2000)), 10000)
-                    )
+                fields = query.get("fields") or None
+                if fields not in (None, "summary"):
+                    raise ValueError("fields must be summary")
+                meta: dict[str, Any] = {}
+                rows = self.manager.store.scte35_list(
+                    filters, min(int(query.get("limit", 2000)), 10000), fields, meta
                 )
+                self._json(rows, headers={"X-SI-Truncated": "1"} if meta.get("truncated") else None)
+            elif re.fullmatch(r"/api/scte35/[0-9]{1,18}", path):
+                item = self.manager.store.scte35_event(int(path.rsplit("/", 1)[-1]))
+                self._json(item or {"error": "SCTE-35 event not found"}, 200 if item else 404)
             elif path.startswith("/api/streams/") and path.endswith("/thumbnail"):
                 stream_id = path.split("/")[3]
                 profile, image = self.manager.thumbnail(stream_id)

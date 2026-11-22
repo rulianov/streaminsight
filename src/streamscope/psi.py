@@ -519,6 +519,8 @@ def _segmentation_descriptor(body: bytes) -> dict[str, Any]:
                 "upid_hex": upid.hex()})
     if upid_type in TEXT_UPIDS:
         out["upid"] = _ascii(upid)
+    elif upid_type == 0x0D:
+        out["mid"] = _mid_upids(upid)
     type_id = reader.read(8)
     out.update({"segmentation_type_id": type_id, "segmentation_type_hex": f"0x{type_id:02X}",
                 "segmentation_type": SEGMENTATION_TYPES.get(type_id, "Reserved"),
@@ -526,6 +528,23 @@ def _segmentation_descriptor(body: bytes) -> dict[str, Any]:
     if type_id in SUB_SEGMENT_TYPES and reader.pos + 2 <= len(body):
         out.update({"sub_segment_num": reader.read(8), "sub_segments_expected": reader.read(8)})
     return out
+
+
+def _mid_upids(data: bytes) -> list[dict[str, Any]]:
+    """MID (upid_type 0x0D, SCTE 35 table 22): a list of (upid_type, upid_length, upid) items, expanded one level (cycle 23 A12)."""
+    items, pos = [], 0
+    while pos + 2 <= len(data):
+        upid_type, length = data[pos], data[pos + 1]
+        value = data[pos + 2:pos + 2 + length]
+        item: dict[str, Any] = {"upid_type": upid_type, "upid_type_name": UPID_TYPES.get(upid_type, f"0x{upid_type:02X}"),
+                                "upid_hex": value.hex()}
+        if len(value) < length:
+            item["decode_error"] = "truncated MID item"
+        elif upid_type in TEXT_UPIDS:
+            item["upid"] = _ascii(value)
+        items.append(item)
+        pos += 2 + length
+    return items
 
 
 def _splice_descriptors(data: bytes) -> list[dict[str, Any]]:
@@ -607,10 +626,12 @@ def scte35_summary(event: dict[str, Any]) -> dict[str, Any]:
     splice_time = detail.get("splice_time") or {}
     duration = detail.get("break_duration") or {}
     segmentation = [d for d in event.get("descriptors", []) if d.get("tag") == 0x02]
+    out, out_source = scte35_direction(event)
     return {
         "command": event.get("command"),
         "event_id": detail.get("splice_event_id", segmentation[0].get("segmentation_event_id") if segmentation else None),
-        "out_of_network": detail.get("out_of_network"),
+        "out_of_network": out,
+        "out_source": out_source,
         "splice_immediate": detail.get("splice_immediate"),
         "pts_time": splice_time.get("pts_time"),
         "pts_time_s": splice_time.get("pts_time_s"),
@@ -619,3 +640,78 @@ def scte35_summary(event: dict[str, Any]) -> dict[str, Any]:
         "segmentation_types": [d.get("segmentation_type") for d in segmentation],
         "crc_ok": event.get("crc_ok"),
     }
+
+
+# ---- BEGIN scte35 brief (cycle 23 W3). Byte-copied into services/scte35-service/src/scte35_service/brief_vendored.py
+# (tests/cycle23/test_scte35_api.py checks the copy). Pure functions, stdlib only, safe on any JSON value.
+SEGMENTATION_OUT = frozenset({0x10, 0x20, 0x22, 0x30, 0x32, 0x34, 0x36, 0x38, 0x3A, 0x40, 0x44, 0x46})
+SEGMENTATION_IN = frozenset(t + 1 for t in SEGMENTATION_OUT)
+
+
+def _segmentation_type_id(descriptor: dict[str, Any]) -> int | None:
+    value = descriptor.get("segmentation_type_id")
+    if type(value) is int:
+        return value
+    text = descriptor.get("segmentation_type_hex")
+    if isinstance(text, str):
+        try:
+            return int(text, 16)
+        except ValueError:
+            return None
+    return None
+
+
+def _segmentations(event: dict[str, Any]) -> list[dict[str, Any]]:
+    descriptors = event.get("descriptors")
+    if not isinstance(descriptors, list):
+        return []
+    return [d for d in descriptors if isinstance(d, dict) and d.get("tag") == 2]
+
+
+def scte35_direction(event: Any) -> tuple[bool | None, str | None]:
+    """(out_of_network, source). splice_insert carries the flag itself; time_signal (and a splice_insert without the flag) takes it from
+    the first segmentation descriptor whose type is a start (out: 0x10, 0x20, 0x22, 0x30, 0x32, 0x34, 0x36, 0x38, 0x3A, 0x40, 0x44, 0x46)
+    or the matching end (in: type + 1). (None, None) when neither applies (cycle 23 A12)."""
+    if not isinstance(event, dict):
+        return None, None
+    detail = event.get("detail")
+    if isinstance(detail, dict) and isinstance(detail.get("out_of_network"), bool):
+        return detail["out_of_network"], "splice_insert"
+    for descriptor in _segmentations(event):
+        type_id = _segmentation_type_id(descriptor)
+        if type_id in SEGMENTATION_OUT:
+            return True, "segmentation"
+        if type_id in SEGMENTATION_IN:
+            return False, "segmentation"
+    return None, None
+
+
+def scte35_brief(item: dict[str, Any]) -> dict[str, Any]:
+    """One row of GET /api/scte35?fields=summary (cycle 23 U5): what the SCTE-35 table, its CSV and the Decode dialog title need. The full
+    event comes from GET /api/scte35/<id>. Keys whose value is null are left out (the client treats a missing key as null)."""
+    raw = item.get("data")
+    event = raw if isinstance(raw, dict) else {}
+    detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
+    splice_time = detail.get("splice_time") if isinstance(detail.get("splice_time"), dict) else {}
+    duration = detail.get("break_duration") if isinstance(detail.get("break_duration"), dict) else {}
+    summary = event.get("summary") if isinstance(event.get("summary"), dict) else {}
+    segs = _segmentations(event)
+    first = segs[0] if segs else {}
+    out, out_source = scte35_direction(event)
+    event_id = detail.get("splice_event_id")
+    if event_id is None:
+        event_id = first.get("segmentation_event_id")
+    seconds = duration.get("duration_s")
+    if seconds is None:
+        seconds = first.get("segmentation_duration_s")
+    labels = ", ".join(f"{d.get('segmentation_type_hex') or ''} {d.get('segmentation_type') or ''}".strip() for d in segs)
+    row = {
+        "id": item.get("id"), "ts": item.get("ts"), "stream_id": item.get("stream_id"),
+        "command": event.get("command", item.get("command")), "pid": event.get("pid"), "event_id": event_id,
+        "out": out, "out_source": out_source, "immediate": detail.get("splice_immediate"),
+        "pts_s": splice_time.get("pts_time_s"), "pts": splice_time.get("pts_time"), "preroll_s": summary.get("preroll_s"),
+        "duration_s": seconds, "auto_return": duration.get("auto_return"), "segmentation": labels or None,
+        "stream_time_s": event.get("stream_time_s"), "packet": event.get("packet"), "crc_ok": event.get("crc_ok"),
+    }
+    return {key: value for key, value in row.items() if value is not None or key in ("id", "ts", "stream_id", "command")}
+# ---- END scte35 brief

@@ -19,6 +19,9 @@ A_ENGINE = "streaminsight.io/engine"
 A_RECORD = "streaminsight.io/record"
 INTERNAL_KEYS = ("pod", "pod_uid", "node", "boot", "cr_name", "shadow", "active", "published_at", "engine_hint", "origin", "polled_at", "producer",
                  "cgroup", "publisher_drops", "probe_meta_failures", "analysis_failures", "truncated")
+# The monolith's ProcessWorker.state (receiver.py): a "running" snapshot older than this is served as "unresponsive" (cycle 23 C1).
+UNRESPONSIVE_S = 5.0
+UNRESPONSIVE_ERROR = "Receiver status is stale; reception may be delayed"
 # D-6 (cluster run of 1.0.0): `rcvbuf_bytes` is NOT internal. Legacy `/api/status` returns it per stream (monitor.py:1669, the granted SO_RCVBUF) and the UI's
 # "Receive buffer" row (app.js:769) reads it; both producers carry it in the KV value (legacy-bridge copies the legacy item, probe-worker publishes its socket's value).
 
@@ -71,6 +74,20 @@ class SourceFeed:
             return len(self.state)
 
 
+def snapshot_age(kind: str, entry: dict[str, Any], now: float) -> float | None:
+    """Age of the receiver snapshot an entry carries, now (cycle 23 C1/C2). legacy-bridge copies legacy's `snapshot_age_s` at `polled_at`, so
+    the age grows by the time since that poll; a probe entry is as old as its `published_at`. None when the entry has no time."""
+    if kind == "probe" or entry.get("engine_hint") == "probe":
+        published = entry.get("published_at")
+        return max(0.0, now - float(published)) if isinstance(published, (int, float)) and not isinstance(published, bool) else None
+    polled = entry.get("polled_at")
+    if not isinstance(polled, (int, float)) or isinstance(polled, bool):
+        return None
+    base = entry.get("snapshot_age_s")
+    base = float(base) if isinstance(base, (int, float)) and not isinstance(base, bool) else 0.0
+    return max(0.0, base) + max(0.0, now - float(polled))
+
+
 def cr_sort_key(cr: dict[str, Any]) -> tuple[float, str]:
     spec = cr.get("spec") or {}
     pos = spec.get("position")
@@ -105,6 +122,14 @@ def compose(crs: list[dict[str, Any]], feed: SourceFeed, now: float | None = Non
             row["kind"] = kind
             if kind in ("probe", "legacy") or (kind == "frozen" and entry and entry.get("engine_hint") == "legacy"):
                 item = {**entry, "id": sid, "name": entry.get("name") or base["name"], "enabled": entry.get("enabled", True)}
+                # C2: the UI widens its signal-loss threshold by the snapshot age; C1: a frozen legacy entry is "monitoring unresponsive",
+                # as the monolith reports a stale receiver, not the "signal loss" its old last_packet_at would show.
+                age = snapshot_age(kind, entry, now)
+                if age is not None:
+                    item["snapshot_age_s"] = round(age, 2)
+                    if kind == "frozen" and age > UNRESPONSIVE_S and item.get("status") == "running":
+                        item["status"] = "unresponsive"
+                        item["error"] = UNRESPONSIVE_ERROR
                 row.update(public={k: v for k, v in item.items() if k not in INTERNAL_KEYS}, full=item)
             else:
                 last = entry.get("last_packet_at") if entry and entry.get("engine_hint") == "probe" else None

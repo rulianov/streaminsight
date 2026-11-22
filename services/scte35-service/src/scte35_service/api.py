@@ -7,7 +7,9 @@ PgStore.scte35_list / scte35_facets (verbatim post-filter loop and Counter code 
 from __future__ import annotations
 
 import base64
+import gzip
 import json
+import re
 import math
 import signal
 import socket
@@ -30,6 +32,7 @@ MAX_BODY = 1 << 20
 SERVED_BY = "scte35-service"
 STATUS_GRACE_S = 10.0           # two ingest status periods
 PARTIAL = "scte35-native"          # X-SI-Partial value of a legacy-core fallback answer
+GZIP_MIN_BYTES = 32 << 10           # = streamscope.app.GZIP_MIN_BYTES (cycle 23 U5)
 GET_ERRORS = (KeyError, ValueError, OSError, json.JSONDecodeError, StopIteration)
 V1_ORIGINS = ("legacy", "analysis", "probe")
 V1_KINDS = ("live", "file")
@@ -165,6 +168,30 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._pending_body = None
             super().flush_headers()
 
+        # ApiHandler._accepts_gzip / _send_json_bytes of the monolith (cycle 23 U5), copied so that a BASELINE without them gzips the same.
+        def _accepts_gzip(self) -> bool:
+            for part in (self.headers.get("Accept-Encoding") or "").split(","):
+                coding, _, params = part.strip().partition(";")
+                if coding.strip().lower() in ("gzip", "x-gzip"):
+                    key, _, value = params.replace(" ", "").partition("=")
+                    try:
+                        return key.lower() != "q" or float(value) > 0
+                    except ValueError:
+                        return False
+            return False
+
+        def _send_json_bytes(self, body: bytes, status: int = 200, headers: dict[str, str] | None = None) -> None:
+            out = {"Cache-Control": "no-store", **(headers or {})}
+            if len(body) > GZIP_MIN_BYTES:
+                out["Vary"] = "Accept-Encoding"
+                if self._accepts_gzip():
+                    body = gzip.compress(body, 5, mtime=0)
+                    out["Content-Encoding"] = "gzip"
+            self._send(body, "application/json", status, out)
+
+        def _json(self, data: object, status: int = 200, headers: dict[str, str] | None = None) -> None:
+            self._send_json_bytes(json.dumps(data, separators=(",", ":"), default=str).encode(), status, headers)
+
         def _request_json(self) -> dict:
             if int(self.headers.get("Content-Length", "0")) > MAX_BODY:
                 self.close_connection = True          # the body is not read; do not reuse the connection
@@ -242,7 +269,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                     self._json({"status": "ready"})
             elif path == "/metrics":
                 self._send(ctx.metrics.render().encode(), "text/plain; version=0.0.4")
-            # ---- the two legacy branches, copied from ApiHandler.do_GET (app.py:167-191)
+            # ---- the legacy branches, copied from ApiHandler.do_GET (facets, list with fields=summary, one event: cycle 23 U5)
             elif path == "/api/scte35/facets":
                 self._json(self.manager.store.scte35_facets())
             elif path == "/api/scte35":
@@ -262,12 +289,17 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                         int(query["event_id"]) if query.get("event_id") else None
                     ),
                 }
-                self._send(
-                    self.manager.store.scte35_list_body(
-                        filters, min(int(query.get("limit", 2000)), 10000)
-                    ),
-                    "application/json",
+                fields = query.get("fields") or None
+                if fields not in (None, "summary"):
+                    raise ValueError("fields must be summary")
+                meta: dict[str, Any] = {}
+                body = self.manager.store.scte35_list_body(
+                    filters, min(int(query.get("limit", 2000)), 10000), fields, meta
                 )
+                self._send_json_bytes(body, headers={"X-SI-Truncated": "1"} if meta.get("truncated") else None)
+            elif re.fullmatch(r"/api/scte35/[0-9]{1,18}", path):
+                item = self.manager.store.scte35_event(int(path.rsplit("/", 1)[-1]))
+                self._json(item or {"error": "SCTE-35 event not found"}, 200 if item else 404)
             # ---- additive /v1
             elif path == "/v1/scte35/events":
                 self._v1_events(query)

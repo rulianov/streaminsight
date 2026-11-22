@@ -114,9 +114,35 @@ class Compose(unittest.TestCase):
         f.on_bridge({"ok": False, "polled_at": NOW - 100})
         f.on_state("a", legacy_entry(polled=NOW - 100))
         row = compose([cr("a", "A")], f, NOW)[0]
-        self.assertEqual((row["kind"], row["public"]["status"]), ("frozen", "running"))
+        # cycle 23 C1: served with its last entry, but a "running" status 100 s old is "unresponsive" (monolith receiver.py rule, > 5 s)
+        self.assertEqual((row["kind"], row["public"]["status"]), ("frozen", "unresponsive"))
+        self.assertEqual(row["public"]["error"], selection.UNRESPONSIVE_ERROR)
+        self.assertGreaterEqual(row["public"]["snapshot_age_s"], 100)
         row = compose([cr("nobody", "N")], f, NOW)[0]
         self.assertEqual(row["public"]["status"], "restarting")
+
+    def test_frozen_entry_turns_unresponsive_only_after_five_seconds(self):          # cycle 23 C1
+        for polled, legacy_age, expected in ((NOW - 3, 1.0, "running"), (NOW - 4, 1.5, "unresponsive"), (NOW - 30, 0.2, "unresponsive")):
+            with self.subTest(polled=polled, legacy_age=legacy_age):
+                f = SourceFeed(clock=lambda: NOW)
+                f.on_bridge({"ok": False, "polled_at": polled})
+                f.on_state("a", legacy_entry(polled=polled, snapshot_age_s=legacy_age))
+                row = compose([cr("a", "A")], f, NOW)[0]
+                self.assertEqual((row["kind"], row["public"]["status"]), ("frozen", expected))
+                self.assertEqual(row["public"]["snapshot_age_s"], round(legacy_age + NOW - polled, 2))
+        f = SourceFeed(clock=lambda: NOW)
+        f.on_bridge({"ok": False, "polled_at": NOW - 60})
+        f.on_state("a", legacy_entry(polled=NOW - 60, status="failed", error="boom"))
+        row = compose([cr("a", "A")], f, NOW)[0]
+        self.assertEqual((row["public"]["status"], row["public"]["error"]), ("failed", "boom"))     # only "running" is re-labelled
+
+    def test_snapshot_age_for_live_entries(self):                                      # cycle 23 C2
+        f = self.feed()
+        f.on_state("a", probe_entry(published=NOW - 1.5))
+        f.on_state("l", legacy_entry(polled=NOW - 2, snapshot_age_s=0.4))
+        rows = compose([cr("a", "A", record="probe", engine="probe"), cr("l", "L")], f, NOW)
+        self.assertEqual([(r["kind"], r["public"]["status"], r["public"]["snapshot_age_s"]) for r in rows],
+                         [("probe", "running", 1.5), ("legacy", "running", 2.4)])
 
     def test_operator_status_is_carried(self):
         f = self.feed()

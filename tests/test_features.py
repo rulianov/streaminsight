@@ -593,7 +593,8 @@ class ScteFilterTests(unittest.TestCase):
             self.assertEqual(len(store.scte35_list({"pid": "740"})), 3)
             self.assertEqual(ids(immediate="1"), [11])
             self.assertEqual(ids(immediate="0", command="splice_insert"), [12])
-            self.assertEqual(ids(out_of_network="1"), [11])
+            # cycle 23 A12: a time_signal whose segmentation type is a start (0x34) is out of network too
+            self.assertEqual(ids(out_of_network="1"), [0, 11])
             self.assertEqual(ids(segmentation="placement opportunity"), [0])
             self.assertEqual(ids(segmentation="0x34"), [0])
             self.assertEqual(ids(crc_bad=True), [-1])
