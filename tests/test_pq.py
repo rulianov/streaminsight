@@ -250,13 +250,14 @@ class ComparisonSetTests(unittest.TestCase):
         self.assertEqual(created[0]["reference"]["meta"], {"title": "Master 4K", "role": "reference",
                                                            "tags": ["UHD", "ladder"],
                                                            "settings": [["encoder", "x265"], ["bitrate", "12M"]]})
-        self.assertEqual(created[0]["output"]["meta"], {"title": "Enc 0", "role": "", "tags": [], "settings": []})
+        self.assertEqual(created[0]["output"]["meta"], {"title": "Enc 0"})  # partial: only the keys sent
         self.assertNotIn("meta", created[1]["output"])
         saved = json.loads((self.root / "cache" / "pq-jobs" / f"{created[0]['id']}.meta.json").read_text())
         self.assertEqual(saved["output"]["meta"]["title"], "Enc 0")
 
     def test_metadata_snapshot_errors(self):
-        cases = [({"title": "x" * 5000}, "^metadata snapshot too large$"),
+        cases = [({"settings": [[f"k{n}", "v" * 200] for n in range(20)]}, "^metadata snapshot too large$"),
+                 ({"title": "x" * 121}, "^title is longer than 120 characters$"),
                  ({"role": "boss"}, "^role must be one of: reference, encode, capture, other$"),
                  ({"tags": [str(n) for n in range(17)]}, "^at most 16 tags$"),
                  ({"tags": ["bad;tag"]}, '^tag "bad;tag" is not allowed$'),

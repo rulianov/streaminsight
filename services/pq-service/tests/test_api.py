@@ -234,7 +234,7 @@ class ApiBase:
         batch = docs[0]["id"]
         self.assertEqual({(d["batch"], d["batch_name"]) for d in docs}, {(batch, "Ladder")})
         self.assertEqual(docs[0]["reference"]["meta"], meta)
-        self.assertEqual(docs[0]["output"]["meta"], {"title": "Enc A", "role": "", "tags": [], "settings": []})
+        self.assertEqual(docs[0]["output"]["meta"], {"title": "Enc A"})
         self.assertNotIn("meta", docs[1]["output"])
         status, more, _ = self.post_jobs(batch=batch)
         self.assertEqual((status, more[0]["batch"], more[0]["batch_name"]), (202, batch, "Ladder"))
@@ -268,9 +268,10 @@ class ApiBase:
                  {"reference": ref, "outputs": [out], "batch": 5},
                  {"reference": ref, "outputs": [out], "batch_name": "x" * 121},
                  {"reference": ref, "outputs": [out], "batch_name": []},
-                 {"reference": ref | {"meta": {"title": "x" * 5000}}, "outputs": [out]},
+                 {"reference": ref | {"meta": {"title": "x" * 121}}, "outputs": [out]},
+                 {"reference": ref | {"meta": {"settings": [[f"k{n}", "v" * 200] for n in range(20)]}}, "outputs": [out]},
                  {"reference": ref, "outputs": [out | {"meta": {"role": "boss"}}]},
-                 {"reference": ref, "outputs": [out | {"meta": {"tags": ["a"] * 17}}]},
+                 {"reference": ref, "outputs": [out | {"meta": {"tags": [f"t{n}" for n in range(17)]}}]},
                  {"reference": ref, "outputs": [out | {"meta": {"tags": ["a;b"]}}]},
                  {"reference": ref, "outputs": [out | {"meta": {"settings": [["k", "v"]] * 25}}]},
                  {"reference": ref, "outputs": [out | {"meta": "x"}]}]
@@ -301,7 +302,7 @@ class ApiBase:
 
     def test_csv_name_from_snapshot_titles(self):
         doc = job_doc(created=1_700_000_000.0)
-        doc["output"]["meta"] = {"title": "Encode #1 (6 Mb/s)", "role": "", "tags": [], "settings": []}
+        doc["output"]["meta"] = {"title": "Encode #1 (6 Mb/s)"}
         self.store.insert_jobs([doc])
         claimed = self.store.claim("pod-x")
         claimed.update(status="complete", progress=1.0, finished=1.0)

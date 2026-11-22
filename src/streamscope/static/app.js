@@ -3902,7 +3902,271 @@ function editCaptureMeta(path, meta) {
     },
   });
 }
-function uploadCapture(f, meta) {
+/* uploads: tus 1.0.0 client for /v1/uploads (cycle 20 W3). 64 MiB PATCH chunks, at most 2 files at a time. The upload
+   URL is kept per file (name, size, last modified) in localStorage, so re-selecting the same file after a reload resumes. */
+const TUS_CHUNK = 64 << 20;
+const TUS_TARGETS = { uploads: 'Uploads', 'pq-references': 'PQ references', 'pq-outputs': 'PQ outputs', 'pq-inbox': 'PQ inbox' };
+const Uploads = { items: [], running: 0, max: 2, seq: 0, tus: null };
+const tusKey = (f) => `si.tus.${f.name}.${f.size}.${f.lastModified}`;
+function tusSaved(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(key);
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    /* storage blocked: uploads still work, they just do not survive a reload */
+  }
+  return null;
+}
+async function tusAvailable() {
+  if (Uploads.tus === null) {
+    try {
+      const r = await fetch('/v1/uploads', { method: 'OPTIONS' });
+      Uploads.tus = r.status === 204 && (r.headers.get('Tus-Version') || '').split(',').includes('1.0.0');
+    } catch {
+      return false;
+    }
+  }
+  return Uploads.tus;
+}
+function tusB64(text) {
+  let s = '';
+  for (const b of new TextEncoder().encode(String(text))) s += String.fromCharCode(b);
+  return btoa(s);
+}
+function tusRequest(method, url, headers = {}, body = null, onprogress = null, item = null) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    xhr.setRequestHeader('Tus-Resumable', '1.0.0');
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, String(v));
+    if (onprogress) xhr.upload.onprogress = (e) => onprogress(e.loaded);
+    xhr.onload = () => {
+      let json = null;
+      try {
+        json = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        /* not JSON */
+      }
+      resolve({ status: xhr.status, header: (n) => xhr.getResponseHeader(n), json });
+    };
+    xhr.onerror = xhr.onabort = xhr.ontimeout = () => reject(new Error('network'));
+    if (item) item.xhr = xhr;
+    xhr.send(body);
+  });
+}
+/* Queue one file. Resolves with {path, analysis_id} when the server has the whole file; rejects on a refusal
+   (name clash, wrong type, expired) or with 'cancelled'. Network drops and a full disk pause the item instead. */
+function tusUpload(file, meta = {}, target = 'uploads') {
+  return new Promise((resolve, reject) => {
+    Uploads.items.push({ id: ++Uploads.seq, file, meta, target, offset: 0, sent: 0, state: 'queued', resolve, reject });
+    renderUploadQueue();
+    pumpUploads();
+  });
+}
+function pumpUploads() {
+  while (Uploads.running < Uploads.max) {
+    const item = Uploads.items.find((i) => i.state === 'queued');
+    if (!item) break;
+    Uploads.running++;
+    item.state = 'uploading';
+    item.error = '';
+    renderUploadQueue();
+    runUpload(item).finally(() => {
+      Uploads.running--;
+      pumpUploads();
+    });
+  }
+}
+async function tusHead(item) {
+  const r = await tusRequest('HEAD', item.url);
+  if (r.status !== 200) return false;
+  item.offset = item.sent = +r.header('Upload-Offset');
+  return true;
+}
+function tusPause(item, message) {
+  item.paused = true;
+  item.state = 'paused';
+  item.error = message;
+  renderUploadQueue();
+}
+async function runUpload(item) {
+  const { file } = item,
+    key = tusKey(file);
+  try {
+    if (!item.url && tusSaved(key)) {
+      item.url = tusSaved(key);
+      if (!(await tusHead(item))) {
+        item.url = null;
+        tusSaved(key, null);
+      }
+    } else if (item.url && !(await tusHead(item)))
+      throw Object.assign(new Error('the upload expired; select the file again'), { gone: true });
+    if (!item.url) {
+      const m = item.meta || {},
+        md = { filename: file.name, target: item.target };
+      for (const k of ['title', 'reference', 'description', 'role']) if (m[k]) md[k] = m[k];
+      for (const k of ['tags', 'settings']) if (m[k]?.length) md[k] = JSON.stringify(m[k]);
+      if (m.analyze === false) md.analyze = 'false';
+      const r = await tusRequest('POST', '/v1/uploads', {
+        'Upload-Length': file.size,
+        'Upload-Metadata': Object.entries(md)
+          .map(([k, v]) => `${k} ${tusB64(v)}`)
+          .join(','),
+      });
+      if (r.status !== 201) throw new Error(r.json?.error || `upload refused (HTTP ${r.status})`);
+      item.url = r.header('Location');
+      tusSaved(key, item.url);
+    }
+    item.t0 = performance.now();
+    item.o0 = item.offset;
+    let retries = 0;
+    while (!item.result) {
+      if (item.paused || item.cancelled) return;
+      if (item.offset >= file.size) {
+        const info = await api(item.url); // finished by an earlier attempt
+        item.result = { path: info.path, analysis_id: info.analysis_id };
+        break;
+      }
+      let r = null;
+      try {
+        r = await tusRequest(
+          'PATCH',
+          item.url,
+          { 'Upload-Offset': item.offset, 'Content-Type': 'application/offset+octet-stream' },
+          file.slice(item.offset, Math.min(file.size, item.offset + TUS_CHUNK)),
+          (n) => {
+            item.sent = item.offset + n;
+            updateUploadItem(item);
+          },
+          item,
+        );
+      } catch {
+        if (item.paused || item.cancelled) return;
+      }
+      if (r?.status === 204) {
+        item.offset = item.sent = +r.header('Upload-Offset');
+        retries = 0;
+        if (r.header('X-SI-Path'))
+          item.result = { path: r.header('X-SI-Path'), analysis_id: r.header('X-SI-Analysis-Id') };
+        updateUploadItem(item);
+        continue;
+      }
+      if (r?.status === 507) return tusPause(item, r.json?.error || 'not enough free space');
+      if (r && r.status < 500 && r.status !== 423 && !(r.status === 409 && r.header('Upload-Offset')))
+        throw Object.assign(new Error(r.json?.error || `upload failed (HTTP ${r.status})`), {
+          gone: [404, 409, 410].includes(r.status),
+        });
+      if (++retries > 8) return tusPause(item, 'connection lost; press Resume to continue');
+      item.state = 'retrying';
+      renderUploadQueue();
+      await new Promise((ok) => setTimeout(ok, Math.min(30000, 1000 * 2 ** retries)));
+      if (item.paused || item.cancelled) return;
+      await tusHead(item).catch(() => false);
+      item.state = 'uploading';
+      renderUploadQueue();
+    }
+    tusSaved(key, null);
+    item.state = 'done';
+    item.sent = file.size;
+    renderUploadQueue();
+    item.resolve(item.result);
+    setTimeout(() => dropUpload(item), 8000);
+  } catch (e) {
+    if (item.paused || item.cancelled) return;
+    if (e.gone) tusSaved(key, null);
+    item.state = 'failed';
+    item.error = e.message === 'network' ? 'connection lost' : e.message;
+    renderUploadQueue();
+    item.reject(new Error(item.error));
+  }
+}
+function dropUpload(item) {
+  Uploads.items = Uploads.items.filter((i) => i !== item);
+  renderUploadQueue();
+}
+function uploadAction(item, act) {
+  if (act === 'pause') {
+    item.paused = true;
+    item.state = 'paused';
+    item.xhr?.abort();
+  } else if (act === 'resume') {
+    item.paused = false;
+    item.state = 'queued';
+    item.error = '';
+    pumpUploads();
+  } else if (act === 'cancel') {
+    item.cancelled = true;
+    item.xhr?.abort();
+    if (item.url) tusRequest('DELETE', item.url).catch(() => {});
+    tusSaved(tusKey(item.file), null);
+    dropUpload(item);
+    item.reject(new Error('cancelled'));
+    return;
+  } else if (act === 'dismiss') return dropUpload(item);
+  renderUploadQueue();
+}
+function updateUploadItem(item) {
+  const el = document.querySelector(`#upload-queue [data-upload="${item.id}"]`);
+  if (!el) return;
+  const size = item.file.size,
+    pct = size ? (item.sent / size) * 100 : 100;
+  el.querySelector('.upload-item-bar span').style.width = pct.toFixed(1) + '%';
+  let text = `${fmtBytes(item.sent)} of ${fmtBytes(size)}`;
+  const secs = (performance.now() - (item.t0 || 0)) / 1000,
+    rate = item.t0 && secs > 1 ? (item.sent - item.o0) / secs : 0;
+  if (item.state === 'uploading' && rate > 0) {
+    const eta = (size - item.sent) / rate;
+    text += ` · ${fmtBytes(rate)}/s · ${
+      eta >= 3600 ? (eta / 3600).toFixed(1) + ' h' : eta >= 60 ? Math.ceil(eta / 60) + ' min' : Math.ceil(eta) + ' s'
+    } left`;
+  }
+  el.querySelector('.upload-item-progress').textContent = text;
+}
+function renderUploadQueue() {
+  const box = $('#upload-queue');
+  if (!box) return;
+  box.hidden = !Uploads.items.length;
+  const label = { queued: 'waiting', uploading: 'uploading', retrying: 'reconnecting…', paused: 'paused', done: 'done', failed: 'failed' };
+  box.innerHTML = Uploads.items
+    .map((i) => {
+      const buttons = ['uploading', 'retrying', 'queued'].includes(i.state)
+        ? '<button type="button" data-act="pause">Pause</button><button type="button" data-act="cancel">Cancel</button>'
+        : i.state === 'paused'
+          ? '<button type="button" data-act="resume">Resume</button><button type="button" data-act="cancel">Cancel</button>'
+          : '<button type="button" data-act="dismiss">Dismiss</button>';
+      return `<div class="upload-item" data-upload="${i.id}">
+        <div class="upload-item-head"><span class="upload-item-name" title="${esc(i.file.name)}">${esc(i.meta?.title || i.file.name)}</span>
+        <span class="upload-item-state${i.state === 'failed' ? ' bad' : ''}">${esc(TUS_TARGETS[i.target] || i.target)} · ${label[i.state]}</span></div>
+        <div class="upload-item-bar" role="progressbar" aria-label="Upload of ${esc(i.file.name)}"><span></span></div>
+        <div class="upload-item-foot"><span class="upload-item-progress"></span><span class="actions">${buttons}</span></div>
+        ${i.error ? `<div class="upload-item-state bad">${esc(i.error)}</div>` : ''}</div>`;
+    })
+    .join('');
+  Uploads.items.forEach(updateUploadItem);
+}
+$('#upload-queue').onclick = (e) => {
+  const button = e.target.closest('button[data-act]'),
+    row = e.target.closest('[data-upload]');
+  const item = row && Uploads.items.find((i) => i.id === +row.dataset.upload);
+  if (button && item) uploadAction(item, button.dataset.act);
+};
+window.addEventListener('beforeunload', (e) => {
+  if (Uploads.items.some((i) => ['uploading', 'retrying', 'queued'].includes(i.state))) e.preventDefault();
+});
+async function uploadCapture(f, meta) {
+  if (!(await tusAvailable())) return uploadCaptureLegacy(f, meta);
+  tusUpload(f, meta, 'uploads').then(
+    async (r) => {
+      toast(r.analysis_id ? `Uploaded; analysis #${r.analysis_id} started` : `Uploaded ${f.name}`);
+      await loadAnalyses();
+      await loadFiles();
+    },
+    (e) => e.message !== 'cancelled' && toast(e.message),
+  );
+}
+/* Old servers without /v1/uploads: one raw request (no resume). */
+function uploadCaptureLegacy(f, meta) {
   const xhr = new XMLHttpRequest(),
     bar = $('#upload-progress');
   xhr.open('POST', '/api/upload');
