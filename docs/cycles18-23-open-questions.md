@@ -60,3 +60,6 @@ Each question shows the architect's recommended default. "User:" lines record th
   SERVER endpoints for uploading to the local disk, in addition to the remote-source clients (design revision requested).
 - All other defaults: accepted.
 - Version numbers are assigned by the main session at merge time (coders do not bump versions).
+- 20.Q7 (upload servers): approved: RPMs samba, samba-common-tools, nfs-utils, policycoreutils-python-utils; pip pyftpdlib, pyOpenSSL;
+  the root-owned helper run by a systemd path unit. All protocols off until enabled in Admin.
+- 20.Q8: allowed networks 192.0.2.0/24 and 203.0.113.0/24 for SFTP/FTP/SMB; NFS only 192.0.2.0/24 (editable in Admin).
