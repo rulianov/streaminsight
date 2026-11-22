@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <script src="/theme-init.js"></script>
+    <title>StreamInsight — Reports guide</title>
+    <style>
+      :root {
+        --ink: #202020; --muted: #60636a; --line: #d8dadd; --paper: #f5f5f6; --panel: #fff; --blue: #285ea8;
+        --note-bg: #eef3fa; color-scheme: light;
+      }
+      :root[data-theme='dark'] {
+        --ink: #e6e8eb; --muted: #a3a9b1; --line: #343a42; --paper: #111315; --panel: #1a1d21; --blue: #6eabf2;
+        --note-bg: #1c2a3d; color-scheme: dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme='light']) {
+          --ink: #e6e8eb; --muted: #a3a9b1; --line: #343a42; --paper: #111315; --panel: #1a1d21; --blue: #6eabf2;
+          --note-bg: #1c2a3d; color-scheme: dark;
+        }
+      }
+      body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.55 system-ui, -apple-system, sans-serif; }
+      main { max-width: 860px; margin: auto; padding: 24px 16px 60px; }
+      h1 { font-size: 26px; margin: 0 0 4px; }
+      h2 { font-size: 18px; margin: 28px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+      p, li { color: var(--ink); }
+      .muted { color: var(--muted); }
+      a { color: var(--blue); }
+      dl { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 8px 14px; }
+      dt { font-weight: 700; margin-top: 8px; }
+      dd { margin: 2px 0 6px 0; }
+      .note { background: var(--note-bg); border-radius: 4px; padding: 10px 14px; }
+      code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p class="muted">STREAMINSIGHT</p>
+      <h1>Live-stream reports</h1>
+      <p class="muted">How availability, outages and health are measured, and how to run, export and schedule reports.
+        <a href="/#reports">Open Reports</a></p>
+
+      <h2>Running a report</h2>
+      <ol>
+        <li>Open <b>Reports</b>, click <b>New report</b> (or pick a saved one).</li>
+        <li>Choose the inputs (all, chosen inputs, or <b>input sets</b>), a period (preset or custom) and a time zone. A
+          day is local midnight to local midnight in that zone, so DST days are 23 or 25 hours.</li>
+        <li><b>Run</b> shows the report on the page. <b>PDF</b>, <b>XLSX</b>, <b>CSV</b> and <b>HTML</b> download the same
+          numbers as files. When PDF is not installed on the server, <b>PDF</b> opens the print dialog: choose
+          <i>Save as PDF</i>.</li>
+        <li><b>Save</b> keeps the definition; saved reports can be scheduled.</li>
+      </ol>
+
+      <h2>What the numbers mean</h2>
+      <dl>
+        <dt>Up / No signal / Unknown</dt>
+        <dd>Every second of an input is <i>up</i> (TS packets arrived), <i>no signal</i> (the monitor ran but no packets
+          arrived: UDP silence, SRT/RIST reconnecting, input failed) or <i>unknown</i> (no sample at all: StreamInsight or
+          the receiver was not running for more than 5 s).</dd>
+        <dt>Outage</dt>
+        <dd>At least 10 s without packets (configurable 1-300 s). Flaps separated by less than 5 s of signal count as one
+          outage. Shorter runs are <i>glitches</i>: counted, charged to health, not to availability.</dd>
+        <dt>Availability</dt>
+        <dd>(monitored − planned − down) / (monitored − planned). Unknown time is excluded and shown as
+          <i>monitoring coverage</i>, unless the report counts unknown time as down (strict SLA).</dd>
+        <dt>Health</dt>
+        <dd>Share of up time without errored seconds (lost TS packets or new CC/TEI/sync errors).</dd>
+        <dt>Incident</dt>
+        <dd>Outages of two or more inputs that start within 60 s of each other: probably one common cause.</dd>
+        <dt>Alarm events and TR 101 290</dt>
+        <dd>Alarm rows are rate-limited (one per code and PID per 10 s), so they measure how long a condition lasted.
+          TR 101 290 errors are counted exactly from this version on; earlier periods show alarm events marked
+          approximate.</dd>
+      </dl>
+
+      <h2>Input sets and maintenance windows</h2>
+      <p>An <b>input set</b> is a named group of inputs owned by Reports: use it as scope and get per-set totals.
+        A <b>maintenance window</b> (once, or every week) marks planned work: time inside it is excluded from
+        availability, and outages inside it are listed as planned. Windows can be entered for past dates to correct a
+        report.</p>
+
+      <h2>Scheduled email</h2>
+      <p>Open <i>Schedule and email</i> in a saved report, choose daily, weekly or monthly, the time (in the report's
+        zone) and one or more email destinations from <a href="/#admin/notifications">Admin → Notifications</a>. A
+        scheduled report always covers a closed period: daily = yesterday, weekly = last week (Monday to Sunday),
+        monthly = last month. After downtime, missed runs are sent once each (at most 7). <b>Send test</b> sends the
+        report to one address.</p>
+      <p class="note">The mail body is a summary; files are attached up to 3 MB in total. Larger files are left out and
+        linked when the StreamInsight address is set in Admin → Notifications.</p>
+
+      <h2>History</h2>
+      <p>Reports read 15-minute aggregates and exact state intervals kept for 400 days, built from the per-second samples.
+        After an upgrade the existing samples (about 30 days) are processed in the background, newest first; until it
+        finishes, older periods say "being prepared". Report files are kept 90 days.</p>
+    </main>
+  </body>
+</html>
