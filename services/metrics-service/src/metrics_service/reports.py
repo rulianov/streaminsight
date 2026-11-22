@@ -319,10 +319,16 @@ def report_data(store: Any, sources: list[str] | None, start: float, end: float,
                 if "buckets" in parts:
                     for bucket, row in window.buckets.items():
                         buckets.append({"stream_id": sid, "bucket": bucket, **{f: row.get(f, None if f in NULLABLE else 0) for f in ROW_FIELDS}})
+        last_sample: dict[str, float] = {}
+        if "intervals" in parts:            # report-service drops the trailing unknown of a source nobody configured (the monolith writes none)
+            for sid in ids:
+                row = conn.execute("SELECT ts FROM samples_1s WHERE source_key = %s ORDER BY ts DESC LIMIT 1", (known[sid],)).fetchone()
+                if row is not None:
+                    last_sample[sid] = float(row[0])
         firsts = conn.execute("SELECT min(start) FROM report_intervals").fetchone()[0]
         coverage = {"data_from": firsts, "backfill": backfill_state(conn, now), "tail_from": tail_from,
                     "lag_s": None, "tr101290_exact_from": None}
-    return {"sources": ids, "intervals": intervals, "buckets": buckets, "coverage": coverage}
+    return {"sources": ids, "intervals": intervals, "buckets": buckets, "coverage": coverage, "last_sample": last_sample}
 
 
 def parse_sources(raw: str | None) -> list[str] | None:

@@ -1,0 +1,93 @@
+# Cycle 22 (W5), design: docs/cycle22-live-stream-reports.md, notes: docs/cycle22-services.md. Install with `-n streaminsight-staging`.
+# PREREQUISITES (main session / deployer, docs/cycle22-services.md "Shared-file edits"): CNPG role + database `report` (deploy/report-service/db-init.sh),
+# metrics-service >= 1.2.0, alarm-service >= 1.2.0, scte35-service >= 1.1.0, health-service >= 1.1.0, notification-service >= 1.2.0. An older owner
+# makes its report section empty with a data note (never a failed report).
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/report-service   (required)
+  repository: ""
+  tag: ""                       # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+fullnameOverride: ""            # default: report-service
+replicaCount: 2                 # used when autoscaling.enabled=false; every replica serves the API, the lease holder also schedules
+runAsUser: 10001
+podAnnotations: {}              # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
+nodeSelector: {}
+tolerations: []
+
+database:
+  secretName: report-service-db # created by deploy/report-service/db-init.sh (DB=report ROLE=report); never in git / values. Key `uri`.
+  secretKey: uri
+  schema: report
+  # Connections per pod are HARD-capped (si-pg max_connections is shared): API threads, the leader loop and the export worker share poolMax.
+  # Budget: maxReplicas 4 + 1 surge = 5 x 4 = 20, plus the migrate Job (1). Proposed CNPG connectionLimit of role `report`: 25.
+  poolMax: 4
+  poolTimeoutSeconds: 5
+  migrate: true                 # pre-install/pre-upgrade hook Job: `python -m report_service migrate` (additive, idempotent)
+
+# Report files (PDF/XLSX/CSV/HTML and report.json per run), shared by every replica: a run exported by one pod is downloaded through another.
+files:
+  storageClassName: nfs         # SITE VALUE: a ReadWriteMany class (deploy/site/README.md, deploy/platform/storage/)
+  accessMode: ReadWriteMany
+  size: 5Gi
+  mountPath: /data/reports
+  keep: true                    # helm.sh/resource-policy: keep (an uninstall never deletes report files)
+
+config:
+  # Cluster-internal owners (design 5.2). "" disables one (its section becomes a data note).
+  metricsUrl: http://metrics-service-api.streaminsight-staging.svc
+  alarmsUrl: http://alarm-service-api.streaminsight-staging.svc
+  scte35Url: http://scte35-service-api.streaminsight-staging.svc
+  healthUrl: http://health-service.streaminsight-staging.svc
+  notifyUrl: http://notification-service.streaminsight-staging.svc
+  sourcesUrl: http://source-registry-api.streaminsight-staging.svc
+  serverTimezone: America/New_York    # used only while notification-service cannot say `timezone.effective` (answer 22 / Q5 of cycle 10)
+  defaultInstance: localhost.localdomain
+  upstreamTimeoutSeconds: 60
+  deliverTimeoutSeconds: 240          # one report mail (notification-service waits up to 60 s for the destination's minimum interval)
+  pageSize: 500                       # sources per upstream request (design 5.2)
+  parallel: 4                         # upstream requests in parallel per report
+  renderSlots: 2                      # reports rendered at once per replica (design 6: bounded in-process pool)
+  leaderTtlSeconds: 30
+  leaderRenewSeconds: 10
+  schedulerIntervalSeconds: 30
+  sourcesIntervalSeconds: 60          # source-history sync from source-registry (names, enabled, removed)
+  fileDays: 90                        # runs and files (monolith report_file_days)
+  historyDays: 400
+  staleRunSeconds: 1800               # a queued/running run not updated for this long is failed (its replica stopped)
+
+autoscaling:                    # design 7: HPA on CPU, min 2, max 4 (no KEDA: a few scheduled runs per day)
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 4
+  cpuAverageUtilization: 70
+
+resources:
+  requests: { cpu: "100m", memory: 256Mi }
+  limits: { memory: 1Gi }       # WeasyPrint on a 20-page all-inputs report; a 30-day 1,000-source compose holds about 3 M bucket rows briefly
+terminationGracePeriodSeconds: 60
+tmpSize: 256Mi                  # XDG cache of fontconfig / WeasyPrint
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+service:
+  port: 80
+httpPort: 8080
+
+# Egress: DNS, PostgreSQL (data namespace), the owners' Services (staging). Ingress is not restricted (the Gateway, the tester).
+networkPolicy:
+  enabled: true
+  dataNamespace: streaminsight-data
+  dnsNamespace: kube-system
+  serviceNamespaces: [streaminsight-staging]
+  servicePorts: [80, 8080]
+
+# Gateway route (strangler): DEFAULT FALSE until the cluster gates pass; the main session decides (Appendix A row /api/reports/*).
+# Claims PathPrefix /api/reports and /v1/reports only.
+route:
+  enabled: false
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []
+
+imagePullSecrets: []

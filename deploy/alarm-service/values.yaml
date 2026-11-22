@@ -38,6 +38,7 @@ config:
   subjectFilter: "si.v1.alarm.>"
   resyncSubject: si.v1.legacy.bridge.resync.alarms      # core request-reply, never in a stream
   retentionDays: 30           # = `retention_days` of the staging config (/api/status); the tester verifies it
+  countsRetentionDays: 400    # cycle 22: alarm_counts_15m (15-minute counts for live-stream reports, kept beyond the 30-day rows)
   publishRecorded: false      # si.v1.alarm.recorded; cycle 10 turns it on (halves the EVENTS volume until then)
   antiEntropySeconds: 60      # raise to 300 if the digest scan exceeds 1 s (design 3.4)
   antiEntropyMaxLag: 100      # never compare against a backlog larger than this many messages

@@ -1,0 +1,76 @@
+{{- if gt (int .Values.database.poolMax) 5 }}{{ fail "database.poolMax above 5 per pod breaks the role budget (docs/cycle22-services.md)" }}{{ end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "rp.fullname" . }}
+  labels: {{- include "rp.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  strategy:
+    type: RollingUpdate                      # the old lease holder releases the lease on SIGTERM; a run in progress is claimed already
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels: {{- include "rp.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "rp.labels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false    # no Kubernetes API use: the lease is a PostgreSQL row
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      securityContext: {{- include "rp.podSecurityContext" . | nindent 8 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {{- include "rp.selector" . | nindent 20 }}
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
+      containers:
+        - name: report-service
+          image: "{{ include "rp.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["api"]
+          ports:
+            - { name: http, containerPort: {{ .Values.httpPort }}, protocol: TCP }
+          env:
+            {{- include "rp.env" . | nindent 12 }}
+            - { name: RP_HTTP_PORT, value: {{ .Values.httpPort | quote }} }
+          securityContext: {{- include "rp.containerSecurityContext" . | nindent 12 }}
+          readinessProbe:                    # PostgreSQL reachable
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 3
+          livenessProbe:                     # the leader loop and the export worker are alive
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: files, mountPath: {{ .Values.files.mountPath | quote }} }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: {{ .Values.tmpSize }} }
+        - name: files
+          persistentVolumeClaim: { claimName: {{ printf "%s-files" (include "rp.fullname" .) }} }

@@ -55,6 +55,7 @@ seccompProfile: { type: RuntimeDefault }
 - { name: AL_DB_SCHEMA, value: {{ .Values.database.schema | quote }} }
 - { name: AL_ID_BASE, value: {{ .Values.config.idBase | int64 | quote }} }
 - { name: AL_RETENTION_DAYS, value: {{ .Values.config.retentionDays | quote }} }
+- { name: AL_COUNTS_RETENTION_DAYS, value: {{ .Values.config.countsRetentionDays | default 400 | quote }} }
 - { name: AL_VERSION, value: {{ .Chart.AppVersion | quote }} }
 - { name: AL_NATS_URL, value: {{ .Values.config.natsUrl | quote }} }
 - { name: AL_STREAM, value: {{ .Values.config.stream | quote }} }

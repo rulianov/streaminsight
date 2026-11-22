@@ -269,6 +269,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._report_data(path.rsplit("/", 1)[-1], query)
             elif path == "/v1/reports/status":
                 self._report_status()
+            elif path == "/v1/reports/sources":
+                self._json({"sources": ctx.store.source_ids()})          # every source with telemetry (report-service pages "all inputs" by it)
             elif path.startswith("/v1/"):
                 self._json({"error": "not found"}, 404)
             else:
@@ -307,6 +309,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 out.pop("buckets")
             elif kind == "aggregates":
                 out.pop("intervals")
+                out.pop("last_sample")
             self._json({"from": start, "to": end, "step": 900, **out})
 
         def _report_status(self) -> None:

@@ -56,6 +56,10 @@ seccompProfile: { type: RuntimeDefault }
 - { name: MS_DB_SCHEMA, value: {{ .Values.database.schema | quote }} }
 - { name: MS_RAW_RETENTION_HOURS, value: {{ .Values.config.rawRetentionHours | quote }} }
 - { name: MS_RETENTION_DAYS, value: {{ .Values.config.retentionDays | quote }} }
+- { name: MS_REPORT_ENABLED, value: {{ (.Values.reports).enabled | quote }} }
+- { name: MS_REPORT_RETENTION_DAYS, value: {{ (.Values.reports).retentionDays | default 400 | quote }} }
+- { name: MS_REPORT_LAG_S, value: {{ (.Values.reports).lagSeconds | default 90 | quote }} }
+- { name: MS_REPORT_MAX_WINDOWS, value: {{ (.Values.reports).maxWindows | default 672 | quote }} }
 - { name: MS_VERSION, value: {{ .Chart.AppVersion | quote }} }
 - { name: MS_NATS_URL, value: {{ .Values.config.natsUrl | quote }} }
 - { name: MS_STREAM, value: {{ .Values.config.stream | quote }} }

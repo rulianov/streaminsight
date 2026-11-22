@@ -67,7 +67,7 @@ paths:
       responses: {"200": {description: ok}}
   /v1/notifications/settings:
     get:
-      summary: "Runtime settings. timezone = {mode: utc|server|zone:<IANA>, effective (IANA name), abbreviation, utc_offset_s, server_timezone}. The single value the UI and other services read."
+      summary: "Runtime settings. timezone = {mode: utc|server|zone:<IANA>, effective (IANA name), abbreviation, utc_offset_s, server_timezone}. The single value the UI and other services read. Cycle 22 (additive): instance_name, public_url and email_destinations [{id, name, enabled}] (no secret, no address) for report-service."
       responses: {"200": {description: ok}}
     post:
       summary: 'Body {"timezone": "utc" | "server" | "zone:<IANA name>"}, application/json. Persisted, applied from the next alert on every replica without a restart. 400 for an unknown zone.'
@@ -101,6 +101,23 @@ paths:
     get:
       summary: Input-down detector state per source
       responses: {"200": {description: ok}}
+  /v1/notifications/deliver:
+    post:
+      summary: "Cycle 22 (report-service only; refused with 403 when it came through the Gateway): send one report mail (rendered by report-service) to each email destination, as the monolith's Notifier.send_report. Logged as a delivery of kind report."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [destinations, subject, text, html]
+              properties:
+                destinations: {type: array, minItems: 1, maxItems: 20, items: {type: string}}
+                subject: {type: string}
+                text: {type: string}
+                html: {type: string}
+                to: {type: string, description: one test address instead of the destination's recipients (first destination only)}
+                attachments: {type: array, items: {type: object, required: [filename, data], properties: {filename: {type: string}, mime: {type: string}, data: {type: string, format: byte}}}, description: decoded total at most 4 MB; request body at most 6 MB}
+      responses: {"200": {description: '{results: [{destination, ok, detail | error}]}'}, "400": {description: validation}, "403": {description: through the Gateway}}
   /healthz: {get: {responses: {"200": {description: the tick (leader) or the Lease loop (standby) made progress within 30 s / 60 s}}}}
   /readyz: {get: {responses: {"200": {description: PostgreSQL reachable}}}}
   /metrics: {get: {responses: {"200": {description: Prometheus text}}}}

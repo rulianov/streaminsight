@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "report-service"
+version = "1.0.0"
+description = "StreamInsight report-service: live-stream availability and health reports (the monolith's streamscope.reporting on cluster data: metrics-service aggregates, alarm/SCTE-35 counts, health coverage), scheduler in a PostgreSQL lease holder, mail through notification-service"
+requires-python = ">=3.11"
+# streamscope (baseline TBD-main, >= c3edee3: it must contain streamscope.reporting) is installed from the build context before this package.
+dependencies = ["psycopg[binary]>=3.2,<4", "psycopg-pool>=3.2,<4", "tzdata>=2024.1"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

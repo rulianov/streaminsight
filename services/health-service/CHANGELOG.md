@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (cycle 22 W5; version assigned at merge, design 1.1.0)
+- `GET /v1/health/coverage?from=&to=[&node=]`: events of the period (oldest first, at most 20,000) and host CPU p95 / max and memory max
+  (all nodes and per node) for the "Monitoring health" section of live-stream reports. Read only, no schema change.
+
 ## Unreleased (cycle 19; version assigned at merge)
 - Receiver rows carry `telemetry_drops_recent` / `telemetry_drops_last_at`, `/api/health` has `telemetry_window_s` (HS_TELEMETRY_RECENT_S, 600 s); the leader
   emits `TELEMETRY_LOSS:<input>` (node `cluster`, 60 s coalescing) like the monolith.

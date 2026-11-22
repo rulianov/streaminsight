@@ -90,6 +90,15 @@ class Deliver(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(doc["error"], "attachments exceed 4 MB")
 
+    def test_not_through_the_gateway(self):
+        from http.client import HTTPConnection
+        conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("POST", "/v1/notifications/deliver", json.dumps(body()), {"Content-Type": "application/json", "X-Forwarded-For": "192.0.2.1"})
+        r = conn.getresponse()
+        self.assertEqual((r.status, json.loads(r.read())), (403, {"error": "deliver is cluster-internal"}))
+        conn.close()
+        self.assertEqual(self.smtp.messages, [])
+
     def test_minimum_interval_is_kept(self):
         waits = []
         self.h.svc.deliver(body(), sleep=waits.append)

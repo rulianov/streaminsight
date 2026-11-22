@@ -1,0 +1,107 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "rp.fullname" . }}
+  labels: {{- include "rp.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "rp.selector" . | nindent 4 }}
+  ports:
+    - { name: http, port: {{ .Values.service.port }}, targetPort: http, protocol: TCP }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ printf "%s-files" (include "rp.fullname" .) }}
+  labels: {{- include "rp.labels" . | nindent 4 }}
+  {{- if .Values.files.keep }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  accessModes: [{{ .Values.files.accessMode }}]
+  storageClassName: {{ .Values.files.storageClassName | quote }}
+  resources:
+    requests: { storage: {{ .Values.files.size }} }
+{{- if .Values.autoscaling.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "rp.fullname" . }}
+  labels: {{- include "rp.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ include "rp.fullname" . }} }
+  minReplicas: {{ .Values.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: {{ .Values.autoscaling.cpuAverageUtilization }} } }
+{{- end }}
+{{- if .Values.podDisruptionBudget.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "rp.fullname" . }}
+  labels: {{- include "rp.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels: {{- include "rp.selector" . | nindent 6 }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# Egress only (ingress is not restricted: the Gateway, Prometheus and the tester reach the pods).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "rp.fullname" . }}
+  labels: {{- include "rp.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "rp.selector" . | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.dnsNamespace }} } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.dataNamespace }} } }
+      ports:
+        - { protocol: TCP, port: 5432 }
+    - to:                                    # the owners' Services (metrics, alarm, scte35, health, notification, source-registry)
+        {{- range .Values.networkPolicy.serviceNamespaces }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ . }} } }
+        {{- end }}
+      ports:
+        {{- range .Values.networkPolicy.servicePorts }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+{{- end }}
+{{- if .Values.route.enabled }}
+---
+# Lives next to the Service in streaminsight-staging (the Gateway's namespace). DEFAULT OFF until the gates pass. Claims only PathPrefix
+# /api/reports (the monolith's routes, Appendix A) and /v1/reports. Nobody else claims them (metrics-service's /v1/reports/* are reached
+# cluster-internally only: its route claims /api/metrics and /v1/metrics).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "rp.fullname" . }}
+  labels: {{- include "rp.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /api/reports }
+        - path: { type: PathPrefix, value: /v1/reports }
+      backendRefs:
+        - name: {{ include "rp.fullname" . }}
+          port: {{ .Values.service.port }}
+{{- end }}

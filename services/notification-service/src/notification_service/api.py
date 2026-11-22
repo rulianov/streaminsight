@@ -184,6 +184,9 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif path == "/v1/notifications/deliver":
                 # cycle 22: report-service only (cluster-internal Service; the NetworkPolicy admits report-service, the Gateway route never
                 # carries /v1/notifications/deliver). The body (attachments in base64) may be up to DELIVER_MAX_BODY.
+                if self.headers.get("X-Forwarded-For") or self.headers.get("Forwarded"):
+                    self._json({"error": "deliver is cluster-internal"}, 403)       # came through the Gateway (Traefik adds X-Forwarded-For)
+                    return
                 if self.headers.get_content_type() != "application/json":
                     raise ValueError("send as application/json")
                 self._json(ctx.svc.deliver(self._deliver_body()))
