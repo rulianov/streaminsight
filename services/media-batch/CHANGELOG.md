@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.1 (chart 0.2.1)
+- In-image unit run (python as PID 1, default AppArmor profile, no PostgreSQL) had 3 failures, all environment-only: kill(2) is refused, so the
+  self-SIGTERM of `test_sigterm_requeues_the_job_and_kills_descendants` and `test_sigterm_audio_keeps_running_doc` never arrived and
+  run_job's timeout `killpg` in `ProcessGroupKillTest` could not stop the grandchild (it ran its full `sleep 300`). These tests now skip
+  with the reason when a probe (`tests/sigprobe.py`) finds signals refused.
+- Test race fixed: `test_late_completion_after_reap_does_not_overwrite` / `test_reaped_worker_kills_its_job_and_writes_nothing` (PostgreSQL)
+  aged the heartbeat and reaped in two steps; the worker's 50 ms heartbeat could land in between, so nothing was reaped. They retry now.
+
 ## 1.1.0 (release 1.2, 2026-11-22)
 - Needs a streamscope baseline with cycle 21 (framealign) and cycle 23: move `BASELINE` in prepare-context.sh.
 - `POST /api/media/align`: the monolith's v2 request fields `allow_rate_conversion` (bool) and `anchors` (<= 50

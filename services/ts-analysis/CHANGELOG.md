@@ -13,6 +13,8 @@
 - Identity pins re-reviewed against the current baseline (`_json`, `_media`, `resolve_media`, `do_GET/do_POST/do_DELETE`; new pins for
   `_send_json_bytes`, `_accepts_gzip`); the analysis branches of the monolith handlers are unchanged. Tests no longer name a baseline
   commit. A worker test asserts that the child analysis runs the cycle 23 W1 TR 101 290 rules (40 ms PCR limit, video/audio-only PTS rule).
+- Test race fixed: `test_row_taken_over_by_the_reaper_is_abandoned` ages and reaps until the row is re-queued (a 50 ms heartbeat could land
+  between the two steps).
 
 ## 1.3.0 (release 1.2, 2026-11-22)
 - No code change. Rebuilt on baseline d8d1c6d (monolith 0.16.0, cycles 18-23: TR 101 290 correctness, live PID_error, alarm codes).

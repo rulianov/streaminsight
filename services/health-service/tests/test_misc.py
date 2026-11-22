@@ -10,6 +10,7 @@ import unittest
 from health_service import schema as S
 from health_service.config import Config
 from health_service.leader import LeaderElector
+from .sigprobe import needs_self_signals
 from health_service.shutdown import Shutdown
 from health_service.tz import TimezoneProvider
 
@@ -112,6 +113,7 @@ class Lease(unittest.TestCase):
         self.assertTrue(b.try_acquire_or_renew())                   # the standby takes over on its next attempt, without waiting for the 15 s expiry
 
 
+@needs_self_signals
 class Signals(unittest.TestCase):
     def test_replaced_handler_is_detected_and_repaired_and_trigger_is_idempotent(self):
         stop = threading.Event()

@@ -120,8 +120,14 @@ class WorkerBase:
         i = self.store.create("/c/a.ts")
 
         def runner(task, params, progress):
-            self.store.age_heartbeat(i, 500)
-            self.store.reap(90, 3)                              # another replica re-queues it
+            # another replica re-queues it. The 50 ms heartbeat can land between aging and reaping (the reaper then
+            # rightly sees a live worker), so age and reap until the row is re-queued.
+            end = time.time() + 5
+            while time.time() < end:
+                self.store.age_heartbeat(i, 500)
+                reaped = self.store.reap(90, 3)
+                if reaped and i in reaped[0]:
+                    break
             time.sleep(0.4)                                     # heartbeat notices (0 rows)
             return {"scte35": []}
         self.run_w(runner)

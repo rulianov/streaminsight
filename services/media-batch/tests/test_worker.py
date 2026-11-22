@@ -16,6 +16,7 @@ from media_batch.config import Config
 from media_batch.worker import publish_artifacts, run_worker
 
 from .helpers import fake_key, make_store, store_kinds
+from .sigprobe import needs_self_signals
 
 A1, C1, AU1 = fake_key("w-a1"), fake_key("w-c1"), fake_key("w-au1", 40)
 
@@ -65,6 +66,15 @@ class WorkerBase:
     @staticmethod
     def sigterm_in(seconds):
         threading.Timer(seconds, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
+
+    def reap_now(self, key):
+        """Age the heartbeat and reap. The worker's 50 ms heartbeat can refresh the row between the two calls (then the
+        reaper rightly sees a live worker): retry until the reaper has taken the row (1.1.0 flaked under load here)."""
+        for _ in range(100):
+            self.store.age_heartbeat(key, 500)
+            if key in self.store.reap(90, 3)[0]:
+                return
+        self.fail(f"{key} was never reaped")
 
     def fake(self, result=None, error=None, before=None):
         def runner(task, params, progress=None, timeout=None, isolate=False):
@@ -145,6 +155,7 @@ class WorkerBase:
         self.assertEqual((doc["status"], doc["error"]), ("failed", "unexpected artifact name '../escape'"))
         self.assertFalse((self.cache / "media-jobs" / f"{C1}.json").exists())
 
+    @needs_self_signals
     def test_sigterm_requeues_the_job_and_kills_descendants(self):
         self.add(A1, "align"); self.add(AU1, "audio")
         states = []
@@ -163,6 +174,7 @@ class WorkerBase:
         self.go(self.fake({"again": 1}))
         self.assertEqual(self.store.get_doc(A1)["status"], "complete")
 
+    @needs_self_signals
     def test_sigterm_audio_keeps_running_doc(self):
         self.add(AU1, "audio")
         states = []
@@ -178,8 +190,7 @@ class WorkerBase:
         self.add(A1, "align")
 
         def block(task, params, progress):
-            self.store.age_heartbeat(A1, 500)
-            self.store.reap(90, 3)                                   # the API reaper takes the job away
+            self.reap_now(A1)                                        # the API reaper takes the job away
             self.assertTrue(self.killed.wait(10))
             raise ValueError("killed")
         self.go(self.fake(before=block))
@@ -191,8 +202,7 @@ class WorkerBase:
         self.add(A1, "align")
 
         def reap_then_finish(task, params, progress):
-            self.store.age_heartbeat(A1, 500)
-            self.store.reap(90, 3)
+            self.reap_now(A1)
         # the runner returns normally, but the row is not ours any more: complete() must report False
         self.go(self.fake({"x": 1}, before=reap_then_finish))
         self.assertEqual(self.store.status_of(A1), "queued")

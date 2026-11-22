@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import socket
 import sqlite3
 import tempfile
 import threading
@@ -255,6 +256,12 @@ class _Proxy:
         with self.lock:
             conns, self.conns = self.conns, []
         for c in conns:
+            try:
+                # shutdown first: close() alone does not end a connection another thread is blocked in recv() on, so the
+                # pooled connection sometimes survived the "drop" and the test saw no error (flaky)
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             try:
                 c.close()
             except OSError:

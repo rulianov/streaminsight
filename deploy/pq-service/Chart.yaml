@@ -2,5 +2,5 @@ apiVersion: v2
 name: pq-service
 description: StreamInsight picture-quality comparison service (pq-api Deployment + KEDA ScaledJob pq-worker), strangler step for /api/pq
 type: application
-version: 0.2.0
-appVersion: "1.1.0"
+version: 0.2.1
+appVersion: "1.1.1"

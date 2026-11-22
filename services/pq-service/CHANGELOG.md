@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1 (chart 0.2.1)
+- Tests only: the four worker tests that kill the comparison process group skip when signals are refused (default AppArmor
+  profile, `tests/sigprobe.py`); `alive()` treats a zombie as gone (python as PID 1 never reaps the orphaned grandchild) and
+  tearDown tolerates a refused kill.
+
 ## 1.1.0 (release 1.2, 2026-11-22)
 - Schema v3 (expand only): `moved_paths (old, new, moved_at)`, last 5000 kept, chains followed.
 - Internal routes (not on the gateway) for media-ingest's inbox moves, the cluster form of `PqJobs.relocate`:

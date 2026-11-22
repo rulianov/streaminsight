@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .fake_nats import FakeNats
 from .helpers import datagram, wait_until
+from .sigprobe import needs_child_signals
 
 CANARY = "Canary-Passphrase-1d2e3f4a"
 
@@ -78,6 +79,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(run(["nodeprep"], env).returncode, 0)
 
 
+@needs_child_signals
 class ProcessTests(unittest.TestCase):
     def test_a_real_probe_process_receives_publishes_and_stops_on_sigterm(self):
         nats = FakeNats()
