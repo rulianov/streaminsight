@@ -81,7 +81,7 @@ class Chart(unittest.TestCase):
 
     def test_env_for_email(self):
         env = env_of(kinds(template()))
-        self.assertEqual((env["NT_SMTP_TIMEOUT_S"], env["NT_AGENT_VERSION"], env["NT_VERSION"]), ("10", "0.16.1", "1.2.0"))
+        self.assertEqual((env["NT_SMTP_TIMEOUT_S"], env["NT_AGENT_VERSION"], env["NT_VERSION"]), ("10", "0.16.2", "1.2.0"))
         for name in ("NT_TEST_MODE", "NT_TEST_REDIRECT", "NT_TEST_SMTP_REDIRECT", "NT_TEST_GRAPH_REDIRECT"):
             self.assertNotIn(name, env)
         env = env_of(kinds(template("--set", "config.smtpTimeoutSeconds=20")))

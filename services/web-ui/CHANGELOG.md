@@ -1,7 +1,7 @@
 # Changelog
 
 ## 1.3.0
-- Release 1.2 (2026-11-22). Static UI of monolith 0.16.1 (baseline 209a2c7, 13 files): live-stream reports UI (`reports.js`, `reports-guide.html`, exact nginx routes), cycles 18-23 pages.
+- Release 1.2 (2026-11-22). Static UI of monolith 0.16.2 (baseline 7a24218, 13 files): live-stream reports UI (`reports.js`, `reports-guide.html`, exact nginx routes), cycles 18-23 pages.
 - Chart 0.2.1.
 
 ## 1.1.0

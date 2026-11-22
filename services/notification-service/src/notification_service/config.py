@@ -115,7 +115,7 @@ class Config:
             secret_name=e.get("NT_SECRET_NAME", "si-notify-webhooks"),
             default_instance=e.get("NT_DEFAULT_INSTANCE", "localhost.localdomain"),
             server_timezone=e.get("NT_SERVER_TIMEZONE", "America/New_York") or "America/New_York",     # production reference zone (EST -0500)
-            agent_version=e.get("NT_AGENT_VERSION", "0.16.1"),
+            agent_version=e.get("NT_AGENT_VERSION", "0.16.2"),
             max_alarm_age_s=float(e.get("NT_MAX_ALARM_AGE_S", "3600")),
             feed_stale_s=float(e.get("NT_FEED_STALE_S", "10")),
             probe_stale_s=float(e.get("NT_PROBE_STALE_S", "10")),
