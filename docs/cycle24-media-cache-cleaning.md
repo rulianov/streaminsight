@@ -333,3 +333,13 @@ health-service **1.2.0** (chart minor bump each). W0 alone can ship as 0.16.3 if
 
 Out of scope but noted: `/tsanalyser/backups` (37 GB) and `deployment-backup-*` in the data dir (4.2 GB) are the largest reclaimable
 space on the lab; they are upgrade backups, not cache, and are left to the operator (the Health band will name them).
+
+## User answers (2026-11-22)
+
+1. Limits: as proposed (cache 20 % of the disk, proxies 10 %, frames 2 GiB, clean from 15 % free up to 20 % free), and **all
+   limits must be configurable** (Admin > Maintenance, stored server-side, validated, applied without restart).
+2. Rollout: **clean right away** after the upgrade (no 24 h dry-run window); the dry-run preview stays available in the UI.
+3. `pq-jobs/` and `media-jobs/` results: manual removal only, never by the auto cleaner.
+4. First manual clean removes the old `alignment/*.npy` files and the stray empty `.tmp.mp4` (shown in the preview first).
+5. (Not asked; recommended default taken) fixed thread count in cache keys so hosts and pods share entries; existing entries
+   are rebuilt once.
