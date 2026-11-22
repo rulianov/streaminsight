@@ -34,7 +34,7 @@ class Harness:
         self.now += seconds
         self.notifier.tick()
 
-    def alarm(self, stream="hbo", priority=1, code="CC_error", message="CC discontinuity", pid=256):
+    def alarm(self, stream="hbo", priority=1, code="CC_ERROR", message="CC discontinuity", pid=256):
         self.notifier.submit("alarm", {"ts": self.now, "stream_id": stream, "priority": priority, "code": code,
                                        "message": message, "pid": pid, "value": None})
 
@@ -114,7 +114,7 @@ class RoutingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             h = Harness(d)
             h.notifier.save(settings(codes=["BITRATE"], inputs=["hbo"]))
-            for args in ({}, {"priority": 2, "code": "PTS_error"}, {"priority": 3, "code": "BITRATE", "message": "Bitrate low"}, {"stream": "sports1"}):
+            for args in ({}, {"priority": 2, "code": "PTS_ERROR"}, {"priority": 3, "code": "BITRATE", "message": "Bitrate low"}, {"stream": "sports1"}):
                 h.alarm(**args)
                 h.tick(1)
             texts = h.texts()
@@ -138,7 +138,7 @@ class RoutingTests(unittest.TestCase):
             h.notifier.save(settings(repeat_window_s=300, repeat_digest=False), h.notifier.revision)
             h.tick(400)
             for _ in range(3):
-                h.alarm(code="PAT_error")
+                h.alarm(code="PAT_ERROR")
             h.tick(400)
             self.assertEqual(len(h.sent), 3)
 
@@ -214,12 +214,12 @@ class RoutingTests(unittest.TestCase):
             h.notifier.save({**settings(), "channels": [{"id": "aaaaaaaa", "type": "telegram", "name": "TG",
                                                           "bot_token": TOKEN, "chat_id": "-100"}]}, h.notifier.revision)
             h.fail = [DeliveryError(f"bad {TOKEN}", retry=False)]
-            h.alarm(code="PAT_error")
+            h.alarm(code="PAT_ERROR")
             h.tick()
             self.assertEqual(h.notifier.log[-1]["status"], "failed")
             self.assertNotIn(TOKEN, json.dumps(h.notifier.public()))
             h.notifier.save({**h.notifier.public()["settings"], "enabled": False}, h.notifier.revision)
-            h.alarm(code="PMT_error")
+            h.alarm(code="PMT_ERROR")
             h.tick()
             self.assertEqual(len(h.sent), 1)
 
@@ -232,7 +232,7 @@ class IntegrationTests(unittest.TestCase):
             h.notifier.save(settings())
             store = Store(Path(d) / "s.db")
             store.listeners.append(h.notifier.submit)
-            store.alarm("hbo", 1, "CC_error", "CC", pid=256)
+            store.alarm("hbo", 1, "CC_ERROR", "CC", pid=256)
             h.tick()
             self.assertEqual(len(h.sent), 1)
 
@@ -282,7 +282,7 @@ class EmailDestinationTests(unittest.TestCase):
             self.assertNotIn("pw-from-the-test", json.dumps(saved))
             self.assertEqual((channel["type"], channel["transport"], channel["port"], channel["hint"], channel["configured"]), ("email", "smtp", 587, "", True))
             self.assertEqual(stat.S_IMODE((Path(d) / "n.json").stat().st_mode), 0o600)
-            notifier.submit("alarm", {"ts": 1_000_000.0, "stream_id": "hbo", "priority": 1, "code": "CC_error", "message": "CC", "pid": 256, "value": None})
+            notifier.submit("alarm", {"ts": 1_000_000.0, "stream_id": "hbo", "priority": 1, "code": "CC_ERROR", "message": "CC", "pid": 256, "value": None})
             notifier.tick()
             self.assertEqual(len(mails), 1)
             self.assertEqual(mails[0][0]["password"], "pw-from-the-test")

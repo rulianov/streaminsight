@@ -6,6 +6,15 @@ from __future__ import annotations
 from typing import Any
 
 
+def _has_tr101290_settings() -> bool:
+    """True when the pinned streamscope baseline has the cycle 23 TR 101 290 input settings (BASELINE 1eab3b9 does not)."""
+    try:
+        from streamscope.monitor import StreamConfig
+    except ImportError:
+        return False
+    return "psi_profile" in StreamConfig.__dataclass_fields__
+
+
 def _saved() -> str:
     return "<saved>"
 
@@ -13,7 +22,7 @@ def _saved() -> str:
 def from_spec(spec: dict[str, Any]) -> dict[str, Any]:
     limits, link = spec.get("limits") or {}, spec.get("link") or {}
     ref = (link.get("passphraseSecretRef") or {}).get("name")
-    return {
+    item = {
         "id": spec["sourceId"],
         "name": spec.get("displayName", ""),
         "url": spec.get("url", ""),
@@ -31,6 +40,10 @@ def from_spec(spec: dict[str, Any]) -> dict[str, Any]:
         "encryption_bits": int(link.get("encryptionBits", 0)),
         "rist_buffer_ms": int(link.get("ristBufferMs", 0)),
     }
+    if _has_tr101290_settings():  # same rule as source_registry.crmap (HAS_TR)
+        item["pcr_repetition_limit_ms"] = float(limits.get("pcrRepetitionLimitMs", 40.0))
+        item["psi_profile"] = limits.get("psiProfile", "atsc")
+    return item
 
 
 def public_view(item: dict[str, Any]) -> dict[str, Any]:

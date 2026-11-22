@@ -205,6 +205,7 @@ class Engine:
     def _alarm(self, cfg: dict[str, Any], record: dict[str, Any], now: float) -> None:
         sid, code, priority = record["stream_id"], record["code"], int(record["priority"])
         pid = record.get("pid")
+        match = str(code).upper()  # case-insensitive: codes are stored upper case, older senders used "CC_error"
         meta = [f"P{priority} · {code}"]
         if pid is not None:
             meta.append(f"PID {pid} (0x{int(pid):04X})")
@@ -212,7 +213,7 @@ class Engine:
         item = {
             "severity": PRIORITY_SEVERITY.get(priority, "info"),
             "subject": self.state.names.get(sid, sid),
-            "title": ALARMS.get(code, (priority, code))[1],
+            "title": ALARMS.get(match, (priority, code))[1],
             "text": _short(record.get("message")),
             "meta": meta,
             "ts": record["ts"],
@@ -225,11 +226,11 @@ class Engine:
         for rule in self._rules(cfg):
             if not rule["alarms"] or not self._matches_input(rule, sid):
                 continue
-            if priority not in rule["priorities"] and code not in rule["codes"]:
+            if priority not in rule["priorities"] and match not in rule["codes"]:
                 continue
-            if rule["input_state"] and code in INPUT_STATE_CODES and code not in rule["codes"]:
+            if rule["input_state"] and match in INPUT_STATE_CODES and match not in rule["codes"]:
                 continue
-            if self._gate(rule, ("alarm", sid, code), item, now):
+            if self._gate(rule, ("alarm", sid, match), item, now):
                 targets |= set(rule["channels"])
         self._route(cfg, item, targets, now)
 
