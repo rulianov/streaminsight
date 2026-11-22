@@ -67,7 +67,8 @@ class ApiTests(unittest.TestCase):
         status, body, headers = self.c.call("GET", "/api/health")
         self.assertEqual(status, 200)
         self.assertEqual(list(body), ["at", "hostname", "platform", "version", "uptime_s", "service_uptime_s", "cpu", "memory", "swap", "process", "disks", "interfaces",
-                                      "storage", "history", "events", "range_s", "receivers", "telemetry_window_s", "inputs"])     # cycle 19: storage, telemetry_window_s
+                                      "storage", "history", "events", "range_s", "server_time_zone", "receivers", "telemetry_window_s", "inputs"])
+        # cycle 19: storage, telemetry_window_s; cycle 23 U4a: server_time_zone
         self.assertEqual(body["version"], "9.9.9")
         self.assertEqual(list(body["process"]), ["cpu_percent", "rss_bytes", "threads", "pid", "tree_cpu_percent", "tree_rss_bytes", "tree_processes"])
         self.assertEqual(body["range_s"], 900.0)
@@ -120,7 +121,7 @@ class ApiTests(unittest.TestCase):
         status, body, _ = self.c.call("GET", "/api/health")
         self.assertEqual(status, 200)
         self.assertNotIn("cpu", body)
-        self.assertEqual(list(body)[-4:], ["range_s", "receivers", "telemetry_window_s", "inputs"])
+        self.assertEqual(list(body)[-5:], ["range_s", "server_time_zone", "receivers", "telemetry_window_s", "inputs"])
         self.assertNotIn("storage", body)                                                                   # no sample: no report, as legacy
 
     def test_a_stale_sample_is_still_served(self):
@@ -140,7 +141,10 @@ class ApiTests(unittest.TestCase):
     def test_status_streams_in_position_order_with_internal_fields_stripped(self):
         status, body, _ = self.c.call("GET", "/api/status")
         self.assertEqual(status, 200)
-        self.assertEqual(list(body), ["streams", "retention_days"])
+        # cycle 23 W4 (the monolith's MonitorManager.status) + server_time_zone
+        self.assertEqual(list(body), ["streams", "retention_days", "server_time", "server_time_zone", "telemetry_window_s", "error_window_s", "lite"])
+        self.assertFalse(body["lite"])
+        self.assertEqual(body["error_window_s"], 900.0)
         self.assertEqual([s["id"] for s in body["streams"]], ["A", "B", "C"])
         self.assertEqual(body["retention_days"], 30)
         a, b, c = body["streams"]

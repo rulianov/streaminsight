@@ -57,7 +57,8 @@ def serve(cfg: Config, store: PgStore, kube: Any) -> int:
     poller.start()
     watcher = None
     if cfg.nats_url:
-        watcher = KvWatcher(cfg.nats_url, nodes, feed, cfg.kv_node_state, cfg.kv_source_state, cfg.kv_bridge, cfg.bridge_key)
+        watcher = KvWatcher(cfg.nats_url, nodes, feed, cfg.kv_node_state, cfg.kv_source_state, cfg.kv_bridge, cfg.bridge_key,
+                            detail_bucket=cfg.kv_source_detail)
         watcher.start()
     runtime = Runtime(cfg, store, kube, metrics, nodes, feed, kcache, publisher, tz, pvc)
     ctx = Context(cfg, store, runtime, metrics, nodes, feed, kcache, AlarmSource(cfg.alarm_url), Cleaner(cfg, store), tz, pvc, ProcessInfo(),

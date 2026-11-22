@@ -107,6 +107,7 @@ class Config:
     kube_poll_s: float
     version: str
     pod_name: str
+    kv_source_detail: str = "SOURCE_DETAIL"   # containers C3: PID detail of over-size states ("" disables the watch)
     telemetry_recent_s: float = 600.0    # cycle 19: receiver telemetry losses newer than this are "recent" (Health page alert)
     storage: tuple[dict[str, Any], ...] = ()
     storage_interval_s: float = 900.0
@@ -153,6 +154,7 @@ class Config:
             kv_node_state=e.get("HS_KV_NODE_STATE", "NODE_STATE"),
             kv_source_state=e.get("HS_KV_SOURCE_STATE", "SOURCE_STATE"),
             kv_bridge=e.get("HS_KV_BRIDGE", "SI_LEGACY_BRIDGE"),
+            kv_source_detail=e["HS_KV_SOURCE_DETAIL"] if "HS_KV_SOURCE_DETAIL" in e else "SOURCE_DETAIL",
             bridge_key=e.get("HS_KV_BRIDGE_KEY", "status"),
             namespace=e.get("POD_NAMESPACE", e.get("HS_NAMESPACE", "streaminsight-ingest")),
             ingest_namespace=e.get("HS_INGEST_NAMESPACE", "streaminsight-ingest"),

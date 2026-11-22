@@ -116,6 +116,38 @@ class Context:
                              self.clock() - self.procinfo.started)
         return rep, entry.value, tree
 
+    LITE_METRICS = ("pid_packets", "pes_timing", "error_pids")          # the monolith's MonitorManager.status(lite) (cycle 23 W4)
+    LITE_STATE = ("pid_names",)
+
+    def status(self, lite: bool = False) -> dict[str, Any]:
+        """`MonitorManager.status(lite)` of the monolith (cycle 23 W4) over the composed rows: per input `telemetry_drops_recent` /
+        `telemetry_drops_last_at` (this replica's tracker), `cc_errors_15m` / `sync_errors_15m` (ErrorWindows over the KV values this replica saw,
+        left out like the monolith when there is no sample in the window); `lite` drops the per-PID detail and adds `metrics.pid_active`. Additive:
+        `server_time_zone` (the zone the UI's "Server" display uses; the monolith sends it in /api/health)."""
+        now = self.clock()
+        rows = self.rows()
+        self.telemetry.observe([row["public"] for row in rows if row["enabled"]], now)
+        streams = []
+        for row in rows:
+            item = dict(row["public"])
+            item["telemetry_drops_recent"] = self.telemetry.recent(item["id"], now)
+            item["telemetry_drops_last_at"] = self.telemetry.last_at(item["id"])
+            window = self.feed.errors.window(row["name"], now) if item.get("status") != "disabled" else None
+            if window is not None:
+                item["cc_errors_15m"] = window["cc_errors"]
+                item["sync_errors_15m"] = window["sync_errors"]
+            if lite:
+                metrics = item.get("metrics")
+                if isinstance(metrics, dict):
+                    packets = metrics.get("pid_packets") or {}
+                    item["metrics"] = {k: v for k, v in metrics.items() if k not in self.LITE_METRICS}
+                    item["metrics"]["pid_active"] = sum(1 for count in packets.values() if count)
+                for key in self.LITE_STATE:
+                    item.pop(key, None)
+            streams.append(item)
+        return {"streams": streams, "retention_days": self.cfg.retention_days, "server_time": now, "server_time_zone": self.tz.zone().key,
+                "telemetry_window_s": self.telemetry.window_s, "error_window_s": self.feed.errors.window_s, "lite": lite}
+
     def receivers_inputs(self, rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         now = self.clock()
         self.telemetry.observe([row["public"] for row in rows if row["enabled"]], now)
@@ -216,7 +248,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 entry = ctx.nodes.get(node) if node else None
                 self._jsonh(entry.value.get("ipv4", []) if entry else [])
             elif path == "/api/status":
-                self._status_legacy()
+                self._status_legacy(query)
             elif path == "/v1/health":
                 self._health(query, v1=True)
             elif path == "/v1/health/nodes":
@@ -302,7 +334,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             storage = ctx.storage.block() if ctx.storage is not None else None
             if storage is not None and latest and "error" not in latest:
                 latest = {**latest, "storage": storage}
-            body = {**latest, "history": history, "events": events, "range_s": range_s, "receivers": recs,
+            # cycle 23 U4a: server_time_zone after the sampler report, before receivers (the monolith's MonitorManager.health order)
+            body = {**latest, "history": history, "events": events, "range_s": range_s, "server_time_zone": ctx.tz.zone().key, "receivers": recs,
                     "telemetry_window_s": ctx.telemetry.window_s, "inputs": inputs}
             if v1:
                 body["node"] = node
@@ -362,11 +395,11 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._jsonh({n: e.value.get("ipv4", []) for n, e in sorted(nodes.items())})
 
         # ------------------------------------------------------------------ status
-        def _status_legacy(self) -> None:
+        def _status_legacy(self, query: dict[str, str]) -> None:
             if not ctx.kcache.crs_at:
                 self._jsonh({"error": UNAVAILABLE_TEXT}, 503)
                 return
-            self._jsonh({"streams": [row["public"] for row in ctx.rows()], "retention_days": ctx.cfg.retention_days})
+            self._jsonh(ctx.status(query.get("lite") == "1"))
 
         def _status_v1(self, shadow: bool) -> None:
             if not ctx.kcache.crs_at:

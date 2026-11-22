@@ -77,6 +77,7 @@ seccompProfile: { type: RuntimeDefault }
 - { name: HS_STREAM, value: {{ .Values.config.stream | quote }} }
 - { name: HS_KV_NODE_STATE, value: {{ .Values.config.kvNodeState | quote }} }
 - { name: HS_KV_SOURCE_STATE, value: {{ .Values.config.kvSourceState | quote }} }
+- { name: HS_KV_SOURCE_DETAIL, value: {{ .Values.config.kvSourceDetail | default "SOURCE_DETAIL" | quote }} }
 - { name: HS_KV_BRIDGE, value: {{ .Values.config.kvBridge | quote }} }
 - { name: HS_EVENT_SUBJECT, value: {{ .Values.config.eventSubject | quote }} }
 - { name: HS_EVENT_SUBJECT_SHADOW, value: {{ .Values.config.eventSubjectShadow | quote }} }
