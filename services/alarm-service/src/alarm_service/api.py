@@ -17,7 +17,7 @@ import psycopg
 import psycopg_pool
 from streamscope.app import ApiHandler
 
-from . import report
+from . import counts, report
 from .config import Config
 from .httpserver import make_server, take_accept_delay
 from .legacy import LegacyClient, LegacyUnavailable
@@ -255,6 +255,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._stats()
             elif path == "/v1/alarms/report":
                 self._report(query)
+            elif path == "/v1/alarms/counts":
+                self._counts(query)
             else:
                 self.send_error(404)        # the monolith falls through to its static handler: plain 404
 
@@ -294,6 +296,12 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 "ingest_status_stale": stale,
                 "last_antientropy_at": float(meta["last_antientropy_at"]) if meta.get("last_antientropy_at") else None,
                 "mismatched_blocks": status.get("mismatched_blocks")})
+
+        def _counts(self, query: dict[str, str]) -> None:
+            """Cycle 22 (cluster-internal, read by report-service): alarm counts per source, 15-minute bucket, code and priority."""
+            sources, start, end = counts.parse(query)
+            out = ctx.store.alarm_counts(sources, start, end, ctx.cfg.retention_days, query.get("reasons") == "1")
+            self._json({"from": start, "to": end, "step": 900, "columns": ["source", "bucket", "code", "priority", "n"], **out})
 
         def _report(self, query: dict[str, str]) -> None:
             fmt = query.get("format", "xlsx")

@@ -258,6 +258,8 @@ class PgStore:
             conn.execute("SELECT pg_advisory_lock(727135)")
             try:
                 conn.execute(SCHEMA_SQL.format(base=self.id_base))
+                from .counts import SCHEMA_SQL as COUNTS_SQL
+                conn.execute(COUNTS_SQL)                      # step 2 (cycle 22): scte35_counts_15m, expand only
             finally:
                 conn.execute("SELECT pg_advisory_unlock(727135)")
             return conn.execute("SELECT max(v) FROM schema_version").fetchone()[0]
@@ -585,6 +587,17 @@ class PgStore:
             last = conn.execute("SELECT last_seq FROM ingest_state WHERE stream=%s", (INGEST_KEY,)).fetchone()
         return {"rows": total, "legacy_rows": legacy, "native_rows": total - legacy, "last_seq": last[0] if last else 0,
                 "meta": self.meta_all()}
+
+    # ------------------------------------------------------------------ report counts (cycle 22)
+    def scte35_counts(self, sources: list[str] | None, start: float, end: float, retention_days: float, now: float | None = None) -> list[list[Any]]:
+        from . import counts as C
+        with self._conn() as conn:
+            return C.counts(conn, sources, start, end, time.time() if now is None else now, retention_days)
+
+    def refresh_counts(self, now: float, retention_days: float, counts_retention_days: float) -> dict[str, Any]:
+        from . import counts as C
+        with self._conn() as conn:
+            return C.refresh(conn, now, retention_days, counts_retention_days)
 
     def prune(self, retention_days: float) -> int | None:
         """Hourly. Serialised by an advisory lock so every replica may run it."""

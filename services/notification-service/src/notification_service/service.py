@@ -24,6 +24,8 @@ from . import timezone as tz
 from .store import PgStore, SettingsConflict
 
 CONFLICT = "notification settings were changed elsewhere; reload the page"
+REPORT_ATTACHMENTS_MAX = 4 << 20                      # cycle 22: decoded attachment bytes per report mail (report-service fits them into 3 MB)
+REPORT_MAX_WAIT_S = 60.0                              # cycle 22: longest wait for a destination's minimum interval inside one request
 EMAIL_TESTS_PER_MINUTE = 10                               # design 7: a cheap per-pod brake on "send test" (the monolith has none)
 
 
@@ -246,6 +248,94 @@ class SettingsService:
         if error:
             raise ValueError(f"{TYPES[channel['type']]} rejected the test: {error}")
         return {"ok": True, "detail": detail}
+
+    # ------------------------------------------------------------------ report mails (cycle 22, report-service only)
+    def email_destinations(self) -> list[dict[str, Any]]:
+        """Email destinations for report schedules: id, name, enabled (never a secret or an address): the monolith's
+        `Notifier.email_destinations`."""
+        return [{"id": c["id"], "name": c["name"], "enabled": c["enabled"]} for c in self.store.get_settings()["cfg"].get("channels", [])
+                if c.get("type") == "email"]
+
+    def report_context(self) -> dict[str, Any]:
+        cfg = self.store.get_settings()["cfg"]
+        return {"instance_name": cfg.get("instance_name") or self.cfg.default_instance, "public_url": cfg.get("public_url") or "",
+                "email_destinations": self.email_destinations()}
+
+    def deliver(self, data: dict[str, Any], sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+        """`POST /v1/notifications/deliver` (design 5.3): send one report mail (summary body + attachments rendered by report-service) to
+        each destination, the monolith's `Notifier.send_report`: email destinations only, a disabled one is an error, `to` replaces the
+        recipients with one test address, the destination's minimum interval is kept (measured from its last sent delivery), and every
+        send is logged as a finished delivery of kind `report`. Nothing is rendered here. -> {"results": [{destination, ok, detail|error}]}"""
+        import base64
+        import binascii
+        destinations = data.get("destinations")
+        if not isinstance(destinations, list) or not 1 <= len(destinations) <= 20 or not all(isinstance(d, str) for d in destinations):
+            raise ValueError("destinations must be a list of 1 to 20 email destination ids")
+        subject, text, html = data.get("subject"), data.get("text"), data.get("html")
+        if not isinstance(subject, str) or not subject.strip() or not isinstance(text, str) or not isinstance(html, str):
+            raise ValueError("subject, text and html are required strings")
+        attachments = []
+        total = 0
+        for a in data.get("attachments") or []:
+            if not isinstance(a, dict) or not isinstance(a.get("filename"), str) or not isinstance(a.get("data"), str):
+                raise ValueError("attachments: give {filename, mime, data (base64)} objects")
+            try:
+                raw = base64.b64decode(a["data"], validate=True)
+            except (binascii.Error, ValueError):
+                raise ValueError(f"attachment {a['filename'][:60]!r} is not valid base64") from None
+            total += len(raw)
+            attachments.append((a["filename"][:200], str(a.get("mime") or "application/octet-stream")[:100], raw))
+        if total > REPORT_ATTACHMENTS_MAX:
+            raise ValueError(f"attachments exceed {REPORT_ATTACHMENTS_MAX // (1 << 20)} MB")
+        to = str(data.get("to") or "").strip()
+        row = self.store.get_settings()
+        secret_data, _rv = self._read_secrets()
+        full = self._with_secrets(row["cfg"], secret_data)
+        by_id = {c["id"]: c for c in full["channels"]}
+        payload = {"severity": "info", "count": 1, "subject": subject, "text": text, "html": html, "attachments": attachments,
+                   "instance": data.get("instance") or ""}
+        from .sender import email_kwargs
+        results = []
+        for cid in destinations[: 1 if to else None]:
+            channel = by_id.get(cid)
+            result: dict[str, Any] = {"destination": cid}
+            if channel is None or channel.get("type") != "email":
+                results.append({**result, "ok": False, "error": "email destination not found"})
+                continue
+            if not channel.get("enabled"):
+                results.append({**result, "ok": False, "error": f"destination \u201c{channel['name']}\u201d is disabled"})
+                continue
+            if to:
+                try:
+                    one = _addresses(to, channel["name"])
+                except ValueError as exc:
+                    results.append({**result, "ok": False, "error": str(exc)})
+                    continue
+                if len(one) != 1:
+                    results.append({**result, "ok": False, "error": "a test send takes one email address"})
+                    continue
+                channel = {**channel, "to": one, "cc": [], "bcc": []}
+            interval = float(channel.get("min_interval_s") or 0)
+            last = self.store.last_sent(cid) if interval else None
+            wait = interval - (self.clock() - last) if last else 0.0
+            if wait > 0:
+                sleep(min(wait, REPORT_MAX_WAIT_S))
+            error, detail = "", ""
+            try:
+                detail = _scrub(str(self.send_email(channel, payload, **email_kwargs(self.cfg))), channel)
+            except DeliveryError as exc:
+                error = dv.safe_error(_scrub(str(exc), channel))
+            now = self.clock()
+            view = {k: v for k, v in channel.items() if k not in SECRET_FIELDS}
+            body = json.dumps({"subject": subject, "attachments": [[f, m, len(b)] for f, m, b in attachments], "to": "test address" if to else ""})
+            delivery = Delivery(channel_id=cid, channel_name=channel["name"], body=body, title="Report", subject=subject[:200], count=1, item_keys=[],
+                                snapshot={"channel": view, "cfg": {"public_url": row["cfg"].get("public_url", ""),
+                                                                   "instance_name": row["cfg"].get("instance_name", "")}, "items": []},
+                                created_at=now, idem_key=f"report:{uuid.uuid4().hex}")
+            self.store.insert_direct(delivery, "report", "failed" if error else "sent", now, error or (detail if detail.startswith("partial:") else None))
+            results.append({**result, "ok": not error, **({"error": error} if error else {"detail": detail})})
+        log("report.delivered", destinations=len(results), ok=sum(1 for r in results if r["ok"]), attachments=len(attachments), bytes=total)
+        return {"results": results}
 
     def preview(self, data: dict[str, Any]) -> dict[str, Any]:
         """Render a sample email for the draft destination without sending anything; no secret is needed or returned (monolith `Notifier.preview`)."""

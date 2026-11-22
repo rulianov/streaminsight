@@ -215,6 +215,8 @@ class PgStore:
             conn.execute("SELECT pg_advisory_lock(727107)")
             try:
                 conn.execute(SCHEMA_SQL.format(base=self.id_base))
+                from .counts import SCHEMA_SQL as COUNTS_SQL
+                conn.execute(COUNTS_SQL)                      # step 2 (cycle 22): alarm_counts_15m, expand only
             finally:
                 conn.execute("SELECT pg_advisory_unlock(727107)")
             return conn.execute("SELECT max(v) FROM schema_version").fetchone()[0]
@@ -482,6 +484,20 @@ class PgStore:
                 return None
             return conn.execute("DELETE FROM alarms WHERE ts < extract(epoch from now()) - %s * 86400",
                                 (float(retention_days),)).rowcount
+
+    # ------------------------------------------------------------------ report counts (cycle 22)
+    def alarm_counts(self, sources: list[str] | None, start: float, end: float, retention_days: float, with_reasons: bool = False,
+                     now: float | None = None) -> dict[str, Any]:
+        from . import counts as C
+        with self._conn() as conn:
+            rows = C.counts(conn, sources, start, end, time.time() if now is None else now, retention_days)
+            reasons = C.reasons(conn, sources, start, end) if with_reasons else None
+        return {"rows": rows, **({"reasons": reasons} if reasons is not None else {})}
+
+    def refresh_counts(self, now: float, retention_days: float, counts_retention_days: float) -> dict[str, Any]:
+        from . import counts as C
+        with self._conn() as conn:
+            return C.refresh(conn, now, retention_days, counts_retention_days)
 
     # ------------------------------------------------------------------ ack / purge (service-only /v1)
     def ack(self, *, ids: list[int] | None = None, filters: dict[str, Any] | None = None, by: str | None = None,

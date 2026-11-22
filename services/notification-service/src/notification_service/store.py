@@ -283,6 +283,11 @@ class PgStore:
             self._stat(c, d.channel_id, state == "sent", error or "", now)
         return int(did)
 
+    def last_sent(self, channel_id: str) -> float | None:
+        """Cycle 22: when this destination last sent anything (alarm, test or report mail): the minimum interval of a report mail."""
+        r = self.q("SELECT max(finished_at) FROM deliveries WHERE channel_id = %s AND state = 'sent'", (channel_id,))
+        return float(r[0][0]) if r and r[0][0] is not None else None
+
     def retry_delivery(self, did: int) -> bool:
         """dead|failed -> queued (the leader sends it again; attempts start over)."""
         return self.x("UPDATE deliveries SET state = 'queued', attempts = 0, next_at = 0, finished_at = NULL, last_error = NULL "

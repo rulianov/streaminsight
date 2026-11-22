@@ -225,6 +225,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._node_detail(path.split("/", 4)[4])
             elif path == "/v1/health/events":
                 self._events(query)
+            elif path == "/v1/health/coverage":
+                self._coverage(query)
             elif path == "/v1/health/settings":
                 self._jsonh(self._settings())
             elif path == "/v1/health/dead-letter":
@@ -338,6 +340,16 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 raise ValueError("limit must be positive")
             f = lambda k: float(query[k]) if query.get(k) else None            # noqa: E731
             self._jsonh({"items": ctx.store.events(f("since"), f("until"), query.get("severity"), query.get("node"), query.get("code"), limit)})
+
+        def _coverage(self, query: dict[str, str]) -> None:
+            """Cycle 22 (cluster-internal, read by report-service): events and host statistics of a report period."""
+            try:
+                start, end = float(query["from"]), float(query["to"])
+            except (KeyError, ValueError):
+                raise ValueError("from and to (epoch seconds) are required") from None
+            if not (start == start and end == end) or start < 0 or end <= start or end - start > 403 * 86400:
+                raise ValueError("choose a valid range of at most 400 days: from < to")
+            self._jsonh({"from": start, "to": end, **ctx.store.coverage(start, end, query.get("node") or None)})
 
         def _interfaces(self, node: str | None) -> None:
             nodes = ctx.nodes.nodes()

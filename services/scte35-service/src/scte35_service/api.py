@@ -23,6 +23,7 @@ from typing import Any
 import psycopg
 from streamscope.app import ApiHandler
 
+from . import counts
 from .config import Config
 from .legacy import LegacyClient, LegacyUnavailable
 from .log import log
@@ -310,6 +311,10 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._json(ctx.store.v1_facets(since, until))
             elif path == "/v1/scte35/stats":
                 self._stats()
+            elif path == "/v1/scte35/counts":
+                sources, start, end = counts.parse(query)       # cycle 22 (cluster-internal, read by report-service)
+                self._json({"from": start, "to": end, "step": 900, "columns": ["source", "bucket", "command", "n"],
+                            "rows": ctx.store.scte35_counts(sources, start, end, ctx.cfg.retention_days)})
             elif path.startswith("/v1/"):
                 self._json({"error": "not found"}, 404)
             else:

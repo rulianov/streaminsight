@@ -23,6 +23,7 @@ from .store import PgStore
 
 SERVED_BY = "notification-service"
 MAX_BODY = 1 << 20
+DELIVER_MAX_BODY = 6 << 20                                 # cycle 22: report mail with base64 attachments (design 5.3: 5 MB + JSON)
 
 
 class Manager:
@@ -49,6 +50,16 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
         def end_headers(self) -> None:
             self.send_header("X-Served-By", SERVED_BY)
             super().end_headers()
+
+        def _deliver_body(self) -> dict:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > DELIVER_MAX_BODY:
+                self.close_connection = True
+                raise ValueError(f"request body exceeds {DELIVER_MAX_BODY // (1 << 20)} MB")
+            data = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(data, dict):
+                raise ValueError("body must be a JSON object")
+            return data
 
         def _request_json(self) -> dict:
             if int(self.headers.get("Content-Length", "0")) > MAX_BODY:
@@ -110,7 +121,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif path == "/api/notifications":
                 self._json(ctx.svc.public())
             elif path == "/v1/notifications/settings":
-                self._json({"timezone": ctx.svc.timezone_info(), "delivery": ctx.svc.delivery_status()})
+                self._json({"timezone": ctx.svc.timezone_info(), "delivery": ctx.svc.delivery_status(), **ctx.svc.report_context()})
             elif path == "/v1/notifications/dead-letter":
                 limit = min(int(query.get("limit", 100)), 1000)
                 if limit < 1:
@@ -170,6 +181,12 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 if isinstance(value, dict):
                     value = value.get("mode")
                 self._json({"timezone": ctx.svc.set_timezone(value)})
+            elif path == "/v1/notifications/deliver":
+                # cycle 22: report-service only (cluster-internal Service; the NetworkPolicy admits report-service, the Gateway route never
+                # carries /v1/notifications/deliver). The body (attachments in base64) may be up to DELIVER_MAX_BODY.
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("send as application/json")
+                self._json(ctx.svc.deliver(self._deliver_body()))
             elif path == "/v1/notifications/dead-letter/retry-all":
                 if self.headers.get_content_type() != "application/json":
                     raise ValueError("send as application/json")

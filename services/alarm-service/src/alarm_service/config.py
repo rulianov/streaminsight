@@ -51,6 +51,7 @@ class Config:
     http_max_inflight: int = 32       # concurrent API requests per pod; above it 503 at once (0 = unlimited)
     db_pool_max_idle_s: float = 30.0  # 1.1.1: psycopg_pool closes ONE idle connection per max_idle tick (3 -> 1 takes up to 3 ticks); 120 s meant up to 6 min
     http_backlog: int = 128           # listen() backlog of the HTTP servers (socketserver's default is 5: SYN drops, 1/3/7 s client retransmits)
+    counts_retention_days: int = 400  # cycle 22: alarm_counts_15m (report counts beyond the 30-day alarm rows)
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -71,6 +72,7 @@ class Config:
             resync_subject=e.get("AL_RESYNC_SUBJECT", "si.v1.legacy.bridge.resync.alarms"),
             http_port=int(e.get("AL_HTTP_PORT", "8080")),
             retention_days=int(e.get("AL_RETENTION_DAYS", "30")),
+            counts_retention_days=max(1, int(e.get("AL_COUNTS_RETENTION_DAYS") or "400")),
             anti_entropy_s=float(e.get("AL_ANTI_ENTROPY_S", "60")),
             max_lag_for_antientropy=int(e.get("AL_ANTI_ENTROPY_MAX_LAG", "100")),
             publish_recorded=_bool(e.get("AL_PUBLISH_RECORDED"), False),

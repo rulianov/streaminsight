@@ -49,6 +49,7 @@ class Config:
     db_pool: int = 4                  # persistent read connections of the API per pod (0 = a fresh connection per request, as 1.0.1)
     pool_max_idle_s: float = 120.0
     encode_cache_mb: float = 16.0     # memo of encoded list rows, keyed by the full row (0 = off); cannot go stale, see store.EncodeCache
+    counts_retention_days: int = 400  # cycle 22: scte35_counts_15m (report counts beyond the 30-day event rows)
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -72,6 +73,7 @@ class Config:
             resync_subject=e.get("SC_RESYNC_SUBJECT", "si.v1.legacy.bridge.resync.scte35"),
             http_port=int(e.get("SC_HTTP_PORT", "8080")),
             retention_days=int(e.get("SC_RETENTION_DAYS", "30")),
+            counts_retention_days=max(1, int(e.get("SC_COUNTS_RETENTION_DAYS") or "400")),
             anti_entropy_s=float(e.get("SC_ANTI_ENTROPY_S", "60")),
             max_lag_for_antientropy=int(e.get("SC_ANTI_ENTROPY_MAX_LAG", "100")),
             batch_max=int(e.get("SC_BATCH_MAX", "500")),

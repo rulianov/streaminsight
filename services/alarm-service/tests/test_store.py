@@ -32,8 +32,8 @@ class StoreTest(unittest.TestCase):
         self.s.drop()
 
     def test_migrate_is_idempotent_and_ping_works(self):
-        self.assertEqual(self.s.migrate(), 1)
-        self.assertEqual(self.s.migrate(), 1)
+        self.assertEqual(self.s.migrate(), 2)          # cycle 22: step 2 (alarm_counts_15m)
+        self.assertEqual(self.s.migrate(), 2)
         self.s.ping()
 
     def test_text_columns_use_c_collation(self):

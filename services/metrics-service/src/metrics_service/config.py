@@ -66,6 +66,11 @@ class Config:
     writer_sync_commit: str = "off"   # synchronous_commit of the writer's applier session only; the cursor is in the same transaction, so a lost commit is replayed
     switch_interval_s: float = 0.001  # API: sys.setswitchinterval (CPython default 5 ms): handler threads waking from a pool wait need the GIL while a few threads serialise big answers
     housekeeping_thread: bool = True # writer: status, resync poll, partitions and anti-entropy run in their own thread, never on the ingest loop
+    # cycle 22 (1.2.0): report aggregates (report_15m, report_intervals) computed by the rollup CronJob after the 1-minute rollup
+    report_enabled: bool = True
+    report_lag_s: float = 90.0        # a quarter hour is rolled up once it ended this long ago (the monolith's lag)
+    report_retention_days: int = 400  # report rows (design 4.2: `report_retention_days`)
+    report_max_windows: int = 672     # live quarter hours per source per run (7 days: catches up after a long stop)
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -120,6 +125,10 @@ class Config:
             writer_sync_commit=sync_commit,
             switch_interval_s=max(0.0001, float(e.get("MS_SWITCH_INTERVAL_S") or "0.001")),
             housekeeping_thread=_bool(e.get("MS_HOUSEKEEPING_THREAD"), True),
+            report_enabled=_bool(e.get("MS_REPORT_ENABLED"), True),
+            report_lag_s=float(e.get("MS_REPORT_LAG_S") or "90"),
+            report_retention_days=max(1, int(e.get("MS_REPORT_RETENTION_DAYS") or "400")),
+            report_max_windows=max(1, int(e.get("MS_REPORT_MAX_WINDOWS") or "672")),
         )
 
     def require_db(self) -> None:
