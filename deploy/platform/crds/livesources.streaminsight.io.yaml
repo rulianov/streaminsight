@@ -54,6 +54,8 @@ spec:
                     dfMs:                    {type: number}
                     pcrJitterMs:             {type: number}
                     pcrAccuracyAlarm:        {type: boolean}
+                    pcrRepetitionLimitMs:    {type: number, enum: [40, 100]}   # cycle 23: TR 101 290 PCR repetition (40 DVB, 100 ISO); absent = 40
+                    psiProfile:              {type: string, enum: [atsc, dvb]}  # cycle 23: PSI/SI table set checked; absent = atsc
                 link:
                   type: object
                   required: [mode, latencyMs, encryptionBits, ristBufferMs]

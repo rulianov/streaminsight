@@ -1,5 +1,5 @@
 # JetStream streams: TELEMETRY 2 h / 2 GiB (cycle 0) and EVENTS 7 d / 768 MiB (cycle 6, raised in cycle 7), plan 6.4.
-# Subjects of EVENTS: si.v1.scte35.> analysis.> alarm.> health.> ; KV buckets: SI_LEGACY_BRIDGE, SOURCE_STATE_SHADOW, SOURCE_STATE, NODE_STATE. Other streams are
+# Subjects of EVENTS: si.v1.scte35.> analysis.> alarm.> health.> ; KV buckets: SI_LEGACY_BRIDGE, SOURCE_STATE_SHADOW, SOURCE_STATE, NODE_STATE, SOURCE_DETAIL. Other streams are
 # created by the service that owns them. Applied by install.sh (idempotent: 'stream add' is skipped if present).
 apiVersion: batch/v1
 kind: Job
@@ -67,3 +67,9 @@ spec:
                   --max-bucket-size 16MiB --max-value-size 262144
               fi
               nats $S stream info KV_NODE_STATE >/dev/null
+              # Cycles 19-23 (C3): PID detail of large MPTS inputs, kept out of SOURCE_STATE (probe-worker / legacy-bridge -> health-service).
+              if nats $S kv info SOURCE_DETAIL >/dev/null 2>&1; then echo "SOURCE_DETAIL exists"; else
+                nats $S kv add SOURCE_DETAIL --history 1 --ttl 90s --storage file --replicas 1 \
+                  --max-bucket-size 256MiB --max-value-size 1048576
+              fi
+              nats $S stream info KV_SOURCE_DETAIL >/dev/null

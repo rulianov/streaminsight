@@ -1159,6 +1159,10 @@ None.
 | `GET|POST /api/audio`, `POST /api/media/align`, `POST /api/media/captions`, `GET /api/media/jobs/{key}`, `GET /api/media/captions/{key}/{file}` | media-batch |
 | `GET /api/media/info|index|frame|metrics`, `POST /api/media/proxy`, `GET /api/media/proxy/{key}`, `GET /media/proxy/{key}.mp4` | media-inspector |
 | `/api/pq/*` | pq-service |
+| `GET|PUT /api/library*`, `POST /api/library/meta/bulk`, `DELETE /api/library/file`, tus `/v1/uploads*` | media-catalog (cycle 20) |
+| `/api/ingest/*`, `/api/upload-servers*`, `/api/inbox*` | media-ingest (cycle 20) |
+| `/api/pq/report*`, `/api/pq/reports*`, `/api/pq/batches/*` | pq-service (cycle 20) |
+| `/api/reports*` | report-service (cycle 22) |
 
 ## Appendix B. Sources consulted
 
