@@ -51,3 +51,12 @@ Each question shows the architect's recommended default. "User:" lines record th
 - 23.4 Cards show "CC errors, last 15 min" instead of since start: yes.
 - 23.5 Live PID_error timeout: 1 s, video and audio only.
 - 23.6 Purge the old false alarms after the fix: no.
+
+## User answers (2026-11-21)
+- 18.1: Admin stays open this release; login is designed as a separate cycle.
+- 20.1 / 22.4: install paramiko, smbprotocol, WeasyPrint, pango and fonts on the lab: approved.
+- 20.2: raw masters will be "on the same disk or remote location which can be connected over nfs/smb/ftp. If it is on the same disk then
+  app should have ftp/nfs/smb server to allow to upload files to the disk." -> cycle 20 must ADD enable/disable FTP, NFS and SMB
+  SERVER endpoints for uploading to the local disk, in addition to the remote-source clients (design revision requested).
+- All other defaults: accepted.
+- Version numbers are assigned by the main session at merge time (coders do not bump versions).
