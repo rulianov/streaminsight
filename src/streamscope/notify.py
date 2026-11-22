@@ -843,8 +843,10 @@ def _sample_items(cfg: dict[str, Any], sample: str, now: float) -> list[dict[str
     ]
 
 
-def build_message(channel: dict[str, Any], payload: dict[str, Any], include_bcc: bool = False) -> EmailMessage:
-    """RFC 5322 message: headers from the channel (all sanitised), body from render_email(). Bcc goes in the envelope, not in the headers, unless include_bcc."""
+def build_message(channel: dict[str, Any], payload: dict[str, Any], include_bcc: bool = False,
+                  attachments: Any = ()) -> EmailMessage:
+    """RFC 5322 message: headers from the channel (all sanitised), body from render_email(). Bcc goes in the envelope, not in the headers, unless include_bcc.
+    `attachments` (or `payload["attachments"]`, cycle 22 reports): (filename, mime, bytes) triples, base64 parts after the body."""
     message = EmailMessage(policy=email_policy.SMTP.clone(cte_type="7bit"))
     domain = channel["from_addr"].rpartition("@")[2]
     message["Subject"] = _header_text(payload["subject"], 200)
@@ -867,6 +869,10 @@ def build_message(channel: dict[str, Any], payload: dict[str, Any], include_bcc:
     message.set_content(payload["text"], charset="utf-8")
     if channel.get("format", "html") != "text":
         message.add_alternative(payload["html"], subtype="html", charset="utf-8")
+    for filename, mime, data in (attachments or payload.get("attachments") or ()):
+        maintype, _, subtype = str(mime or "application/octet-stream").partition("/")
+        message.add_attachment(bytes(data), maintype=maintype or "application", subtype=subtype or "octet-stream",
+                               filename=_header_text(filename, 120) or "report")
     return message
 
 
@@ -1700,6 +1706,56 @@ class Notifier:
         with self.lock:
             self.log.append({"ts": self.clock(), "channel_id": cid, "channel": name, "status": outcome,
                              "title": title, "count": count, "error": error, "attempts": attempts})
+
+    # -------------------------------------------------------------- reports (cycle 22)
+    def email_destinations(self) -> list[dict[str, Any]]:
+        """Email destinations for report schedules: id, name, enabled (never a secret or an address)."""
+        with self.lock:
+            return [{"id": c["id"], "name": c["name"], "enabled": c["enabled"]}
+                    for c in self.settings["channels"] if c["type"] == "email"]
+
+    def send_report(self, channel_id: str, payload: dict[str, Any], to: str = "", timeout: float = 180.0) -> dict[str, Any]:
+        """Send a report mail (payload: subject, text, html, attachments) through one email destination. It queues behind
+        the destination's alarm mails (same sender thread) and keeps its minimum interval; `to` replaces the recipients
+        with one test address. Works whether or not alarm notifications are switched on. Returns {ok, detail|error}."""
+        with self.lock:
+            channel = next((c for c in self.settings["channels"] if c["id"] == channel_id and c["type"] == "email"), None)
+        if channel is None:
+            return {"ok": False, "error": "email destination not found"}
+        if not channel["enabled"]:
+            return {"ok": False, "error": f"destination \u201c{channel['name']}\u201d is disabled"}
+        if str(to or "").strip():
+            try:
+                one = _addresses(to, channel["name"])
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            if len(one) != 1:
+                return {"ok": False, "error": "a test send takes one email address"}
+            channel = {**channel, "to": one, "cc": [], "bcc": []}
+        payload = {"severity": "info", "count": 1, **payload}
+        done = threading.Event()
+        result: dict[str, Any] = {}
+
+        def job() -> None:
+            try:
+                interval = channel.get("min_interval_s", 0)
+                with self.lock:
+                    times = self.sent_times.setdefault(channel_id, deque())
+                    wait = interval - (self.clock() - times[-1]) if times and interval else 0
+                if wait > 0 and self.threaded:
+                    self.stop_event.wait(wait)
+                with self.lock:
+                    times.append(self.clock())
+                result["error"] = self._deliver(channel, "", payload, "Report", payload.get("subject", ""), 1, result=result)
+            finally:
+                done.set()
+
+        self._submit_send(channel_id, job)
+        if not done.wait(timeout):
+            return {"ok": False, "error": "timed out waiting for the mail server"}
+        if result.get("error"):
+            return {"ok": False, "error": result["error"]}
+        return {"ok": True, "detail": result.get("detail", "")}
 
     # -------------------------------------------------------------- test messages
     def test(self, data: dict[str, Any]) -> dict[str, Any]:

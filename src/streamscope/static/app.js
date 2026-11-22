@@ -254,6 +254,7 @@ function show(view) {
   if (view === 'health') loadHealth();
   if (view === 'notifications') loadNotifications();
   if (view === 'quality') loadPq();
+  window.siViews?.[view]?.show?.();
 }
 $$('.tab').forEach((b) => (b.onclick = () => show(b.dataset.view)));
 $$('#admin-nav button').forEach((b) => (b.onclick = () => showAdmin(b.dataset.admin)));
@@ -9693,7 +9694,7 @@ $('#admin-sources-refresh').onclick = () => loadAdminSources();
 /* deep links from notifications: #alarms/<input>, #health, #notifications (= #admin/notifications), #admin/<section> */
 function openFromHash() {
   const [view, arg] = decodeURIComponent(location.hash.slice(1)).split('/');
-  if (!['overview', 'alarms', 'scte35', 'analysis', 'inspector', 'quality', 'health', 'notifications', 'admin'].includes(view)) return;
+  if (!['overview', 'alarms', 'scte35', 'analysis', 'inspector', 'quality', 'health', 'notifications', 'admin', 'reports'].includes(view)) return;
   if (view === 'admin') return showAdmin(arg);
   if (view === 'notifications') {
     // links in already-sent messages; the browser has scrolled to <section id="notifications">, below the Admin heading

@@ -14,6 +14,7 @@ dependencies = ["xlrd>=2.0.1,<3", "xlwt>=1.3,<2", "openpyxl>=3.1.5,<4", "defused
 ingest = ["paramiko>=3.4,<6", "smbprotocol>=1.15,<2"]
 # cycle 20 W9: the FTPS upload server (pyftpdlib child of the app); SFTP/SMB/NFS servers are system daemons
 upload-servers = ["pyftpdlib>=2,<3", "pyOpenSSL>=24"]
+pdf = ["weasyprint>=66,<80"]  # cycle 22: PDF reports; without it the UI offers browser print and mails attach XLSX/HTML
 
 [project.scripts]
 streamscope = "streamscope.app:main"

@@ -162,6 +162,8 @@ class ApiHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ routes
     def do_GET(self) -> None:
         path, query = self._query()
+        if path.startswith("/api/reports"):  # cycle 22: live-stream reports
+            return self._reports("GET", path, query)
         try:
             if path == "/api/status":
                 self._json(self.manager.status(lite=query.get("lite") == "1"))
@@ -396,6 +398,8 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path, _ = self._query()
+        if path.startswith("/api/reports"):  # cycle 22: live-stream reports
+            return self._reports("POST", path, {})
         try:
             if path == "/api/inputs/import":
                 length = int(self.headers.get("Content-Length", "0"))
@@ -555,6 +559,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         try:
             # ---- cycle 20 W1/W3: media library and tus uploads
             path, query = self._query()
+            if path.startswith("/api/reports"):  # cycle 22: live-stream reports
+                return self._reports("DELETE", path, query)
             if path == "/api/library/file":
                 body = self._request_json() if int(self.headers.get("Content-Length", "0")) else {}
                 self._json(self.library.delete(body.get("path") or query.get("path")))
@@ -756,6 +762,32 @@ class ApiHandler(BaseHTTPRequestHandler):
         if len(parts) == 1 and method == "PUT":
             return srv.put_server(parts[0], body)
         raise LookupError("not found")
+
+    # ---- cycle 22: /api/reports* (streamscope/reporting/api.py, docs/cycle22-live-stream-reports.md 5.1)
+    def _reports(self, method: str, path: str, query: dict[str, str]) -> None:
+        from .reporting.api import ConflictError, NotFound
+
+        try:
+            body = None
+            if method == "POST":
+                # JSON-only forces a CORS preflight, so other sites cannot create, run or send reports.
+                if self.headers.get_content_type() != "application/json":
+                    self.close_connection = True
+                    raise ValueError("send report requests as application/json")
+                body = self._request_json()
+                if not isinstance(body, dict):
+                    raise ValueError("send a JSON object")
+            status, kind, payload, headers = self.manager.reports.handle(method, path, query, body)
+            if kind == "json":
+                self._json(payload, status)
+            else:
+                self._send(payload, kind, status, headers)
+        except NotFound as exc:
+            self._json({"error": str(exc)}, 404)
+        except ConflictError as exc:
+            self._json({"error": str(exc)}, 409)
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            self._json({"error": str(exc)}, 400)
 
     def _tus(self, call: Any, check: bool = True) -> None:
         """Run a tus operation and send its Reply; errors become tus replies (connection closed when the body is unread)."""

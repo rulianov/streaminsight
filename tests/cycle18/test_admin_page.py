@@ -109,7 +109,7 @@ class Nav(unittest.TestCase):
         nav = INDEX.split("<nav>")[1].split("</nav>")[0]
         self.assertNotIn('data-view="notifications"', nav)
         tabs = re.findall(r'<button class="tab[^"]*" data-view="(\w+)"', nav)
-        self.assertEqual(tabs, ["overview", "alarms", "scte35", "analysis", "inspector", "quality", "health", "admin"])
+        self.assertEqual(tabs, ["overview", "alarms", "scte35", "analysis", "inspector", "quality", "health", "reports", "admin"])  # cycle 22 adds Reports after Health
         admin = re.search(r'<button class="tab" data-view="admin">(.*?)</button>', nav, re.S).group(1)
         self.assertIn('id="nt-badge"', admin)
         self.assertLess(nav.index('data-view="admin"'), nav.index('id="add-stream"'))

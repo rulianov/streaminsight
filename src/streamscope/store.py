@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .psi import scte35_brief, scte35_direction
+from .reporting import store as report_tables
 
 
 class Store:
@@ -125,6 +126,9 @@ class Store:
             "UPDATE analyses SET status='failed', error='Service restarted before analysis completed' WHERE status='running'"
         )
         self.db.commit()
+        # Cycle 22: report aggregates (rpt_* tables, streamscope/reporting/store.py); additive, 0.15.0 ignores them.
+        report_tables.ensure_schema(self.db)
+        self.last_metric: dict[str, float] = {}  # input id -> time of its last stored sample (idle samples, cycle 22)
         # Long reads (series, alarm lists, exports) run on separate read-only connections: in WAL mode they do not block the writer, so a
         # 10 s report never holds `self.lock`, which every receiver supervisor needs to store its metrics (cycle 19, telemetry loss).
         self.readers: queue.LifoQueue = queue.LifoQueue()
@@ -168,6 +172,7 @@ class Store:
     def metric(self, stream_id: str, sample: dict[str, Any]) -> None:
         net = sample.get("network") or {}
         extra = [sample.get(c, net.get(c)) for c in self.NETWORK_COLUMNS]
+        self.last_metric[stream_id] = float(sample.get("sampled_at") or time.time())
         with self.lock:
             self.db.execute(
                 "INSERT INTO metrics(ts,stream_id,bitrate_bps,packets,cc_errors,tei_errors,sync_errors,rtp_loss,"
@@ -189,6 +194,13 @@ class Store:
 
         if sample.get("srt"):
             self.srt_metric(stream_id, sample["srt"])
+
+    def tr101290_minute(self, stream_id: str, ts: float, counts: dict[str, Any]) -> None:
+        """Exact TR 101 290 counter deltas of one minute, `{code: (priority, n)}` (cycle 22 G3), into `rpt_codes_15m`."""
+        counts = {code: (int(v[0]), int(v[1])) for code, v in counts.items() if int(v[1]) > 0}
+        if counts:
+            with self.lock, self.db:
+                report_tables.tr101290_minute(self.db, stream_id, ts, counts)
 
     def pid_metrics(self, stream_id: str, ts: float, rates: dict[int, float]) -> None:
         with self.lock:
@@ -482,6 +494,9 @@ class Store:
                         table: self.db.execute(f"DELETE FROM {table}").rowcount
                         for table in tables
                     }
+                    # cycle 22: report aggregates and runs go too (definitions, sets and windows stay); separate key
+                    reports = {table: self.db.execute(f"DELETE FROM {table}").rowcount
+                               for table in report_tables.CLEAN_TABLES}
             else:
                 row = self.db.execute(
                     "SELECT status FROM analyses WHERE id=?", (analysis_id,)
@@ -499,6 +514,8 @@ class Store:
                         ).rowcount
                     }
             result: dict[str, Any] = {"deleted": deleted}
+            if analysis_id is None:
+                result["report_aggregates_deleted"] = reports
             try:
                 self.db.execute("VACUUM")
                 checkpoint = self.db.execute(
@@ -518,8 +535,8 @@ class Store:
         self, stream_id: str, batch: int = 5000
     ) -> dict[str, Any]:
         """Delete one input's stored rows in short batches: live receivers write metrics through the same lock."""
-        deleted = {}
-        for table in ("metrics", "pid_metrics", "alarms", "scte35", "srt_metrics"):
+        deleted: dict[str, int] = {}
+        for table in ("metrics", "pid_metrics", "alarms", "scte35", "srt_metrics", *report_tables.DATA_TABLES):
             total = 0
             while True:
                 with self.lock, self.db:
@@ -533,7 +550,8 @@ class Store:
                     break
                 time.sleep(0.005)
             deleted[table] = total
-        return {"deleted": deleted}
+        reports = {t: deleted.pop(t) for t in report_tables.DATA_TABLES}  # cycle 22, own key (additive)
+        return {"deleted": deleted, "report_aggregates_deleted": reports}
 
     def rows(
         self,
@@ -930,6 +948,31 @@ class Store:
             "pids": [dict(r) for r in pids],
             "p1_last_hour": p1,
         }
+
+    # tables pruned by age; the per-input ones are deleted through their (stream_id, ts) index, input by input
+    PRUNE_PER_STREAM = ("metrics", "pid_metrics", "alarms", "scte35", "srt_metrics")
+    PRUNE_BY_TS = ("host_metrics", "events", "analyses")
+
+    def prune_batched(self, stream_ids: list[str], now: float | None = None, batch: int = 5000,
+                      pause: float = 0.005) -> dict[str, int]:
+        """Hourly retention (cycle 22, finding F1): the same cutoff as `prune()`, in short `batch`-row transactions so
+        receivers storing their samples through the same lock wait at most a few milliseconds."""
+        cutoff = (now or time.time()) - self.retention_days * 86400
+        deleted: dict[str, int] = {}
+        jobs = [(table, "stream_id=? AND ts<?", (sid, cutoff)) for table in self.PRUNE_PER_STREAM for sid in stream_ids]
+        jobs += [(table, "ts<?", (cutoff,)) for table in self.PRUNE_BY_TS]
+        for table, where, args in jobs:
+            while True:
+                with self.lock, self.db:
+                    count = self.db.execute(
+                        f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE {where} LIMIT ?)",
+                        (*args, batch),
+                    ).rowcount
+                deleted[table] = deleted.get(table, 0) + count
+                if count < batch:
+                    break
+                time.sleep(pause)
+        return deleted
 
     def prune(self) -> None:
         cutoff = time.time() - self.retention_days * 86400

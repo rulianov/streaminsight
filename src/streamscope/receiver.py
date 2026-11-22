@@ -73,6 +73,9 @@ class TelemetryStore:
     def pid_metrics(self, *args, **kwargs) -> None:
         self.emit("pid_metrics", *args, **kwargs)
 
+    def tr101290_minute(self, *args, **kwargs) -> None:  # cycle 22: exact TR 101 290 counts per minute
+        self.emit("tr101290_minute", *args, **kwargs)
+
 
 def _public(config) -> dict[str, Any]:
     from .monitor import public_config
@@ -386,7 +389,7 @@ class ProcessWorker(threading.Thread):
             analysis_id = self.on_recording_done(Path(args[0]))
             if acknowledge and not self.stop_event.is_set():
                 self._call("analysis_done", args[0], analysis_id)
-        elif kind in {"metric", "alarm", "scte35", "pid_metrics"}:
+        elif kind in {"metric", "alarm", "scte35", "pid_metrics", "tr101290_minute"}:
             getattr(self.store, kind)(*args, **kwargs)
             self.telemetry_error = ""
 

@@ -533,6 +533,7 @@ class StreamWorker(threading.Thread):
         self.history: deque[dict[str, Any]] = deque(maxlen=HISTORY_SECONDS)
         self.minute_pids: dict[int, list[float]] = {}
         self.minute_started = time.time()
+        self.minute_tr101290: dict[str, list[int]] = {}  # cycle 22 G3: code -> [priority, new errors this minute]
         self.timestamp_source: str | None = None
         self.recording: dict[str, Any] | None = None
         self.last_recording: dict[str, Any] | None = None
@@ -688,9 +689,10 @@ class StreamWorker(threading.Thread):
 
     def _idle_sample(self) -> None:
         """Record 0 b/s while waiting to reconnect, so the outage is a drop rather than a gap in graphs."""
-        if not self.last_sample:
-            return
-        sample = {**self.last_sample, **{column: None for column in Store.NETWORK_COLUMNS}}
+        # cycle 22: with no sample yet, a zero template (reports count the time as no signal, not as unknown)
+        base = self.last_sample or {"packets": 0, "cc_errors": 0, "tei_errors": 0, "sync_errors": 0, "rtp_loss": 0,
+                                    "pcr_interval_max_ms": 0.0}
+        sample = {**base, **{column: None for column in Store.NETWORK_COLUMNS}}
         sample.update(sampled_at=time.time(), bitrate_bps=0.0, pid_bitrate={}, loss_ts_packets=0,
                       mlr_pps=0.0, socket_drops=0, socket_drops_total=self.socket_drops,
                       sample_interval_s=1.0, network={}, srt=None)
@@ -1143,7 +1145,9 @@ class StreamWorker(threading.Thread):
                 now,
                 {pid: sum(v) / seconds for pid, v in self.minute_pids.items()},
             )
-            self.minute_pids, self.minute_started = {}, now
+            if self.minute_tr101290 and hasattr(self.store, "tr101290_minute"):  # exact counts for reports (cycle 22)
+                self.store.tr101290_minute(self.config.id, now, {c: tuple(v) for c, v in self.minute_tr101290.items()})
+            self.minute_pids, self.minute_started, self.minute_tr101290 = {}, now, {}
 
     def pid_names(self) -> dict[int, str]:
         names = {
@@ -1330,6 +1334,7 @@ class StreamWorker(threading.Thread):
             if delta <= 0:
                 continue
             code = item["code"].upper()
+            self.minute_tr101290.setdefault(code, [item["priority"], 0])[1] += delta
             per_pid = _pid_deltas(
                 previous.get("error_pids", {}).get(item["code"], {}),
                 current.get("error_pids", {}).get(item["code"], {}),
@@ -1978,6 +1983,13 @@ class MonitorManager:
             self.streams,
         )
         self.store.listeners.append(self.notifier.submit)
+        # Cycle 22: live-stream reports (rollup of the 1 s samples, scheduler, runs): streamscope/reporting/api.py
+        from .reporting.api import ReportService
+
+        self.reports = ReportService(self)
+        self._idle_since: dict[str, float] = {}
+        self._idle_failed: set[str] = set()
+        self._idle_stop = threading.Event()
 
     def start(self) -> None:
         global SRT_TOOL
@@ -1988,6 +2000,8 @@ class MonitorManager:
         )
         self.notifier.start()
         self.health_sampler.start()
+        self.reports.start()
+        threading.Thread(target=self._idle_loop, name="idle-samples", daemon=True).start()
         for item in self.settings.get("streams", []):
             config = StreamConfig(**item)
             if config.enabled:
@@ -2000,12 +2014,57 @@ class MonitorManager:
 
     def stop(self) -> None:
         self.begin_shutdown()
+        self._idle_stop.set()
+        self.reports.stop()
         self.health_sampler.stop()
         for worker in list(self.workers.values()):
             worker.stop()
         for worker in list(self.workers.values()):
             worker.join(timeout=15)
         self.notifier.stop()
+
+    # Cycle 22 (design 3.1): an enabled input whose receiver failed, is starting or still connecting (an SRT/RIST caller
+    # that never connected) stores no samples, so reports would read the time as unknown (monitor not running). The
+    # manager stores 0 b/s for it about every 2 s instead (no signal). A receiver restart counts only when it follows a
+    # failure of the input; graphs show a drop instead of a gap, as for reconnects.
+    IDLE_STATUSES = ("failed", "starting", "connecting")
+    IDLE_GRACE_S = 3.0
+
+    def _idle_loop(self) -> None:
+        while not self._idle_stop.wait(1.0):
+            try:
+                self.idle_samples(time.time())
+            except Exception:  # noqa: BLE001 - never stop the loop for one odd receiver state
+                pass
+
+    def idle_samples(self, now: float) -> int:
+        written = 0
+        for stream_id, worker in list(self.workers.items()):
+            if worker.stop_event.is_set():
+                continue
+            status = worker.state().get("status")
+            if status == "failed":
+                self._idle_failed.add(stream_id)
+            elif status in ("running", "reconnecting", "stopped"):
+                self._idle_failed.discard(stream_id)
+            idle = status in self.IDLE_STATUSES or (status == "restarting" and stream_id in self._idle_failed)
+            if not idle:
+                self._idle_since.pop(stream_id, None)
+                continue
+            since = self._idle_since.setdefault(stream_id, now)
+            if now - since < self.IDLE_GRACE_S or now - self.store.last_metric.get(stream_id, 0.0) < 2.0:
+                continue
+            last = worker.state().get("metrics") or {}
+            self.store.metric(stream_id, {
+                "sampled_at": now, "bitrate_bps": 0.0, "packets": int(last.get("packets") or 0),
+                **{key: int(last.get(key) or 0) for key in ("cc_errors", "tei_errors", "sync_errors", "rtp_loss")},
+                "pcr_interval_max_ms": 0.0, "loss_ts_packets": 0, "mlr_pps": 0.0, "socket_drops": 0, "sample_interval_s": 1.0,
+            })
+            written += 1
+        for stream_id in list(self._idle_since):
+            if stream_id not in self.workers:
+                self._idle_since.pop(stream_id, None)
+        return written
 
     def _start_worker(self, config: StreamConfig) -> None:
         worker = ProcessWorker(
