@@ -9,8 +9,12 @@ Pipeline (docs/cycle21-alignment-viewer-inspector.md section 2):
  5. coarse: 10 s output windows (50 % overlap) searched near the previous window's lag, widened to +-60 s
     and to the whole reference when nothing nearby matches;
  6. registration (only when the best window matches poorly): crop scale and centre shift of the reference;
- 7. fine: Viterbi over candidate lags with a switch penalty: exact drop/repeat/jump positions;
- 8. confidence: similarity and margin per pair, ambiguous and low pairs, a global verdict;
+ 7. fine: Viterbi over candidate lags with a switch penalty on the normalised mismatch (1 - similarity divided by the
+    local picture step plus match noise, so clean regular motion such as test patterns and pans weighs as much as
+    detailed content); weak segments are merged into a neighbouring lag (first segment included): exact
+    drop/repeat/jump positions;
+ 8. confidence: similarity and normalised margin per pair (per picture and over the segment), ambiguous and low
+    pairs, a global verdict;
 10. manual override: anchors pin the path.
 """
 from __future__ import annotations
@@ -19,6 +23,7 @@ import hashlib
 import re
 import subprocess
 import threading
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -39,8 +44,12 @@ SWITCH_PER_FRAME = 0.02
 FLAT_COST = 0.35
 WINDOW_S = 10.0
 LOW_SIMILARITY = 0.8
-AMBIGUOUS_MARGIN = 0.01
+AMBIGUOUS_MARGIN = 0.02  # normalised cost units (a one-picture offset on moving content costs ~1)
+AMBIGUOUS_RATIO = 1.2
 WEAK_RATIO = 1.3
+NORM_WINDOW = 15  # pictures in the running median of the local picture step and match noise
+NORM_CAP = 3.0  # cap of the normalised mismatch (a picture never weighs more than one outside the reference)
+NORM_FLOOR = 1e-6
 
 
 # ------------------------------------------------------------------------------------------- signatures
@@ -393,6 +402,10 @@ def register(ref_frames: np.ndarray, out: Features, windows: list[dict[str, Any]
         return {"scale": 1.0, "dx": 0.0, "dy": 0.0, "score": None, "gain": 0.0}
     picks = [max(usable, key=lambda win: win["similarity"] + win["separation"])]
     picks += [win for win in sorted(usable, key=lambda win: win["similarity"]) if win not in picks][:2]
+    # plus the window nearest the median similarity: the poorest windows can be pathological texture (scrolling
+    # 1-pixel detail) and the best one may match without a crop (a zoom matches a later picture uncropped)
+    middle = float(np.median([win["similarity"] for win in usable]))
+    picks += [win for win in sorted(usable, key=lambda win: abs(win["similarity"] - middle)) if win not in picks][:1]
     reach = int(round(60 * rate))
     best = {"scale": 1.0, "dx": 0.0, "dy": 0.0, "score": None, "gain": 0.0}
     stride = max(1, int(round(rate / 8)))
@@ -541,34 +554,112 @@ def _span_rate(times: np.ndarray) -> float:
     return float((hi - 1 - lo) / (times[hi - 1] - times[lo]))
 
 
-def _prune_weak_switches(path: np.ndarray, sims: np.ndarray, pinned: set[int]) -> np.ndarray:
-    """Undo lag changes whose segment matches the previous lag almost as well (relative evidence < WEAK_RATIO).
+def _prune_weak_switches(path: np.ndarray, cost: np.ndarray, valid: np.ndarray, pinned: set[int]) -> np.ndarray:
+    """Merge a segment into a neighbouring segment's lag when that lag matches it almost as well (relative evidence
+    < WEAK_RATIO), weakest segment first; the first segment is tested too (a weak bias at the start must not shift
+    every picture before the first real drop or repeat).
 
     Sub-frame motion (deinterlaced field pictures of scrolling detail, slow pans) makes the neighbouring lag look
-    marginally better for long stretches; the switch penalty alone is outweighed by many tiny gains.
+    marginally better for long stretches; the switch penalty alone is outweighed by many tiny gains. `cost` is the
+    normalised mismatch (section 2.1 step 7), so the test is scale free: on clean, regularly moving content (test
+    patterns, pans) the wrong lag mismatches ~20-50x more than the right one even though both similarities are
+    > 0.999, and the switch is kept.
     """
     path = path.copy()
-    for _ in range(8):
+
+    def weakness(lo: int, hi: int, own: int, other: int) -> float | None:
+        """< 1 when lag `other` explains pictures lo..hi almost as well as their own lag."""
+        both = valid[lo:hi, own] & valid[lo:hi, other]
+        if both.sum() < max(1, (hi - lo) // 2):
+            return None
+        mine, alt = float(cost[lo:hi, own][both].mean()), float(cost[lo:hi, other][both].mean())
+        return alt / (WEAK_RATIO * mine + .05)
+
+    for _ in range(64):
         cuts = np.flatnonzero(np.diff(path)) + 1
         if not len(cuts):
             break
         bounds = [0, *cuts.tolist(), len(path)]
-        changed = False
-        for lo, hi in zip(bounds[1:], bounds[2:]):
+        segments = list(zip(bounds, bounds[1:]))
+        weakest: tuple[float, int, int] | None = None
+        for index, (lo, hi) in enumerate(segments):
             if any(lo <= p < hi for p in pinned):
                 continue
-            new, old = sims[lo:hi, path[lo]], sims[lo:hi, path[lo - 1]]
-            both = np.isfinite(new) & np.isfinite(old) & (new > -1.5)
-            if both.sum() < max(1, (hi - lo) // 2):
-                continue
-            mismatch_new, mismatch_old = 1 - float(new[both].mean()), 1 - float(old[both].mean())
-            if mismatch_old < WEAK_RATIO * mismatch_new + 2e-3:
-                path[lo:hi] = path[lo - 1]
-                changed = True
-                break
-        if not changed:
+            for neighbour in (index - 1, index + 1):  # the first segment can be the weak one too
+                if not 0 <= neighbour < len(segments):
+                    continue
+                value = weakness(lo, hi, path[lo], path[segments[neighbour][0]])
+                if value is not None and value < 1 and (weakest is None or value < weakest[0]):
+                    weakest = (value, index, neighbour)
+        if weakest is None:
             break
+        _, index, neighbour = weakest
+        (lo, hi), (nlo, nhi) = segments[index], segments[neighbour]
+        own, other = int(path[lo]), int(path[nlo])
+        back = weakness(nlo, nhi, other, own)
+        if back is not None and back < 1 and not any(nlo <= p < nhi for p in pinned):
+            # mutually weak (both stretches barely tell the two lags apart): the lag with the lower total cost over
+            # both wins, so a weak bias at the start cannot drag a long, slightly better stretch along
+            first, last = min(lo, nlo), max(hi, nhi)
+            span = valid[first:last, own] & valid[first:last, other]
+            totals = {lag: float(cost[first:last, lag][span].sum()) for lag in (own, other)}
+            path[first:last] = min(totals, key=totals.get)
+        else:
+            path[lo:hi] = other
     return path
+
+
+def _segment_mean(cost: np.ndarray, path: np.ndarray, half: int) -> np.ndarray:
+    """Running mean (+-half pictures) of every lag's cost, not crossing a lag change of the path."""
+    out = np.empty(cost.shape, np.float64)
+    cuts = np.flatnonzero(np.diff(path)) + 1
+    for lo, hi in zip([0, *cuts.tolist()], [*cuts.tolist(), len(path)]):
+        part = np.nan_to_num(cost[lo:hi].astype(np.float64), nan=OUTSIDE_COST)
+        total = np.vstack([np.zeros((1, part.shape[1])), np.cumsum(part, axis=0)])
+        index = np.arange(hi - lo)
+        first, last = np.maximum(index - half, 0), np.minimum(index + half + 1, hi - lo)
+        out[lo:hi] = (total[last] - total[first]) / (last - first)[:, None]
+    return out
+
+
+def _running_median(values: np.ndarray, size: int) -> np.ndarray:
+    """Centred running median ignoring NaN (edges use the available neighbours)."""
+    n = len(values)
+    if n == 0:
+        return values
+    half = size // 2
+    padded = np.concatenate([np.full(half, np.nan), values.astype(np.float64), np.full(half, np.nan)])
+    view = np.lib.stride_tricks.sliding_window_view(padded, size)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN windows (flat or outside) give NaN
+        return np.nanmedian(view, axis=1)
+
+
+def _normalised_cost(b: Features, sims: np.ndarray) -> np.ndarray:
+    """Mismatch (1 - similarity) divided by the local picture step plus the local match noise, capped at NORM_CAP.
+
+    Similarity saturates on clean, regularly moving content: with a test pattern, colour bars that scroll or a slow
+    pan, the right lag scores 0.99999 and the neighbouring lag 0.9996, so 1 - similarity differs by ~3e-4 per picture
+    and hundreds of pictures do not pay for one switch (the drop or repeat was then placed at the first picture or not
+    at all). Dividing by the local scale (how much consecutive output pictures differ, plus how well the best lag
+    matches) makes a one-picture offset cost ~1 per picture on any moving content, while static content (step ~ noise)
+    stays near-equal for every lag and is still reported ambiguous.
+    """
+    n = len(b)
+    rows = np.arange(n)
+    mismatch = np.where(np.isfinite(sims) & (sims > -1.5), np.clip(1 - sims, 0, None), np.nan)
+    if n > 1:
+        step_sim = pair_similarity(b, b, rows, 1)  # output picture j against j + 1
+        step = np.where(np.isfinite(step_sim) & (step_sim > -1.5), np.clip(1 - step_sim, 0, None), np.nan)
+    else:
+        step = np.full(n, np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        best = np.nanmin(mismatch, axis=1) if mismatch.shape[1] else np.full(n, np.nan)
+    scale = _running_median(step, NORM_WINDOW) + _running_median(best, NORM_WINDOW)
+    fallback = float(np.nanmedian(scale)) if np.isfinite(scale).any() else 1.0
+    scale = np.where(np.isfinite(scale), scale, fallback)
+    return np.minimum(mismatch / np.maximum(scale, NORM_FLOOR)[:, None], NORM_CAP)
 
 
 def _solve(a: Features, b: Features, windows: list[dict[str, Any]], length_ref: int,
@@ -584,11 +675,15 @@ def _solve(a: Features, b: Features, windows: list[dict[str, Any]], length_ref: 
     pins = {o: state[r - o] for o, r in anchor_grid}
     rows = np.arange(len(b))
     sims = np.stack([pair_similarity(a, b, rows, int(lag)) for lag in lags], axis=1)  # n x L
-    cost = np.where(np.isnan(sims), OUTSIDE_COST, 1 - sims)
+    norm = _normalised_cost(b, sims)
+    cost = np.where(np.isnan(sims), OUTSIDE_COST, norm)
     cost = np.where(sims <= -1.5, FLAT_COST, cost)  # flat output picture: every lag looks the same
-    path = _prune_weak_switches(viterbi(cost, lags, pins), sims, set(pins))
+    path = _prune_weak_switches(viterbi(cost, lags, pins), cost, np.isfinite(sims) & (sims > -1.5), set(pins))
     chosen = lags[path]
-    chosen_cost = cost[rows, path]
+    # Phases and registration are compared on the absolute mismatch: the normalised cost is ~1 for the best lag of
+    # any noisy pairing, so it cannot tell a better crop or phase from a worse one.
+    raw = np.where(sims <= -1.5, FLAT_COST, 1 - sims)
+    chosen_cost = raw[rows, path]
     inside = ~np.isnan(sims[rows, path])
     total = float(chosen_cost[inside].mean()) if inside.any() else OUTSIDE_COST
     return {"lags": lags, "sims": sims, "cost": cost, "path": path, "chosen": chosen, "mean_cost": total,
@@ -665,11 +760,19 @@ def align(ref: Signatures, out: Signatures, *, manual_offset_s: float | None = N
                                                                          "path", "chosen"))
     rows = np.arange(len(b))
     pair_sim = sims[rows, path]
-    others = np.where(np.arange(len(lags))[None, :] == path[:, None], np.inf, cost)
-    runner_up = others.min(axis=1) if len(lags) > 1 else np.full(len(rows), np.inf)
-    margin = runner_up - cost[rows, path]
-    # Ambiguous: the best other lag is nearly as good in absolute and relative terms (static, flat, repeated).
-    unsure = (margin < AMBIGUOUS_MARGIN) & (runner_up < 1.5 * cost[rows, path] + 2e-4)
+    # Ambiguous: another lag explains the picture nearly as well, on the normalised cost (scale free, so a test
+    # pattern one picture off is NOT ambiguous even though both similarities are > 0.999): per picture (repeats,
+    # static and flat pictures) or over the surrounding pictures of the same segment (weak, biased evidence such as
+    # sub-pixel pans or noisy low-detail content).
+    mine = path[:, None] == np.arange(len(lags))[None, :]
+    if len(lags) > 1:
+        runner_up = np.where(mine, np.inf, cost).min(axis=1)
+        smooth = _segment_mean(cost, path, NORM_WINDOW // 2)
+        smooth_runner = np.where(mine, np.inf, smooth).min(axis=1)
+        unsure = ((runner_up < AMBIGUOUS_RATIO * cost[rows, path] + AMBIGUOUS_MARGIN)
+                  | (smooth_runner < WEAK_RATIO * smooth[rows, path] + .05))
+    else:
+        unsure = np.zeros(len(rows), bool)
     ref_grid = rows + chosen
     keep = (ref_grid >= 0) & (ref_grid < len(r_idx))
     dis_native = o_idx[rows[keep]]
