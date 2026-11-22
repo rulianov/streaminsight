@@ -139,9 +139,8 @@ def signatures(path: Path, stream: int, *, mode: str, scan: dict[str, Any] | Non
     chain += ["showinfo", f"scale={SIG_W}:{SIG_H}:flags=area", "format=gray"]
     command = [media._tool("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", "info",
                "-threads", str(media.DECODE_THREADS)]
-    if max_seconds:
-        command += ["-t", str(max_seconds)]
     # -copyts: pts_time stays the file's own presentation time, so pairs can be fetched from the frame API by t=.
+    # The duration limit is applied on the monotonic timeline (input -t would read past a PTS reset).
     command += ["-copyts", "-i", str(path), "-map", f"0:{stream}", "-an", "-sn", "-dn", "-vf", ",".join(chain)]
     if max_frames:
         command += ["-frames:v", str(max_frames)]
@@ -166,15 +165,28 @@ def signatures(path: Path, stream: int, *, mode: str, scan: dict[str, Any] | Non
     assert process.stdout is not None
     size = SIG_W * SIG_H
     data = bytearray()
+    limited = None
     while chunk := process.stdout.read(size * 512):
         data += chunk
         if expected:
             progress(min(len(data) / size / expected, 1))
+        if max_seconds and len(times) > 1:
+            timeline, _ = monotonic_timeline(np.asarray(times[: len(data) // size]))
+            if len(timeline) and timeline[-1] >= max_seconds:
+                limited = int(np.searchsorted(timeline, max_seconds))  # pictures before max_seconds, like -t
+                process.kill()
+                break
     process.wait()
     reader.join()
-    if process.returncode or not data:
+    if (process.returncode and limited is None) or not data:
         raise ValueError(f"cannot decode {path.name}: {tail[-1] if tail else 'no pictures'}")
     frames = np.frombuffer(bytes(data[: len(data) // size * size]), dtype=np.uint8).reshape(-1, SIG_H, SIG_W)
+    if limited is not None:
+        frames, times = frames[:limited], times[:limited]
+    elif max_seconds and len(times) == len(frames):
+        timeline, _ = monotonic_timeline(np.asarray(times))
+        keep = int(np.searchsorted(timeline, max_seconds))
+        frames, times = frames[:keep], times[:keep]
     if len(times) != len(frames):
         raise ValueError(f"{path.name}: {len(frames)} pictures but {len(times)} timestamps; "
                          "the decode is not deterministic enough to pair frames")

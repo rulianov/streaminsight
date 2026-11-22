@@ -93,8 +93,10 @@ def _filters(side: dict[str, Any], compare: dict[str, Any] | None) -> str:
 
 
 def _decoder(side: dict[str, Any], compare: dict[str, Any] | None, loglevel: str = "error") -> list[str]:
+    # Same picture sequence as the signatures (-copyts, no -t): the duration limit is applied there, and the
+    # decoders are stopped after the last pair.
     return media._low([media._tool("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", loglevel,
-                       "-threads", str(media.DECODE_THREADS), "-t", str(side["max_seconds"]), "-i", side["path"],
+                       "-threads", str(media.DECODE_THREADS), "-copyts", "-i", side["path"],
                        "-map", f"0:{side['index']}", "-an", "-sn", "-dn", "-vf", _filters(side, compare),
                        "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"])
 
