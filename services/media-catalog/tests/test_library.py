@@ -294,7 +294,7 @@ class V1MetaAndBridgeTest(PgCase):
             self.assertEqual((status, doc), (400, {"error": error}), body)
         # the 1.1.0 body still replaces the three texts
         status, row, _ = self.svc.j("PUT", "/v1/files/meta", {"path": str(p), "title": "only"})
-        self.assertEqual(status, 400)          # inbox files are not in the 1.1.0 media roots: unchanged rule
+        self.assertEqual((status, row["title"], row["reference"], row["role"]), (200, "only", "", "reference"))   # resolve_media serves the inbox since da0966d; extended fields kept
         c = make_ts(self.svc.captures / "c.ts")
         self.svc.j("PUT", "/v1/files/meta", {"path": str(c), "title": "C", "reference": "R", "description": "D"})
         status, row, _ = self.svc.j("PUT", "/v1/files/meta", {"path": str(c), "title": "C2"})

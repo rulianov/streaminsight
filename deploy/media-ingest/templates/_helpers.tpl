@@ -50,6 +50,7 @@ seccompProfile: { type: RuntimeDefault }
 - { name: MI_STAGING, value: {{ printf "%s/.staging" .Values.media.mountPath | quote }} }
 - { name: MI_CACHE_DIR, value: "/tmp/media-ingest" }
 - { name: MI_CATALOG_URL, value: {{ .Values.config.catalogUrl | quote }} }
+- { name: MI_PQ_URL, value: {{ .Values.config.pqUrl | quote }} }
 - name: MI_NAMESPACE
   valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
 - name: MI_WORKER_ID

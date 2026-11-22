@@ -1,6 +1,6 @@
 {{- if .Values.networkPolicy.enabled }}
 # API pod: ingress from the Gateway (and the FTP pod for /internal/inbox/received); egress to DNS, PostgreSQL,
-# media-catalog, the kube-apiserver and the file servers (0.0.0.0/0 EXCEPT the pod and Service CIDRs: SSRF guard).
+# media-catalog, pq-service (inbox relocation), the kube-apiserver and the file servers (0.0.0.0/0 EXCEPT the pod and Service CIDRs: SSRF guard).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -29,6 +29,12 @@ spec:
     - to:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.catalogNamespace }} } }
           podSelector: { matchLabels: { app.kubernetes.io/name: media-catalog } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+    # cycle 21 inbox fix: pq-service /v1/relocate/check and /v1/relocate (same namespace as the catalog)
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.catalogNamespace }} } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: pq-service } }
       ports:
         - { protocol: TCP, port: 8080 }
     {{- with .Values.networkPolicy.apiServerCidrs }}

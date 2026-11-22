@@ -30,7 +30,10 @@ remoteMedia: []
 # --- Service configuration ----------------------------------------------------------------------------------------
 config:
   enabled: true                                   # ingest_enabled: false hides the feature
-  catalogUrl: http://media-catalog.streaminsight-ingest.svc.cluster.local   # PUT /v1/files/meta (media-catalog >= 1.2.0)
+  catalogUrl: http://media-catalog-api.streaminsight-ingest.svc.cluster.local   # PUT /v1/files/meta (media-catalog >= 1.2.0); the Service is media-catalog-api
+  # Cycle 21 inbox fix: every move out of the PQ inbox asks pq-service first (POST /v1/relocate/check: waits while a running
+  # comparison decodes the file) and then has it rewrite its jobs (POST /v1/relocate). "" = move without (jobs keep the old path).
+  pqUrl: http://pq-api.streaminsight-ingest.svc.cluster.local
   allowedNetworks: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]   # file servers the pods may connect to
   denyCidrs: ["10.42.0.0/16", "10.43.0.0/16"]     # k3s pod and Service CIDRs: never reachable through a source (SSRF guard)
   maxParallel: 2

@@ -8,7 +8,10 @@
 - `proxy_key` copy follows `ProxyManager.request` (`_index_key(..., KEY_INDEX_VERSION)`): proxy keys are unchanged.
 - New `MI_PQ_DIR` (default `/var/lib/streamscope/pq`, chart `pqDir`): `resolve_media` serves PQ references and outputs
   (video extensions only) like the monolith. No new mount: the chart already mounts the whole si-media.
-- Identity digests re-pinned (`_frame`, `_json`, `_index_key`, `ProxyManager.request`, `resolve_media`).
+- Identity digests re-pinned (`_frame`, `_json`, `_index_key`, `ProxyManager.request`, `resolve_media`, `_media`).
+- Cycle 21 inbox fix: `resolve_media` now also serves the PQ inbox; `Handler.inbox = PqMoved(MI_PQ_URL)` gives the
+  unchanged `ApiHandler._media` its moved-file fallback (pq-service `GET /v1/moved`), so links to an inbox file that
+  was picked up since still open. Chart `pqUrl` (default pq-api); "" turns it off.
 
 ## 1.0.2
 - Cycle 4 fix (tester, warm p95 gate 1.5x legacy missed at 1.46-1.62x): the in-service affinity hop is cheaper.

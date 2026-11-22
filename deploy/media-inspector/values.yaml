@@ -35,6 +35,9 @@ mediaRoots:
 # They live on the same volume: legacy-core mounts subPath pq of si-media at /var/lib/streamscope/pq, and this chart mounts the
 # whole si-media (legacy.claimName=si-media since cycle 5 Step A) at /var/lib/streamscope, so no extra mount is needed.
 pqDir: /var/lib/streamscope/pq
+# Cycle 21 inbox fix: a link to a PQ inbox file that media-ingest has since moved resolves through pq-service GET /v1/moved.
+# "" = off (the old "file does not exist" answer).
+pqUrl: http://pq-api.streaminsight-ingest.svc.cluster.local
 
 # --- Cache -------------------------------------------------------------------------------------------------------
 # NFS RWX PVC owned by media-inspector, legacy layout under cache/: index/, hdr/, proxy/ (<key>.mp4, <key>.json). The

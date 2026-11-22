@@ -37,6 +37,7 @@ class _Submission:
 
     def __init__(self, catalog: "Catalog", active: dict[str, dict[str, str]]) -> None:
         self.roots, self.cache_dir, self.probes = catalog.roots, catalog.cache_dir, catalog.probes
+        self.moved = catalog.moved_path          # PqJobs.resolve: a stale inbox selection resolves to the moved file
         self.lock = threading.Lock()
         self.wake = threading.Event()
         self.jobs = active            # {id: {"status": ...}} of queued + running jobs (queue cap check)
@@ -66,6 +67,7 @@ class Catalog:
         self.probes: dict[Any, Any] = {}
         self.store = store
         self.results = Path(results_dir)
+        self.moved = self.moved_path             # PqJobs.resolve / probe on this object use it too
 
     # PqJobs.submit: validates (ffprobe, models, limits) and builds the job docs, then we persist them atomically.
     def submit(self, data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -133,6 +135,56 @@ class Catalog:
             raise ValueError("path is required")
         ids = self.store.active_using(sorted({value, str(Path(value).expanduser().resolve())}))
         return {"in_use": bool(ids), "reason": IN_USE_REASON if ids else "", "jobs": ids}
+
+
+    # ---- inbox relocation (cycle 21 fix): media-ingest moves files out of the PQ inbox; the jobs live here.
+    # The monolith does both in PqJobs.relocate under its queue lock; here it is check -> move (media-ingest) -> rewrite.
+    @staticmethod
+    def _path(value: Any, name: str = "path") -> str:
+        if not isinstance(value, str) or not value or "\0" in value:
+            raise ValueError(f"{name} is required")
+        return str(Path(value).expanduser().resolve())
+
+    def relocate_check(self, data: Any) -> dict[str, Any]:
+        """`POST /v1/relocate/check {path}` -> {"running": [ids], "reason"}: a running comparison decodes the file."""
+        path = self._path((data or {}).get("path") if isinstance(data, dict) else None)
+        running = self.store.running_using([path])
+        return {"running": running,
+                "reason": f"used by the running picture-quality comparison {', '.join(running)}" if running else ""}
+
+    def relocate(self, data: Any) -> dict[str, Any]:
+        """`POST /v1/relocate {old, new}` after the move: every job using `old` (docs and result files) gets `new`;
+        the old -> new map is recorded. Idempotent (a retry finds nothing left to change)."""
+        if not isinstance(data, dict):
+            raise ValueError("send a JSON object")
+        old, new = self._path(data.get("old"), "old"), self._path(data.get("new"), "new")
+        if old == new:
+            raise ValueError("old and new are the same path")
+        name = Path(new).name
+        changed = self.store.relocate_jobs(old, new, name, time.time())
+        for job_id, sides in changed.items():
+            result_path = self.results / f"{job_id}.result.json"
+            try:
+                result = json.loads(result_path.read_text())
+            except (OSError, ValueError):
+                continue
+            for side in sides:
+                if isinstance(result.get(side), dict) and result[side].get("path") == old:
+                    result[side] = {**result[side], "path": new, "name": name}
+            temporary = result_path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(result))
+            temporary.replace(result_path)
+        log("inbox.relocated", old=old, new=new, jobs=len(changed))
+        return {"old": old, "new": new, "jobs": sorted(changed)}
+
+    def moved_path(self, value: Any) -> Path | None:
+        """Current path of a file moved out of the inbox (streamscope.inbox.InboxWatcher.moved_path semantics)."""
+        try:
+            key = self._path(value)
+        except (ValueError, OSError, RuntimeError):
+            return None
+        new = self.store.moved_to(key)
+        return Path(new) if new and Path(new).is_file() else None
 
 
 class RunAdapter:

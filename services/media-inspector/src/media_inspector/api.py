@@ -17,7 +17,7 @@ from streamscope import media
 from streamscope.app import ApiHandler, IndexCache
 
 from . import __version__
-from .adapters import Files, ProxyService, Proxies, decoder_revision
+from .adapters import Files, PqMoved, ProxyService, Proxies, decoder_revision
 from .affinity import HOP_HEADER, SMALL_BODY, Affinity, RelayCache, log_counters
 from .config import Config
 from .log import log
@@ -62,6 +62,7 @@ def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: 
 
     class Handler(ApiHandler):
         manager = files
+        inbox = PqMoved(cfg.pq_url) if cfg.pq_url else None     # ApiHandler._media's moved-file fallback (cycle 21 fix)
         proxies = None            # set below (the class attribute name is the monolith's)
         indexes = IndexCache()    # per process, LRU 16, as legacy
         server_version = "media-inspector"

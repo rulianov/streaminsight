@@ -26,7 +26,7 @@ BASELINE_DIGESTS = {
     MediaJobs.artifact: "65c1eb4ec47f6e58de1d7d9559288795717691b8ff3d31f4f9770b2bfc721a09",
     MonitorManager.audio_levels: "c7616fc1c45d73545ffc29dd16f32647ac78cb2fad99051287b274199900149b",
     # cycle 21 W2: PQ references/outputs are media too (Files supplies settings["pq_dir"] and cache_dir)
-    MonitorManager.resolve_media: "1ead7917f9c466e27a77c073ecdeb59f4d1f236bf28537c0f8c741d6eabf599c",
+    MonitorManager.resolve_media: "09af9404fb529de69173a9a4ca5620c5194da4e49f99e704a8068026e42bad43",
 }
 
 

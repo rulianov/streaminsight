@@ -38,6 +38,7 @@ class Config:
     pod_name: str
     pod_ip: str
     pq_dir: str = DEFAULT_PQ_DIR
+    pq_url: str = ""              # pq-service: GET /v1/moved for links to files moved out of the PQ inbox ("" = off)
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -68,6 +69,7 @@ class Config:
             pod_name=e.get("POD_NAME") or socket.gethostname(),
             pod_ip=e.get("POD_IP", ""),
             pq_dir=e.get("MI_PQ_DIR") or DEFAULT_PQ_DIR,
+            pq_url=(e.get("MI_PQ_URL") or "").rstrip("/"),
         )
 
     def require_db(self) -> None:

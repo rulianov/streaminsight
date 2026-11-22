@@ -33,10 +33,10 @@ BASELINE_DIGESTS = {
     "ApiHandler._json": ("26779b35d13ce3482d393d63df595c1c90f99de6e320759e75218ea02ef4ce58", A._json),
     "ApiHandler._request_json": ("e1bbfdbb4d6864f414793c999792fe26a508ead785b8a92ec476fc1c4409a762", A._request_json),
     "ApiHandler._query": ("353ab1b1719ac60f7bdede9e2dad75f028a1542c78c8f470ff6b8ddf0dea0dbc", A._query),
-    "ApiHandler._media": ("6d60b0a22b080b9301a65daa90c3d15d1245421f3030d41dafe283954a3e337b", A._media),
+    "ApiHandler._media": ("587d712f35840e1687e427ceadf5172f66b057a21dcfbc495e52dd7d6c3f24af", A._media),   # cycle 21: inbox moved-map fallback (no Handler.inbox here)
     "MonitorManager.list_media": ("b29733a961855332914686f209c467a837234590d2b79384fa82802967242337", MonitorManager.list_media),
-    # cycle 21 W2: also PQ references/outputs (settings["pq_dir"], which Catalog sets)
-    "MonitorManager.resolve_media": ("1ead7917f9c466e27a77c073ecdeb59f4d1f236bf28537c0f8c741d6eabf599c", MonitorManager.resolve_media),
+    # cycle 21 W2 + W9: also PQ references/outputs/inbox (settings["pq_dir"], which Catalog sets)
+    "MonitorManager.resolve_media": ("09af9404fb529de69173a9a4ca5620c5194da4e49f99e704a8068026e42bad43", MonitorManager.resolve_media),
     "MonitorManager.capture_download": ("689cb4e8e73b3e54984cebae0cd56ca602688d9531aaf9a3697686739ca0a004", MonitorManager.capture_download),
     "MonitorManager.set_capture_meta": ("e6dd360f935cf29463536130824387afb331d8b6424debe6643a587f92bfa960", MonitorManager.set_capture_meta),
     "MonitorManager.delete_capture": ("ee0cd83344520febe1447445465b3a45f87accaf7281fe5ef109bd8b5bea1e90", MonitorManager.delete_capture),

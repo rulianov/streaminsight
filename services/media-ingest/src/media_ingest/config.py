@@ -35,6 +35,8 @@ class Config:
     staging: str = "/var/lib/streamscope/.staging"
     cache_dir: str = "/tmp/media-ingest"
     catalog_url: str = ""
+    pq_url: str = ""               # cycle 21 inbox fix: pq-service base URL for the relocate hook ("" = move without it)
+    moved_file: str = ""           # InboxWatcher's old -> new map ("" = <staging>/inbox-moved.json)
     namespace: str = "streaminsight-ingest"
     sources_secret: str = "si-ingest-sources"
     accounts_secret: str = "si-upload-accounts"
@@ -62,7 +64,8 @@ class Config:
             db_url=e("MI_DB_URL", ""), db_schema=e("MI_DB_SCHEMA", "ingest"), http_port=int(e("MI_HTTP_PORT", "8080")),
             media_root=e("MI_MEDIA_ROOT", "/var/lib/streamscope"), pq_dir=e("MI_PQ_DIR", "/var/lib/streamscope/pq"),
             staging=e("MI_STAGING", "/var/lib/streamscope/.staging"), cache_dir=e("MI_CACHE_DIR", "/tmp/media-ingest"),
-            catalog_url=e("MI_CATALOG_URL", "").rstrip("/"), namespace=e("MI_NAMESPACE", "streaminsight-ingest"),
+            catalog_url=e("MI_CATALOG_URL", "").rstrip("/"), pq_url=e("MI_PQ_URL", "").rstrip("/"),
+            moved_file=e("MI_MOVED_FILE", ""), namespace=e("MI_NAMESPACE", "streaminsight-ingest"),
             sources_secret=e("MI_SOURCES_SECRET", "si-ingest-sources"),
             accounts_secret=e("MI_ACCOUNTS_SECRET", "si-upload-accounts"), enabled=_bool("MI_ENABLED", True),
             allowed_networks=_json("MI_ALLOWED_NETWORKS", cls().allowed_networks),

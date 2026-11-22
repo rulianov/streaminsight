@@ -44,6 +44,28 @@ class Files:
                                          "pq_dir": str(pq_dir) if pq_dir else str(Path(cache_dir) / ".no-pq-dir")}
 
 
+class PqMoved:
+    """Stands in for the monolith's InboxWatcher on `ApiHandler.inbox`: `_media` asks `moved_path` when a path no longer
+    resolves (a page or link still holding a PQ inbox path of a file that was picked up since; cycle 21 inbox fix).
+    In the cluster the old -> new map lives in pq-service (`GET /v1/moved?path=`, filled by media-ingest's moves)."""
+
+    def __init__(self, url: str, timeout_s: float = 2.0) -> None:
+        self.url, self.timeout_s = url.rstrip("/"), timeout_s
+
+    def moved_path(self, value: Any) -> Path | None:
+        if not self.url or not isinstance(value, str) or not value or "\0" in value:
+            return None
+        import urllib.parse
+        import urllib.request
+        try:
+            with urllib.request.urlopen(f"{self.url}/v1/moved?" + urllib.parse.urlencode({"path": value}),
+                                        timeout=self.timeout_s) as response:
+                moved = json.loads(response.read()).get("path")
+        except Exception:                     # noqa: BLE001  (pq-service down: the original "outside" error stands)
+            return None
+        return Path(moved) if isinstance(moved, str) and moved else None
+
+
 class DbProxyJobs(Mapping):
     """Stands in for ProxyManager.jobs (key -> job dict): the doc of a queued, running or failed row. A complete
     row is absent: ProxyManager.status looks at the MP4 first, and a complete row whose file is gone is `missing`."""

@@ -69,10 +69,14 @@ def run_api(cfg: Config, store: Any) -> int:
     ingest = PgIngestManager(cfg, store, SecretMap(kube, cfg.namespace, cfg.sources_secret), targets(cfg), catalog,
                              checksums)
     servers = ClusterUploadServers(cfg, store, kube, SecretMap(kube, cfg.namespace, cfg.accounts_secret))
+    from .relocate import PqRelocator
     pq = Path(cfg.pq_dir)
+    relocator = PqRelocator(cfg.pq_url)        # cycle 21 inbox fix: pq-service checks and rewrites its jobs
+    relocator.start()
     inbox = InboxWatcher(pq / "inbox", Roots(pq), catalog, checksums,
                          settings=lambda: servers.desired["inbox_settings"], on_closed=servers.set_closed,
-                         account_for=servers.account_for)
+                         account_for=servers.account_for, relocate=relocator,
+                         moved_file=Path(cfg.moved_file or Path(cfg.staging) / "inbox-moved.json"))
 
     def leader() -> None:            # one watcher in the Deployment: PostgreSQL advisory lock
         while True:

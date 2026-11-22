@@ -26,7 +26,8 @@ BASELINE_DIGESTS = {
     "ApiHandler._frame": ("4c127d35029b57dcfd1f18b1459c61b3042b118578f88f2467efc5ee38fa5b52", A._frame),
     "ApiHandler._metrics": ("60cb288109a4d3a49ad2811b4aec577875c133c23b369eafed99566d6bb1f733", A._metrics),
     "ApiHandler._index": ("6841aa01d40e3cd7b9d98c67a11ff5596253c1535d7dd28e0ce596aa22d288d9", A._index),
-    "ApiHandler._media": ("6d60b0a22b080b9301a65daa90c3d15d1245421f3030d41dafe283954a3e337b", A._media),
+    # cycle 21 inbox fix: falls back to type(self).inbox.moved_path (Handler.inbox = PqMoved, pq-service /v1/moved)
+    "ApiHandler._media": ("587d712f35840e1687e427ceadf5172f66b057a21dcfbc495e52dd7d6c3f24af", A._media),
     "ApiHandler._serve_file": ("a43bbe9fed1b4a815cb87c6c0c25ee29731023dbab358d77a77b927bf604e573", A._serve_file),
     "ApiHandler._send": ("ce62ec10683a5edfe468cc56e4a005a8e58d9c279155976ec0b180a6c9875873", A._send),
     # cycle 23 W3: _send_json_bytes (gzip when asked)
@@ -45,8 +46,8 @@ BASELINE_DIGESTS = {
     "ProxyManager.status": ("c8961140f452aee431d449962738b85e20d9cb6ba4f617fb4a29fd4d2e46ee3d", media.ProxyManager.status),
     "ProxyManager.path_for": ("264dce49df3de6b056e99529b1c719dc50c33cf7a64a716b31efc3f9b708f24e", media.ProxyManager.path_for),
     "ProxyManager._build": ("9189930d11b0cd42fc0189ab1c1dcc2e4d861cc92e37433476f1a9b3268b7585", media.ProxyManager._build),
-    # cycle 21 W2: PQ references/outputs (Files supplies settings["pq_dir"] from MI_PQ_DIR)
-    "MonitorManager.resolve_media": ("1ead7917f9c466e27a77c073ecdeb59f4d1f236bf28537c0f8c741d6eabf599c", MonitorManager.resolve_media),
+    # cycle 21 W2 + W9: PQ references/outputs/inbox (Files supplies settings["pq_dir"] from MI_PQ_DIR)
+    "MonitorManager.resolve_media": ("09af9404fb529de69173a9a4ca5620c5194da4e49f99e704a8068026e42bad43", MonitorManager.resolve_media),
 }
 
 
@@ -133,6 +134,52 @@ class PqRootsTest(unittest.TestCase):
         legacy_default = Files([str(tmp / "captures")], tmp / "cache")          # no MI_PQ_DIR: PQ files stay outside
         with self.assertRaisesRegex(ValueError, "outside"):
             legacy_default.resolve_media(str(tmp / "pq" / "outputs" / "e.mp4"))
+
+
+class MovedInboxTest(unittest.TestCase):
+    """cycle 21 inbox fix: ApiHandler._media (reused unchanged) resolves a stale inbox path through Handler.inbox, which
+    asks pq-service GET /v1/moved."""
+
+    def test_stale_inbox_path_resolves_through_pq_service(self):
+        import json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from media_inspector.adapters import Files, PqMoved
+        tmp = Path(tempfile.mkdtemp(prefix="mi-moved-")).resolve()
+        new = tmp / "pq" / "references" / "m.mov"
+        new.parent.mkdir(parents=True)
+        new.write_bytes(b"x")
+        old = tmp / "pq" / "inbox" / "references" / "m.mov"
+        seen = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                seen.append(self.path)
+                raw = json.dumps({"path": str(new) if "inbox" in self.path else None}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            handler = types.SimpleNamespace()
+            duck = type("H", (), {"manager": Files([], tmp / "cache", tmp / "pq"),
+                                  "inbox": PqMoved(f"http://127.0.0.1:{httpd.server_address[1]}")})
+            handler = duck()
+            self.assertEqual(A._media(handler, str(old)), new)
+            self.assertTrue(seen[0].startswith("/v1/moved?path="))
+            with self.assertRaisesRegex(ValueError, "outside"):
+                A._media(handler, str(tmp / "elsewhere.mov"))
+            handler = type("H", (), {"manager": Files([], tmp / "cache", tmp / "pq"), "inbox": PqMoved("http://127.0.0.1:9")})()
+            with self.assertRaisesRegex(ValueError, "outside|file does not exist"):
+                A._media(handler, str(old))                 # pq-service down: the original error stands
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 class DigestTest(unittest.TestCase):

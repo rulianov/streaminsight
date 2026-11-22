@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (cycle 21 W5 + inbox fix; version and BASELINE are set by the main session)
+- Schema v3 (expand only): `moved_paths (old, new, moved_at)`, last 5000 kept, chains followed.
+- Internal routes (not on the gateway) for media-ingest's inbox moves, the cluster form of `PqJobs.relocate`:
+  `POST /v1/relocate/check {path}` -> `{running: [ids], reason}`; `POST /v1/relocate {old, new}` -> rewrites
+  `reference/output.path` and `name` of every job using `old` and the same keys in `<id>.result.json`, records the map,
+  idempotent; `GET /v1/moved?path=` -> `{path}` (current path or null; used by media-inspector's `_media` fallback).
+- Submit with a stale inbox selection resolves through the map (`PqJobs.resolve` reads `self.moved`).
+- Cycle 21 W5: the tests pass on the current baseline (framealign v2 results, rate conversion, anchors come with
+  `PqJobs` unbound); no code change was needed for that.
+
 ## Unreleased (cycle 20 W6, planned 1.1.0 part 2: PQ reports; version and BASELINE are set by the main session)
 - Report API (contract `docs/cycle20-w6-report-api.md`): `GET /api/pq/reports/capabilities`,
   `GET|POST /api/pq/report-templates`, `PUT|DELETE /api/pq/report-templates/{id}`, `GET|POST /api/pq/reports`,
