@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (cycle 22 W5; version assigned at merge, design 1.1.0)
+## 1.1.0 (release 1.2, 2026-11-22)
 - Containers C3: `/api/status` merges KV `SOURCE_DETAIL/<CR name>` back into an over-size state (`pid_names`, `metrics.pid_packets`,
   `metrics.pes_timing`) while its `published_at` equals the state's `detail.published_at`; `truncated` is no longer stripped: it stays visible
   when the detail could not be merged (missing, expired, other publish) or was itself cut. HS_KV_SOURCE_DETAIL (default SOURCE_DETAIL, "" off);
@@ -12,7 +12,7 @@
 - `GET /v1/health/coverage?from=&to=[&node=]`: events of the period (oldest first, at most 20,000) and host CPU p95 / max and memory max
   (all nodes and per node) for the "Monitoring health" section of live-stream reports. Read only, no schema change.
 
-## Unreleased (cycle 19; version assigned at merge)
+### also in 1.1.0: cycle 19; version assigned at merge
 - Receiver rows carry `telemetry_drops_recent` / `telemetry_drops_last_at`, `/api/health` has `telemetry_window_s` (HS_TELEMETRY_RECENT_S, 600 s); the leader
   emits `TELEMETRY_LOSS:<input>` (node `cluster`, 60 s coalescing) like the monolith.
 - `storage` block (disk usage per category): leader-only bounded walk of the PVC folders every 15 min (vendored `diskusage`), PostgreSQL database sizes,

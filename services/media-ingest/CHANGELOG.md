@@ -1,6 +1,6 @@
 # media-ingest changelog
 
-## Unreleased (cycle 21 inbox fix, on top of 1.0.0; the main session sets VERSION)
+## 1.0.0 (release 1.2, 2026-11-22), cycle 21 inbox fix
 
 - Inbox moves (auto pick-up and manual) go through `relocate.PqRelocator`, the cluster form of the monolith's
   `PqJobs.relocate`: `POST <MI_PQ_URL>/v1/relocate/check` first (a running comparison, or pq-service unreachable, keeps
@@ -10,7 +10,7 @@
 - Chart: `config.pqUrl` (`MI_PQ_URL`, default `http://pq-api.streaminsight-ingest.svc.cluster.local`), NetworkPolicy
   egress to pq-service:8080; `config.catalogUrl` default fixed to the real Service name `media-catalog-api`.
 
-## 1.0.0 (cycle 20 W5/W9, not yet released)
+### 1.0.0 base: cycle 20 W5/W9
 
 - New service. Remote file sources (SFTP, FTP/FTPS, SMB, mounted folders) with browse, resumable imports, SHA-256 and
   sidecar checksums, reference in place; the monolith's `streamscope.ingest` logic on PostgreSQL (`ingest` database) and

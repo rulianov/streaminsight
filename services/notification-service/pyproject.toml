@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "notification-service"
-version = "1.1.0"
+version = "1.2.0"
 description = "StreamInsight notification-service: the monolith's Teams / Slack / Telegram / email notifier (rules, grouping, digests, input-down watch, heartbeat) on PostgreSQL state, JetStream inputs (alarm.recorded, health.event), KV SOURCE_STATE, a Lease leader with a database fencing epoch and a transactional outbox; webhooks live in a Secret"
 requires-python = ">=3.11"
 # streamscope 0.15.0 (baseline d4a0425) is installed from the build context before this package (ApiHandler is subclassed).

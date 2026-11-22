@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (cycle 22 W5; version assigned at merge, design 1.2.0)
+## 1.2.0 (release 1.2, 2026-11-22)
 - `POST /v1/notifications/deliver` (report-service only; 403 when it came through the Gateway): one report mail per email destination with
   attachments (base64, at most 4 MB decoded, body at most 6 MB), the monolith's `Notifier.send_report`: disabled / unknown destinations are
   errors, `to` = one test address, the destination's minimum interval is kept, every send is a delivery of kind `report`.

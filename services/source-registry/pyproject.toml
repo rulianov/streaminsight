@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "source-registry"
-version = "1.0.2"
+version = "1.1.0"
 description = "StreamInsight source registry: input CRUD, validation, import/export and history-delete fan-out of the monolith on LiveSource custom resources (mirror mode with a follower, or primary mode), plus the additive /v1/sources API"
 requires-python = ">=3.11"
 # streamscope 0.14.0 (baseline 1eab3b9) is installed from the build context before this package (ApiHandler and the config methods are reused unmodified).

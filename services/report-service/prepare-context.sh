@@ -6,7 +6,7 @@
 # Usage: services/report-service/prepare-context.sh [OUT_DIR]   (default: build-context/report-service)
 # Then:  deploy/kaniko/build.sh report-service build-context/report-service "$(cat services/report-service/VERSION)-$(git rev-parse --short=7 HEAD)"
 set -euo pipefail
-BASELINE="${BASELINE:-TBD-main}"
+BASELINE="${BASELINE:-d8d1c6d}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SVC="$ROOT/services/report-service"
 OUT="${1:-$ROOT/build-context/report-service}"

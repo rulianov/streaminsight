@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (planned 1.2.0, cycle 20 W1c; the main session sets VERSION and BASELINE)
+## 1.2.0 (release 1.2, 2026-11-22)
 - Needs a streamscope baseline that contains cycles 20-23 (`streamscope.library`, `streamscope.uploads`, `clean_media_meta`):
   move `BASELINE` in `prepare-context.sh` (and the Dockerfile label) to the merge commit; 1eab3b9 no longer imports.
 - Schema v2 (expand only, `migrate` Job): `capture_meta` gains `role, tags, settings, raw, origin, sha256, sha256_size,

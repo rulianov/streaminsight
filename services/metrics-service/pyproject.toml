@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "metrics-service"
-version = "1.1.2"
+version = "1.2.0"
 description = "StreamInsight metrics service: GET /api/streams/{id}/series|bitrates|srt and GET /api/metrics of the monolith on PostgreSQL (byte-identical JSON), fed by legacy-bridge and probe telemetry from NATS JetStream, plus the additive /v1/metrics API"
 requires-python = ">=3.11"
 # streamscope 0.14.0 (baseline 1eab3b9) is installed from the build context before this package (ApiHandler is subclassed, condense_pids is imported).

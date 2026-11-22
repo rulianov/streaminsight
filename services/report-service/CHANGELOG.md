@@ -1,6 +1,6 @@
 # report-service changelog
 
-## 1.0.0 (cycle 22, unreleased: version assigned by the main session)
+## 1.0.0 (release 1.2, 2026-11-22; cycle 22)
 
 - New service: the monolith's live-stream reports (`streamscope.reporting`, installed unmodified from the baseline commit) on cluster data.
   `/api/reports/*` (same answers as the monolith) and `/v1/reports/*`; PostgreSQL database `report` (definitions, input sets, maintenance

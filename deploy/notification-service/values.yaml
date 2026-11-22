@@ -46,7 +46,7 @@ config:
   defaultInstance: localhost.localdomain     # Q4 (decided): payloads show this when instance_name is empty (production parity)
   serverTimezone: America/New_York           # Q5 (decided): the production server zone (EST -0500). The ACTIVE zone is a runtime setting (utc | server | zone:<IANA>, default server):
                                              # POST /v1/notifications/settings {"timezone": ...}, no restart. tzdata is a pinned dependency of the image.
-  agentVersion: "0.15.0"                     # User-Agent StreamInsight/<version> (the legacy-core image version)
+  agentVersion: "0.16.0"                     # User-Agent StreamInsight/<version> (the legacy-core image version)
   smtpTimeoutSeconds: 10                     # cycle 17: per socket operation of an SMTP send, and per Microsoft Graph request (1-60)
   maxAlarmAgeSeconds: 3600                   # Q6: recorded alarms older than this when processed are skipped and counted
   feedStaleSeconds: 10

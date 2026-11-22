@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (cycle 21 W5 + inbox fix; version and BASELINE are set by the main session)
+## 1.1.0 (release 1.2, 2026-11-22)
 - Schema v3 (expand only): `moved_paths (old, new, moved_at)`, last 5000 kept, chains followed.
 - Internal routes (not on the gateway) for media-ingest's inbox moves, the cluster form of `PqJobs.relocate`:
   `POST /v1/relocate/check {path}` -> `{running: [ids], reason}`; `POST /v1/relocate {old, new}` -> rewrites
@@ -10,7 +10,7 @@
 - Cycle 21 W5: the tests pass on the current baseline (framealign v2 results, rate conversion, anchors come with
   `PqJobs` unbound); no code change was needed for that.
 
-## Unreleased (cycle 20 W6, planned 1.1.0 part 2: PQ reports; version and BASELINE are set by the main session)
+### also in 1.1.0: cycle 20 W6, planned 1.1.0 part 2: PQ reports; version and BASELINE are set by the main session
 - Report API (contract `docs/cycle20-w6-report-api.md`): `GET /api/pq/reports/capabilities`,
   `GET|POST /api/pq/report-templates`, `PUT|DELETE /api/pq/report-templates/{id}`, `GET|POST /api/pq/reports`,
   `GET|PUT|DELETE /api/pq/reports/{id}` (PUT = pin), `GET /api/pq/reports/{id}/download?format=`,
@@ -25,7 +25,7 @@
   `XDG_CACHE_HOME=/tmp`. **Needs the re-baseline**: `streamscope.pq_report`, `streamscope.pq_reports` and
   `streamscope.reporting` are not in baseline `1eab3b9`; the image import check fails until BASELINE moves.
 
-## Unreleased (cycle 20 W4, planned 1.1.0 part 1; version and BASELINE are set by the main session)
+### also in 1.1.0: cycle 20 W4, planned 1.1.0 part 1; version and BASELINE are set by the main session
 - Re-baseline ready for the cycle 20/21 monolith code: `RunAdapter.cache_dir` (signature cache passed to `pq.run`),
   new env `PQ_SIG_CACHE_DIR`; worker tests pass against the new `PqJobs._run`.
 - Comparison sets: `POST /api/pq/jobs` accepts `batch_name`, `batch` (append) and per-side `meta` snapshots (validation

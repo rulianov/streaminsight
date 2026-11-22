@@ -18,6 +18,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 NT_BASELINE_NOTIFY=/opt/notific
 USER 10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM
-LABEL org.opencontainers.image.title="notification-service" streaminsight.baseline="d4a0425"
+LABEL org.opencontainers.image.title="notification-service" streaminsight.baseline="d8d1c6d"
 ENTRYPOINT ["python", "-m", "notification_service"]
 CMD ["run"]

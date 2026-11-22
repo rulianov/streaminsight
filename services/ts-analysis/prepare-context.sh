@@ -4,7 +4,7 @@
 # Usage: services/ts-analysis/prepare-context.sh [OUT_DIR]   (default: build-context/ts-analysis)
 # Then:  deploy/kaniko/build.sh ts-analysis build-context/ts-analysis "$(cat services/ts-analysis/VERSION)-$(git rev-parse --short=7 HEAD)"
 set -euo pipefail
-BASELINE="${BASELINE:-1eab3b9}"
+BASELINE="${BASELINE:-d8d1c6d}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SVC="$ROOT/services/ts-analysis"
 OUT="${1:-$ROOT/build-context/ts-analysis}"

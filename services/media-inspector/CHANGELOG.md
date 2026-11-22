@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (cycle 21 W5, planned 1.1.0; the main session sets VERSION and BASELINE)
+## 1.1.0 (release 1.2, 2026-11-22)
 - Needs a streamscope baseline with cycle 21 (frame API v7, sessions) and cycle 23: move `BASELINE` in prepare-context.sh.
 - Frame API changes come with the baseline (`ApiHandler._frame` reused unchanged): `t=`, `field=`, `win=`, `w=` (JPEG
   thumbnails for pq-service reports), index v7 for MP4/MOV/MXF/MKV/Y4M, sequential decoder sessions, cache hits without a

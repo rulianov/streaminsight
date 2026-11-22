@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.0 (release 1.2, 2026-11-22)
+- No code change. Rebuilt on baseline d8d1c6d (monolith 0.16.0, cycles 18-23: TR 101 290 correctness, live PID_error, alarm codes).
+
 ## 1.2.0
 - Cycle 15 (approved): additive `POST /v1/admin/purge {"confirmation":"DELETE","scope":"all","before_ts":<number, optional>}` (the history-owner contract
   of alarm-service, scte35-service and metrics-service). Deletes the service's OWN finished rows with `ts < before_ts` and answers

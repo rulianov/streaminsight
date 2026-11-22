@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (cycle 23 W6 parity; the main session sets VERSION)
+## 1.2.0 (release 1.2, 2026-11-22)
 - `GET /v1/in-use`: capture names with the UTC offset of cycle 23 U4d (`<id>-YYYYmmdd-HHMMSS[+-]hhmm-<kind>.ts`, also `+0000`
   and positive offsets) are attributed to their source; old names without an offset still are. Before, a name with `+hhmm`
   had no owner, so a probe's recording in progress was not reported in use.

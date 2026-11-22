@@ -4,7 +4,7 @@
 # Usage: services/health-service/prepare-context.sh [OUT_DIR]   (default: build-context/health-service)
 # Then:  deploy/kaniko/build.sh health-service build-context/health-service "$(cat services/health-service/VERSION)-$(git rev-parse --short=7 HEAD)"
 set -euo pipefail
-BASELINE="${BASELINE:-1eab3b9}"
+BASELINE="${BASELINE:-d8d1c6d}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SVC="$ROOT/services/health-service"
 OUT="${1:-$ROOT/build-context/health-service}"

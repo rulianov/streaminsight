@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (cycle 21 W5, planned 1.1.0; the main session sets VERSION and BASELINE)
+## 1.1.0 (release 1.2, 2026-11-22)
 - Needs a streamscope baseline with cycle 21 (framealign) and cycle 23: move `BASELINE` in prepare-context.sh.
 - `POST /api/media/align`: the monolith's v2 request fields `allow_rate_conversion` (bool) and `anchors` (<= 50
   `{a_frame, b_frame}`), and `"method": "framealign-v2"` in the job params (new job keys; old cached results are not reused).

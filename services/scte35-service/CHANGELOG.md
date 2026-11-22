@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased (cycle 22 W5; version assigned at merge, design 1.1.0)
+## 1.1.0 (release 1.2, 2026-11-22)
 - `GET /v1/scte35/counts?sources=&from=&to=`: live SCTE-35 events per source, 15-minute bucket and command. New table `scte35_counts_15m`
   (schema step 2, expand only), snapshotted hourly before the prune (SC_COUNTS_RETENTION_DAYS 400).
 
-## Unreleased (cycle 23 W3; version assigned at merge)
+### also in 1.1.0: cycle 23 W3; version assigned at merge
 - `/api/scte35` follows the monolith: `fields=summary` (flat rows from the vendored `streamscope.psi.scte35_brief`, `brief_vendored.py`, generated
   by `tools/vendor_brief.py`), `X-SI-Truncated: 1` when the 50,000-candidate post-filter scan did not fill `limit`, and `out_of_network` filters on
   the A12 direction (a time_signal's segmentation start/end type). New `GET /api/scte35/{id}`. Facets count PIDs and segmentation types over all

@@ -25,7 +25,7 @@ class ConfigGuards(unittest.TestCase):
 
     def test_defaults(self):
         cfg = Config.from_env(self.BASE)
-        self.assertEqual((cfg.smtp_timeout_s, cfg.test_smtp_redirect, cfg.test_graph_redirect, cfg.agent_version), (10.0, "", "", "0.15.0"))
+        self.assertEqual((cfg.smtp_timeout_s, cfg.test_smtp_redirect, cfg.test_graph_redirect, cfg.agent_version), (10.0, "", "", "0.16.0"))
         self.assertEqual(email_kwargs(cfg), {"timeout": 10.0})
 
     def test_redirects_are_refused_outside_test_mode(self):

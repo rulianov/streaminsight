@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.0 (release 1.2, 2026-11-22)
+- No code change. Rebuilt on baseline d8d1c6d (monolith 0.16.0, cycles 18-23: TR 101 290 correctness, live PID_error, alarm codes and active alarm state).
+
 ## 1.0.2
 - Fix (cycle 11 cluster test): with `kubernetes==37.0.1` the server-side-apply CREATE of a `LiveSource` returns `None` (HTTP 201), so the follower's
   seed pass wrote every CR but then failed in `cache.upsert(None)`: `follower_writes_total` stayed 0, no `follower.synced` log, the owner uid

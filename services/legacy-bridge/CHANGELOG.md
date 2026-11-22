@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (cycle 23 W6 C3; the main session sets VERSION)
+## 1.4.0 (release 1.2, 2026-11-22)
 - Status mode: a capped value's PID detail goes to KV `SOURCE_DETAIL/<CR name>` (`BRIDGE_DETAIL_BUCKET`, "" = off), and the
   value points to it with `detail: {bucket, key, published_at = polled_at}`, the probe's contract. A failed detail write is
   counted (`bridge_detail_errors_total`) and never fails the pass.

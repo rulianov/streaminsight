@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0
+- Release 1.2 (2026-11-22). Static UI of monolith 0.16.0 (baseline d8d1c6d, 13 files): live-stream reports UI (`reports.js`, `reports-guide.html`, exact nginx routes), cycles 18-23 pages.
+- Chart 0.2.1.
+
 ## 1.1.0
 - UI theme and icon (monolith 0.14.1, see `docs/ui-theme.md`): the static UI follows the OS light/dark setting
   (`prefers-color-scheme`) and has a System / Light / Dark switch in the header (stored in `localStorage` key `si-theme`).
