@@ -1,12 +1,12 @@
 # Sourced by the cycle 1 (web-ui) checks. Builds on tests/cycle0/common.sh (KUBECONFIG required, never printed).
 # Optional env:
 #   GATEWAY_URL (default http://192.0.2.105)   STG_NS (streaminsight-staging)   ING_NS (streaminsight-ingest)
-#   BASELINE (d8d1c6d)   RPS (10)   ROLLOUT_TIMEOUT (120s)
+#   BASELINE (209a2c7)   RPS (10)   ROLLOUT_TIMEOUT (120s)
 #   WEBUI_IMAGE_TAG   tag for helm-based rollouts (default: the tag currently deployed)
 #   PROD_URL          optional http://192.0.2.159 : extra comparison against production (read-only GETs)
 source "$(dirname "${BASH_SOURCE[0]}")/../cycle0/common.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BASELINE="${BASELINE:-d8d1c6d}"   # commit holding the served static UI (1.2.0: theme, icons, email destination form)
+BASELINE="${BASELINE:-209a2c7}"   # commit holding the served static UI (1.2.0: theme, icons, email destination form)
 RPS="${RPS:-10}"
 ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-120s}"
 UI_FILES=(index.html app.js styles.css notifications-guide.html)

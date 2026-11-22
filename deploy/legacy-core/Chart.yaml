@@ -1,6 +1,6 @@
 apiVersion: v2
 name: legacy-core
-description: "Unmodified streamscope monolith (v0.16.0, baseline d8d1c6d, cycles 18-23 on top of the 0.15.0 email destination) for the strangler migration"
+description: "Unmodified streamscope monolith (v0.16.1, baseline 209a2c7, cycles 18-23 on top of the 0.15.0 email destination) for the strangler migration"
 type: application
 version: 0.1.1
-appVersion: "0.16.0"
+appVersion: "0.16.1"

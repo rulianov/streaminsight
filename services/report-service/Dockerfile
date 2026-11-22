@@ -22,7 +22,7 @@ RUN pip install --no-cache-dir -c constraints.txt . \
 USER 10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM
-LABEL org.opencontainers.image.title="report-service" streaminsight.baseline="TBD-main"
+LABEL org.opencontainers.image.title="report-service" streaminsight.baseline="d8d1c6d"
 ENV XDG_CACHE_HOME=/tmp
 ENTRYPOINT ["python", "-m", "report_service"]
 CMD ["api"]
