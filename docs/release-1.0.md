@@ -162,3 +162,21 @@ Built by Kaniko from commit `f814381` (ECR 123456789012, us-east-1, immutable ta
 | source-registry | 0.2.0 | 1.1.0 | source-registry: 1.1.0-f814381 | sha256:f654ccf3d46147eef657687af1e391c0bfab287e22d67c82b0562cd6ba3c2671 |
 | ts-analysis | 0.3.0 | 1.3.0 | ts-analysis: 1.3.0-f814381 | sha256:5c9d88a59b8a02034a937114c5e51854952c8e2c6e704a58637ca31136c545b0 |
 | web-ui | 0.2.1 | 1.3.0 | web-ui: 1.3.0-f814381 | sha256:535439a7fb673902273dba963d7a7132953f154e10ebaa84c24a8793e9c4aaca |
+
+### Patch builds (2026-11-22)
+
+Built by Kaniko from commit `7d187c7` (tags `<version>-7d187c7`), BASELINE `d8d1c6d`, base `si-media-base@sha256:653a128d...`. The two upload-server images use `debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc`. In-image `python -m unittest discover -s tests -t .`: all pass (env-only signal tests skip) except notification-service 1.2.1 (two failures, see below).
+
+| Component | Chart | App | Image tag | Digest |
+|---|---|---|---|---|
+| ts-analysis | 0.3.1 | 1.3.1 | ts-analysis: 1.3.1-7d187c7 | sha256:1264d49d2d264e36a1b5f45c7804a88240a7b46d06a3c5c4af83b021a8f7f2ab |
+| media-batch | 0.2.1 | 1.1.1 | media-batch: 1.1.1-7d187c7 | sha256:df3fda1364b1c3cd4ef92ed8f6cc4a4df6bff8f3736f9158c657a63d9d44ffda |
+| health-service | 0.2.1 | 1.1.1 | health-service: 1.1.1-7d187c7 | sha256:42721d9f7195a4c6639489125920bb91da9d1be846559097494d5c4410c7bfef |
+| media-inspector | 0.2.1 | 1.1.1 | media-inspector: 1.1.1-7d187c7 | sha256:4ac311a30befb919e59e136a0f0720c1d991d5c93897527726e63455e4fc3d29 |
+| notification-service | 0.3.1 | 1.2.1 | notification-service: 1.2.1-7d187c7 | sha256:d459420ed2ce2cc59a5e492e9d44a0535dcca0aa5e91edb98d93ec7ca11710fa |
+| pq-service | 0.2.1 | 1.1.1 | pq-service: 1.1.1-7d187c7 | sha256:61179407981fd593222acd2d8af0e406a16daaf64bf3eae8e48904f6c804e4fd |
+| probe-worker | 0.2.1 | 1.3.1 | probe-worker: 1.3.1-7d187c7 | sha256:da76d491205a15b9c4fabc795fe8a91d7048472946df1e313d3d0621e296d87d |
+| media-ingest-sftp | (media-ingest 0.1.0) | 1.0.0 | media-ingest-sftp: 1.0.0-7d187c7 | sha256:36cebd6bc64fd426be75c7cde0a031b4111d93e3b85e439f931e2bd4068aafa2 |
+| media-ingest-smb | (media-ingest 0.1.0) | 1.0.0 | media-ingest-smb: 1.0.0-7d187c7 | sha256:090c009f18689d39cb39f6fc1475af2e26e0c5d3fb1ca2d025a637690daaf340 |
+
+Known issue in notification-service 1.2.1-7d187c7 (not fixed here, code/Dockerfile): `api/openapi.yaml` still says `info.version: 1.2.0` (test_contracts fails against VERSION 1.2.1), and the Dockerfile does not copy `tools/`, so `tests/test_vendored.py::test_the_generator_reproduces_the_file` errors in the image (health-service copies `tools`). Neither affects runtime.

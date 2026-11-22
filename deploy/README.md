@@ -193,10 +193,10 @@ Needs legacy-core and the Gateway from cycle 0 (the new route sits beside the le
 
 ```bash
 aws ecr create-repository --repository-name streaminsight/web-ui --image-tag-mutability IMMUTABLE --region us-east-1
-BASELINE=d4a0425 services/web-ui/prepare-context.sh   # static/* from that commit, byte-identical (1.0.0 used 1eab3b9, 1.1.0 b9bad56)
-deploy/kaniko/build.sh web-ui build-context/web-ui 1.2.0-d4a0425
+BASELINE=7a24218 services/web-ui/prepare-context.sh   # static/* from that commit, byte-identical (1.0.0 used 1eab3b9, 1.1.0 b9bad56, 1.2.0 d4a0425)
+deploy/kaniko/build.sh web-ui build-context/web-ui 1.3.0-f814381
 helm upgrade --install web-ui deploy/web-ui -n streaminsight-staging \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/web-ui --set image.tag=1.2.0-d4a0425 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/web-ui --set image.tag=1.3.0-f814381 --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
 tests/cycle1/run-all.sh
 ```
 
@@ -669,12 +669,12 @@ export KUBECONFIG=<path>                       # never print it
 deploy/platform/install.sh                     # namespaces, PriorityClass, CRDs + policy, Gateway, CNPG + role Secrets + cluster, NATS + streams/KV, KEDA (site values: deploy/platform/site.env)
 deploy/kaniko/create-aws-secret.sh             # Secret kaniko-aws from the local aws profile
 deploy/kaniko/build.sh si-media-base services/si-media-base 1.0.0
-BASELINE=d4a0425 services/legacy-core/prepare-context.sh   # monolith 0.15.0 (UI theme, icon, email); 0.14.1 was b9bad56, 0.14.0 1eab3b9
-deploy/kaniko/build.sh legacy-core build-context/legacy-core 0.15.0-d4a0425 \
+BASELINE=7a24218 services/legacy-core/prepare-context.sh   # monolith 0.16.2; 0.15.0 was d4a0425, 0.14.1 b9bad56, 0.14.0 1eab3b9
+deploy/kaniko/build.sh legacy-core build-context/legacy-core 0.16.2-f814381 \
   --build-arg BASE_IMAGE=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base:1.0.0
 kubectl -n streaminsight-ingest create secret generic legacy-core-config --from-file=config.json=<copy of production config>
 helm upgrade --install legacy-core deploy/legacy-core -n streaminsight-ingest \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-core --set image.tag=0.15.0-d4a0425 \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-core --set image.tag=0.16.2-f814381 \
   --set config.existingSecret=legacy-core-config
 LEGACY_IMAGE=<legacy-core ref> tests/cycle0/run-all.sh
 ```
