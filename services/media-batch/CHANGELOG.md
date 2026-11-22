@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased (cycle 24: media-cache cleaning; planned 1.2.0)
+## 1.2.0
+- Cycle 24: media-cache cleaning (monolith 0.17.0 baseline). Chart 0.3.0.
 - Needs the cycle 24 baseline: move `BASELINE`. Older baselines: `/v1/cache/*` answers 501.
 - Cache owner of `index/`, `audio/`, `align/` (catalog in the MB schema, `migrate` adds `cache_*`, one leader-elected cleaner in the API);
   alignment/caption job pods lease what they read (`cache_job` run_job parameter, not part of the job identity).

@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased (cycle 24: media-cache cleaning; planned 1.2.0)
+## 1.2.0
+- Cycle 24: media-cache cleaning (monolith 0.17.0 baseline). Chart 0.3.0.
 - Needs the cycle 24 baseline (`streamscope.cachectl`, miss-safe readers): move `BASELINE`. Older baselines: `/v1/cache/*` answers 501.
 - Cache owner of `proxy/`, `index/`, `hdr/`: catalog, leases and events in the MI schema (`migrate` adds `cache_*`), one leader-elected cleaner
   (pg_try_advisory_lock) on every API replica, a per-pod frames cleaner (SQLite catalog on the emptyDir, budget min(2 GiB, 0.66 x

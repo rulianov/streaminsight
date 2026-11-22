@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pq-service"
-version = "1.1.1"
+version = "1.2.0"
 description = "StreamInsight picture-quality comparison service (API + job worker) over the unmodified streamscope PqJobs"
 requires-python = ">=3.11"
 # streamscope 0.14.0 (baseline 1eab3b9) is installed from the build context before this package.

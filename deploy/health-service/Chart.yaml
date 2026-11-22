@@ -2,5 +2,5 @@ apiVersion: v2
 name: health-service
 description: StreamInsight health-service (cycle 15). Deployment (2 replicas, one active through a coordination.k8s.io Lease plus a PostgreSQL fencing epoch) that owns the host health feature of the monolith - the rule engine and events of health.py, host history, /api/health, /api/interfaces, /api/status and the clean-database fan-out (DELETE /api/database) - on the KV bucket NODE_STATE written by node-agent. Routes are OFF by default.
 type: application
-version: 0.2.1
-appVersion: "1.1.1"
+version: 0.3.0
+appVersion: "1.2.0"

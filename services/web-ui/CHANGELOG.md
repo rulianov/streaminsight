@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.0
+- Static UI of monolith 0.17.0: Admin > Maintenance "Media cache" card, Health cache row "Manage" link (cycle 24). Chart 0.2.2.
+
 ## 1.3.0
 - Release 1.2 (2026-11-22). Static UI of monolith 0.16.2 (baseline 7a24218, 13 files): live-stream reports UI (`reports.js`, `reports-guide.html`, exact nginx routes), cycles 18-23 pages.
 - Chart 0.2.1.

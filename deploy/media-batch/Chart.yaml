@@ -2,5 +2,5 @@ apiVersion: v2
 name: media-batch
 description: StreamInsight media batch service (media-batch-api Deployment + KEDA ScaledJobs media-batch-worker and media-batch-audio), strangler step for /api/media/{align,captions,jobs} and /api/audio
 type: application
-version: 0.2.1
-appVersion: "1.1.1"
+version: 0.3.0
+appVersion: "1.2.0"

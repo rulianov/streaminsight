@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased (cycle 24: media-cache cleaning; planned 1.2.0)
+## 1.2.0
+- Cycle 24: media-cache cleaning (monolith 0.17.0 baseline). Chart 0.3.0.
 - `/api/cache`, `/api/cache/{plan,clean,pins,results,results/clean}`, `PUT /api/cache/settings`: the monolith's Admin > Maintenance
   "Media cache" API over `HS_CACHE_OWNERS` (usage merged, stateless plan ids, one clean at a time under the clean-database advisory lock,
   `maintenance_runs` audit row scope `cache` / `cache-results` before anything is removed); `/api/health` gains the `cache` block.

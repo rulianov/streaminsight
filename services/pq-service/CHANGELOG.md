@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased (cycle 24: media-cache cleaning; planned 1.2.0)
+## 1.2.0
+- Cycle 24: media-cache cleaning (monolith 0.17.0 baseline). Chart 0.3.0.
 - Needs the cycle 24 baseline for signature leases and pins (`PqJobs._run` passes `cache_job`).
 - Comparison jobs lease the signatures they read and pin them for `PQ_CACHE_PIN_DAYS` (14) when they complete: through the owner's API
   when `PQ_CACHE_OWNER_URL` is set, no catalog for a read-only `PQ_SIG_CACHE_DIR`, a pod-local catalog otherwise.
