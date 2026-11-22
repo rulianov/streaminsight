@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased (cycle 20 W6, planned 1.1.0 part 2: PQ reports; version and BASELINE are set by the main session)
+- Report API (contract `docs/cycle20-w6-report-api.md`): `GET /api/pq/reports/capabilities`,
+  `GET|POST /api/pq/report-templates`, `PUT|DELETE /api/pq/report-templates/{id}`, `GET|POST /api/pq/reports`,
+  `GET|PUT|DELETE /api/pq/reports/{id}` (PUT = pin), `GET /api/pq/reports/{id}/download?format=`,
+  `POST /api/pq/reports/preview`. Same shapes and error texts as the monolith (`streamscope.pq_reports`).
+- Schema version 2: tables `report_templates`, `reports` (queue: claim with `FOR UPDATE SKIP LOCKED`, heartbeat,
+  reaper in the API, max attempts), `report_state` (last automatic prune). Expand-only, idempotent.
+- New role `python -m pq_service report-worker` (KEDA ScaledJob `pq-report`, max 2): renders one report at nice 10
+  with `streamscope.pq_reports.produce` (unmodified monolith code), heartbeats progress/phase, stops when the row is
+  deleted, prunes after each report (oldest unpinned beyond `PQ_MAX_REPORTS`/`PQ_REPORTS_MAX_BYTES`).
+- Live metadata from media-catalog (`PQ_CATALOG_URL`), thumbnails from media-inspector (`PQ_INSPECTOR_URL`).
+- Image: Debian `libpango-1.0-0 libpangoft2-1.0-0 fonts-dejavu-core` + `weasyprint>=66,<80` (one layer),
+  `XDG_CACHE_HOME=/tmp`. **Needs the re-baseline**: `streamscope.pq_report`, `streamscope.pq_reports` and
+  `streamscope.reporting` are not in baseline `1eab3b9`; the image import check fails until BASELINE moves.
+
 ## Unreleased (cycle 20 W4, planned 1.1.0 part 1; version and BASELINE are set by the main session)
 - Re-baseline ready for the cycle 20/21 monolith code: `RunAdapter.cache_dir` (signature cache passed to `pq.run`),
   new env `PQ_SIG_CACHE_DIR`; worker tests pass against the new `PqJobs._run`.

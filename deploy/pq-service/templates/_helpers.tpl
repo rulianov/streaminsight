@@ -43,6 +43,12 @@ appArmorProfile: { type: Unconfined }
 - { name: PQ_STALE_S, value: {{ .Values.worker.staleSeconds | quote }} }
 - { name: PQ_MAX_ATTEMPTS, value: {{ .Values.worker.maxAttempts | quote }} }
 - { name: PQ_REAP_INTERVAL_S, value: {{ .Values.worker.reapIntervalSeconds | quote }} }
+- { name: PQ_CATALOG_URL, value: {{ .Values.report.catalogUrl | quote }} }
+- { name: PQ_INSPECTOR_URL, value: {{ .Values.report.inspectorUrl | quote }} }
+- { name: PQ_REPORTS_MAX_BYTES, value: {{ .Values.report.maxBytes | quote }} }
+- { name: PQ_MAX_REPORTS, value: {{ .Values.report.maxReports | quote }} }
+- { name: PQ_REPORT_TZ, value: {{ .Values.report.timezone | quote }} }
+- { name: XDG_CACHE_HOME, value: /tmp }    # fontconfig/WeasyPrint caches (read-only root filesystem)
 - name: POD_NAME
   valueFrom:
     fieldRef: { fieldPath: metadata.name }

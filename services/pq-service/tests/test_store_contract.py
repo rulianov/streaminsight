@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 import unittest
 
-from pq_service.store import QUEUE_FULL, QueueFull
+from pq_service.store import QUEUE_FULL, SCHEMA_VERSION, QueueFull
 
 from .helpers import job_doc, make_store, pg_url
 
@@ -25,8 +25,8 @@ class StoreContract:
         return [d["id"] for d in docs]
 
     def test_migrate_is_idempotent(self):
-        self.assertEqual(self.s.migrate(), 1)
-        self.assertEqual(self.s.migrate(), 1)
+        self.assertEqual(self.s.migrate(), SCHEMA_VERSION)
+        self.assertEqual(self.s.migrate(), SCHEMA_VERSION)
 
     def test_insert_list_get_delete(self):
         ids = self.add(3)

@@ -30,6 +30,12 @@ class Config:
     max_attempts: int
     pod_name: str
     sig_cache_dir: str = ""
+    # reports (cycle 20 W6)
+    catalog_url: str = ""          # media-catalog base URL: live metadata (GET /v1/files/meta?path=, 2 s timeout)
+    inspector_url: str = ""        # media-inspector base URL: worst-segment thumbnails (pq-service never decodes)
+    reports_max_bytes: int = 5 << 30
+    max_reports: int = 200
+    report_tz: str = "UTC"
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -57,6 +63,11 @@ class Config:
             # alignment signature cache (cycle 21); default: the shared streamscope cache (read-only mount: reads
             # hit what legacy-core cached, writes are skipped). "" = per-pod cache in the work dir.
             sig_cache_dir=e.get("PQ_SIG_CACHE_DIR", e.get("PQ_CACHE_EXCLUDE", "/var/lib/streamscope/cache")),
+            catalog_url=e.get("PQ_CATALOG_URL", "").rstrip("/"),
+            inspector_url=e.get("PQ_INSPECTOR_URL", "").rstrip("/"),
+            reports_max_bytes=int(e.get("PQ_REPORTS_MAX_BYTES", str(5 << 30))),
+            max_reports=int(e.get("PQ_MAX_REPORTS", "200")),
+            report_tz=e.get("PQ_REPORT_TZ", "UTC") or "UTC",
         )
 
     def require_db(self) -> None:

@@ -1,0 +1,69 @@
+{{- if .Values.report.enabled }}
+# Cycle 20 W6: one Kubernetes Job per queued PQ report (`python -m pq_service report-worker`). Same claim/heartbeat/
+# reaper pattern as pq-worker; the trigger counts queued reports (design 7.5).
+apiVersion: keda.sh/v1alpha1
+kind: ScaledJob
+metadata:
+  name: pq-report
+  labels: {{- include "pq.labels" . | nindent 4 }}
+    app.kubernetes.io/component: report-worker
+spec:
+  pollingInterval: {{ .Values.report.pollingInterval }}
+  maxReplicaCount: {{ .Values.report.concurrency }}
+  successfulJobsHistoryLimit: {{ .Values.worker.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.worker.failedJobsHistoryLimit }}
+  rollout:
+    strategy: gradual
+  scalingStrategy:
+    strategy: default
+  jobTargetRef:
+    parallelism: 1
+    completions: 1
+    backoffLimit: 0
+    podReplacementPolicy: Failed
+    activeDeadlineSeconds: {{ .Values.report.activeDeadlineSeconds }}
+    ttlSecondsAfterFinished: {{ .Values.worker.ttlSecondsAfterFinished }}
+    template:
+      metadata:
+        labels: {{- include "pq.labels" . | nindent 10 }}
+          app.kubernetes.io/component: report-worker
+        {{- with .Values.podAnnotations }}
+        annotations: {{- toYaml . | nindent 10 }}
+        {{- end }}
+      spec:
+        restartPolicy: Never
+        automountServiceAccountToken: false
+        enableServiceLinks: false
+        terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+        securityContext: {{- include "pq.podSecurityContext" . | nindent 10 }}
+{{- with $.Values.imagePullSecrets }}
+        imagePullSecrets: {{- toYaml . | nindent 8 }}
+{{- end }}
+        containers:
+          - name: pq-report
+            image: "{{ include "pq.image" . }}"
+            imagePullPolicy: {{ .Values.image.pullPolicy }}
+            args: ["report-worker"]
+            env:
+              {{- include "pq.env" . | nindent 14 }}
+            securityContext: {{- include "pq.containerSecurityContext" . | nindent 14 }}
+            resources: {{- toYaml .Values.report.resources | nindent 14 }}
+            volumeMounts:
+              - { name: legacy, mountPath: {{ .Values.legacy.mountPath }}, readOnly: true }
+              - { name: results, mountPath: {{ .Values.results.mountPath }} }
+              - { name: tmp, mountPath: /tmp }
+        volumes:
+          - name: legacy
+            persistentVolumeClaim: { claimName: {{ .Values.legacy.claimName }}, readOnly: true }
+          - name: results
+            persistentVolumeClaim: { claimName: pq-service-results }
+          - name: tmp
+            emptyDir: { sizeLimit: 1Gi }
+  triggers:
+    - type: postgresql
+      metadata:
+        query: "SELECT count(*) FROM reports WHERE status='queued'"
+        targetQueryValue: "1"
+      authenticationRef:
+        name: pq-db
+{{- end }}

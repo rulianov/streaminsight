@@ -7,16 +7,19 @@ import threading
 import time
 from typing import Any
 
-from pq_service.store import ID_RE, MAX_QUEUED, TRANSIENT_KEYS, QueueFull
+from pq_service.store import ID_RE, MAX_QUEUED, SCHEMA_VERSION, TRANSIENT_KEYS, QueueFull
 
 
 class MemoryStore:
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
         self.lock = threading.RLock()
+        self.tpl: dict[str, dict[str, Any]] = {}
+        self.reports: dict[str, dict[str, Any]] = {}
+        self.pruned_at = 0.0
 
     def migrate(self) -> int:
-        return 1
+        return SCHEMA_VERSION
 
     def ping(self) -> None:
         return None
@@ -133,10 +136,118 @@ class MemoryStore:
             row["doc"].update(status="queued", progress=0.0)
             return True
 
+    # ------------------------------------------------------------------ reports (cycle 20 W6)
+    def templates(self) -> list[dict[str, Any]]:
+        with self.lock:
+            return [copy.deepcopy(t) for t in sorted(self.tpl.values(), key=lambda t: (t["name"].lower(), t["id"]))]
+
+    def save_template(self, item: dict[str, Any], max_templates: int, insert: bool) -> str | None:
+        with self.lock:
+            if any(t["name"].lower() == item["name"].lower() and t["id"] != item["id"] for t in self.tpl.values()):
+                return "exists"
+            if insert:
+                if len(self.tpl) >= max_templates:
+                    return "full"
+            elif item["id"] not in self.tpl:
+                return "missing"
+            self.tpl[item["id"]] = copy.deepcopy(item)
+            return None
+
+    def get_template(self, template_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            return copy.deepcopy(self.tpl.get(template_id))
+
+    def delete_template(self, template_id: str) -> bool:
+        with self.lock:
+            return self.tpl.pop(template_id, None) is not None
+
+    def insert_report(self, doc: dict[str, Any], max_active: int) -> bool:
+        with self.lock:
+            if sum(r["status"] in ("queued", "running") for r in self.reports.values()) >= max_active:
+                return False
+            assert ID_RE.fullmatch(doc["id"]) and doc["id"] not in self.reports
+            self.reports[doc["id"]] = {"status": doc["status"], "created": doc["created"], "doc": self._clean(doc),
+                                       "worker": None, "heartbeat_at": None, "attempts": 0}
+            return True
+
+    def list_reports(self) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = sorted(self.reports.items(), key=lambda kv: (kv[1]["created"], kv[0]), reverse=True)
+            return [copy.deepcopy(r["doc"]) for _, r in rows]
+
+    def get_report(self, report_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.reports.get(report_id)
+            return copy.deepcopy(row["doc"]) if row else None
+
+    def set_report_pinned(self, report_id: str, pinned: bool) -> dict[str, Any] | None:
+        with self.lock:
+            row = self.reports.get(report_id)
+            if not row:
+                return None
+            row["doc"]["pinned"] = pinned
+            return copy.deepcopy(row["doc"])
+
+    def delete_report(self, report_id: str) -> str | None:
+        with self.lock:
+            row = self.reports.pop(report_id, None)
+            return row["status"] if row else None
+
+    def claim_report(self, pod: str) -> dict[str, Any] | None:
+        with self.lock:
+            queued = sorted((r["created"], i) for i, r in self.reports.items() if r["status"] == "queued")
+            if not queued:
+                return None
+            row = self.reports[queued[0][1]]
+            row.update(status="running", worker=pod, heartbeat_at=time.time())
+            row["doc"].update(status="running", started=time.time(), progress=0.0, phase="")
+            return copy.deepcopy(row["doc"])
+
+    def heartbeat_report(self, report_id: str, pod: str, progress: float, phase: str) -> bool:
+        with self.lock:
+            row = self.reports.get(report_id)
+            if not row or row["worker"] != pod or row["status"] != "running":
+                return False
+            row["heartbeat_at"] = time.time()
+            row["doc"].update(progress=float(progress), phase=phase)
+            return True
+
+    def save_report_from_worker(self, doc: dict[str, Any], pod: str) -> bool:
+        with self.lock:
+            row = self.reports.get(doc["id"])
+            if not row or row["worker"] != pod:
+                return False
+            new = self._clean(doc)
+            new["pinned"] = row["doc"].get("pinned", False)
+            row.update(status=new["status"], doc=new)
+            return True
+
+    def reap_reports(self, stale_s: float, max_attempts: int) -> tuple[list[str], list[str]]:
+        with self.lock:
+            now, requeued, failed = time.time(), [], []
+            for report_id, r in self.reports.items():
+                if r["status"] == "running" and r["heartbeat_at"] < now - stale_s:
+                    if r["attempts"] + 1 < max_attempts:
+                        r.update(status="queued", worker=None, heartbeat_at=None, attempts=r["attempts"] + 1)
+                        r["doc"].update(status="queued", progress=0.0)
+                        requeued.append(report_id)
+                    else:
+                        r.update(status="failed", worker=None, attempts=r["attempts"] + 1)
+                        r["doc"].update(status="failed", finished=now,
+                                        error=f"the report worker stopped unexpectedly {r['attempts']} times")
+                        failed.append(report_id)
+            return requeued, failed
+
+    def last_pruned(self) -> float:
+        return self.pruned_at
+
+    def mark_pruned(self, when: float) -> None:
+        self.pruned_at = when
+
     # test hooks
     def age_heartbeat(self, job_id: str, seconds: float) -> None:
         with self.lock:
-            self.rows[job_id]["heartbeat_at"] -= seconds
+            (self.rows.get(job_id) or self.reports[job_id])["heartbeat_at"] -= seconds
 
     def attempts(self, job_id: str) -> int:
         return self.rows[job_id]["attempts"]

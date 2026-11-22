@@ -47,9 +47,9 @@ class PgTestStore:
         schema = "test_" + uuid.uuid4().hex[:10]
         store = PgStore(pg_url(), schema)
         store.migrate()
-        store.age_heartbeat = lambda job_id, seconds: _exec(
-            store, "UPDATE jobs SET heartbeat_at = heartbeat_at - make_interval(secs => %s) WHERE id=%s",
-            (seconds, job_id))
+        store.age_heartbeat = lambda job_id, seconds: [_exec(
+            store, f"UPDATE {table} SET heartbeat_at = heartbeat_at - make_interval(secs => %s) WHERE id=%s",
+            (seconds, job_id)) for table in ("jobs", "reports")]
         store.attempts = lambda job_id: _one(store, "SELECT attempts FROM jobs WHERE id=%s", (job_id,))
         store.drop = lambda: _exec(store, f'DROP SCHEMA "{schema}" CASCADE', ())
         return store

@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 
 MAX_QUEUED = 40            # same cap as streamscope.pq_jobs.MAX_QUEUED
 QUEUE_FULL = "too many comparisons are waiting; wait for some to finish"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 ID_RE = re.compile(r"[0-9]{10}-[0-9a-f]{8}")
 # Keys that live only in the worker process and are never stored.
 TRANSIENT_KEYS = ("cancel",)
@@ -32,6 +32,30 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS jobs_status_created ON jobs (status, created);
 INSERT INTO schema_version VALUES (1) ON CONFLICT DO NOTHING;
+"""
+
+# Version 2 (cycle 20 W6): report templates and the report queue (same claim/heartbeat/reaper pattern as jobs).
+SCHEMA_V2_SQL = """
+CREATE TABLE IF NOT EXISTS report_templates (
+  id      text PRIMARY KEY CHECK (id ~ '^tpl-[0-9a-f]{8}$'),
+  name    text NOT NULL,
+  doc     jsonb NOT NULL,
+  created double precision NOT NULL,
+  updated double precision NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS report_templates_name ON report_templates (lower(name));
+CREATE TABLE IF NOT EXISTS reports (
+  id           text PRIMARY KEY CHECK (id ~ '^[0-9]{10}-[0-9a-f]{8}$'),
+  status       text NOT NULL CHECK (status IN ('queued','running','complete','failed')),
+  created      double precision NOT NULL,
+  doc          jsonb NOT NULL,
+  worker       text,
+  heartbeat_at timestamptz,
+  attempts     int NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS reports_status_created ON reports (status, created);
+CREATE TABLE IF NOT EXISTS report_state (k text PRIMARY KEY, v double precision NOT NULL);
+INSERT INTO schema_version VALUES (2) ON CONFLICT DO NOTHING;
 """
 
 CLAIM_SQL = """
@@ -95,6 +119,7 @@ class PgStore:
             conn.execute("SELECT pg_advisory_lock(727101)")
             try:
                 conn.execute(SCHEMA_SQL)
+                conn.execute(SCHEMA_V2_SQL)
             finally:
                 conn.execute("SELECT pg_advisory_unlock(727101)")
             return conn.execute("SELECT max(v) FROM schema_version").fetchone()[0]
@@ -206,3 +231,107 @@ class PgStore:
                 "UPDATE jobs SET status='queued', worker=NULL, heartbeat_at=NULL, "
                 "doc = doc || '{\"status\":\"queued\",\"progress\":0.0}'::jsonb "
                 "WHERE id=%s AND worker=%s AND status='running'", (job_id, pod)).rowcount == 1
+
+    # ------------------------------------------------------------------ reports (cycle 20 W6)
+    # Report docs follow docs/cycle20-w6-report-api.md 3.3; the table columns mirror `jobs`.
+    def templates(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            return [r[0] for r in conn.execute("SELECT doc FROM report_templates ORDER BY lower(name), id").fetchall()]
+
+    def save_template(self, item: dict[str, Any], max_templates: int, insert: bool) -> str | None:
+        """Insert or update a template item. Returns None, or the refusal: 'exists', 'full' or 'missing'."""
+        with self._conn() as conn, conn.transaction():
+            conn.execute("LOCK TABLE report_templates IN SHARE ROW EXCLUSIVE MODE")
+            clash = conn.execute("SELECT 1 FROM report_templates WHERE lower(name)=lower(%s) AND id<>%s",
+                                 (item["name"], item["id"])).fetchone()
+            if clash:
+                return "exists"
+            if insert:
+                if conn.execute("SELECT count(*) FROM report_templates").fetchone()[0] >= max_templates:
+                    return "full"
+                conn.execute("INSERT INTO report_templates (id, name, doc, created, updated) VALUES (%s,%s,%s,%s,%s)",
+                             (item["id"], item["name"], Jsonb(item), item["created"], item["updated"]))
+                return None
+            row = conn.execute("UPDATE report_templates SET name=%s, doc=%s, updated=%s WHERE id=%s RETURNING id",
+                               (item["name"], Jsonb(item), item["updated"], item["id"])).fetchone()
+            return None if row else "missing"
+
+    def get_template(self, template_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT doc FROM report_templates WHERE id=%s", (template_id,)).fetchone()
+        return row[0] if row else None
+
+    def delete_template(self, template_id: str) -> bool:
+        with self._conn() as conn:
+            return conn.execute("DELETE FROM report_templates WHERE id=%s", (template_id,)).rowcount == 1
+
+    def insert_report(self, doc: dict[str, Any], max_active: int) -> bool:
+        """False when `max_active` reports are already queued or running."""
+        with self._conn() as conn, conn.transaction():
+            conn.execute("LOCK TABLE reports IN SHARE ROW EXCLUSIVE MODE")
+            if conn.execute("SELECT count(*) FROM reports WHERE status IN ('queued','running')").fetchone()[0] \
+                    >= max_active:
+                return False
+            conn.execute("INSERT INTO reports (id, status, created, doc) VALUES (%s, %s, %s, %s)",
+                         (doc["id"], doc["status"], doc["created"], Jsonb(_clean(doc))))
+        return True
+
+    def list_reports(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            return [r[0] for r in conn.execute("SELECT doc FROM reports ORDER BY created DESC, id DESC").fetchall()]
+
+    def get_report(self, report_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT doc FROM reports WHERE id=%s", (report_id,)).fetchone()
+        return row[0] if row else None
+
+    def set_report_pinned(self, report_id: str, pinned: bool) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute("UPDATE reports SET doc=jsonb_set(doc,'{pinned}',to_jsonb(%s::boolean)) WHERE id=%s "
+                               "RETURNING doc", (pinned, report_id)).fetchone()
+        return row[0] if row else None
+
+    def delete_report(self, report_id: str) -> str | None:
+        with self._conn() as conn:
+            row = conn.execute("DELETE FROM reports WHERE id=%s RETURNING status", (report_id,)).fetchone()
+        return row[0] if row else None
+
+    def claim_report(self, pod: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(CLAIM_SQL.replace("jobs", "reports").replace(
+                "'progress',0.0)", "'progress',0.0,'phase','')"), {"pod": pod}).fetchone()
+        return row[0] if row else None
+
+    def heartbeat_report(self, report_id: str, pod: str, progress: float, phase: str) -> bool:
+        with self._conn() as conn:
+            return conn.execute(
+                "UPDATE reports SET heartbeat_at=now(), doc = doc || jsonb_build_object('progress', %(p)s::float8, "
+                "'phase', %(ph)s::text) WHERE id=%(id)s AND worker=%(pod)s AND status='running'",
+                {"id": report_id, "pod": pod, "p": float(progress), "ph": phase}).rowcount == 1
+
+    def save_report_from_worker(self, doc: dict[str, Any], pod: str) -> bool:
+        """Final state; `pinned` is kept from the row (a pin while the report ran survives)."""
+        with self._conn() as conn:
+            return conn.execute(
+                "UPDATE reports SET status=%(s)s, doc = %(d)s || jsonb_build_object('pinned', "
+                "coalesce(reports.doc->'pinned','false'::jsonb)) WHERE id=%(id)s AND worker=%(pod)s",
+                {"s": doc["status"], "d": Jsonb(_clean(doc)), "id": doc["id"], "pod": pod}).rowcount == 1
+
+    def reap_reports(self, stale_s: float, max_attempts: int) -> tuple[list[str], list[str]]:
+        params = {"stale": float(stale_s), "max": int(max_attempts)}
+        requeue = REAP_REQUEUE_SQL.replace("jobs", "reports")
+        fail = REAP_FAIL_SQL.replace("jobs", "reports").replace("the comparison worker", "the report worker")
+        with self._conn() as conn, conn.transaction():
+            requeued = [r[0] for r in conn.execute(requeue, params).fetchall()]
+            failed = [r[0] for r in conn.execute(fail, params).fetchall()]
+        return requeued, failed
+
+    def last_pruned(self) -> float:
+        with self._conn() as conn:
+            row = conn.execute("SELECT v FROM report_state WHERE k='last_pruned'").fetchone()
+        return float(row[0]) if row else 0.0
+
+    def mark_pruned(self, when: float) -> None:
+        with self._conn() as conn:
+            conn.execute("INSERT INTO report_state VALUES ('last_pruned', %s) ON CONFLICT (k) DO UPDATE SET v=excluded.v",
+                         (when,))

@@ -78,6 +78,23 @@ worker:
     requests: { cpu: "6", memory: 3Gi }
     limits: { memory: 5Gi }
 
+# --- PQ reports (cycle 20 W6; KEDA ScaledJob pq-report, one Job per queued report) ------------------------------------
+report:
+  enabled: true
+  concurrency: 2              # maxReplicaCount (design 7.5)
+  pollingInterval: 5
+  activeDeadlineSeconds: 3900 # 1 h report timeout (monolith REPORT_TIMEOUT_S) + 5 min
+  maxBytes: "5368709120"      # PQ_REPORTS_MAX_BYTES: oldest unpinned reports are deleted beyond this (or maxReports)
+  maxReports: 200
+  timezone: UTC               # PQ_REPORT_TZ (IANA) for the "Created" times in reports
+  # Live metadata (media-catalog) and worst-segment thumbnails (media-inspector; pq-service never decodes frames).
+  # Empty = snapshot metadata only / no thumbnails (the report says so). Services in the same namespace by default.
+  catalogUrl: "http://media-catalog-api"
+  inspectorUrl: "http://media-inspector-api"
+  resources:
+    requests: { cpu: 500m, memory: 512Mi }
+    limits: { memory: 1536Mi }
+
 # --- Gateway route (strangler: PathPrefix /api/pq beats legacy-core's PathPrefix /) ---------------------------------
 # Lives next to the Service in streaminsight-ingest (no ReferenceGrant needed) and attaches cross-namespace to the
 # Gateway in streaminsight-staging (its allowedRoutes selector accepts namespaces labelled part-of=streaminsight).

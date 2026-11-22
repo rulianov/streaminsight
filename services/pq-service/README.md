@@ -17,6 +17,8 @@ the plain attributes `PqJobs` methods use, and calls the original functions unbo
 
 - `api` : HTTP on `PQ_HTTP_PORT` (8080), `/healthz`, `/readyz`, the 7 `/api/pq/*` routes, plus the reaper thread.
 - `worker` : claim one queued job, heartbeat every `PQ_HEARTBEAT_S`, run, save, exit 0 (also when the comparison failed).
+- `report-worker` : claim one queued PQ report, render it (HTML/CSV/XLSX, PDF when WeasyPrint/Pango load), write
+  `PQ_RESULTS_DIR/reports/<id>/`, save, prune, exit 0 (cycle 20 W6; KEDA ScaledJob `pq-report`).
 - `migrate` : create/upgrade the schema (idempotent, advisory lock). Helm runs it as a pre-install/pre-upgrade hook.
 
 ## Configuration (env)
@@ -26,6 +28,10 @@ the plain attributes `PqJobs` methods use, and calls the original functions unbo
 `PQ_STALE_S` (90), `PQ_REAP_INTERVAL_S` (30), `PQ_MAX_ATTEMPTS` (3), `PQ_AUTO_MIGRATE=1` (API migrates at start),
 `POD_NAME`, `PQ_SIG_CACHE_DIR` (alignment signature cache of cycle 21; default `PQ_CACHE_EXCLUDE`, the read-only
 shared cache: hits are reused, writes are skipped; empty = per-pod cache in `PQ_WORK_DIR`). Logs are JSON lines on stdout.
+
+Reports (cycle 20 W6): `PQ_CATALOG_URL` (media-catalog, live metadata, 2 s), `PQ_INSPECTOR_URL` (media-inspector,
+worst-segment thumbnails), `PQ_REPORTS_MAX_BYTES` (5 GiB), `PQ_MAX_REPORTS` (200), `PQ_REPORT_TZ` (UTC). API contract:
+[`docs/cycle20-w6-report-api.md`](../../docs/cycle20-w6-report-api.md).
 
 Comparison sets (cycle 20 W4): `PUT /api/pq/batches/{batch}` `{name}`, `DELETE /api/pq/batches/{batch}`, and the
 internal in-use check `GET /v1/in-use?path=` -> `{in_use, reason, jobs}` (media-catalog `CAT_INUSE_URLS`).

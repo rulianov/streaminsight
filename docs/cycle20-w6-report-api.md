@@ -136,8 +136,9 @@ Blob URL). Errors as in 3.1 plus `preview takes at most 12 comparisons`.
 * `PUT /api/pq/reports/{id}` `{"pinned": true|false}` -> doc (pinned reports are never deleted automatically).
 * `DELETE /api/pq/reports/{id}` -> `{"deleted": id}`; a running report is cancelled.
 * `GET /api/pq/reports/{id}/download?format=html|pdf|csv|xlsx` -> the file, `Content-Disposition: attachment;
-  filename*=UTF-8''<name>`; `&inline=1` (HTML only) sends `inline` for a preview in a new tab. CSV is a `.zip`
-  (`summary.csv` + one per-picture CSV per job) when the report has more than one job, else a single `.csv`.
+  filename*=UTF-8''<name>`; `&inline=1` (HTML only) sends `inline` for a preview in a new tab. CSV is always a `.zip`
+  (`summary.csv` + one per-picture CSV per job). Downloads carry
+  `Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'` (so does the preview).
   Not generated / not complete: `404 {"error": "this report has no <format> file"}`. Bad format: 400.
 
 Report ids: `<10 digits>-<8 hex>` (same pattern as PQ jobs). Path regexes: templates `[a-z0-9-]+`, reports `[0-9a-f-]+`.
@@ -155,7 +156,18 @@ Report ids: `<10 digits>-<8 hex>` (same pattern as PQ jobs). Path regexes: templ
 * **HTML**: one file, inline CSS + SVG + base64 JPEG thumbnails, print CSS (page break per section), Letter/A4 from the
   template, dark screen block. Display names: library `title`, else snapshot title, else file stem.
 * **PDF**: WeasyPrint render of the same HTML (no outbound URLs).
-* **CSV**: `summary.csv` (one row per job: names, reference, bitrate, frames, every selected metric x stat) and
-  `frames-<n>-<slug>.csv` per job with the columns of `/api/pq/jobs/{id}/csv`.
+* **CSV**: zip of `summary.csv` (one row per job: names, reference, set, bitrate, pictures, every selected metric x
+  stat of the first `summary_table` section, or the default stats) and `frames-<n>-<slug>.csv` per job with the
+  columns of `/api/pq/jobs/{id}/csv`.
+* File names: `pq-report-<title slug>-<YYYY-MM-DD>.<ext>` (date of creation in the report time zone).
+
+## 5. Server settings
+
+* Monolith (`config.json`): `pq_reports_max_bytes` (default 5 GiB), `report_timezone` (IANA, default `UTC`; used for
+  "Created" and file-name dates). Live metadata from the library (`Library.meta`), thumbnails decoded locally
+  (`pq_frames.thumbnail_pair(cache_dir=...)`) in the report child process.
+* pq-service (env): `PQ_CATALOG_URL` (media-catalog, `GET /v1/files/meta?path=`, 2 s), `PQ_INSPECTOR_URL`
+  (media-inspector, thumbnails; empty = no thumbnails, with a report warning), `PQ_REPORTS_MAX_BYTES`, `PQ_MAX_REPORTS`,
+  `PQ_REPORT_TZ`. Chart values under `report:`.
 * **XLSX**: sheets `Summary`, `Metadata`, `Frames 1..n` (per-picture, all measured metrics); a native line chart of the
   first metric per picture for up to 8 jobs on a `Chart` sheet.

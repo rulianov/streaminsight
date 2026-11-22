@@ -16,13 +16,21 @@ import psycopg
 from .adapters import Catalog
 from .config import Config
 from .log import log
+from .reports import ReportCatalog
 
 MAX_BODY = 1 << 20
 JOB_ID_PATH = r"[0-9a-f-]+"
 SERVED_BY = "pq-service"
+REPORT_PATH = r"[0-9a-f-]+"
+TEMPLATE_PATH = r"[a-z0-9-]+"
+# reports are self-contained pages: no script and no outbound request, even when opened inline
+REPORT_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
 
 
-def make_handler(catalog: Catalog, store: Any, cfg: Config) -> type[BaseHTTPRequestHandler]:
+def make_handler(catalog: Catalog, store: Any, cfg: Config,
+                 reports: ReportCatalog | None = None) -> type[BaseHTTPRequestHandler]:
+    reports = reports or ReportCatalog(catalog, store, cfg)
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "pq-service"
@@ -108,9 +116,33 @@ def make_handler(catalog: Catalog, store: Any, cfg: Config) -> type[BaseHTTPRequ
                     "Cache-Control": "no-store"})
             elif re.fullmatch(rf"/api/pq/jobs/{JOB_ID_PATH}", path):
                 self._json(catalog.get(path.rsplit("/", 1)[-1]))
+            # ---- cycle 20 W6: reports (docs/cycle20-w6-report-api.md)
+            elif path == "/api/pq/reports/capabilities":
+                self._json(reports.capabilities())
+            elif path == "/api/pq/report-templates":
+                self._json(reports.templates())
+            elif path == "/api/pq/reports":
+                self._json(reports.list())
+            elif re.fullmatch(rf"/api/pq/reports/{REPORT_PATH}/download", path):
+                self._download(path.split("/")[4], query)
+            elif re.fullmatch(rf"/api/pq/reports/{REPORT_PATH}", path):
+                self._json(reports.get(path.rsplit("/", 1)[-1]))
             else:
                 self._status = 404
                 self.send_error(404)     # the monolith falls through to its static handler: plain 404
+
+        def _download(self, report_id: str, query: dict[str, str]) -> None:
+            fmt = query.get("format", "html")
+            try:
+                file, item = reports.file(report_id, fmt)
+            except FileNotFoundError as exc:
+                self._json({"error": str(exc)}, 404)
+                return
+            inline = query.get("inline") == "1" and fmt == "html"
+            self._send(file.read_bytes(), item["mime"], headers={
+                "Content-Disposition": ("inline" if inline else "attachment") + "; filename*=UTF-8''"
+                                       + quote(item["name"], safe=""),
+                "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": REPORT_CSP})
 
         def _ready(self) -> None:
             try:
@@ -129,6 +161,13 @@ def make_handler(catalog: Catalog, store: Any, cfg: Config) -> type[BaseHTTPRequ
             path, _ = self._query()
             if path == "/api/pq/jobs":
                 self._json(catalog.submit(self._request_json()), 202)
+            elif path == "/api/pq/report-templates":
+                self._json(reports.save_template(self._request_json()), 201)
+            elif path == "/api/pq/reports":
+                self._json(reports.create(self._request_json()), 202)
+            elif path == "/api/pq/reports/preview":
+                self._send(reports.preview(self._request_json()), "text/html; charset=utf-8",
+                           headers={"Cache-Control": "no-store", "Content-Security-Policy": REPORT_CSP})
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -140,6 +179,10 @@ def make_handler(catalog: Catalog, store: Any, cfg: Config) -> type[BaseHTTPRequ
                 self._json(catalog.delete(self.path.rsplit("/", 1)[-1]))
             elif re.fullmatch(rf"/api/pq/batches/{JOB_ID_PATH}", self.path):
                 self._json(catalog.delete_batch(self.path.rsplit("/", 1)[-1]))
+            elif re.fullmatch(rf"/api/pq/report-templates/{TEMPLATE_PATH}", self.path):
+                self._json(reports.delete_template(self.path.rsplit("/", 1)[-1]))
+            elif re.fullmatch(rf"/api/pq/reports/{REPORT_PATH}", self.path):
+                self._json(reports.delete(self.path.rsplit("/", 1)[-1]))
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -149,6 +192,10 @@ def make_handler(catalog: Catalog, store: Any, cfg: Config) -> type[BaseHTTPRequ
         def _put(self) -> None:
             if re.fullmatch(rf"/api/pq/batches/{JOB_ID_PATH}", self.path):
                 self._json(catalog.rename_batch(self.path.rsplit("/", 1)[-1], self._request_json()))
+            elif re.fullmatch(rf"/api/pq/report-templates/{TEMPLATE_PATH}", self.path):
+                self._json(reports.save_template(self._request_json(), self.path.rsplit("/", 1)[-1]))
+            elif re.fullmatch(rf"/api/pq/reports/{REPORT_PATH}", self.path):
+                self._json(reports.pin(self.path.rsplit("/", 1)[-1], self._request_json()))
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -169,6 +216,12 @@ class Reaper(threading.Thread):
             log("job.requeued", level="warning", id=job_id, reason="worker heartbeat stale")
         for job_id in failed:
             log("job.failed", level="error", id=job_id, reason="worker stopped unexpectedly, attempts used up")
+        if hasattr(self.store, "reap_reports"):      # cycle 20 W6: the report queue has the same reaper
+            r_requeued, r_failed = self.store.reap_reports(self.cfg.stale_s, self.cfg.max_attempts)
+            for report_id in r_requeued:
+                log("report.requeued", level="warning", id=report_id, reason="worker heartbeat stale")
+            for report_id in r_failed:
+                log("report.failed", level="error", id=report_id, reason="worker stopped unexpectedly")
         return requeued, failed
 
     def run(self) -> None:
