@@ -56,7 +56,9 @@
           ><button type="button" data-admin="notifications">Notifications</button
           ><button type="button" data-admin="inputs">Inputs</button
           ><button type="button" data-admin="maintenance">Maintenance</button
-          ><button type="button" data-admin="server">Server</button>
+          ><button type="button" data-admin="server">Server</button
+          ><button type="button" data-admin="uploads">Upload servers</button
+          ><button type="button" data-admin="sources">File sources</button>
         </nav>
         <p id="admin-nt-scope" class="admin-scope-line hidden">
           <span class="scope-chip">Server-wide</span> Stored on the server;
@@ -672,6 +674,101 @@
               <tr><td class="mono">max_capture_bytes, rcvbuf_bytes, srt_receiver</td><td class="mono">built-in, built-in, auto</td><td>Capture size limit, socket receive buffer, SRT receiver tool</td></tr>
               <tr><td class="mono">notifications_file</td><td class="mono">&lt;database folder&gt;/notifications.json</td><td>Where notification settings are kept (edited on Admin &gt; Notifications)</td></tr>
             </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="admin-uploads" class="view admin-view">
+        <div class="admin-section-head">
+          <div class="graph-head">
+            <h2>Upload servers <span class="scope-chip">Server-wide</span></h2>
+            <button id="admin-uploads-refresh" type="button" class="icon" title="Refresh upload servers" aria-label="Refresh upload servers">↻</button>
+          </div>
+          <p class="muted-text">
+            Let people push large files into the picture-quality inbox on this
+            server's disk with SFTP, FTPS, SMB or NFS. Every protocol is off until
+            you enable it, and only the inbox can be reached. Files uploaded into
+            <span class="mono">references/</span> or <span class="mono">encodes/</span>
+            move to PQ references or PQ outputs when they are complete.
+          </p>
+        </div>
+        <p id="uploads-error" role="alert"></p>
+        <div id="uploads-helper" class="admin-actions hidden" role="status"></div>
+        <div id="uploads-servers" class="us-cards"></div>
+        <h3>Upload accounts</h3>
+        <div class="admin-actions">
+          <button type="button" id="upload-account-add">+ Add account</button>
+          <span class="muted-text"
+            >Upload-only identities: no shell, no other folders. SFTP and SMB
+            accounts are system users <span class="mono">siup-&lt;name&gt;</span>;
+            FTP accounts exist only in StreamInsight. Passwords are never shown
+            again.</span
+          >
+        </div>
+        <div class="table-wrap">
+          <table id="upload-accounts" class="kv-table">
+            <thead><tr><th scope="col">Name</th><th scope="col">Protocols</th><th scope="col">Sign-in</th><th scope="col">Defaults</th><th scope="col">State</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <h3>Inbox</h3>
+        <div id="uploads-inbox" class="us-inbox"></div>
+        <form id="uploads-inbox-form" class="admin-grid">
+          <label class="admin-field"
+            ><span>Quota (GiB)</span
+            ><input id="inbox-quota" type="number" min="1" step="1" required />
+            <small>Over the quota the inbox closes for every protocol until usage drops below 90 %.</small></label
+          >
+          <label class="admin-field"
+            ><span>Quiet period (seconds)</span
+            ><input id="inbox-quiet" type="number" min="10" max="3600" required />
+            <small>An SMB or NFS upload is complete after this long without change.</small></label
+          >
+          <label class="admin-field check"
+            ><input id="inbox-auto-move" type="checkbox" /> Move finished files
+            from references/ and encodes/ into the library</label
+          >
+          <div class="admin-field"><button type="submit">Save inbox settings</button></div>
+        </form>
+        <h3>Files in the inbox</h3>
+        <div class="table-wrap">
+          <table id="inbox-files" class="kv-table">
+            <thead><tr><th scope="col">File</th><th scope="col">Size</th><th scope="col">State</th><th scope="col">From</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="admin-sources" class="view admin-view">
+        <div class="admin-section-head">
+          <div class="graph-head">
+            <h2>File sources <span class="scope-chip">Server-wide</span></h2>
+            <button id="admin-sources-refresh" type="button" class="icon" title="Refresh file sources" aria-label="Refresh file sources">↻</button>
+          </div>
+          <p class="muted-text">
+            Servers and mounted folders StreamInsight can copy media from (SFTP,
+            FTP/FTPS, SMB) or use in place (a folder the administrator mounted
+            read-only). Imports resume after a drop and are checked with SHA-256.
+            Passwords and keys are stored on the server and never shown again.
+          </p>
+        </div>
+        <p id="sources-error" role="alert"></p>
+        <div class="admin-actions">
+          <button type="button" id="ingest-source-add">+ Add source</button>
+          <span id="sources-caps" class="muted-text"></span>
+        </div>
+        <div class="table-wrap">
+          <table id="ingest-sources" class="kv-table">
+            <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Location</th><th scope="col">State</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="source-test-result" class="mono" role="status"></p>
+        <h3>Transfers</h3>
+        <div class="table-wrap">
+          <table id="ingest-transfers" class="kv-table">
+            <thead><tr><th scope="col">File</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Progress</th><th scope="col">State</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody></tbody>
           </table>
         </div>
       </section>
@@ -2090,6 +2187,120 @@
         <div class="dialog-actions">
           <button type="button" data-close>Cancel</button
           ><button class="primary" type="submit">Save rule</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="upload-account-dialog">
+      <form id="upload-account-form">
+        <div class="dialog-head">
+          <div>
+            <h2 id="upload-account-title">Add upload account</h2>
+            <p>Upload into the inbox only. Leave the password blank to keep the current one.</p>
+          </div>
+          <button type="button" class="icon" data-close aria-label="Close">×</button>
+        </div>
+        <label>Name<input name="name" required pattern="[a-z][a-z0-9\-]{1,23}" placeholder="vendor-a" title="2-24 characters: a-z, 0-9 and -, starting with a letter" /></label>
+        <fieldset class="us-protocols"><legend>Protocols</legend
+          ><label class="check"><input type="checkbox" name="protocols" value="sftp" /> SFTP</label
+          ><label class="check"><input type="checkbox" name="protocols" value="ftp" /> FTPS / FTP</label
+          ><label class="check"><input type="checkbox" name="protocols" value="smb" /> SMB</label></fieldset
+        >
+        <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="8-128 characters" /></label>
+        <label>SSH public keys (SFTP, one per line)<textarea name="ssh_keys" rows="3" spellcheck="false" placeholder="ssh-ed25519 AAAA… user@host"></textarea></label>
+        <div class="field-row">
+          <label>Default role<select name="default_role"><option value="">From the folder</option><option value="reference">Reference</option><option value="encode">Encode</option><option value="other">Other</option></select></label>
+          <label>Subfolder<input name="subfolder" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" placeholder="optional" /></label>
+        </div>
+        <label>Default tags (comma separated)<input name="default_tags" placeholder="vendor-a, ladder-2" /></label>
+        <label class="check"><input name="locked" type="checkbox" /> Locked (cannot sign in)</label>
+        <p id="upload-account-error" class="us-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" data-close>Cancel</button
+          ><button class="primary" type="submit">Save account</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="ingest-source-dialog">
+      <form id="ingest-source-form">
+        <div class="dialog-head">
+          <div>
+            <h2 id="ingest-source-title">Add file source</h2>
+            <p>Leave secrets blank to keep them. Changing the host, port or share forgets the stored secrets.</p>
+          </div>
+          <button type="button" class="icon" data-close aria-label="Close">×</button>
+        </div>
+        <div class="field-row">
+          <label>Name<input name="name" required maxlength="80" placeholder="Lab NAS masters" /></label>
+          <label>Type<select name="type" id="ingest-type"><option value="sftp">SFTP</option><option value="ftps">FTPS (explicit TLS)</option><option value="ftp">FTP (clear text)</option><option value="smb">SMB 2/3</option><option value="folder">Mounted folder</option></select></label>
+        </div>
+        <div class="field-row" data-types="sftp ftp ftps smb">
+          <label>Host<input name="host" placeholder="192.0.2.20" /></label>
+          <label>Port<input name="port" type="number" min="1" max="65535" placeholder="default" /></label>
+        </div>
+        <label data-types="smb">Share<input name="share" placeholder="masters" /></label>
+        <label data-types="sftp ftp ftps smb">Base folder<input name="base_path" placeholder="/data/masters" /></label>
+        <div class="field-row" data-types="sftp ftp ftps smb">
+          <label>User name<input name="username" autocomplete="off" /></label>
+          <label data-types="smb">Domain<input name="domain" /></label>
+        </div>
+        <label data-types="sftp ftp ftps smb">Password<input name="password" type="password" autocomplete="new-password" /></label>
+        <label data-types="sftp">Private key (OpenSSH or PEM)<textarea name="private_key" rows="3" spellcheck="false" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea></label>
+        <label data-types="sftp">Accepted host key<input name="host_key" placeholder="SHA256:… (use Test, then Accept)" /></label>
+        <label class="check" data-types="ftps"><input name="tls_verify" type="checkbox" checked /> Verify the server certificate</label>
+        <label data-types="ftps">Custom CA (PEM, optional)<textarea name="ca_pem" rows="2" spellcheck="false"></textarea></label>
+        <label class="check" data-types="smb"><input name="smb_encrypt" type="checkbox" checked /> Require SMB 3 encryption</label>
+        <div class="field-row" data-types="folder">
+          <label>Folder<input name="path" placeholder="/mnt/masters" /></label>
+          <label>Use<select name="mode"><option value="in_place">In place (no copy)</option><option value="import">Import copies</option></select></label>
+        </div>
+        <div class="field-row">
+          <label>Import into<select name="default_target" id="ingest-target"></select></label>
+          <label>Default role<select name="default_role"><option value="">From the folder</option><option value="reference">Reference</option><option value="encode">Encode</option><option value="capture">Capture</option><option value="other">Other</option></select></label>
+        </div>
+        <label>Default tags (comma separated)<input name="default_tags" /></label>
+        <label>File patterns (comma separated)<input name="include" placeholder="*.mov, *.mxf, *.mp4" /></label>
+        <div class="field-row" data-types="sftp ftp ftps smb">
+          <label>Parallel transfers<input name="max_parallel" type="number" min="1" max="4" value="1" /></label>
+          <label>Bandwidth limit (Mb/s, 0 = none)<input name="bandwidth_mbps" type="number" min="0" value="0" /></label>
+        </div>
+        <div class="field-row">
+          <label class="check"><input name="watch_enabled" type="checkbox" /> Watch the base folder</label>
+          <label>Every (seconds)<input name="watch_interval" type="number" min="60" value="300" /></label>
+        </div>
+        <label class="check"><input name="watch_auto" type="checkbox" /> Import new files automatically once their size is stable</label>
+        <label class="check"><input name="enabled" type="checkbox" checked /> Enabled</label>
+        <p id="ingest-source-warning" class="muted-text"></p>
+        <p id="ingest-source-error" class="us-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" data-close>Cancel</button
+          ><button class="primary" type="submit">Save source</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="ingest-browse-dialog" class="ingest-browse-dialog">
+      <form id="ingest-browse-form">
+        <div class="dialog-head">
+          <div>
+            <h2 id="ingest-browse-title">Import files</h2>
+            <p id="ingest-browse-path" class="mono"></p>
+          </div>
+          <button type="button" class="icon" data-close aria-label="Close">×</button>
+        </div>
+        <div class="table-wrap ingest-browse-list">
+          <table class="kv-table">
+            <thead><tr><th scope="col"><span class="sr-only">Select</span></th><th scope="col">Name</th><th scope="col">Size</th><th scope="col">Modified</th></tr></thead>
+            <tbody id="ingest-browse-rows"></tbody>
+          </table>
+        </div>
+        <button type="button" id="ingest-browse-more" class="hidden">Load more</button>
+        <div class="field-row">
+          <label>Import into<select id="ingest-browse-target"></select></label>
+          <label>Check<select id="ingest-browse-verify"><option value="sha256">SHA-256 (recommended)</option><option value="size">Size only (faster)</option></select></label>
+        </div>
+        <p id="ingest-browse-error" class="us-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" data-close>Close</button
+          ><button class="primary" type="submit" id="ingest-browse-import" disabled>Import selected</button>
         </div>
       </form>
     </dialog>

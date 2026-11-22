@@ -1,0 +1,23 @@
+# StreamInsight upload servers: apply the desired state as root, within /etc/streamscope-helper/policy.json.
+# Started by streamscope-upload-servers.path (and once at boot). The helper is stdlib-only Python in isolated mode.
+[Unit]
+Description=Apply the StreamInsight upload-server configuration (SFTP, SMB, NFS)
+After=network-online.target sshd.service
+ConditionPathExists=/etc/streamscope-helper/policy.json
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/streamscope-upload-servers
+RuntimeDirectory=streamscope-upload-servers
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+UMask=0022
+TimeoutStartSec=180
+PrivateTmp=yes
+# No ProtectSystem/NoNewPrivileges: the helper adds users and changes sshd/Samba/NFS files and units, and the tools it
+# runs (useradd, chpasswd, smbpasswd, semanage) need their own SELinux domain transitions. It writes only the files it
+# lists (WRITABLE_FILES / WRITABLE_DIRS in the helper) and refuses everything the policy does not permit.
+
+[Install]
+WantedBy=multi-user.target

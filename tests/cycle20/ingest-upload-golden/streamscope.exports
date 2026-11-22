@@ -1,0 +1,2 @@
+# managed by streamscope-upload-servers: do not edit
+"/tsanalyser/lib/streamscope/pq/inbox" 192.0.2.0/24(rw,sync,all_squash,anonuid=996,anongid=996,no_subtree_check,sec=sys)

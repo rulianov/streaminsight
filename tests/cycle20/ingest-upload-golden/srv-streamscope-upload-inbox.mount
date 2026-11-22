@@ -1,0 +1,12 @@
+# managed by streamscope-upload-servers: do not edit
+[Unit]
+Description=StreamInsight upload inbox inside the SFTP chroot
+
+[Mount]
+What=/tsanalyser/lib/streamscope/pq/inbox
+Where=/srv/streamscope-upload/inbox
+Type=none
+Options=bind
+
+[Install]
+WantedBy=multi-user.target
