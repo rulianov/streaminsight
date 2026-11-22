@@ -29,7 +29,9 @@ from .maintenance import Cleaner
 from .metrics import Metrics
 from .nodes import NodeCache, pod_accounting
 from .selection import SourceFeed, compose
+from .storage import StorageView, build_spec
 from .store import Busy, PgStore
+from .telemetry_vendored import TelemetryLossTracker
 from .tz import TimezoneProvider
 
 SERVED_BY = "health-service"
@@ -52,6 +54,8 @@ class Context:
         self.alarms, self.cleaner, self.tz, self.pvc, self.procinfo, self.analyses_running, self.clock = alarm_source, cleaner, tz, pvc, procinfo, analyses_running, clock
         self.ready = ready or self._ready
         self.started = clock()
+        self.telemetry = TelemetryLossTracker(cfg.telemetry_recent_s)     # per replica, updated by every /api/health (design A.4)
+        self.storage = StorageView(store, build_spec(cfg.storage), cfg.storage_interval_s, clock) if cfg.storage else None
         self.draining = threading.Event()             # SIGTERM: /readyz answers 503 and every response carries `Connection: close` (D-5, rolling updates)
         self._inflight = 0
         self._idle = threading.Condition()
@@ -114,6 +118,7 @@ class Context:
 
     def receivers_inputs(self, rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         now = self.clock()
+        self.telemetry.observe([row["public"] for row in rows if row["enabled"]], now)
         recs = []
         for row in rows:
             if not row["enabled"]:
@@ -122,7 +127,7 @@ class Context:
             full = row["full"]
             restarts = int(item.get("receiver_restarts", 0) or 0) + int(row.get("container_restarts") or 0)
             age = (max(0.0, now - float(full["published_at"])) if row["kind"] == "probe" and full.get("published_at") else item.get("snapshot_age_s"))
-            recs.extend(R.receivers([item], restarts=lambda _i, r=restarts: r, age=lambda _i, a=age: a))
+            recs.extend(R.receivers([item], restarts=lambda _i, r=restarts: r, age=lambda _i, a=age: a, telemetry=self.telemetry, now=now))
         return recs, R.inputs([row["public"] for row in rows], now, self.analyses_running())
 
 
@@ -292,11 +297,15 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             rows = ctx.rows()
             recs, inputs = ctx.receivers_inputs(rows)
             history, events, partial = self._history_events(node, range_s, v1) if node else ([], [], [])
-            body = {**latest, "history": history, "events": events, "range_s": range_s, "receivers": recs, "inputs": inputs}
+            storage = ctx.storage.block() if ctx.storage is not None else None
+            if storage is not None and latest and "error" not in latest:
+                latest = {**latest, "storage": storage}
+            body = {**latest, "history": history, "events": events, "range_s": range_s, "receivers": recs,
+                    "telemetry_window_s": ctx.telemetry.window_s, "inputs": inputs}
             if v1:
                 body["node"] = node
                 body["nodes"] = self._nodes_summary()
-                body["receivers"] = R.v1_receivers(rows, tree.get("pods", {}), ctx.kcache.pod_info(), ctx.clock()) if rows else []
+                body["receivers"] = R.v1_receivers(rows, tree.get("pods", {}), ctx.kcache.pod_info(), ctx.clock(), ctx.telemetry) if rows else []
             self._jsonh(body, 200, partial)
 
         def _nodes_summary(self) -> list[dict[str, Any]]:

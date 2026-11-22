@@ -39,7 +39,7 @@ class Migrations(unittest.TestCase):
             [t.start() for t in ts]
             [t.join() for t in ts]
             self.assertEqual(errs, [])
-            self.assertEqual(s.store.migrate(), 1)
+            self.assertEqual(s.store.migrate(), 2)                                         # cycle 19: storage_report
             self.assertEqual(s.store.leader_info()["epoch"], 0)
             self.assertEqual(s.store.get_setting("event_subject"), "shadow")             # first start seeds the setting; a later migrate never overrides it
         finally:

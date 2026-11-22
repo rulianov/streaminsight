@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (cycle 19; version assigned at merge)
+- Receiver rows carry `telemetry_drops_recent` / `telemetry_drops_last_at`, `/api/health` has `telemetry_window_s` (HS_TELEMETRY_RECENT_S, 600 s); the leader
+  emits `TELEMETRY_LOSS:<input>` (node `cluster`, 60 s coalescing) like the monolith.
+- `storage` block (disk usage per category): leader-only bounded walk of the PVC folders every 15 min (vendored `diskusage`), PostgreSQL database sizes,
+  JetStream account usage; stored in `storage_report` (migration step 2), served by every replica (30 s cache).
+- Chart: each PVC mounted once, read-only, at its root (`volumes`); `storage` values; `disks` labels and logical paths unchanged.
+
 ## 1.0.1
 - D-4: the Lease was NOT released on SIGTERM. Cause: `renewTime` of the release was epoch 0 exactly; the `kubernetes` client re-serialises the datetime with `isoformat()`, which drops a zero fraction
   (`1970-01-01T00:00:00+00:00`), the API server rejects a MicroTime without six fraction digits (422) and `release()` swallowed the `KubeError`. `_stamp` never emits a zero fraction, `acquireTime` is

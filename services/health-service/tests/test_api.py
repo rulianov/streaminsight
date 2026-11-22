@@ -67,7 +67,7 @@ class ApiTests(unittest.TestCase):
         status, body, headers = self.c.call("GET", "/api/health")
         self.assertEqual(status, 200)
         self.assertEqual(list(body), ["at", "hostname", "platform", "version", "uptime_s", "service_uptime_s", "cpu", "memory", "swap", "process", "disks", "interfaces",
-                                      "history", "events", "range_s", "receivers", "inputs"])
+                                      "storage", "history", "events", "range_s", "receivers", "telemetry_window_s", "inputs"])     # cycle 19: storage, telemetry_window_s
         self.assertEqual(body["version"], "9.9.9")
         self.assertEqual(list(body["process"]), ["cpu_percent", "rss_bytes", "threads", "pid", "tree_cpu_percent", "tree_rss_bytes", "tree_processes"])
         self.assertEqual(body["range_s"], 900.0)
@@ -82,6 +82,9 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(body["receivers"][1]["restarts"], 2)                                                 # KV 1 + container restarts 1
         self.assertEqual(body["inputs"]["configured"], 3)
         self.assertEqual(body["inputs"]["enabled"], 2)
+        self.assertEqual((body["receivers"][0]["telemetry_drops_recent"], body["receivers"][0]["telemetry_drops_last_at"]), (0, None))   # cycle 19
+        self.assertEqual(body["telemetry_window_s"], 600.0)
+        self.assertEqual(body["storage"]["state"], "pending")                                                 # no leader scan yet
 
     def test_range_is_clamped_like_the_monolith_and_garbage_is_a_400(self):
         self.assertEqual(self.c.call("GET", "/api/health?range=10")[1]["range_s"], 300.0)
@@ -117,7 +120,8 @@ class ApiTests(unittest.TestCase):
         status, body, _ = self.c.call("GET", "/api/health")
         self.assertEqual(status, 200)
         self.assertNotIn("cpu", body)
-        self.assertEqual(body["history"] if False else list(body)[-3:], ["range_s", "receivers", "inputs"])
+        self.assertEqual(list(body)[-4:], ["range_s", "receivers", "telemetry_window_s", "inputs"])
+        self.assertNotIn("storage", body)                                                                   # no sample: no report, as legacy
 
     def test_a_stale_sample_is_still_served(self):
         self.s.clock.t += 600

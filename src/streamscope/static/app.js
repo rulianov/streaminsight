@@ -5552,6 +5552,211 @@ function drawHealthChart(id, series, hlines) {
     zoom: previous?.zoom,
   });
 }
+// Health page alerts (pure: unit-tested with node in tests/cycle19). Receiver telemetry alerts only on RECENT loss: telemetry_drops is a
+// lifetime counter of the receiver child, telemetry_drops_recent counts the last telemetry_window_s (an old server lacks it: old rule).
+function healthAlerts(h, nowS = Date.now() / 1000) {
+  const alerts = [];
+  if (nowS - h.at > 15) alerts.push('Health sample is stale.');
+  if (h.cpu.percent >= 90) alerts.push('Host CPU usage is above 90%.');
+  if (h.memory.used_percent >= 90) alerts.push('Available memory is below 10%.');
+  for (const disk of h.disks || [])
+    if (disk.free_bytes < 2 * 1024 ** 3 || disk.used_percent >= 90)
+      alerts.push(`${disk.label}: low disk space (${fmtBytes(disk.free_bytes)} free).`);
+  if (h.inputs.socket_drops_recent > 0) alerts.push('UDP receiver is currently dropping packets.');
+  if (h.inputs.live < h.inputs.enabled)
+    alerts.push(`${h.inputs.enabled - h.inputs.live} enabled input(s) have no live signal.`);
+  const minutes = Math.round((h.telemetry_window_s || 600) / 60);
+  for (const receiver of h.receivers || []) {
+    if (receiver.lag_ms > 500)
+      alerts.push(`${receiver.id}: receiver is ${fmtNum(receiver.lag_ms, 0)} ms behind packet arrival.`);
+    if (receiver.telemetry_error)
+      alerts.push(`${receiver.id}: telemetry error (${receiver.telemetry_error}).`);
+    else if (receiver.telemetry_drops_recent == null) {
+      if (receiver.telemetry_drops) alerts.push(`${receiver.id}: telemetry is incomplete.`);
+    } else if (receiver.telemetry_drops_recent > 0)
+      alerts.push(
+        `${receiver.id}: ${receiver.telemetry_drops_recent} receiver update(s) lost in the last ${minutes} min (telemetry incomplete).`,
+      );
+    if (receiver.snapshot_age_s > 5) alerts.push(`${receiver.id}: receiver status is stale.`);
+  }
+  return alerts;
+}
+function healthClock(t, nowS = Date.now() / 1000) {
+  if (!t) return '—';
+  return nowS - t < 20 * 3600 ? fmtClock(new Date(t * 1000), false, { second: undefined }) : fmtTime(t);
+}
+// Receivers table, Telemetry column: {text, cls}.
+function telemetryCell(r, nowS = Date.now() / 1000) {
+  if (r.telemetry_error) return { text: r.telemetry_error, cls: 'tele-error' };
+  const lifetime = r.telemetry_drops || 0;
+  if (r.telemetry_drops_recent == null)
+    return lifetime ? { text: `${lifetime} updates lost`, cls: '' } : { text: 'ok', cls: '' };
+  if (r.telemetry_drops_recent > 0)
+    return {
+      text: `${r.telemetry_drops_recent} lost · last ${healthClock(r.telemetry_drops_last_at, nowS)}`,
+      cls: 'tele-recent',
+    };
+  if (lifetime)
+    return {
+      text: `ok · ${lifetime} lost earlier${r.telemetry_drops_last_at ? ` (last ${healthClock(r.telemetry_drops_last_at, nowS)})` : ''}`,
+      cls: 'tele-earlier',
+    };
+  return { text: 'ok', cls: '' };
+}
+function healthAgo(s) {
+  if (s == null) return '';
+  if (s < 60) return `${Math.max(0, Math.round(s))} s`;
+  if (s < 5400) return `${Math.round(s / 60)} min`;
+  return `${fmtNum(s / 3600, 1)} h`;
+}
+// Disk usage band model (pure). null when the server sends no `storage` block (old server): the UI shows the old table.
+function storageModel(storage, nowS = Date.now() / 1000) {
+  if (!storage || !Array.isArray(storage.categories)) return null;
+  const cats = storage.categories,
+    color = {};
+  cats.forEach((c, i) => (color[c.key] = `c${(i % 8) + 1}`));
+  const row = (c) => ({
+    key: c.key,
+    label: c.label,
+    path: c.path || '',
+    bytes: c.bytes || 0,
+    files: c.files,
+    lower: c.complete === false,
+    unreadable: c.unreadable || 0,
+    missing: !!c.missing,
+    live: !!c.live,
+    shareFs: c.share_fs_percent,
+    shareApp: c.share_app_percent,
+    cls: color[c.key],
+    children: (c.children || []).filter((k) => k.bytes > 0),
+  });
+  const filesystems = (storage.filesystems || []).map((fs) => {
+    const total = fs.total_bytes || 0,
+      mine = cats.filter((c) => c.fs === fs.id),
+      pct = (b) => (total ? (100 * b) / total : 0),
+      nfs = /^nfs/.test(fs.fstype || '');
+    const segments = mine
+      .filter((c) => c.bytes > 0)
+      .map((c) => ({ key: c.key, label: c.label, bytes: c.bytes, pct: pct(c.bytes), cls: color[c.key] }));
+    if (fs.other_bytes > 0)
+      segments.push({ key: 'other', label: 'Not attributed', bytes: fs.other_bytes, pct: pct(fs.other_bytes), cls: 'other' });
+    segments.push({ key: 'free', label: 'Free', bytes: fs.free_bytes, pct: pct(fs.free_bytes), cls: 'free' });
+    if (fs.reserved_bytes > 0)
+      segments.push({
+        key: 'reserved',
+        label: 'Reserved for the system',
+        bytes: fs.reserved_bytes,
+        pct: pct(fs.reserved_bytes),
+        cls: 'reserved',
+      });
+    const app = mine.filter((c) => !String(c.key).startsWith('extra:')).reduce((a, c) => a + (c.bytes || 0), 0);
+    return {
+      id: fs.id,
+      title: [fs.label || fs.mount, nfs ? 'NFS share' : fs.fstype, fmtBytes(total)].filter(Boolean).join(' · '),
+      mount: fs.mount,
+      used: fs.used_bytes,
+      usedPct: fs.used_percent,
+      free: fs.free_bytes,
+      app,
+      other: fs.other_bytes || 0,
+      segments,
+      rows: [
+        ...mine.map(row),
+        {
+          key: 'other',
+          label: 'Not attributed',
+          path: '',
+          bytes: fs.other_bytes || 0,
+          files: null,
+          lower: false,
+          unreadable: 0,
+          shareFs: total ? (100 * (fs.other_bytes || 0)) / total : null,
+          shareApp: null,
+          cls: 'other',
+          children: [],
+          hint: "files outside StreamInsight's data paths or not readable by the service (OS, backups, releases)",
+        },
+      ],
+    };
+  });
+  const services = cats.filter((c) => !c.fs).map(row);
+  const scanned = storage.scanned_at;
+  let meta;
+  if (storage.state === 'pending' && !scanned) meta = 'Measuring disk usage: the first scan runs shortly after start.';
+  else {
+    meta = scanned
+      ? `Sizes from a scan ${healthAgo(nowS - scanned)} ago (${fmtNum(storage.duration_s || 0, 1)} s, ${Number(storage.entries || 0).toLocaleString()} files)`
+      : 'No completed scan yet';
+    if (storage.state === 'scanning') meta += '; scanning now';
+    else if (storage.next_at) meta += `; next in ${healthAgo(Math.max(0, storage.next_at - nowS))}`;
+    meta += '.';
+    if (scanned && storage.complete === false)
+      meta += ' The scan stopped at its time or file limit: sizes marked ≥ are lower bounds.';
+    if (storage.state === 'error') meta += ` Last scan failed: ${storage.error || 'unknown error'}.`;
+  }
+  return { meta, filesystems, services, appBytes: storage.app_bytes || 0 };
+}
+function storageRowHtml(r) {
+  const size = `${r.lower ? '≥ ' : ''}${fmtBytes(r.bytes)}`,
+    notes = [r.missing ? 'not created yet' : '', r.unreadable ? 'partly unreadable' : '', r.live ? 'live' : ''].filter(Boolean),
+    swatch = `<i class="storage-sw ${r.cls}" aria-hidden="true"></i>`,
+    label = r.children.length
+      ? `<details class="storage-child"><summary>${swatch}${esc(r.label)}</summary><ul>${r.children
+          .map((k) => `<li><span>${esc(k.label)}</span><span class="mono">${fmtBytes(k.bytes)}</span></li>`)
+          .join('')}</ul></details>`
+      : `${swatch}${esc(r.label)}`,
+    share =
+      r.shareFs == null
+        ? '—'
+        : `<span class="storage-share" aria-hidden="true"><span style="width:${Math.min(100, r.shareFs).toFixed(1)}%"></span></span>${fmtNum(r.shareFs, 1)}%`;
+  return `<tr${r.key === 'other' ? ' class="storage-other"' : ''}><td>${label}${notes.length ? ` <small class="hint-text">${esc(notes.join(' · '))}</small>` : ''}${r.hint ? `<br><small class="hint-text">${esc(r.hint)}</small>` : ''}</td><td class="wrap mono">${esc(r.path)}</td><td class="num">${size}</td><td class="num">${r.files == null ? '—' : Number(r.files).toLocaleString()}</td><td>${share}</td><td class="num">${r.shareApp == null ? '—' : fmtNum(r.shareApp, 1) + '%'}</td></tr>`;
+}
+function renderStorage(h) {
+  const pct = (value) => fmtNum(value, 1) + '%';
+  $('#health-disks').innerHTML = (h.disks || [])
+    .map(
+      (d) =>
+        `<tr><td>${esc(d.label)}</td><td class="wrap mono">${esc(d.path)}</td><td class="num">${fmtBytes(d.free_bytes)}</td><td class="num">${fmtBytes(d.total_bytes)}</td><td><meter min="0" max="100" low="75" high="90" optimum="0" value="${d.used_percent}" aria-label="${esc(d.label)} disk used"></meter> ${pct(d.used_percent)}</td></tr>`,
+    )
+    .join('');
+  const model = storageModel(h.storage);
+  $('#health-storage-wrap').hidden = !model;
+  $('#health-filesystems').hidden = !model;
+  if (!model) {
+    $('#health-storage-meta').textContent =
+      'This server does not report disk usage per category; free space per configured path:';
+    $('#health-disks-legacy').open = true;
+    return;
+  }
+  $('#health-storage-meta').textContent = model.meta;
+  $('#health-filesystems').innerHTML = model.filesystems
+    .map(
+      (fs) =>
+        `<div class="storage-fs"><div class="storage-fs-head"><strong>${esc(fs.title)}</strong></div><div class="storage-bar" role="img" aria-label="${esc(
+          fs.segments.map((s) => `${s.label} ${fmtBytes(s.bytes)}`).join(', '),
+        )}">${fs.segments
+          .map(
+            (s) =>
+              `<span class="storage-seg ${s.cls}" style="width:${Math.max(0, s.pct).toFixed(2)}%" title="${esc(`${s.label}: ${fmtBytes(s.bytes)} (${fmtNum(s.pct, 1)}%)`)}"></span>`,
+          )
+          .join('')}</div><ul class="storage-legend">${fs.segments
+          .map(
+            (s) =>
+              `<li><i class="storage-sw ${s.cls}" aria-hidden="true"></i>${esc(s.label)} <span class="mono">${fmtBytes(s.bytes)}</span></li>`,
+          )
+          .join('')}</ul><p class="storage-fs-line">Used ${fmtBytes(fs.used)} (${pct(fs.usedPct)}) · Free ${fmtBytes(fs.free)} · StreamInsight data ${fmtBytes(fs.app)} · Other ${fmtBytes(fs.other)}</p></div>`,
+    )
+    .join('');
+  const groups = model.filesystems.map(
+    (fs) =>
+      `<tr class="storage-group"><th colspan="6" scope="rowgroup">${esc(fs.title)}</th></tr>${fs.rows.map(storageRowHtml).join('')}`,
+  );
+  if (model.services.length)
+    groups.push(
+      `<tr class="storage-group"><th colspan="6" scope="rowgroup">Databases and streams (not on a mounted volume)</th></tr>${model.services.map(storageRowHtml).join('')}`,
+    );
+  $('#health-storage').innerHTML = groups.join('') || '<tr><td colspan="6">No storage paths reported.</td></tr>';
+}
 async function loadHealth() {
   if (healthPending) return;
   healthPending = true;
@@ -5583,34 +5788,7 @@ async function loadHealth() {
         `${h.inputs.live} / ${h.inputs.enabled}`,
         `${h.inputs.configured} configured · ${fmtRate(h.inputs.bitrate_bps)}`,
       );
-    const alerts = [];
-    if (Date.now() / 1000 - h.at > 15) alerts.push('Health sample is stale.');
-    if (h.cpu.percent >= 90) alerts.push('Host CPU usage is above 90%.');
-    if (h.memory.used_percent >= 90)
-      alerts.push('Available memory is below 10%.');
-    for (const disk of h.disks)
-      if (disk.free_bytes < 2 * 1024 ** 3 || disk.used_percent >= 90)
-        alerts.push(
-          `${disk.label}: low disk space (${fmtBytes(disk.free_bytes)} free).`,
-        );
-    if (h.inputs.socket_drops_recent > 0)
-      alerts.push('UDP receiver is currently dropping packets.');
-    if (h.inputs.live < h.inputs.enabled)
-      alerts.push(
-        `${h.inputs.enabled - h.inputs.live} enabled input(s) have no live signal.`,
-      );
-    for (const receiver of h.receivers || []) {
-      if (receiver.lag_ms > 500)
-        alerts.push(
-          `${receiver.id}: receiver is ${fmtNum(receiver.lag_ms, 0)} ms behind packet arrival.`,
-        );
-      if (receiver.telemetry_drops || receiver.telemetry_error)
-        alerts.push(
-          `${receiver.id}: telemetry is incomplete${receiver.telemetry_error ? ' (' + receiver.telemetry_error + ')' : ''}.`,
-        );
-      if (receiver.snapshot_age_s > 5)
-        alerts.push(`${receiver.id}: receiver status is stale.`);
-    }
+    const alerts = healthAlerts(h);
     $('#health-alerts').innerHTML = alerts.length
       ? alerts.map((text) => `<p>${esc(text)}</p>`).join('')
       : '<p class="health-good">No current resource warnings.</p>';
@@ -5628,12 +5806,7 @@ async function loadHealth() {
       ) +
       resource('Host uptime', fmtDuration(h.uptime_s)) +
       resource('StreamInsight uptime', fmtDuration(h.service_uptime_s));
-    $('#health-disks').innerHTML = h.disks
-      .map(
-        (d) =>
-          `<tr><td>${esc(d.label)}</td><td class="wrap mono">${esc(d.path)}</td><td class="num">${fmtBytes(d.free_bytes)}</td><td class="num">${fmtBytes(d.total_bytes)}</td><td><meter min="0" max="100" low="75" high="90" optimum="0" value="${d.used_percent}" aria-label="${esc(d.label)} disk used"></meter> ${pct(d.used_percent)}</td></tr>`,
-      )
-      .join('');
+    renderStorage(h);
     $('#health-network').innerHTML = h.interfaces
       .map(
         (n) =>
@@ -5665,7 +5838,7 @@ async function loadHealth() {
     $('#health-receivers').innerHTML = (h.receivers || [])
       .map(
         (r) =>
-          `<tr><td>${esc(r.id)}</td><td>${esc(r.status)}</td><td class="num">${r.pid || '—'}</td><td class="num">${r.cpu_percent == null ? '—' : pct(r.cpu_percent)}</td><td class="num">${fmtBytes(r.rss_bytes)}</td><td class="num">${r.lag_ms == null ? 'n/a' : fmtNum(r.lag_ms, 1) + ' ms'}</td><td class="num">${r.sample_interval_s == null ? '—' : fmtNum(r.sample_interval_s, 2) + ' s'}</td><td class="num">${r.socket_drops}</td><td class="num">${r.restarts}</td><td>${r.telemetry_error ? esc(r.telemetry_error) : r.telemetry_drops ? esc(r.telemetry_drops + ' updates lost') : 'ok'}</td></tr>`,
+          `<tr><td>${esc(r.id)}</td><td>${esc(r.status)}</td><td class="num">${r.pid || '—'}</td><td class="num">${r.cpu_percent == null ? '—' : pct(r.cpu_percent)}</td><td class="num">${fmtBytes(r.rss_bytes)}</td><td class="num">${r.lag_ms == null ? 'n/a' : fmtNum(r.lag_ms, 1) + ' ms'}</td><td class="num">${r.sample_interval_s == null ? '—' : fmtNum(r.sample_interval_s, 2) + ' s'}</td><td class="num">${r.socket_drops}</td><td class="num">${r.restarts}</td>${((t) => `<td${t.cls ? ` class="${t.cls}"` : ''}>${esc(t.text)}</td>`)(telemetryCell(r))}</tr>`,
       )
       .join('');
     const history = h.history || [],

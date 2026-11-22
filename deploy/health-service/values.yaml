@@ -71,13 +71,43 @@ config:
   # terminationGracePeriodSeconds must cover grace + inflight + drain (enforced by the chart).
   httpGraceSeconds: 6
   httpInflightSeconds: 10
+  telemetryRecentSeconds: 600                           # cycle 19: receiver telemetry losses newer than this raise the Health page alert
 
-# PVCs mounted READ-ONLY for the disk table (statvfs; an NFS share reports the whole share, as legacy reports the whole filesystem). `logical` is what /api/health
-# shows as the disk path (no absolute paths, plan 7.3).
+# PVCs mounted READ-ONLY, each ONCE at its root (cycle 19: the disk-usage scan sizes captures, uploads, pq and the rest of si-media from one mount).
+volumes:
+  - { claimName: si-media, mountPath: /mnt/si-media }
+  - { claimName: media-inspector-cache, mountPath: /mnt/media-inspector-cache }
+
+# The disk table (statvfs; an NFS share reports the whole share, as legacy reports the whole filesystem), paths inside the `volumes` mounts above. `logical`
+# is what /api/health shows as the disk path (no absolute paths, plan 7.3). Unchanged labels: DISK_LOW:<label> rules and notifications key on them.
 disks:
-  - { label: Captures, logical: "pvc:si-media/captures", claimName: si-media, subPath: captures, mountPath: /mnt/si-media/captures }
-  - { label: Uploads, logical: "pvc:si-media/uploads", claimName: si-media, subPath: uploads, mountPath: /mnt/si-media/uploads }
-  - { label: Cache, logical: "pvc:media-inspector-cache", claimName: media-inspector-cache, subPath: "", mountPath: /mnt/media-inspector-cache }
+  - { label: Captures, logical: "pvc:si-media/captures", mountPath: /mnt/si-media/captures }
+  - { label: Uploads, logical: "pvc:si-media/uploads", mountPath: /mnt/si-media/uploads }
+  - { label: Cache, logical: "pvc:media-inspector-cache", mountPath: /mnt/media-inspector-cache }
+
+# Cycle 19: the Health page "Disk usage" band (`storage` in /api/health). Only the Lease leader scans: one bounded walk of these folders every
+# intervalSeconds (NFS: 15 min), cut at timeoutSeconds / maxEntries (sizes then shown as lower bounds), plus the PostgreSQL database sizes and the
+# JetStream account usage (no walk, no extra privilege). The result is one row in PostgreSQL that every replica serves. `mount` must be a `volumes`
+# mountPath; nested folders belong to the most specific category (media_other = what is left on si-media).
+storage:
+  enabled: true
+  intervalSeconds: 900
+  timeoutSeconds: 120
+  maxEntries: 2000000
+  postgres: true
+  jetstream: true
+  categories:
+    - { key: captures, label: Captures, claim: si-media, mount: /mnt/si-media, subdir: captures }
+    - { key: uploads, label: Uploads, claim: si-media, mount: /mnt/si-media, subdir: uploads }
+    - { key: pq, label: PQ files, claim: si-media, mount: /mnt/si-media, subdir: pq, breakdown: true, labels: { references: References, outputs: Outputs } }
+    - { key: media_other, label: Other on si-media, claim: si-media, mount: /mnt/si-media, subdir: "", breakdown: true }
+    - key: cache
+      label: Media inspector cache
+      claim: media-inspector-cache
+      mount: /mnt/media-inspector-cache
+      subdir: ""
+      breakdown: true
+      labels: { proxy: MP4 proxies, frames: Decoded frames, alignment: Alignment, media-jobs: Media jobs, index: Frame indexes, audio: Audio, pq-jobs: PQ jobs, hdr: HDR }
 
 resources:
   requests: { cpu: "100m", memory: 256Mi }

@@ -57,6 +57,17 @@
   --chart-axis: #66717d;
   --chart-text: #202020;
   --chart-hidden: #bfc8cd;
+  --disk-1: #285ea8;
+  --disk-2: #c06a1b;
+  --disk-3: #167b5b;
+  --disk-4: #8a4fb0;
+  --disk-5: #157b91;
+  --disk-6: #b8495f;
+  --disk-7: #7a6a12;
+  --disk-8: #4f5b66;
+  --disk-other: #a9b0b6;
+  --disk-free: #e3e8ea;
+  --disk-reserved: #c3cacf;
   color-scheme: light;
 }
 /* Dark theme: keep this block and the @media copy below identical (tests/ui-theme checks it). */
@@ -115,6 +126,17 @@
   --chart-axis: #9aa3ad;
   --chart-text: #e6e8eb;
   --chart-hidden: #4b535d;
+  --disk-1: #6f9fe0;
+  --disk-2: #e39a55;
+  --disk-3: #4fbf94;
+  --disk-4: #b98ad8;
+  --disk-5: #4fb5cb;
+  --disk-6: #e07b90;
+  --disk-7: #c9b54a;
+  --disk-8: #93a1ae;
+  --disk-other: #5f6870;
+  --disk-free: #262b30;
+  --disk-reserved: #3d454d;
   color-scheme: dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -173,6 +195,17 @@
     --chart-axis: #9aa3ad;
     --chart-text: #e6e8eb;
     --chart-hidden: #4b535d;
+    --disk-1: #6f9fe0;
+    --disk-2: #e39a55;
+    --disk-3: #4fbf94;
+    --disk-4: #b98ad8;
+    --disk-5: #4fb5cb;
+    --disk-6: #e07b90;
+    --disk-7: #c9b54a;
+    --disk-8: #93a1ae;
+    --disk-other: #5f6870;
+    --disk-free: #262b30;
+    --disk-reserved: #3d454d;
     color-scheme: dark;
   }
 }
@@ -581,6 +614,147 @@ th.num {
   width: 90px;
   height: 10px;
   vertical-align: middle;
+}
+/* Cycle 19: Health page disk usage band and receiver telemetry states. */
+#health-disks-legacy {
+  margin-top: 12px;
+}
+#health-disks-legacy summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+.storage-fs {
+  margin: 10px 0 14px;
+}
+.storage-fs-head {
+  font-size: 13px;
+  margin-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+.storage-bar {
+  display: flex;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--disk-free);
+}
+.storage-seg {
+  display: block;
+  height: 100%;
+  min-width: 0;
+  flex: none;
+}
+.storage-seg + .storage-seg {
+  box-shadow: inset 1px 0 0 var(--panel);
+}
+.storage-seg.c1, .storage-sw.c1 { background: var(--disk-1); }
+.storage-seg.c2, .storage-sw.c2 { background: var(--disk-2); }
+.storage-seg.c3, .storage-sw.c3 { background: var(--disk-3); }
+.storage-seg.c4, .storage-sw.c4 { background: var(--disk-4); }
+.storage-seg.c5, .storage-sw.c5 { background: var(--disk-5); }
+.storage-seg.c6, .storage-sw.c6 { background: var(--disk-6); }
+.storage-seg.c7, .storage-sw.c7 { background: var(--disk-7); }
+.storage-seg.c8, .storage-sw.c8 { background: var(--disk-8); }
+.storage-seg.other, .storage-sw.other { background: var(--disk-other); }
+.storage-seg.free, .storage-sw.free { background: var(--disk-free); }
+.storage-seg.reserved, .storage-sw.reserved {
+  background: repeating-linear-gradient(45deg, var(--disk-reserved) 0 3px, var(--disk-free) 3px 6px);
+}
+.storage-sw {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: 6px;
+  vertical-align: baseline;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.storage-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  font-size: 12px;
+  color: var(--ink);
+}
+.storage-legend .mono {
+  color: var(--muted);
+}
+.storage-fs-line {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.storage-table .storage-group th {
+  background: var(--th-bg);
+  text-align: left;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+.storage-table {
+  min-width: 760px;
+}
+.storage-table td.wrap {
+  min-width: 180px;
+  max-width: 300px;
+  overflow-wrap: anywhere;
+}
+.storage-table thead th {
+  white-space: normal;
+}
+.storage-table td:nth-child(5) {
+  white-space: nowrap;
+}
+.storage-table .storage-other td:first-child {
+  color: var(--muted);
+}
+.storage-child summary {
+  cursor: pointer;
+}
+.storage-child ul {
+  list-style: none;
+  margin: 6px 0 2px 16px;
+  padding: 0;
+  font-size: 12px;
+  min-width: 200px;
+}
+.storage-child li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
+  color: var(--muted);
+}
+.storage-share {
+  display: inline-block;
+  width: 70px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 4px;
+  background: var(--meter-bg);
+  vertical-align: middle;
+  overflow: hidden;
+}
+.storage-share > span {
+  display: block;
+  height: 100%;
+  background: var(--blue);
+}
+#health-receivers .tele-recent {
+  color: var(--warn-ink);
+  font-weight: 600;
+}
+#health-receivers .tele-earlier {
+  color: var(--muted);
+}
+#health-receivers .tele-error {
+  color: var(--red);
 }
 .stream-card .stream-thumb,
 .stream-detail-dialog .detail-image,

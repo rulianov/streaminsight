@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS dead_letter (id bigserial PRIMARY KEY, at double prec
 CREATE TABLE IF NOT EXISTS maintenance_runs (id bigserial PRIMARY KEY, started_at double precision, finished_at double precision, scope text,
     request jsonb, status int, result jsonb, owners jsonb);
 """),
+    (2, """
+CREATE TABLE IF NOT EXISTS storage_report (id text PRIMARY KEY, at timestamptz NOT NULL, body jsonb NOT NULL, epoch bigint NOT NULL DEFAULT 0);
+"""),
 ]
 
 DESTRUCTIVE = ("DROP ", "DELETE ", "TRUNCATE", "RENAME", " DROP", "ALTER COLUMN", "SET NOT NULL")

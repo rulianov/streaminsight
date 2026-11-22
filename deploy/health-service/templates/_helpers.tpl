@@ -23,6 +23,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if or (eq .Values.config.eventSubjectLive "si.v1.health.event") (eq .Values.config.eventSubjectShadow "si.v1.health.shadow.event") -}}{{ fail "a scratch release needs its own event subjects (not the main ones): the notifier must never see scratch events" }}{{- end -}}
 {{- if or .Values.route.enabled .Values.dbRoute.enabled -}}{{ fail "a scratch release must not enable a route" }}{{- end -}}
 {{- end -}}
+{{- $mounts := list -}}
+{{- range .Values.volumes -}}{{- $mounts = append $mounts .mountPath -}}{{- end -}}
+{{- range .Values.storage.categories -}}
+{{- if not (has .mount $mounts) -}}{{ fail (printf "storage.categories %s: mount %s is not a volumes mountPath" .key .mount) }}{{- end -}}
+{{- end -}}
 {{- if not (has .Values.config.eventSubject (list "shadow" "live")) -}}{{ fail "config.eventSubject must be shadow or live" }}{{- end -}}
 {{- if not (has .Values.config.nodeInMessage (list "auto" "always" "never")) -}}{{ fail "config.nodeInMessage must be auto, always or never" }}{{- end -}}
 {{- if gt (int .Values.database.poolMax) 5 -}}{{ fail "database.poolMax is hard-capped at 5 per pod" }}{{- end -}}
@@ -44,6 +49,13 @@ runAsUser: {{ .Values.runAsUser }}
 runAsGroup: {{ .Values.runAsUser }}
 fsGroup: {{ .Values.runAsUser }}
 seccompProfile: { type: RuntimeDefault }
+{{- end -}}
+{{/* A scratch release with `disks: []` mounts no PVC (cycle 15) and therefore sizes nothing either. */}}
+{{- define "hs.noPvc" -}}
+{{- if and .Values.scratch (not .Values.disks) -}}true{{- end -}}
+{{- end -}}
+{{- define "hs.storageJson" -}}
+{{- if and .Values.storage.enabled (not (include "hs.noPvc" .)) -}}{{- toJson .Values.storage.categories -}}{{- else -}}[]{{- end -}}
 {{- end -}}
 {{- define "hs.disksJson" -}}
 {{- $out := list -}}
@@ -89,6 +101,13 @@ seccompProfile: { type: RuntimeDefault }
 - { name: HS_REGISTRY_URL, value: {{ .Values.config.registryUrl | quote }} }
 - { name: HS_OWNERS, value: {{ .Values.config.owners | toJson | quote }} }
 - { name: HS_DISKS, value: {{ include "hs.disksJson" . | quote }} }
+- { name: HS_STORAGE_CATEGORIES, value: {{ include "hs.storageJson" . | quote }} }
+- { name: HS_STORAGE_SCAN_INTERVAL_S, value: {{ .Values.storage.intervalSeconds | quote }} }
+- { name: HS_STORAGE_SCAN_TIMEOUT_S, value: {{ .Values.storage.timeoutSeconds | quote }} }
+- { name: HS_STORAGE_SCAN_MAX_ENTRIES, value: {{ .Values.storage.maxEntries | int64 | quote }} }
+- { name: HS_STORAGE_POSTGRES, value: {{ .Values.storage.postgres | quote }} }
+- { name: HS_STORAGE_JETSTREAM, value: {{ .Values.storage.jetstream | quote }} }
+- { name: HS_TELEMETRY_RECENT_S, value: {{ .Values.config.telemetryRecentSeconds | quote }} }
 - { name: HS_DRAIN_S, value: {{ .Values.config.drainSeconds | quote }} }
 - { name: HS_HTTP_GRACE_S, value: {{ .Values.config.httpGraceSeconds | quote }} }
 - { name: HS_HTTP_INFLIGHT_S, value: {{ .Values.config.httpInflightSeconds | quote }} }
