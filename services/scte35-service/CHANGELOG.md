@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (cycle 23 W3; version assigned at merge)
+- `/api/scte35` follows the monolith: `fields=summary` (flat rows from the vendored `streamscope.psi.scte35_brief`, `brief_vendored.py`, generated
+  by `tools/vendor_brief.py`), `X-SI-Truncated: 1` when the 50,000-candidate post-filter scan did not fill `limit`, and `out_of_network` filters on
+  the A12 direction (a time_signal's segmentation start/end type). New `GET /api/scte35/{id}`. Facets count PIDs and segmentation types over all
+  rows (U6). JSON bodies over 32 KiB are gzipped when `Accept-Encoding` allows it. No schema change: schema v1 already has the
+  `(ts DESC, id)`, `(stream_id, ts DESC, id)` and `(command, ts DESC, id)` indexes the monolith gained in this cycle.
+
 ## 1.0.2
 - Latency fix for cycle 8 finding F10 (P p95 1.70 x L p95 on identical data; docs/cycle8-fixes.md, section "Latency fix 1.0.2"). Response bytes, status
   codes and headers are unchanged (parity test over 1,231 request pairs). (1) The read paths of the API (`/api/scte35`, `/api/scte35/facets`, `/v1`

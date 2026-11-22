@@ -23,6 +23,7 @@ from typing import Any, Iterator
 import psycopg
 from streamscope.store import Store
 
+from .brief_vendored import scte35_brief, scte35_direction
 from .config import BLOCK
 from .derive import INT64_MAX, INT64_MIN, Derived
 
@@ -266,26 +267,50 @@ class PgStore:
             conn.execute("SELECT 1 FROM scte35 LIMIT 1")
 
     # ------------------------------------------------------------------ the legacy read API (ApiHandler branches call these)
-    def scte35_list(self, f: dict[str, Any], limit: int = 2000) -> list[dict[str, Any]]:
-        """Store.scte35_list (store.py:519-572): the SQL part in PostgreSQL (design 1.2), then the verbatim Python loop."""
+    def scte35_list(self, f: dict[str, Any], limit: int = 2000, fields: str | None = None,
+                    meta: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Store.scte35_list: the SQL part in PostgreSQL (design 1.2), then the verbatim Python loop; `fields="summary"` and the
+        `truncated` flag in `meta` as in the monolith (cycle 23 U5, U7)."""
         query = self._list_query(f, limit)
         if query is None:
+            if meta is not None:
+                meta["truncated"] = False
             return []
-        sql, params, _post = query
+        sql, params, post = query
         rows = self._read(lambda conn: conn.execute(sql, params).fetchall())
-        return self._post_filter(f, rows, limit)
+        result = self._post_filter(f, rows, limit)
+        if meta is not None:
+            meta["truncated"] = bool(post and len(rows) >= POST_CANDIDATES and len(result) < limit)
+        return [scte35_brief(item) for item in result] if fields == "summary" else result
 
-    def scte35_list_body(self, f: dict[str, Any], limit: int = 2000) -> bytes:
-        """The exact bytes of `json.dumps(scte35_list(f, limit), separators=(",", ":"), default=str).encode()`, built without parsing
-        and re-encoding rows that were encoded before (EncodeCache). Post-filter queries take the verbatim loop."""
+    def scte35_list_body(self, f: dict[str, Any], limit: int = 2000, fields: str | None = None,
+                         meta: dict[str, Any] | None = None) -> bytes:
+        """The exact bytes of `json.dumps(scte35_list(f, limit, fields), separators=(",", ":"), default=str).encode()`, built without
+        parsing and re-encoding rows that were encoded before (EncodeCache). Post-filter and summary queries take the verbatim loop."""
+        if meta is not None:
+            meta["truncated"] = False
         query = self._list_query(f, limit)
         if query is None:
             return b"[]"
         sql, params, post = query
         rows = self._read(lambda conn: conn.execute(sql, params).fetchall())
-        if post or not self.encode_cache.enabled:
-            return json.dumps(self._post_filter(f, rows, limit), separators=(",", ":"), default=str).encode()
+        if post or fields == "summary" or not self.encode_cache.enabled:
+            result = self._post_filter(f, rows, limit)
+            if meta is not None:
+                meta["truncated"] = bool(post and len(rows) >= POST_CANDIDATES and len(result) < limit)
+            if fields == "summary":
+                result = [scte35_brief(item) for item in result]
+            return json.dumps(result, separators=(",", ":"), default=str).encode()
         return self._encode_rows(rows[:max(limit, 1)])
+
+    def scte35_event(self, row_id: int) -> dict[str, Any] | None:
+        """Store.scte35_event: one row in the legacy shape with `data` parsed (GET /api/scte35/<id>, cycle 23 U5)."""
+        row = self._read(lambda conn: conn.execute(f"SELECT {COLUMNS} FROM scte35 WHERE id = %s", (row_id,)).fetchone())
+        if row is None:
+            return None
+        item = dict(zip(LEGACY_KEYS, row))
+        item["data"] = json.loads(item["data"])
+        return item
 
     def _encode_rows(self, rows: list[tuple]) -> bytes:
         """Without post filters the baseline loop keeps every row (it stops after max(limit, 1) of them): item = the row as a dict with
@@ -352,7 +377,7 @@ class PgStore:
                 continue
             if f.get("immediate") in ("1", "0") and bool(detail.get("splice_immediate")) != (f["immediate"] == "1"):
                 continue
-            if f.get("out_of_network") in ("1", "0") and bool(detail.get("out_of_network")) != (f["out_of_network"] == "1"):
+            if f.get("out_of_network") in ("1", "0") and bool(scte35_direction(event)[0]) != (f["out_of_network"] == "1"):
                 continue
             if f.get("segmentation") and not any(
                 str(f["segmentation"]).lower() in label.lower() for label in Store._scte_labels(event)
@@ -368,15 +393,16 @@ class PgStore:
         return result
 
     def scte35_facets(self) -> dict[str, Any]:
-        """Store.scte35_facets (store.py:574-596). SQLite orders equal counts by the grouped column DESC (measured, design 1.2).
-        `data` is only needed for rows whose derived columns are not exact; the others are not transferred."""
+        """Store.scte35_facets: all four counts over every row (cycle 23 U6; the PID and segmentation counts used to cover the newest 5 000).
+        Equal counts order by the grouped column DESC, as the monolith now states explicitly. `data` is only needed for rows whose derived
+        columns are not exact; the others are not transferred."""
         def run(conn: psycopg.Connection) -> tuple[list, list, list]:
             streams = conn.execute("SELECT stream_id, count(*) AS count FROM scte35 GROUP BY stream_id "
                                    "ORDER BY count DESC, stream_id DESC").fetchall()
             commands = conn.execute("SELECT command, count(*) AS count FROM scte35 GROUP BY command "
                                     "ORDER BY count DESC, command DESC").fetchall()
             recent = conn.execute("SELECT pid, seg_labels, derived_exact, CASE WHEN derived_exact THEN NULL ELSE data END FROM scte35 "
-                                  "ORDER BY ts DESC, id ASC LIMIT 5000").fetchall()
+                                  "ORDER BY ts DESC, id ASC").fetchall()
             return streams, commands, recent
 
         streams, commands, recent = self._read(run)

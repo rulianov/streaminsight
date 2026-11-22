@@ -2319,6 +2319,79 @@ tr.clickable:hover td {
 .rec-line .err {
   color: var(--red);
 }
+/* Cycle 23 W4: why an input needs attention, its active alarms, and the stale-data state. */
+.reason {
+  margin: 2px 0 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.reason b {
+  font-weight: 700;
+}
+.reason-input {
+  color: var(--red);
+}
+.reason-monitoring {
+  color: var(--warn-ink);
+}
+.detail-reasons .reason {
+  margin: 8px 0 0;
+}
+.active-alarms {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin: 2px 0 10px;
+  font: 12px var(--mono);
+}
+.active-alarms-label {
+  color: var(--muted);
+  font-family: inherit;
+}
+.active-alarm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px 1px 1px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+}
+.active-alarm.more {
+  padding-left: 6px;
+  color: var(--muted);
+}
+.active-alarm .priority {
+  padding: 1px 4px;
+}
+.detail-status.warn {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+.stale-banner {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--warn-border);
+  border-left: 4px solid var(--amber);
+  border-radius: 4px;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  font-size: 13px;
+  line-height: 1.45;
+}
+body.stale-data #streams .stream-card,
+body.stale-data #fleet-summary {
+  opacity: 0.6;
+}
+body.stale-data #overview-updated {
+  color: var(--warn-ink);
+}
+tr.net-na td {
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+}
 #capture-form fieldset {
   border: 1px solid var(--line);
   border-radius: 5px;

@@ -593,7 +593,8 @@ class ScteFilterTests(unittest.TestCase):
             self.assertEqual(len(store.scte35_list({"pid": "740"})), 3)
             self.assertEqual(ids(immediate="1"), [11])
             self.assertEqual(ids(immediate="0", command="splice_insert"), [12])
-            self.assertEqual(ids(out_of_network="1"), [11])
+            # cycle 23 A12: a time_signal whose segmentation type is a start (0x34) is out of network too
+            self.assertEqual(ids(out_of_network="1"), [0, 11])
             self.assertEqual(ids(segmentation="placement opportunity"), [0])
             self.assertEqual(ids(segmentation="0x34"), [0])
             self.assertEqual(ids(crc_bad=True), [-1])
@@ -943,7 +944,7 @@ class InspectorFrameTests(unittest.TestCase):
                 {
                     30: False,
                     31: True,
-                    45: False,
+                    45: True,   # cycle 21: the window decoded for 30/31 now caches through 45 (pixels still checked exact above)
                     29: False,
                     28: True,
                     5: False,

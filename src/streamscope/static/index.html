@@ -38,6 +38,7 @@
       <button id="add-stream" class="primary">+ Add input</button>
     </nav>
     <main>
+      <div id="stale-banner" class="stale-banner hidden" role="status" aria-live="polite"></div>
       <!-- Admin (cycle 18): shared heading and sub-nav, shown only while an Admin view is active.
            Adding a sub-section: docs/cycle18-implementation.md, "Adding an Admin sub-section". -->
       <div id="admin-head" class="admin-head hidden">
@@ -82,7 +83,7 @@
           </div>
           <div class="fleet-stat">
             <span>Degraded</span><strong id="fleet-degraded">—</strong
-            ><small>signal, loss or errors</small>
+            ><small id="fleet-degraded-note">signal, loss or P1 alarms</small>
           </div>
           <div class="fleet-stat">
             <span>Active captures</span><strong id="fleet-recording">—</strong

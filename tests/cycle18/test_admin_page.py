@@ -204,7 +204,8 @@ class Routing(unittest.TestCase):
 
     def test_refresh_loop_is_unchanged_and_does_not_poll_server_facts(self):
         refresh = self.body("refresh")
-        self.assertIn("else if (view === 'notifications') await loadNotifications();", refresh)
+        # cycle 23 U2: view loaders run beside the status refresh (background), not awaited inside it
+        self.assertIn("else if (view === 'notifications') background('notifications', loadNotifications);", refresh)
         self.assertNotIn("loadAdmin", refresh)
 
     def test_server_section_uses_only_existing_endpoints_and_escapes(self):

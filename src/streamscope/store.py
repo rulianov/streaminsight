@@ -10,6 +10,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Iterator
 
+from .psi import scte35_brief, scte35_direction
+
 
 class Store:
     NETWORK_COLUMNS = (
@@ -106,6 +108,11 @@ class Store:
                 created REAL NOT NULL, updated REAL NOT NULL
             );
         """)
+        # Cycle 23 U5: the SCTE-35 list and its incremental refresh read by time, optionally per input or command, newest first with
+        # id as the tie-break (the same order as scte35-service). Own statements, outside the schema script above.
+        self.db.execute("CREATE INDEX IF NOT EXISTS scte35_ts ON scte35(ts DESC, id)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS scte35_stream_ts ON scte35(stream_id, ts DESC, id)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS scte35_command_ts ON scte35(command, ts DESC, id)")
         existing = {row[1] for row in self.db.execute("PRAGMA table_info(metrics)")}
         for column in self.NETWORK_COLUMNS:
             if column not in existing:
@@ -209,6 +216,30 @@ class Store:
                 (bucket, bucket, stream_id, since, until if until is not None else time.time()),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    ERROR_COUNTERS = ("cc_errors", "sync_errors")
+
+    def error_windows(self, stream_ids: list[str], since: float) -> dict[str, dict[str, int]]:
+        """Per input: continuity and sync errors counted since `since` from the stored 1 s totals (cycle 23 U3). The totals restart at 0 with
+        the receiver, so a value lower than the one before is a reset and counts in full. Inputs without stored samples are left out."""
+        result: dict[str, dict[str, int]] = {}
+        with self._reading() as db:
+            for stream_id in stream_ids:
+                rows = db.execute(
+                    "SELECT cc_errors, sync_errors FROM metrics WHERE stream_id=? AND ts>=? ORDER BY ts",
+                    (stream_id, since),
+                ).fetchall()
+                if not rows:
+                    continue
+                totals = dict.fromkeys(self.ERROR_COUNTERS, 0)
+                previous = rows[0]
+                for row in rows[1:]:
+                    for i, key in enumerate(self.ERROR_COUNTERS):
+                        value, before = int(row[i] or 0), int(previous[i] or 0)
+                        totals[key] += value - before if value >= before else value
+                    previous = row
+                result[stream_id] = totals
+        return result
 
     def srt_metric(self, stream_id: str, point: dict[str, Any]) -> None:
         if not point.get("connected") or point.get("stale"):
@@ -656,7 +687,13 @@ class Store:
             if d.get("tag") == 2
         ]
 
-    def scte35_list(self, f: dict[str, Any], limit: int = 2000) -> list[dict[str, Any]]:
+    SCTE_CANDIDATES = 50000          # post-filter scan limit (pid, flags, segmentation, CRC)
+
+    def scte35_list(
+        self, f: dict[str, Any], limit: int = 2000, fields: str | None = None, meta: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        """Newest first. `fields="summary"` returns psi.scte35_brief rows instead of the stored event (cycle 23 U5). `meta`, when given,
+        receives `truncated: True` if the post filters scanned SCTE_CANDIDATES rows without filling `limit` (older matches unseen, U7)."""
         clauses, values = ["ts>=?", "ts<=?"], [
             f.get("since") or 0,
             f.get("until") or time.time() + 60,
@@ -680,8 +717,8 @@ class Store:
         ) or f.get("crc_bad")
         with self._reading() as db:
             rows = db.execute(
-                f"SELECT * FROM scte35 WHERE {' AND '.join(clauses)} ORDER BY ts DESC LIMIT ?",
-                (*values, 50000 if post else limit),
+                f"SELECT * FROM scte35 WHERE {' AND '.join(clauses)} ORDER BY ts DESC, id ASC LIMIT ?",
+                (*values, self.SCTE_CANDIDATES if post else limit),
             ).fetchall()
         result = []
         for row in rows:
@@ -694,7 +731,7 @@ class Store:
             ) != (f["immediate"] == "1"):
                 continue
             if f.get("out_of_network") in ("1", "0") and bool(
-                detail.get("out_of_network")
+                scte35_direction(event)[0]
             ) != (f["out_of_network"] == "1"):
                 continue
             if f.get("segmentation") and not any(
@@ -709,26 +746,74 @@ class Store:
             result.append(item)
             if len(result) >= limit:
                 break
+        if meta is not None:
+            meta["truncated"] = bool(post and len(rows) >= self.SCTE_CANDIDATES and len(result) < limit)
+        if fields == "summary":
+            return [scte35_brief(item) for item in result]
         return result
 
-    def scte35_facets(self) -> dict[str, Any]:
+    def scte35_event(self, event_id: int) -> dict[str, Any] | None:
+        """One stored SCTE-35 row with the full decoded event (the Decode dialog of the summary list)."""
         with self._reading() as db:
+            row = db.execute("SELECT * FROM scte35 WHERE id=?", (event_id,)).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["data"] = json.loads(item["data"])
+        return item
+
+    @staticmethod
+    def _json_value(kind: str | None, value: Any) -> Any:
+        """A value of SQLite json_type()/json_extract() as json.loads would have produced it."""
+        if kind in ("true", "false"):
+            return kind == "true"
+        if kind in ("object", "array"):
+            return json.loads(value)
+        if kind in (None, "null"):
+            return None
+        return value
+
+    def _scte_facet_events(self, db: sqlite3.Connection) -> Iterator[dict[str, Any]]:
+        """Every stored event reduced to `pid` and `descriptors`, newest first (ts DESC, id ASC). JSON1 extracts the two keys in SQLite;
+        a table with malformed or non-object JSON (or a SQLite without JSON1) takes the plain path, which raises where it always did."""
+        try:
+            rows = db.execute(
+                "SELECT json_type(data), json_type(data,'$.pid'), json_extract(data,'$.pid'), json_type(data,'$.descriptors'), "
+                "CASE WHEN json_type(data,'$.descriptors') IN ('object','array') THEN json_extract(data,'$.descriptors') END "
+                "FROM scte35 ORDER BY ts DESC, id ASC"
+            ).fetchall()
+            exact = all(r[0] == "object" and (r[1] != "integer" or type(r[2]) is int) for r in rows)
+        except sqlite3.OperationalError:
+            rows, exact = [], False
+        if exact:
+            for _, pid_kind, pid, desc_kind, desc in rows:
+                yield {"pid": self._json_value(pid_kind, pid), "descriptors": self._json_value(desc_kind, desc)}
+            return
+        for row in db.execute("SELECT data FROM scte35 ORDER BY ts DESC, id ASC"):
+            yield json.loads(row[0])
+
+    def scte35_facets(self) -> dict[str, Any]:
+        """Counts per input, command, PID and segmentation type, all four over every stored event (cycle 23 U6; the PID and segmentation
+        counts used to cover only the newest 5 000). Equal counts: inputs and commands by name descending, segmentation types in the order
+        first seen newest first."""
+        pids, labels = Counter(), Counter()
+        with self._reading() as db:
+            # Every row is read, so the answer is kept until the table changes (rows are only inserted and deleted, never updated).
+            key = tuple(db.execute("SELECT count(*), max(id), min(id), max(ts) FROM scte35").fetchone())
+            cached = getattr(self, "_scte_facets_cache", None)
+            if cached and cached[0] == key:
+                return json.loads(cached[1])
             streams = db.execute(
-                "SELECT stream_id, COUNT(*) AS count FROM scte35 GROUP BY stream_id ORDER BY count DESC"
+                "SELECT stream_id, COUNT(*) AS count FROM scte35 GROUP BY stream_id ORDER BY count DESC, stream_id DESC"
             ).fetchall()
             commands = db.execute(
-                "SELECT command, COUNT(*) AS count FROM scte35 GROUP BY command ORDER BY count DESC"
+                "SELECT command, COUNT(*) AS count FROM scte35 GROUP BY command ORDER BY count DESC, command DESC"
             ).fetchall()
-            recent = db.execute(
-                "SELECT data FROM scte35 ORDER BY ts DESC LIMIT 5000"
-            ).fetchall()
-        pids, labels = Counter(), Counter()
-        for row in recent:
-            event = json.loads(row["data"])
-            if event.get("pid") is not None:
-                pids[event["pid"]] += 1
-            labels.update(self._scte_labels(event))
-        return {
+            for event in self._scte_facet_events(db):
+                if event.get("pid") is not None:
+                    pids[event["pid"]] += 1
+                labels.update(self._scte_labels(event))
+        result = {
             "streams": [dict(r) for r in streams],
             "commands": [dict(r) for r in commands],
             "pids": [
@@ -739,6 +824,8 @@ class Store:
                 for label, count in labels.most_common()
             ],
         }
+        self._scte_facets_cache = (key, json.dumps(result))
+        return result
 
     def analysis(self, analysis_id: int) -> dict[str, Any] | None:
         with self.lock:

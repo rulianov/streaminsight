@@ -5,6 +5,7 @@ path (legacy-bridge envelopes built from the rows SQLite stored: id, ts, command
 request matrix then goes to both servers and status + body bytes must be equal, or both connections must drop (OverflowError)."""
 from __future__ import annotations
 
+import gzip
 import itertools
 import json
 import random
@@ -23,6 +24,8 @@ from scte35_service.ingest import Delivered, decode
 
 from .helpers import PG_URL, http_call, legacy_event_env, make_store, sample_event, serve
 
+SUMMARY_KEYS = {"id", "ts", "stream_id", "command", "pid", "event_id", "out", "out_source", "immediate", "pts_s", "pts", "preroll_s",
+                "duration_s", "auto_return", "segmentation", "stream_time_s", "packet", "crc_ok"}
 STREAMS = ["hallmark", "Hallmark", "hallmark-161", "file:SCTE35_cdl.ts", "file:BackToBack.ts", "SPORTS1_HD", "sports1_hd", "Zed", "alpha"]
 
 
@@ -328,6 +331,61 @@ class Matrix(ParityCase):
         for method in ("PUT", "PATCH", "OPTIONS"):
             (ls, _, _), (ps, _, _) = self.both(method, "/api/scte35")
             self.assertEqual((ps, ls), (501, 501))
+
+    # ------------------------------------------------------------------ cycle 23 W3: summary rows, one event, incremental since, gzip
+    def test_summary_fields(self):
+        w = self.window
+        for extra in ({}, {"limit": 7}, {"pid": "1010"}, {"out_of_network": "1"}, {"out_of_network": "0"}, {"segmentation": "start"},
+                      {"stream_id": "hallmark", "limit": 3}, {"crc_bad": "1"}, {"q": "CUEI"}, {"fields": ""}, {"fields": "full"},
+                      {"fields": "SUMMARY"}):
+            with self.subTest(extra=extra):
+                self.same("/api/scte35?" + self.q(**w, **{"fields": "summary", **extra}))
+        status, body = self.same("/api/scte35?" + self.q(**w, fields="summary", limit=50))
+        rows = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(rows and all(set(r) <= SUMMARY_KEYS for r in rows))
+
+    def test_incremental_since(self):
+        newest = max(r[1] for r in self.rows)
+        for since in (newest, newest - 7, newest - 30, newest + 1):
+            with self.subTest(since=since):
+                self.same("/api/scte35?" + self.q(since=since, fields="summary"))
+                self.same("/api/scte35?" + self.q(since=since))
+
+    def test_one_event_by_id(self):
+        some = [r[0] for r in self.rows[:5]] + [r[0] for r in self.rows[-3:]]
+        for row_id in some + [0, 999999999, 10 ** 17]:
+            with self.subTest(id=row_id):
+                self.same(f"/api/scte35/{row_id}")
+        status, body = self.same(f"/api/scte35/{some[0]}")
+        self.assertEqual((status, list(json.loads(body))), (200, ["id", "ts", "stream_id", "command", "event_id", "pts_time", "data"]))
+        self.assertEqual(self.same("/api/scte35/999999999")[0], 404)
+
+    def test_gzip_when_accepted(self):
+        path = "/api/scte35?" + self.q(**self.window)
+        for accept in ("gzip", "gzip, deflate, br", "br;q=1, gzip;q=0.5", "gzip;q=0", "identity", "deflate"):
+            with self.subTest(accept=accept):
+                (ls, lh, lb), (ps, ph, pb) = self.both("GET", path, headers={"Accept-Encoding": accept})
+                self.assertEqual((ps, ph.get("content-encoding"), ph.get("vary")), (ls, lh.get("content-encoding"), lh.get("vary")))
+                self.assertEqual(gzip.decompress(pb) if ph.get("content-encoding") else pb,
+                                 gzip.decompress(lb) if lh.get("content-encoding") else lb)
+        (_, lh, lb), _ = self.both("GET", path, headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(lh.get("content-encoding"), "gzip")
+
+    def test_truncation_header(self):
+        from streamscope.store import Store as LegacyStore
+        from scte35_service import store as svc_store
+        old = (LegacyStore.SCTE_CANDIDATES, svc_store.POST_CANDIDATES)
+        LegacyStore.SCTE_CANDIDATES = svc_store.POST_CANDIDATES = 40
+        try:
+            for extra in ({"pid": "500"}, {"pid": "1010", "limit": 3}, {"out_of_network": "1", "limit": 5000}):
+                with self.subTest(extra=extra):
+                    (ls, lh, lb), (ps, ph, pb) = self.both("GET", "/api/scte35?" + self.q(**self.window, **extra))
+                    self.assertEqual((ps, pb, ph.get("x-si-truncated")), (ls, lb, lh.get("x-si-truncated")))
+            (_, lh, _), _ = self.both("GET", "/api/scte35?" + self.q(**self.window, out_of_network="1", limit=5000))
+            self.assertEqual(lh.get("x-si-truncated"), "1")
+        finally:
+            LegacyStore.SCTE_CANDIDATES, svc_store.POST_CANDIDATES = old
 
     def test_returned_rows_have_the_legacy_shape(self):
         status, body = self.same("/api/scte35?" + self.q(**self.window, limit=5))

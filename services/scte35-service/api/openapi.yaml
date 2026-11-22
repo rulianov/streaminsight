@@ -12,7 +12,9 @@ info:
     Parity quirks kept on purpose (legacy behaviour, section 1.3): pid=abc is a 400 only if a candidate row exists; with a post filter (pid, immediate,
     out_of_network, segmentation, crc_bad) limit <= 0 returns ONE row and only the newest 50,000 candidates are looked at; immediate/out_of_network values
     other than 0 and 1 filter nothing but switch the post mode on; until defaults to now+60; facets ignore every query parameter, count streams and
-    commands over all rows and pids/segmentation types over the newest 5,000 events.
+    commands over all rows and, since cycle 23 (U6), pids and segmentation types over all rows too.
+    Cycle 23 (W3): fields=summary, GET /api/scte35/{id}, X-SI-Truncated, out/in derived from the segmentation type (A12), and JSON bodies over
+    32 KiB gzipped when Accept-Encoding allows it (Vary: Accept-Encoding).
 paths:
   /api/scte35:
     get:
@@ -25,15 +27,23 @@ paths:
         - {name: event_id, in: query, schema: {type: integer}, description: "a value beyond 64 bits drops the connection (legacy OverflowError)"}
         - {name: pid, in: query, schema: {type: string}, description: "compared as int(pid) with event.pid, in Python (post filter)"}
         - {name: immediate, in: query, schema: {type: string}, description: "1 | 0 compare bool(detail.splice_immediate); other non-empty values only switch the post mode on"}
-        - {name: out_of_network, in: query, schema: {type: string}, description: "1 | 0 compare bool(detail.out_of_network)"}
+        - {name: out_of_network, in: query, schema: {type: string}, description: "1 | 0 compare the direction: detail.out_of_network of a splice_insert, else the first segmentation start (out) or end (in) type (cycle 23 A12)"}
         - {name: segmentation, in: query, schema: {type: string}, description: "case-insensitive substring of any segmentation label (\"0x34 Provider Placement Opportunity Start\")"}
         - {name: q, in: query, schema: {type: string}, description: "ASCII case-insensitive substring of the stored event JSON text (LIKE with %, _ and \\ escaped); a NUL ends the pattern"}
         - {name: crc_bad, in: query, schema: {type: string}, description: "1 keeps events with crc_ok false"}
         - {name: limit, in: query, schema: {type: integer, default: 2000, maximum: 10000}, description: "negative means no limit (without post filters)"}
+        - {name: fields, in: query, schema: {type: string, enum: [summary]}, description: "summary: flat rows {id, ts, stream_id, command, pid, event_id, out, out_source, immediate, pts_s, pts, preroll_s, duration_s, auto_return, segmentation, stream_time_s, packet, crc_ok}, null keys left out (streamscope.psi.scte35_brief); any other non-empty value is a 400"}
       responses:
-        "200": {description: array of rows}
+        "200":
+          description: "array of rows. X-SI-Truncated: 1 when post filters scanned the newest 50,000 candidates without filling limit (older matches not searched)"
         "400": {description: "{error}: invalid literal for int()/float ... (legacy texts)"}
         "503": {description: database unavailable (and legacy fallback off or legacy unreachable)}
+  /api/scte35/{id}:
+    get:
+      summary: "One row in the legacy shape with the full decoded event (the Decode dialog of the summary list)"
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}, description: "1 to 18 digits; other paths fall through to 404"}
+      responses: {"200": {description: row}, "404": {description: '{"error":"SCTE-35 event not found"}'}, "503": {description: database unavailable}}
   /api/scte35/facets:
     get:
       summary: "{streams:[{stream_id,count}], commands:[{command,count}], pids:[{pid,count}], segmentation_types:[{label,count}]}"

@@ -65,14 +65,43 @@ const state = {
 const thumbnailUrls = new Map(),
   thumbnailBusy = new Set();
 let refreshPending = false;
+const THUMBNAIL_SLOTS = 4;
 const SCTE_PAGE_SIZE = 200;
 let sctePage = 0;
 
+/* Every request has a deadline (cycle 23 U2): a fetch that never settles used to freeze the 5 s refresh for good. GET requests get 15 s,
+   or 60 s for the endpoints that read long histories or run analyses; other methods none unless `timeout` (ms) is passed. */
+const API_SLOW = /^\/api\/(analys[ei]s|analyze|media|pq|capture|files|library|health|alarms|scte35|inputs|database|streams\/[^/]+\/(series|bitrates|srt|pidstats))/;
+function apiTimeout(path, method, timeout) {
+  if (timeout != null) return timeout;
+  if (method !== 'GET') return 0;
+  return API_SLOW.test(path) ? 60000 : 15000;
+}
+async function apiResponse(path, opts = {}) {
+  const { timeout, ...init } = opts;
+  const limit = apiTimeout(path, (init.method || 'GET').toUpperCase(), timeout);
+  let ctrl = null,
+    timer = null;
+  if (limit > 0 && !init.signal) {
+    ctrl = new AbortController();
+    init.signal = ctrl.signal;
+    timer = setTimeout(() => ctrl.abort(), limit);
+  }
+  try {
+    const r = await fetch(path, init);
+    const j = await r.json().catch(() => ({ error: r.statusText }));
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    return { data: j, headers: r.headers };
+  } catch (e) {
+    if (ctrl?.signal.aborted)
+      throw new Error(`No answer from the server within ${limit / 1000} s (${path.split('?')[0]})`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function api(path, opts = {}) {
-  const r = await fetch(path, opts);
-  const j = await r.json().catch(() => ({ error: r.statusText }));
-  if (!r.ok) throw new Error(j.error || r.statusText);
-  return j;
+  return (await apiResponse(path, opts)).data;
 }
 async function mediaJob(task, data, update, active = () => true) {
   let job = await api('/api/media/' + task, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)});
@@ -302,14 +331,106 @@ const NET_LIMITS = {
     30,
     'PCR clock drift',
     'ppm',
-    'Frequency offset between the stream clock (PCR) and this server clock. MPEG requires 27 MHz ±30 ppm; larger values mean a bad encoder clock (or unsynchronised server clock).',
+    'Frequency offset between the stream clock (PCR) and this server clock. MPEG requires 27 MHz ±30 ppm; larger values mean a bad encoder clock (or unsynchronised server clock). Sign: positive = the stream clock runs slow against this server\'s clock, negative = fast.',
   ],
 };
-function hasSignalLoss(s) {
+/* ---- live status: what is wrong now (cycle 23 W4). Every rule is judged at the time of the /api/status snapshot (`statusNow()`: the
+   server's clock when it sends `server_time`), so data that stops arriving turns into a visible "stale" state instead of a false
+   "signal loss". Input problems make an input Degraded; monitoring problems (our own receiver/telemetry) only ask for Attention. */
+const STATUS = {
+  okAt: 0, // client ms of the last good /api/status
+  serverTime: null, // its server_time (s), when sent
+  telemetryWindow: 600,
+  errorWindow: 900,
+  error: '',
+  failures: 0,
+  startedAt: Date.now(),
+};
+const STALE_AFTER_MS = 15000;
+function statusNow() {
+  return STATUS.serverTime ?? (STATUS.okAt || Date.now()) / 1000;
+}
+// Seconds without TS packets before "signal loss"; widened by the age of the receiver snapshot the packet time comes from (C2).
+const SIGNAL_LOSS_S = 3;
+function hasSignalLoss(s, now = statusNow()) {
+  if (s.status !== 'running') return false;
+  const grace = SIGNAL_LOSS_S + Math.min(Math.max(Number(s.snapshot_age_s) || 0, 0), 5);
+  return !s.last_packet_at || now - s.last_packet_at > grace;
+}
+const fmtAgo = (seconds) =>
+  seconds >= 3600
+    ? `${Math.floor(seconds / 3600)} h ${Math.floor((seconds % 3600) / 60)} min`
+    : seconds >= 120
+      ? `${Math.round(seconds / 60)} min`
+      : `${Math.max(0, Math.round(seconds))} s`;
+function inputProblems(s, now = statusNow()) {
+  if (s.status === 'disabled') return [];
+  const m = s.metrics || {},
+    out = [];
+  if (s.status === 'failed') out.push('receiver failed');
+  else if (s.status === 'reconnecting') out.push(`reconnecting (${s.reconnects || 0})`);
+  else if (s.status === 'restarting') out.push('restarting');
+  if (hasSignalLoss(s, now))
+    out.push(s.last_packet_at ? `signal loss: no TS packets for ${fmtAgo(now - s.last_packet_at)}` : 'signal loss: no TS packets received yet');
+  if ((m.mlr_pps || 0) > 0) out.push(`${fmtNum(m.mlr_pps, 1)} TS packets lost/s`);
+  if ((m.socket_drops || 0) > 0) out.push(`${m.socket_drops} datagram(s) dropped by the kernel in the last second`);
+  const p1 = (s.active_alarms || []).filter((a) => a.priority === 1).length;
+  if (p1) out.push(`${p1} active P1 alarm${p1 > 1 ? 's' : ''}`);
+  return out;
+}
+function monitoringProblems(s, windowS = STATUS.telemetryWindow) {
+  if (s.status === 'disabled') return [];
+  const m = s.metrics || {},
+    out = [];
+  if (s.status === 'unresponsive')
+    out.push(`receiver status is stale${s.snapshot_age_s != null ? ` (${fmtAgo(s.snapshot_age_s)} old)` : ''}`);
+  // telemetry_drops is a lifetime counter; only the recent count (cycle 19) says something about now. An older server without it: no rule.
+  if ((s.telemetry_drops_recent || 0) > 0)
+    out.push(`${s.telemetry_drops_recent} receiver update(s) lost in the last ${Math.round(windowS / 60)} min`);
+  if (s.telemetry_error) out.push(`telemetry error: ${s.telemetry_error}`);
+  if ((m.receiver_lag_ms || 0) > 500) out.push(`receiver ${fmtNum(m.receiver_lag_ms, 0)} ms behind`);
+  return out;
+}
+const isDegraded = (s) => inputProblems(s).length > 0;
+const isAttention = (s) => isDegraded(s) || monitoringProblems(s).length > 0;
+const attentionRank = (s) => (isDegraded(s) ? 2 : isAttention(s) ? 1 : 0);
+function activeAlarmChips(s, max = 3) {
+  const list = s.active_alarms || [];
+  if (!list.length) return '';
+  const chip = (a) =>
+    `<span class="active-alarm" title="${esc(a.message || '')}${a.since ? ` · since ${esc(fmtTime(a.since))}` : ''}"><span class="priority p${a.priority}">P${a.priority}</span>${esc(a.code)}${a.pid != null ? ` · PID ${a.pid}` : ''}</span>`;
+  return `<div class="active-alarms" aria-label="Active alarms"><span class="active-alarms-label">Active now</span>${list.slice(0, max).map(chip).join('')}${list.length > max ? `<span class="active-alarm more">+${list.length - max} more</span>` : ''}</div>`;
+}
+function problemLines(s) {
+  const input = inputProblems(s),
+    monitoring = monitoringProblems(s);
   return (
-    s.status === 'running' &&
-    (!s.last_packet_at || Date.now() / 1000 - s.last_packet_at > 3)
+    (input.length ? `<p class="reason reason-input"><b>Input:</b> ${esc(input.join(' · '))}</p>` : '') +
+    (monitoring.length ? `<p class="reason reason-monitoring"><b>Monitoring:</b> ${esc(monitoring.join(' · '))}</p>` : '')
   );
+}
+// "CC errors" of the last 15 minutes from the stored totals (decision 23.4); an older server or the cluster without the field: since start.
+function ccErrors(s) {
+  const m = s.metrics || {},
+    total = m.cc_errors || 0;
+  if (s.cc_errors_15m == null)
+    return { label: 'CC errors', value: total, warn: total > 0, title: 'Continuity errors since the receiver started' };
+  const minutes = Math.round(STATUS.errorWindow / 60);
+  return {
+    label: `CC errors · ${minutes} min`,
+    value: s.cc_errors_15m,
+    warn: s.cc_errors_15m > 0,
+    title: `${s.cc_errors_15m} in the last ${minutes} min · ${total} since the receiver started`,
+  };
+}
+const LINK_NA = new Set(['df_ms', 'iat_jitter_ms', 'iat_max_ms', 'rtp_jitter_ms', 'pcr_oj_ms', 'pcr_drift_ppm']);
+const LINK_NA_TEXT =
+  'IP arrival metrics are not available for SRT/RIST: the receiver re-buffers the stream, so arrival timing says nothing about the network. See the link statistics.';
+// The limit of a network metric for this input: its own MDI DF and PCR jitter limits (A13), else the defaults.
+function netLimit(key, s) {
+  if (key === 'df_ms') return s?.df_limit_ms ?? NET_LIMITS.df_ms[0];
+  if (key === 'pcr_oj_ms') return s?.pcr_jitter_limit_ms ?? NET_LIMITS.pcr_oj_ms[0];
+  return NET_LIMITS[key]?.[0];
 }
 const isSrt = (s) => /^(srt|rist):\/\//i.test(s?.url || '');
 const linkName = (s) => (/^rist:/i.test(s?.url || '') ? 'RIST' : 'SRT');
@@ -337,14 +458,10 @@ function streamCard(s) {
   const m = s.metrics || {},
     n = m.network || {},
     signalLoss = !disabled && hasSignalLoss(s);
-  const bad =
-    !disabled &&
-    (s.status === 'failed' ||
-      s.status === 'reconnecting' ||
-      s.status === 'restarting' ||
-      s.status === 'unresponsive' ||
-      signalLoss);
-  const attention = bad || (m.mlr_pps || 0) > 0 || (m.socket_drops || 0) > 0;
+  const bad = !disabled && isDegraded(s);
+  const attention = !disabled && isAttention(s);
+  const link = isSrt(s),
+    cc = ccErrors(s);
   const statusText = disabled
     ? 'disabled'
     : s.status === 'reconnecting'
@@ -352,8 +469,10 @@ function streamCard(s) {
       : signalLoss
         ? 'signal loss'
         : s.status;
-  const cell = (label, value, warn) =>
-    `<div class="metric"><span>${label}</span><strong style="${warn ? 'color:var(--red)' : ''}">${value}</strong></div>`;
+  const cell = (label, value, warn, title = '') =>
+    `<div class="metric"${title ? ` title="${esc(title)}"` : ''}><span>${label}</span><strong style="${warn ? 'color:var(--red)' : ''}">${value}</strong></div>`;
+  const ipCell = (label, value, limit) =>
+    link && value == null ? cell(label, 'n/a', false, LINK_NA_TEXT) : cell(label, value != null ? value : '—', limit);
   const rec = s.recording,
     last = s.last_recording,
     trg = s.trigger;
@@ -382,9 +501,9 @@ ${thumb}<div class="stream-card-main"><div class="stream-title"><div><button cla
 <div class="card-actions"><button data-act="enable" class="primary">Enable</button><button data-act="edit">Edit</button><button data-act="delete" title="Delete input">×</button></div></div></article>`;
   return `<article class="stream-card ${bad ? 'failed' : ''} ${attention ? 'attention' : ''}" data-id="${esc(s.id)}">
 ${thumb}<div class="stream-card-main"><div class="stream-title"><div><button class="stream-open" data-act="details"><strong>${esc(s.name)}</strong><span class="url">${esc(s.url)} · ${esc(s.interface || 'default NIC')}</span></button></div><span class="status" title="${esc(s.error || '')}">${esc(statusText)}</span></div>
-${s.error && s.status !== 'running' ? `<div class="rec-line"><span class="err">${esc(s.error)}</span></div>` : ''}
-<div class="metrics">${cell('TS bitrate', fmtRate(m.bitrate_bps || 0))}${cell('Lost pkts/s', fmtNum(m.mlr_pps ?? 0, 1), m.mlr_pps > 0)}${cell('CC errors', m.cc_errors || 0, m.cc_errors > 0)}</div>
-<div class="metrics" style="margin-top:-14px">${cell('MDI DF', n.df_ms != null ? fmtNum(n.df_ms, 1) + ' ms' : '—', n.df_ms > (s.df_limit_ms || 50))}${cell('PCR jitter', n.pcr_oj_ms != null ? fmtNum(n.pcr_oj_ms, 2) + ' ms' : '—', n.pcr_oj_ms > (s.pcr_jitter_limit_ms || 25))}${cell('IAT jitter', n.iat_jitter_ms != null ? fmtNum(n.iat_jitter_ms, 2) + ' ms' : '—')}</div>
+${s.error && s.status !== 'running' ? `<div class="rec-line"><span class="err">${esc(s.error)}</span></div>` : ''}${problemLines(s)}${activeAlarmChips(s)}
+<div class="metrics">${cell('TS bitrate', fmtRate(m.bitrate_bps || 0))}${cell('Lost pkts/s', fmtNum(m.mlr_pps ?? 0, 1), m.mlr_pps > 0)}${cell(cc.label, cc.value, cc.warn, cc.title)}</div>
+<div class="metrics" style="margin-top:-14px">${ipCell('MDI DF', n.df_ms != null ? fmtNum(n.df_ms, 1) + ' ms' : null, n.df_ms > netLimit('df_ms', s))}${ipCell('PCR jitter', n.pcr_oj_ms != null ? fmtNum(n.pcr_oj_ms, 2) + ' ms' : null, n.pcr_oj_ms > netLimit('pcr_oj_ms', s))}${ipCell('IAT jitter', n.iat_jitter_ms != null ? fmtNum(n.iat_jitter_ms, 2) + ' ms' : null, false)}</div>
 ${srtChip(s)}${recLine}<div class="card-actions"><button data-act="details">Details</button><button data-act="graph">Graph</button>${rec ? '<button data-act="stop" class="danger">■ Stop recording</button>' : '<button data-act="capture">Capture…</button>'}${trg && !rec ? '<button data-act="disarm">Disarm</button>' : ''}<button data-act="edit">Edit</button><button data-act="disable" title="Stop monitoring this input but keep its settings">Disable</button><button data-act="delete" title="Delete input">×</button></div></div></article>`;
 }
 const fmtDur = (s) =>
@@ -404,53 +523,46 @@ function triggerText(t) {
     );
   return `${parts.join(' or ')} → ${fmtDur(t.pre_s)} before + ${fmtDur(t.post_s)} after${t.rearm ? ', re-arms' : ''}`;
 }
-function isAttention(s) {
-  return (
-    s.status === 'failed' ||
-    s.status === 'reconnecting' ||
-    s.status === 'restarting' ||
-    s.status === 'unresponsive' ||
-    (s.metrics?.receiver_lag_ms || 0) > 500 ||
-    (s.telemetry_drops || 0) > 0 ||
-    !!s.telemetry_error ||
-    hasSignalLoss(s) ||
-    (s.metrics?.mlr_pps || 0) > 0 ||
-    (s.metrics?.socket_drops || 0) > 0
-  );
-}
 function renderStatus() {
   const running = state.streams.filter(
     (s) => s.status === 'running' && !hasSignalLoss(s),
   ).length;
-  const degraded = state.streams.filter(isAttention).length;
+  const degraded = state.streams.filter(isDegraded).length;
+  const attentionCount = state.streams.filter(isAttention).length;
+  const monitoringOnly = attentionCount - degraded;
   const recording = state.streams.filter((s) => s.recording).length;
   const armed = state.streams.filter((s) => s.trigger).length;
   const bitrate = state.streams.reduce(
     (sum, s) => sum + (s.metrics?.bitrate_bps || 0),
     0,
   );
-  const activePids = new Set(
-    state.streams.flatMap((s) =>
-      Object.entries(s.metrics?.pid_packets || {})
-        .filter(([, packets]) => packets > 0)
-        .map(([pid]) => `${s.id}:${pid}`),
-    ),
-  ).size;
+  // /api/status?lite=1 sends the count (metrics.pid_active) instead of the per-PID packet map.
+  const activePids = state.streams.reduce(
+    (sum, s) =>
+      sum +
+      (s.metrics?.pid_active ??
+        Object.values(s.metrics?.pid_packets || {}).filter((packets) => packets > 0).length),
+    0,
+  );
   const disabled = state.streams.filter((s) => s.status === 'disabled').length;
   $('#summary').textContent =
     `${running} live · ${state.streams.filter((s) => s.thumbnail?.eligible).length} single-program previews`;
   $('#fleet-running').textContent = `${running} / ${state.streams.length}`;
   $('#fleet-total').textContent = `${disabled} disabled`;
   $('#fleet-degraded').textContent = degraded;
+  $('#fleet-degraded-note').textContent = monitoringOnly
+    ? `signal, loss or P1 alarms · ${monitoringOnly} more with monitoring problems`
+    : 'signal, loss or P1 alarms';
   $('#fleet-recording').textContent = recording;
   $('#fleet-armed').textContent = `${armed} triggers armed`;
   $('#fleet-bitrate').textContent = fmtRate(bitrate);
   $('#fleet-pids').textContent = `${activePids} active PID/input pairs`;
   $('#filter-all-count').textContent = state.streams.length;
-  $('#filter-attention-count').textContent = degraded;
+  $('#filter-attention-count').textContent = attentionCount;
   $('#filter-disabled-count').textContent = disabled;
-  $('#overview-updated').textContent =
-    `Updated ${fmtClock(new Date())}`;
+  $('#overview-updated').textContent = STATUS.okAt
+    ? `Updated ${fmtClock(new Date(STATUS.okAt))}`
+    : '';
   const query = $('#stream-search').value.trim().toLowerCase();
   const visible = state.streams
     .filter((s) => {
@@ -469,7 +581,7 @@ function renderStatus() {
         ? a.name.localeCompare(b.name)
         : state.streamSort === 'bitrate'
           ? (b.metrics?.bitrate_bps || 0) - (a.metrics?.bitrate_bps || 0)
-          : Number(isAttention(b)) - Number(isAttention(a)) ||
+          : attentionRank(b) - attentionRank(a) ||
             a.name.localeCompare(b.name),
     );
   $('#streams').innerHTML =
@@ -506,6 +618,9 @@ function renderStatus() {
 async function refreshThumbnails() {
   if (document.hidden || !$('#overview').classList.contains('active')) return;
   for (const s of state.streams) {
+    // At most THUMBNAIL_SLOTS previews in flight, each with a deadline, so they never take every browser connection to the server and
+    // starve /api/status (cycle 23 U2).
+    if (thumbnailBusy.size >= THUMBNAIL_SLOTS) break;
     if (
       !s.thumbnail?.eligible ||
       s.status === 'disabled' ||
@@ -513,8 +628,11 @@ async function refreshThumbnails() {
     )
       continue;
     thumbnailBusy.add(s.id);
+    const ctrl = new AbortController(),
+      timer = setTimeout(() => ctrl.abort(), 15000);
     fetch(`/api/streams/${encodeURIComponent(s.id)}/thumbnail`, {
       cache: 'no-store',
+      signal: ctrl.signal,
     })
       .then(async (response) => {
         if (response.status === 202) return;
@@ -541,10 +659,20 @@ async function refreshThumbnails() {
         if (previous) URL.revokeObjectURL(previous);
       })
       .catch(() => {})
-      .finally(() => thumbnailBusy.delete(s.id));
+      .finally(() => {
+        clearTimeout(timer);
+        thumbnailBusy.delete(s.id);
+      });
   }
 }
 async function openStreamDetails(id) {
+  // The Overview refresh is lite (no per-PID maps): Details reads the full /api/status first, and says so when it could not (U2, P5).
+  let fresh = true;
+  try {
+    applyStatus(await api('/api/status'));
+  } catch (e) {
+    fresh = false;
+  }
   const s = state.streams.find((item) => item.id === id);
   if (!s) return;
   const m = s.metrics || {},
@@ -591,20 +719,15 @@ ${[...scte]
     : `<div class="detail-no-image">${esc(t.reason || 'Live preview available for single-program, single-video feeds.')}</div>`;
   $('#stream-detail-body').innerHTML =
     `<div class="detail-head"><div><p class="eyebrow">INPUT DETAIL · ${esc(id)}</p><h2>${esc(s.name)}</h2><p class="url">${esc(s.url)} · ${esc(s.interface || 'default NIC')}</p></div><button id="detail-close" class="icon" aria-label="Close">×</button></div>
-<div class="detail-content">${image}<div class="detail-health"><span class="detail-status ${isAttention(s) ? 'bad' : s.status === 'disabled' ? 'off' : 'good'}">${esc(hasSignalLoss(s) ? 'signal loss' : s.status)}</span>${s.error ? `<p class="detail-error">${esc(s.error)}</p>` : ''}
-<div class="kpis">${[
-      ['TS bitrate', fmtRate(m.bitrate_bps || 0)],
-      ['Lost TS/s', fmtNum(m.mlr_pps ?? 0, 1)],
-      ['Continuity errors', m.cc_errors || 0],
-      ['Sync errors', m.sync_errors || 0],
-      ['PCR PID', m.pcr_pid ?? '—'],
-      ['Reconnects', s.reconnects || 0],
-    ]
+<div class="detail-content">${image}<div class="detail-health"><span class="detail-status ${isDegraded(s) ? 'bad' : isAttention(s) ? 'warn' : s.status === 'disabled' ? 'off' : 'good'}">${esc(hasSignalLoss(s) ? 'signal loss' : s.status)}</span>${s.error ? `<p class="detail-error">${esc(s.error)}</p>` : ''}${fresh ? '' : `<p class="detail-error">Could not refresh this input: showing the state from ${esc(fmtClock(new Date(STATUS.okAt || Date.now())))}.</p>`}
+<div class="detail-reasons">${problemLines(s)}</div>
+<div class="kpis">${detailKpis(s)
       .map(
-        ([k, v]) =>
-          `<div class="kpi"><span>${k}</span><strong>${esc(v)}</strong></div>`,
+        ([k, v, title]) =>
+          `<div class="kpi"${title ? ` title="${esc(title)}"` : ''}><span>${k}</span><strong>${esc(v)}</strong></div>`,
       )
       .join('')}</div>
+<h3>Active alarms now</h3>${activeAlarmTable(s)}
 <h3>Bitrate per PID${span ? ` · ${span}` : ''}</h3>${pidTable}
 <h3>Recent alarms · 15 min</h3><div class="detail-alarms">${
       alarmRows
@@ -632,6 +755,34 @@ ${[...scte]
       }),
   );
   if (t.eligible) refreshThumbnails();
+}
+function detailKpis(s) {
+  const m = s.metrics || {},
+    minutes = Math.round(STATUS.errorWindow / 60),
+    windowed = (label, recent, total) =>
+      recent == null
+        ? [`${label} (since start)`, total || 0, `${label} since the receiver started`]
+        : [`${label} · ${minutes} min`, recent, `${recent} in the last ${minutes} min · ${total || 0} since the receiver started`];
+  return [
+    ['TS bitrate', fmtRate(m.bitrate_bps || 0)],
+    ['Lost TS/s', fmtNum(m.mlr_pps ?? 0, 1)],
+    windowed('Continuity errors', s.cc_errors_15m, m.cc_errors),
+    windowed('Sync errors', s.sync_errors_15m, m.sync_errors),
+    ['PCR PID', m.pcr_pid ?? '—'],
+    ['Reconnects', s.reconnects || 0],
+  ];
+}
+function activeAlarmTable(s) {
+  const list = s.active_alarms || [];
+  if (!list.length)
+    return `<p class="muted-text">${s.active_alarms ? 'No alarm condition is active (raised after 2 s, cleared after 10 s clean).' : 'Not reported by this server.'}</p>`;
+  // the same compact rows as "Recent alarms" below (the detail column is narrow)
+  return `<div class="detail-alarms">${list
+    .map(
+      (a) =>
+        `<div><span class="priority p${a.priority}">P${a.priority}</span><span class="mono">since ${esc(fmtTime(a.since))}</span><b>${esc(a.code)}${a.pid != null ? ` · PID ${a.pid} (${hex(a.pid)})` : ''}</b><span>${esc(a.message || '')}${a.reports ? ` · ${a.reports} report(s)` : ''}</span></div>`,
+    )
+    .join('')}</div>`;
 }
 /* ------------------------------------------------------------ SRT link statistics */
 const SRT = { id: null, timer: null, selected: new Map(), request: 0 };
@@ -855,16 +1006,18 @@ ${totals.map(([name, key, text]) => `<tr><td><b>${name}</b></td>${[a, b, c, t].m
 function renderNetTable() {
   const s = state.streams.find((x) => x.id === $('#graph-stream').value),
     m = s?.metrics || {},
-    n = m.network || {};
-  const limits = {
-    ...NET_LIMITS,
-    df_ms: [s?.df_limit_ms ?? 50, ...NET_LIMITS.df_ms.slice(1)],
-    pcr_oj_ms: [s?.pcr_jitter_limit_ms ?? 25, ...NET_LIMITS.pcr_oj_ms.slice(1)],
-  };
+    n = m.network || {},
+    link = isSrt(s);
+  const limits = Object.fromEntries(
+    Object.entries(NET_LIMITS).map(([k, meta]) => [k, [netLimit(k, s), ...meta.slice(1)]]),
+  );
   const value = (k) => (k in m ? m[k] : n[k]);
   $('#net-table').innerHTML = !s
     ? '<tr><td colspan="5">Select an input.</td></tr>'
-    : Object.entries(limits)
+    : (link
+        ? `<tr class="net-na"><td colspan="5" class="wrap"><b>${linkName(s)} input.</b> ${esc(LINK_NA_TEXT)}</td></tr>`
+        : '') +
+      Object.entries(limits)
         .map(([k, [limit, name, unit, text]]) => {
           const v = value(k),
             over =
@@ -874,7 +1027,7 @@ function renderNetTable() {
 <td>${v == null ? pill('n/a', 'muted-pill') : over ? pill('BAD', 'bad') : pill('OK', 'ok')}</td><td class="wrap">${esc(text)}</td></tr>`;
         })
         .join('') +
-      `<tr><td><b>RTP</b></td><td class="num" colspan="2">lost ${m.rtp_loss ?? 0} · reordered ${m.rtp_reordered ?? 0} · duplicate ${m.rtp_duplicates ?? 0}</td><td>${m.rtp_loss || m.rtp_reordered ? pill('CHECK', 'warn') : pill('OK', 'ok')}</td><td class="wrap">Cumulative RTP sequence analysis. Reordering means multiple network paths or load-balanced links; duplicates mean redundant paths (e.g. SMPTE 2022-7) or a loop.</td></tr>
+      `<tr><td><b>RTP</b> <span class="muted-text">since receiver start</span></td><td class="num" colspan="2">lost ${m.rtp_loss ?? 0} · reordered ${m.rtp_reordered ?? 0} · duplicate ${m.rtp_duplicates ?? 0}</td><td>${m.rtp_loss || m.rtp_reordered ? pill('CHECK', 'warn') : pill('OK', 'ok')}</td><td class="wrap">Cumulative RTP sequence analysis. Reordering means multiple network paths or load-balanced links; duplicates mean redundant paths (e.g. SMPTE 2022-7) or a loop.</td></tr>
 <tr><td><b>Arrival timestamps</b></td><td colspan="3">${esc(m.timestamp_source || '—')}</td><td class="wrap">Kernel (SO_TIMESTAMPNS) timestamps are taken when the NIC driver delivers the packet; application timestamps also include host scheduling delay.</td></tr>
 <tr><td><b>Receive buffer</b></td><td class="num" colspan="2">${s.rcvbuf_bytes ? fmtBytes(s.rcvbuf_bytes) : '—'} · kernel drops ${s.socket_drops_total ?? 0}</td><td>${!s.rcvbuf_bytes ? pill('n/a', 'muted-pill') : s.socket_drops_total ? pill('DROPPING', 'bad') : s.rcvbuf_bytes < 4 << 20 ? pill('SMALL', 'warn') : pill('OK', 'ok')}</td><td class="wrap">Size of the UDP socket buffer this input actually received (the kernel caps it at <code>net.core.rmem_max</code>) and the datagrams the kernel dropped because it was full. Drops here are lost inside this server, not on the network: raise <code>net.core.rmem_max</code> or reduce host load.</td></tr>`;
 }
@@ -1123,26 +1276,33 @@ function drawCharts() {
   const s = state.series,
     key = $('#net-metric').value;
   if (s) {
-    const meta = NET_LIMITS[key],
+    const input = state.streams.find((x) => x.id === $('#graph-stream').value),
+      meta = NET_LIMITS[key],
+      limit = netLimit(key, input),
       points = s.rows
         .filter((row) => row[key] != null)
         .map((row) => [row.t, row[key]]);
     $('#net-label').textContent =
-      `${points.length} points · ${s.bucket_s} s buckets${meta ? ` · limit ${meta[0]} ${meta[2]}` : ''}`;
+      !points.length && isSrt(input) && LINK_NA.has(key)
+        ? LINK_NA_TEXT
+        : `${points.length} points · ${s.bucket_s} s buckets${meta ? ` · limit ${key === 'pcr_drift_ppm' ? '±' : ''}${limit} ${meta[2]}${input && (key === 'df_ms' || key === 'pcr_oj_ms') ? ' (this input)' : ''}` : ''}${key === 'pcr_drift_ppm' ? ' · positive = stream clock slow' : ''}`;
     const lines = [{ name: key, color: '#285ea8', width: 2, points }];
-    if (meta && meta[0])
-      lines.push({
-        name: 'limit',
-        color: '#c33d32',
-        width: 1,
-        dash: [6, 4],
-        points: points.length
-          ? [
-              [points[0][0], meta[0]],
-              [points[points.length - 1][0], meta[0]],
-            ]
-          : [],
-      });
+    const limitLine = (value, name) => ({
+      name,
+      color: '#c33d32',
+      width: 1,
+      dash: [6, 4],
+      points: points.length
+        ? [
+            [points[0][0], value],
+            [points[points.length - 1][0], value],
+          ]
+        : [],
+    });
+    if (meta && limit) {
+      lines.push(limitLine(limit, 'limit'));
+      if (key === 'pcr_drift_ppm') lines.push(limitLine(-limit, '-limit'));
+    }
     drawLines($('#net-chart'), lines, (v) => fmtNum(v, 2), false,
       {...state.graphWindow, gap: s.bucket_s * 3}, (since, until) => applyWindow('graph', since, until));
   }
@@ -2184,41 +2344,73 @@ restoreAlarmPrefs();
 syncRangeInputs();
 
 /* ------------------------------------------------------------ SCTE-35 */
+/* A row of the SCTE-35 table: the server's `fields=summary` shape (streamscope.psi.scte35_brief). scteSummary builds the same shape
+   from a full decoded event (analysis reports, an older server); scteDirection mirrors psi.scte35_direction (cycle 23 A12). */
+const SCTE_SEG_OUT = new Set([0x10, 0x20, 0x22, 0x30, 0x32, 0x34, 0x36, 0x38, 0x3a, 0x40, 0x44, 0x46]);
+const scteSegments = (e) =>
+  Array.isArray(e?.descriptors) ? e.descriptors.filter((d) => d && typeof d === 'object' && d.tag === 2) : [];
+function scteSegType(d) {
+  if (Number.isInteger(d.segmentation_type_id)) return d.segmentation_type_id;
+  const n = typeof d.segmentation_type_hex === 'string' ? parseInt(d.segmentation_type_hex, 16) : NaN;
+  return Number.isNaN(n) ? null : n;
+}
+function scteDirection(e) {
+  const d = e?.detail;
+  if (d && typeof d === 'object' && typeof d.out_of_network === 'boolean') return [d.out_of_network, 'splice_insert'];
+  for (const seg of scteSegments(e)) {
+    const t = scteSegType(seg);
+    if (SCTE_SEG_OUT.has(t)) return [true, 'segmentation'];
+    if (SCTE_SEG_OUT.has(t - 1)) return [false, 'segmentation'];
+  }
+  return [null, null];
+}
 function scteSummary(e) {
   const d = e.detail || {},
     st = d.splice_time || {},
     bd = d.break_duration || {};
-  const segs = (e.descriptors || []).filter((x) => x.tag === 2);
+  const segs = scteSegments(e);
+  const [out, outSource] = scteDirection(e);
   return {
     command: e.command,
-    eventId: d.splice_event_id ?? segs[0]?.segmentation_event_id,
-    out: d.out_of_network,
+    pid: e.pid,
+    event_id: d.splice_event_id ?? segs[0]?.segmentation_event_id,
+    out,
+    out_source: outSource,
     immediate: d.splice_immediate,
-    pts: st.pts_time_s,
-    preroll: e.summary?.preroll_s,
-    duration: bd.duration_s ?? segs[0]?.segmentation_duration_s,
-    autoReturn: bd.auto_return,
-    seg: segs
-      .map((s) =>
-        `${s.segmentation_type_hex || ''} ${s.segmentation_type || ''}`.trim(),
-      )
-      .join(', '),
-    position:
-      e.stream_time_s != null
-        ? `${fmtSec(e.stream_time_s)} · pkt ${e.packet}`
-        : '—',
-    crc: e.crc_ok,
+    pts_s: st.pts_time_s,
+    pts: st.pts_time,
+    preroll_s: e.summary?.preroll_s,
+    duration_s: bd.duration_s ?? segs[0]?.segmentation_duration_s,
+    auto_return: bd.auto_return,
+    segmentation:
+      segs
+        .map((s) => `${s.segmentation_type_hex || ''} ${s.segmentation_type || ''}`.trim())
+        .join(', ') || undefined,
+    stream_time_s: e.stream_time_s,
+    packet: e.packet,
+    crc_ok: e.crc_ok,
   };
 }
-function scteRow(e, source, i, extra = '') {
-  const s = scteSummary(e);
-  return `<tr><td>${source.ts ? fmtTime(source.ts) : '—'}</td><td>${esc(source.name)}</td><td class="num">${e.pid ?? '—'}</td><td><b>${esc(s.command)}</b></td>
-<td class="num">${s.eventId ?? '—'}</td><td>${yesno(s.out)}</td><td>${yesno(s.immediate)}</td><td class="num">${s.pts != null ? fmtNum(s.pts, 6) : s.immediate ? 'immediate' : '—'}</td>
-<td class="num">${s.preroll != null ? fmtNum(s.preroll) + ' s' : '—'}</td><td class="num">${s.duration != null ? fmtNum(s.duration) + ' s' : '—'}</td><td>${yesno(s.autoReturn)}</td>
-<td class="wrap">${esc(s.seg) || '—'}</td><td class="mono">${esc(s.position)}</td><td>${s.crc == null ? '—' : s.crc ? pill('OK', 'ok') : pill('BAD', 'bad')}</td>
+// A list row from either server: a summary row as is, a full row (older server) reduced, keeping the event for Decode.
+const scteNormalize = (x) =>
+  x && x.data && typeof x.data === 'object'
+    ? { ...scteSummary(x.data), id: x.id, ts: x.ts, stream_id: x.stream_id, full: x.data }
+    : x;
+const sctePosition = (b) => (b.stream_time_s != null ? `${fmtSec(b.stream_time_s)} · pkt ${b.packet}` : '—');
+function scteRow(b, source, i, extra = '') {
+  const outTitle = b.out_source === 'segmentation' ? ' title="From the segmentation type (start = out, end = in)"' : '';
+  return `<tr><td>${source.ts ? fmtTime(source.ts) : '—'}</td><td>${esc(source.name)}</td><td class="num">${b.pid ?? '—'}</td><td><b>${esc(b.command)}</b></td>
+<td class="num">${b.event_id ?? '—'}</td><td${outTitle}>${yesno(b.out)}</td><td>${yesno(b.immediate)}</td><td class="num"${b.pts != null ? ` title="${b.pts} (90 kHz)"` : ''}>${b.pts_s != null ? fmtNum(b.pts_s, 6) : b.immediate ? 'immediate' : '—'}</td>
+<td class="num">${b.preroll_s != null ? fmtNum(b.preroll_s) + ' s' : '—'}</td><td class="num">${b.duration_s != null ? fmtNum(b.duration_s) + ' s' : '—'}</td><td>${yesno(b.auto_return)}</td>
+<td class="wrap">${esc(b.segmentation || '') || '—'}</td><td class="mono">${esc(sctePosition(b))}</td><td>${b.crc_ok == null ? '—' : b.crc_ok ? pill('OK', 'ok') : pill('BAD', 'bad')}</td>
 <td><button data-scte="${i}">Decode</button>${extra}</td></tr>`;
 }
-const SF = { applied: null, facetsAt: 0 };
+/* The SCTE-35 tab (cycle 23 U5): summary rows; a full reload when the filters change and every SCTE_FULL_MS, otherwise only the rows
+   since the newest one shown (minus SCTE_OVERLAP_S for late inserts), merged by id. */
+const SF = { applied: null, facetsAt: 0, key: '', newestTs: null, fullAt: 0, truncated: false };
+const SCTE_LIMIT = 2000,
+  SCTE_FULL_MS = 60000,
+  SCTE_OVERLAP_S = 30;
 const SCTE_CONTROLS = [
   ['sf-stream', 'stream_id'],
   ['sf-pid', 'pid'],
@@ -2251,7 +2443,8 @@ function scteQuery(c) {
   for (const [key, value] of Object.entries(c.values))
     if (value) p.set(key, value);
   if (c.crc) p.set('crc_bad', '1');
-  p.set('limit', 2000);
+  p.set('limit', SCTE_LIMIT);
+  p.set('fields', 'summary');
   return p.toString();
 }
 async function loadScteFacets() {
@@ -2303,12 +2496,20 @@ function renderScte() {
   $('#scte-table').innerHTML =
     rows
       .map((x, i) =>
-        scteRow(x.data, { ts: x.ts, name: x.stream_id }, start + i),
+        scteRow(x, { ts: x.ts, name: x.stream_id }, start + i),
       )
       .join('') ||
     '<tr><td colspan="15">No SCTE-35 events match the filters. Analyze a capture with an SCTE-35 PID or monitor a live input.</td></tr>';
   $$('#scte-table [data-scte]').forEach(
-    (b) => (b.onclick = () => showScte(state.scte35[+b.dataset.scte].data)),
+    (b) =>
+      (b.onclick = async () => {
+        const row = state.scte35[+b.dataset.scte];
+        try {
+          showScte(row.full || (await api(`/api/scte35/${encodeURIComponent(row.id)}`)).data);
+        } catch (e) {
+          toast(e.message);
+        }
+      }),
   );
   const range = rows.length ? `${start + 1}–${start + rows.length}` : '0';
   $('#scte-page-label').textContent =
@@ -2325,7 +2526,7 @@ function renderScte() {
       (+SF.applied.range || SF.applied.range === 'custom' ? 1 : 0)
     : 0;
   $('#sf-label').textContent =
-    `${state.scte35.length}${state.scte35.length >= 2000 ? '+' : ''} event(s) shown · ${active ? `${active} filter(s) active` : 'no filters'}`;
+    `${state.scte35.length}${state.scte35.length >= SCTE_LIMIT ? '+' : ''} event(s) shown · ${active ? `${active} filter(s) active` : 'no filters'}${SF.truncated ? ' · only the newest 50,000 events were searched for these filters' : ''}`;
 }
 $('#scte-prev').onclick = () => {
   if (sctePage > 0) {
@@ -2345,12 +2546,36 @@ async function loadScte(apply = false) {
       SF.applied = readScteControls();
       sctePage = 0;
     }
-    const q = scteQuery(SF.applied);
+    const q = scteQuery(SF.applied),
+      key = JSON.stringify(SF.applied);
     if (apply || Date.now() - SF.facetsAt > 30000) {
       SF.facetsAt = Date.now();
       await loadScteFacets().catch(() => {});
     }
-    state.scte35 = await api('/api/scte35?' + q);
+    const full = apply || key !== SF.key || SF.newestTs == null || Date.now() - SF.fullAt > SCTE_FULL_MS;
+    const request = (SF.request = (SF.request || 0) + 1);
+    if (full) {
+      const r = await apiResponse('/api/scte35?' + q);
+      if (request !== SF.request) return; // a newer load (other filters) started meanwhile
+      state.scte35 = r.data.map(scteNormalize);
+      SF.truncated = r.headers.get('X-SI-Truncated') === '1';
+      SF.key = key;
+      SF.fullAt = Date.now();
+    } else {
+      const p = new URLSearchParams(q);
+      p.set('since', Math.max(Number(p.get('since')) || 0, SF.newestTs - SCTE_OVERLAP_S));
+      const r = await apiResponse('/api/scte35?' + p);
+      if (request !== SF.request || key !== SF.key) return; // the filters changed while this was loading
+      const known = new Set(state.scte35.map((x) => x.id));
+      const fresh = r.data.map(scteNormalize).filter((x) => !known.has(x.id));
+      if (fresh.length)
+        state.scte35 = [...fresh, ...state.scte35].sort((a, b) => b.ts - a.ts || a.id - b.id).slice(0, SCTE_LIMIT);
+      if (+SF.applied.range) {
+        const cutoff = Date.now() / 1000 - +SF.applied.range;
+        state.scte35 = state.scte35.filter((x) => x.ts >= cutoff);
+      }
+    }
+    SF.newestTs = state.scte35.length ? state.scte35.reduce((m, x) => Math.max(m, x.ts), -Infinity) : null;
     renderScte();
   } catch (e) {
     toast(e.message);
@@ -2374,22 +2599,21 @@ $('#sf-reset').onclick = () => {
 $('#sf-csv').onclick = () => {
   const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const rows = state.scte35.map((x) => {
-    const s = scteSummary(x.data);
     return [
       new Date(x.ts * 1000).toISOString(),
       x.stream_id,
-      x.data.pid,
-      s.command,
-      s.eventId,
-      s.out,
-      s.immediate,
-      s.pts,
-      s.preroll,
-      s.duration,
-      s.autoReturn,
-      s.seg,
-      s.position,
-      s.crc,
+      x.pid,
+      x.command,
+      x.event_id,
+      x.out,
+      x.immediate,
+      x.pts_s,
+      x.preroll_s,
+      x.duration_s,
+      x.auto_return,
+      x.segmentation,
+      sctePosition(x),
+      x.crc_ok,
     ]
       .map(cell)
       .join(',');
@@ -2427,10 +2651,10 @@ function showScte(e) {
   const s = scteSummary(e);
   $('#event-detail').innerHTML = `<div class="kv">
 <dt>Command</dt><dd>${esc(e.command)} (0x${Number(e.splice_command_type).toString(16).padStart(2, '0')})</dd>
-<dt>Event ID</dt><dd>${s.eventId ?? '—'}</dd><dt>Out of network</dt><dd>${s.out ?? '—'}</dd><dt>Splice immediate</dt><dd>${s.immediate ?? '—'}</dd>
-<dt>Splice PTS</dt><dd>${s.pts != null ? fmtNum(s.pts, 6) + ' s' : '—'}</dd><dt>Pre-roll vs video</dt><dd>${s.preroll != null ? fmtNum(s.preroll) + ' s' : '—'}</dd>
-<dt>Break duration</dt><dd>${s.duration != null ? fmtNum(s.duration) + ' s' : '—'}</dd><dt>Auto return</dt><dd>${s.autoReturn ?? '—'}</dd>
-<dt>Position</dt><dd>${esc(s.position)} · byte ${e.byte_offset ?? '—'}</dd><dt>CRC</dt><dd>${esc(e.crc32 || '')} ${e.crc_ok ? 'valid' : 'INVALID'}</dd>
+<dt>Event ID</dt><dd>${s.event_id ?? '—'}</dd><dt>Out of network</dt><dd>${s.out ?? '—'}${s.out_source === 'segmentation' ? ' (from the segmentation type)' : ''}</dd><dt>Splice immediate</dt><dd>${s.immediate ?? '—'}</dd>
+<dt>Splice PTS</dt><dd>${s.pts_s != null ? fmtNum(s.pts_s, 6) + ' s' : '—'}</dd><dt>Pre-roll vs video</dt><dd>${s.preroll_s != null ? fmtNum(s.preroll_s) + ' s' : '—'}</dd>
+<dt>Break duration</dt><dd>${s.duration_s != null ? fmtNum(s.duration_s) + ' s' : '—'}</dd><dt>Auto return</dt><dd>${s.auto_return ?? '—'}</dd>
+<dt>Position</dt><dd>${esc(sctePosition(s))} · byte ${e.byte_offset ?? '—'}</dd><dt>CRC</dt><dd>${esc(e.crc32 || '')} ${e.crc_ok ? 'valid' : 'INVALID'}</dd>
 <dt>Raw section</dt><dd>${esc(e.raw_hex)}</dd></div><div class="tree">${tree(e, 'splice_info_section')}</div>`;
   $('#event-dialog').showModal();
 }
@@ -3423,7 +3647,7 @@ ${
       return `<p style="margin-top:12px">SCTE-35 is advertised in the PMT. ${pids.join('; ')}. No SCTE-35 sections decoded in this capture. An event-driven SCTE-35 PID can remain silent between cues.</p>`;
     }
     return `<div class="table-wrap"><table><thead><tr><th>Received</th><th>Source</th><th>PID</th><th>Command</th><th>Event ID</th><th>Out</th><th>Immediate</th><th>Splice PTS</th><th>Pre-roll</th><th>Duration</th><th>Auto return</th><th>Segmentation</th><th>Position</th><th>CRC</th><th></th></tr></thead><tbody>
-${events.map((e, i) => scteRow(e, { name: 'file' }, i, ` <button data-sframe="${i}">Show frame</button>`).replace(`data-scte="${i}"`, `data-rscte="${i}"`)).join('')}</tbody></table></div>`;
+${events.map((e, i) => scteRow(scteSummary(e), { name: 'file' }, i, ` <button data-sframe="${i}">Show frame</button>`).replace(`data-scte="${i}"`, `data-rscte="${i}"`)).join('')}</tbody></table></div>`;
   },
   graphs(r) {
     const g = r.graphs;
@@ -5946,37 +6170,80 @@ $('#stream-form').onsubmit = async (e) => {
   }
 };
 $('#refresh').onclick = () => refresh();
-$('#graph-stream').onchange = loadGraph;
+$('#graph-stream').onchange = () => {
+  const input = state.streams.find((x) => x.id === $('#graph-stream').value);
+  if (isSrt(input) && LINK_NA.has($('#net-metric').value)) $('#net-metric').value = 'loss_ts_packets';
+  loadGraph();
+};
 
-async function refresh() {
-  if (refreshPending) return;
-  refreshPending = true;
-  try {
-    const s = await api('/api/status');
-    state.streams = s.streams;
-    renderStatus();
-    if ($('#overview').classList.contains('active') && $('#graph-stream').value)
-      loadGraph();
-    const view = $$('.view.active')[0]?.id;
-    if (view === 'alarms') {
-      const alarmsLive =
-        !state.alarmTimeline ||
-        ($('#af-auto').checked && $('#af-range').value === 'last');
-      await (alarmsLive ? loadAlarms() : loadFacets());
-    } else if (view === 'scte35') await loadScte();
-    else if (view === 'analysis') await loadAnalyses();
-    else if (view === 'health') await loadHealth();
-    else if (view === 'notifications') await loadNotifications();
-  } catch (e) {
-    toast(e.message);
-  } finally {
-    refreshPending = false;
-  }
+function applyStatus(s) {
+  state.streams = s.streams;
+  STATUS.okAt = Date.now();
+  STATUS.serverTime = typeof s.server_time === 'number' ? s.server_time : null;
+  if (s.telemetry_window_s) STATUS.telemetryWindow = s.telemetry_window_s;
+  if (s.error_window_s) STATUS.errorWindow = s.error_window_s;
+  STATUS.error = '';
+  STATUS.failures = 0;
+  renderStatus();
+  renderStale();
 }
-setInterval(
-  () => ($('#clock').textContent = fmtClock(new Date(), true)),
-  1000,
-);
+// The visible "stale data" state (U2): no good /api/status for STALE_AFTER_MS.
+function staleText(nowMs = Date.now()) {
+  const since = STATUS.okAt || STATUS.startedAt;
+  if (nowMs - since <= STALE_AFTER_MS) return '';
+  const reason = STATUS.error ? ` Last error: ${STATUS.error}.` : '';
+  return STATUS.okAt
+    ? `Live data is stale: the last update was at ${fmtClock(new Date(STATUS.okAt))} (${fmtAgo((nowMs - STATUS.okAt) / 1000)} ago). Input states below are from that time.${reason} Retrying every 5 s.`
+    : `No live data yet: the server has not answered for ${fmtAgo((nowMs - since) / 1000)}.${reason} Retrying every 5 s.`;
+}
+function renderStale() {
+  const text = staleText(),
+    banner = $('#stale-banner');
+  if (!banner) return;
+  banner.textContent = text;
+  banner.classList.toggle('hidden', !text);
+  document.body.classList.toggle('stale-data', !!text);
+}
+// View loaders run beside the status refresh, one at a time each, so a slow view never holds /api/status back (U2).
+const loaderBusy = new Set();
+function background(name, fn) {
+  if (loaderBusy.has(name)) return;
+  loaderBusy.add(name);
+  Promise.resolve()
+    .then(fn)
+    .catch((e) => toast(e.message))
+    .finally(() => loaderBusy.delete(name));
+}
+async function refresh() {
+  if (!refreshPending) {
+    refreshPending = true;
+    try {
+      applyStatus(await api('/api/status?lite=1'));
+    } catch (e) {
+      STATUS.error = e.message;
+      if (++STATUS.failures === 1) toast(e.message);
+      renderStale();
+    } finally {
+      refreshPending = false;
+    }
+  }
+  if ($('#overview').classList.contains('active') && $('#graph-stream').value)
+    background('graph', loadGraph);
+  const view = $$('.view.active')[0]?.id;
+  if (view === 'alarms') {
+    const alarmsLive =
+      !state.alarmTimeline ||
+      ($('#af-auto').checked && $('#af-range').value === 'last');
+    background('alarms', alarmsLive ? loadAlarms : loadFacets);
+  } else if (view === 'scte35') background('scte35', () => loadScte());
+  else if (view === 'analysis') background('analysis', loadAnalyses);
+  else if (view === 'health') background('health', loadHealth);
+  else if (view === 'notifications') background('notifications', loadNotifications);
+}
+setInterval(() => {
+  $('#clock').textContent = fmtClock(new Date(), true);
+  renderStale();
+}, 1000);
 setInterval(() => {
   if (!document.hidden && !Insp.playing) refresh();
 }, 5000);
