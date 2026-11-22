@@ -236,7 +236,7 @@ class NetworkTests(unittest.TestCase):
         diag.record("PCR_REPETITION", 49, 2000, 20.0, 180.0)
         row = diag.report()[0]
         self.assertEqual((row["count"], row["worst"]["packet"], row["worst"]["byte_offset"]), (2, 2000, 376000))
-        self.assertEqual(row["limit"], 100)
+        self.assertEqual(row["limit"], 40)  # cycle 23: TR 101 290 2.3a default; 100 ms per input
         self.assertIn("TR 101 290", row["explanation"])
 
 

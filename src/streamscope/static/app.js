@@ -5092,7 +5092,13 @@ async function openStreamDialog(s) {
     form.elements.enabled.checked =
       s.enabled !== false && s.status !== 'disabled';
     form.elements.pcr_accuracy_alarm.checked = s.pcr_accuracy_alarm !== false;
+    if (s.pcr_repetition_limit_ms != null)
+      form.elements.pcr_repetition_limit_ms.value = String(+s.pcr_repetition_limit_ms);
+    if (s.psi_profile) form.elements.psi_profile.value = s.psi_profile;
   }
+  // TR 101 290 settings (cycle 23): sent only when this server reports them or they differ from the defaults,
+  // so a server without them (an older baseline) keeps accepting the dialog.
+  form.dataset.tr101290 = (s || state.streams?.[0])?.psi_profile !== undefined ? '1' : '';
   form.dataset.passphraseSet = s?.passphrase_set ? '1' : '';
   form.dataset.encryption = s?.passphrase_set ? String(s.encryption_bits || 0) : 'off';
   $('#encryption-select').innerHTML = '';
@@ -5246,6 +5252,15 @@ $('#stream-form').onsubmit = async (e) => {
     pcr_accuracy_alarm: f.has('pcr_accuracy_alarm'),
     srt_latency_ms: Math.round(+d.srt_latency_ms || 0),
   };
+  if (
+    e.target.dataset.tr101290 === '1' ||
+    d.pcr_repetition_limit_ms !== '40' ||
+    d.psi_profile !== 'atsc'
+  )
+    Object.assign(body, {
+      pcr_repetition_limit_ms: +d.pcr_repetition_limit_ms,
+      psi_profile: d.psi_profile,
+    });
   const proto = /^rist:/i.test(body.url) ? 'rist' : /^srt:/i.test(body.url) ? 'srt' : '';
   Object.assign(body, { link_mode: 'caller', rist_buffer_ms: 0, encryption_bits: 0 });
   if (!proto || d.encryption_bits === 'off') body.passphrase = '';

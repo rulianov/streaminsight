@@ -51,23 +51,23 @@ ALARMS: dict[str, tuple[int, str]] = {
     "RECEIVER_RESTART": (1, "Receiver restarted"),
     "SRT_DROPPED": (1, "SRT packets dropped"),
     "RIST_LOST": (1, "RIST packets lost"),
-    "TS_sync_loss": (1, "TS sync loss"),
-    "PAT_error": (1, "PAT error"),
-    "PMT_error": (1, "PMT error"),
-    "CC_error": (1, "Continuity errors"),
-    "PID_error": (1, "PID missing"),
+    "TS_SYNC_LOSS": (1, "TS sync loss"),
+    "PAT_ERROR": (1, "PAT error"),
+    "PMT_ERROR": (1, "PMT error"),
+    "CC_ERROR": (1, "Continuity errors"),
+    "PID_ERROR": (1, "PID missing"),
     "RECEIVER_BACKLOG": (2, "Receiver backlog"),
     "MDI_DELAY_FACTOR": (2, "MDI delay factor high"),
     "PCR_ACCURACY": (2, "PCR accuracy"),
-    "Transport_error": (2, "Transport errors"),
-    "CRC_error": (2, "CRC errors"),
-    "PCR_repetition_error": (2, "PCR repetition"),
-    "PCR_discontinuity_error": (2, "PCR discontinuity"),
-    "PTS_error": (2, "PTS repetition"),
+    "TRANSPORT_ERROR": (2, "Transport errors"),
+    "CRC_ERROR": (2, "CRC errors"),
+    "PCR_REPETITION_ERROR": (2, "PCR repetition"),
+    "PCR_DISCONTINUITY_ERROR": (2, "PCR discontinuity"),
+    "PTS_ERROR": (2, "PTS repetition"),
     "PCR_JITTER": (3, "PCR jitter"),
     "BITRATE": (3, "Bitrate out of range"),
-    "SDT_error": (3, "SDT error"),
-    "Unreferenced_PID": (3, "Unreferenced PID"),
+    "SDT_ERROR": (3, "SDT error"),
+    "UNREFERENCED_PID": (3, "Unreferenced PID"),
 }
 HEALTH = {
     "SERVICE_CRASH": "Service crashed",
@@ -1194,7 +1194,8 @@ def normalise(data: dict[str, Any], previous: dict[str, Any]) -> dict[str, Any]:
         if len(inputs) > 500 or not all(INPUT_ID.fullmatch(i) for i in inputs):
             raise ValueError(f"Rule “{name}”: invalid input selection")
         priorities = sorted({int(p) for p in data_rule.get("priorities") or [] if str(p) in ("1", "2", "3")})
-        codes = sorted({str(c) for c in data_rule.get("codes") or []})
+        # Stored alarm codes are upper case; rules saved before cycle 23 hold e.g. "CC_error" and are migrated here.
+        codes = sorted({str(c).upper() for c in data_rule.get("codes") or []})
         if len(codes) > 100 or not all(CODE.fullmatch(c) for c in codes):
             raise ValueError(f"Rule “{name}”: invalid alarm types")
         severity = data_rule.get("health_min_severity", "warning")

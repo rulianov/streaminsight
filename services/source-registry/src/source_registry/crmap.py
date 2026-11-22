@@ -30,7 +30,12 @@ COMPONENT_PASSPHRASE = "source-passphrase"
 
 FIELD_ORDER = tuple(f.name for f in fields(StreamConfig))
 INT_FIELDS = ("expected_bitrate_bps", "capture_seconds", "srt_latency_ms", "encryption_bits", "rist_buffer_ms")
-FLOAT_FIELDS = ("bitrate_tolerance_percent", "df_limit_ms", "pcr_jitter_limit_ms")
+FLOAT_FIELDS = ("bitrate_tolerance_percent", "df_limit_ms", "pcr_jitter_limit_ms", "pcr_repetition_limit_ms")
+# TR 101 290 settings (monolith cycle 23). Written to the spec only when they differ from these defaults, so a CRD that does not
+# list them yet (structural pruning) still round-trips every default input losslessly.
+TR_DEFAULTS = {"pcr_repetition_limit_ms": 40.0, "psi_profile": "atsc"}
+# Only mapped when the pinned streamscope baseline has them (BASELINE 1eab3b9 does not; a StreamConfig would reject the keys).
+HAS_TR = "psi_profile" in FIELD_ORDER
 BOOL_FIELDS = ("enabled", "pcr_accuracy_alarm")
 MAX_ID = 253
 MAX_TEXT = {"name": 4096, "url": 4096, "interface": 256}
@@ -92,6 +97,8 @@ def storable_problem(item: dict[str, Any]) -> str | None:
         return "connection mode must be caller or listener"
     if not isinstance(item.get("passphrase", ""), str):
         return "passphrase must be text"
+    if not isinstance(item.get("psi_profile", "atsc"), str):
+        return "psi_profile must be text"
     for key in BOOL_FIELDS:
         if key in item and type(item[key]) is not bool:
             return f"{key} must be true or false"
@@ -128,7 +135,7 @@ def to_spec(item: dict[str, Any], position: int, secret_name: str | None) -> dic
     }
     if secret_name:
         link["passphraseSecretRef"] = {"name": secret_name}
-    return {
+    spec = {
         "sourceId": item["id"],
         "displayName": item["name"],
         "url": item["url"],
@@ -145,6 +152,11 @@ def to_spec(item: dict[str, Any], position: int, secret_name: str | None) -> dic
         },
         "link": link,
     }
+    if HAS_TR and float(item.get("pcr_repetition_limit_ms", 40.0)) != TR_DEFAULTS["pcr_repetition_limit_ms"]:
+        spec["limits"]["pcrRepetitionLimitMs"] = float(item["pcr_repetition_limit_ms"])
+    if HAS_TR and item.get("psi_profile", "atsc") != TR_DEFAULTS["psi_profile"]:
+        spec["limits"]["psiProfile"] = item["psi_profile"]
+    return spec
 
 
 def from_spec(spec: dict[str, Any], make_saved: Callable[[], str] = saved) -> dict[str, Any]:
@@ -152,7 +164,7 @@ def from_spec(spec: dict[str, Any], make_saved: Callable[[], str] = saved) -> di
     Float fields come back as float, integer fields as int (design 3.1 number types)."""
     limits, link = spec.get("limits") or {}, spec.get("link") or {}
     ref = (link.get("passphraseSecretRef") or {}).get("name")
-    return {
+    item = {
         "id": spec["sourceId"],
         "name": spec.get("displayName", ""),
         "url": spec.get("url", ""),
@@ -170,6 +182,10 @@ def from_spec(spec: dict[str, Any], make_saved: Callable[[], str] = saved) -> di
         "encryption_bits": int(link.get("encryptionBits", 0)),
         "rist_buffer_ms": int(link.get("ristBufferMs", 0)),
     }
+    if HAS_TR:
+        item["pcr_repetition_limit_ms"] = float(limits.get("pcrRepetitionLimitMs", TR_DEFAULTS["pcr_repetition_limit_ms"]))
+        item["psi_profile"] = limits.get("psiProfile", TR_DEFAULTS["psi_profile"])
+    return item
 
 
 def values_equal(a: Any, b: Any) -> bool:

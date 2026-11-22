@@ -1447,6 +1447,19 @@
             accuracy alarm (CBR only)</label
           >
         </div>
+        <div class="field-row">
+          <label
+            >PCR repetition limit<select name="pcr_repetition_limit_ms">
+              <option value="40">40 ms · TR 101 290 (strict DVB)</option>
+              <option value="100">100 ms · ISO/IEC 13818-1 (ATSC)</option>
+            </select></label
+          ><label
+            >PSI profile<select name="psi_profile">
+              <option value="atsc">ATSC · SDT optional</option>
+              <option value="dvb">DVB · SDT required</option>
+            </select></label
+          >
+        </div>
         <label class="check"
           ><input name="enabled" type="checkbox" checked /> Enable
           monitoring</label

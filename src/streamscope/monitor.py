@@ -21,7 +21,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from .analyzer import SrtDeframer, TsAnalyzer, strip_rtp
+from .analyzer import (DEFAULT_PSI_PROFILE, PID_TIMEOUT_S, PSI_PROFILES, SrtDeframer, TsAnalyzer, strip_rtp)
+from .timing import PCR_DVB_INTERVAL_MS, PCR_REPETITION_LIMITS_MS
 from .media import _showinfo
 from .health import HealthSampler
 from .notify import Notifier
@@ -51,6 +52,10 @@ class StreamConfig:
     passphrase: str = ""
     encryption_bits: int = 0
     rist_buffer_ms: int = 0
+    # TR 101 290 settings (cycle 23): PCR_repetition_error limit (40 ms strict DVB or 100 ms ISO/IEC 13818-1) and the
+    # PSI profile ("atsc": no SDT required; "dvb": an absent SDT is an SDT_error).
+    pcr_repetition_limit_ms: float = PCR_DVB_INTERVAL_MS
+    psi_profile: str = DEFAULT_PSI_PROFILE
 
 
 SO_TIMESTAMPNS = getattr(
@@ -73,6 +78,17 @@ THUMBNAIL_SLOTS = threading.BoundedSemaphore(2)
 THUMBNAIL_SECONDS = 5.0
 THUMBNAIL_INTERVAL_S = 1.0
 HISTORY_SECONDS = 3600
+# Alarm events: at most one per (code, PID) every ALARM_REPEAT_S; repeats inside the window are summarised (count and,
+# for counting alarms, the summed value) in the next event, or in a trailing event when the window ends (cycle 23 A10).
+ALARM_REPEAT_S = 10.0
+# Codes whose value is a count of things that happened (packets, errors); their suppressed values add up.
+COUNTED_ALARMS = {"PACKET_LOSS", "RECEIVER_DROPS", "SRT_DROPPED", "RIST_LOST", "TS_SYNC_LOSS", "PAT_ERROR", "CC_ERROR",
+                  "PMT_ERROR", "TRANSPORT_ERROR", "CRC_ERROR", "PCR_REPETITION_ERROR", "PCR_DISCONTINUITY_ERROR",
+                  "PTS_ERROR", "SDT_ERROR"}
+# Active alarm state (in memory, cycle 23 Q2): a condition is raised once it has been reported for ACTIVE_RAISE_S
+# without a clean gap of ACTIVE_CLEAR_S, and cleared after ACTIVE_CLEAR_S without a report. Event history is unchanged.
+ACTIVE_RAISE_S = 2.0
+ACTIVE_CLEAR_S = 10.0
 # FFmpeg cannot decode these from TS, so no preview is attempted.
 UNDECODABLE_VIDEO = {"av1": "AV1 in TS: FFmpeg has no TS demuxer support for AV1",
                      "jpegxs": "JPEG XS: no decoder in the installed FFmpeg"}
@@ -394,7 +410,12 @@ class StreamWorker(threading.Thread):
         self.capture_dir = capture_dir
         self.stop_event = threading.Event()
         self.network = urlparse(config.url).scheme.lower() in {"udp", "rtp"}
-        self.analyzer = TsAnalyzer(network=self.network)
+        limit = config.pcr_repetition_limit_ms
+        self.analyzer = TsAnalyzer(
+            network=self.network,
+            pcr_repetition_limit_ms=limit if limit in PCR_REPETITION_LIMITS_MS else PCR_DVB_INTERVAL_MS,
+            psi_profile=config.psi_profile if config.psi_profile in PSI_PROFILES else DEFAULT_PSI_PROFILE,
+        )
         self.history: deque[dict[str, Any]] = deque(maxlen=HISTORY_SECONDS)
         self.minute_pids: dict[int, list[float]] = {}
         self.minute_started = time.time()
@@ -431,7 +452,13 @@ class StreamWorker(threading.Thread):
         self.ring: deque[tuple[float, bytes]] = deque()
         self.lock = threading.Lock()
         self.last_sample: dict[str, Any] = self.analyzer.snapshot()
-        self.last_alarm: dict[str, float] = {}
+        self.last_alarm: dict[tuple[str, int | None], float] = {}
+        # (code, pid) -> repeats suppressed since the last stored event: count, summed value, first/last time, last args
+        self.suppressed: dict[tuple[str, int | None], dict[str, Any]] = {}
+        # (code, pid) -> condition episode for the active alarm state (see ACTIVE_RAISE_S)
+        self.conditions: dict[tuple[str, int | None], dict[str, Any]] = {}
+        self.pid_missing: dict[int, float] = {}
+        self.pid_unreferenced: list[int] = []
         self.scte35_index = 0
 
     def stop(self) -> None:
@@ -1092,6 +1119,8 @@ class StreamWorker(threading.Thread):
             self.history.clear()
         self.minute_pids, self.minute_started = {}, time.time()
         self.last_alarm.clear()
+        self.suppressed.clear()
+        self.conditions.clear()
 
     def _check_alarms(self, previous: dict[str, Any], current: dict[str, Any]) -> None:
         if current.get("socket_drops", 0) > 0:
@@ -1163,6 +1192,24 @@ class StreamWorker(threading.Thread):
                 value=net["pcr_ac_ns"],
                 pid=self.analyzer.pcr_pid,
             )
+        presence = self.analyzer.pid_presence(time.time())
+        self.pid_missing, self.pid_unreferenced = presence["missing"], presence["unreferenced"]
+        for pid, age in sorted(self.pid_missing.items()):
+            self._alarm(
+                1,
+                "PID_ERROR",
+                f"No packets for {age:.1f} s on {self._pid_label(pid)}, which the PMT references "
+                f"(TR 101 290 1.6; limit {PID_TIMEOUT_S:g} s for video and audio)",
+                value=age,
+                pid=pid,
+            )
+        for pid in self.pid_unreferenced[:5]:
+            self._alarm(
+                3,
+                "UNREFERENCED_PID",
+                f"PID {pid} (0x{pid:04X}) carries packets but no PAT/PMT references it (TR 101 290 3.4)",
+                pid=pid,
+            )
         before = {item["code"]: item["count"] for item in previous.get("tr101290", [])}
         for item in current.get("tr101290", []):
             delta = item["count"] - before.get(item["code"], 0)
@@ -1210,6 +1257,9 @@ class StreamWorker(threading.Thread):
                     f"{expected / 1e6:.2f} Mb/s by {error:.1f}%",
                     value=current["bitrate_bps"],
                 )
+        now = time.time()
+        self._flush_suppressed(now)
+        self._expire_conditions(now)
 
     def _pid_label(self, pid: int | None) -> str:
         if pid is None:
@@ -1227,10 +1277,82 @@ class StreamWorker(threading.Thread):
     ) -> None:
         self._maybe_trigger("alarm", code, priority)
         now = time.time()
-        if now - self.last_alarm.get((code, pid), 0) < 10:
+        key = (code, pid)
+        self._observe(key, priority, message, now)
+        if now - self.last_alarm.get(key, 0) < ALARM_REPEAT_S:
+            held = self.suppressed.get(key)
+            if held is None:
+                held = self.suppressed[key] = {"count": 0, "value": 0, "first": now}
+            held["count"] += 1
+            if code in COUNTED_ALARMS and isinstance(value, (int, float)):
+                held["value"] += value
+            held.update(last=now, priority=priority, message=message, last_value=value)
             return
-        self.last_alarm[(code, pid)] = now
+        held = self.suppressed.pop(key, None)
+        if held:
+            since = f"+{held['count']} repeat(s) since the previous alarm {now - self.last_alarm.get(key, now):.0f} s ago"
+            if code in COUNTED_ALARMS and isinstance(value, (int, float)):
+                value = value + held["value"]
+                message += f" ({since}; {value:g} in total)"
+            else:
+                message += f" ({since})"
+        self.last_alarm[key] = now
         self.store.alarm(self.config.id, priority, code, message, pid=pid, value=value)
+
+    def _flush_suppressed(self, now: float) -> None:
+        """Store the summary of repeats that stopped inside their rate-limit window; otherwise they would be lost."""
+        for key, held in list(self.suppressed.items()):
+            if now - self.last_alarm.get(key, 0) < ALARM_REPEAT_S:
+                continue
+            del self.suppressed[key]
+            code, pid = key
+            span = held["last"] - held["first"]
+            counted = code in COUNTED_ALARMS and isinstance(held["last_value"], (int, float))
+            value = held["value"] if counted else held["last_value"]
+            total = f"; {value:g} in total" if counted else ""
+            self.last_alarm[key] = now
+            self.store.alarm(
+                self.config.id,
+                held["priority"],
+                code,
+                f"{held['message']} ({held['count']} repeat(s) over {span:.0f} s after the previous alarm{total})",
+                pid=pid,
+                value=value,
+            )
+
+    def _observe(self, key: tuple[str, int | None], priority: int, message: str, now: float) -> None:
+        condition = self.conditions.get(key)
+        if condition is None or now - condition["last"] >= ACTIVE_CLEAR_S:
+            condition = self.conditions[key] = {"code": key[0], "pid": key[1], "since": now, "count": 0,
+                                                "raised_at": None}
+        condition.update(last=now, priority=priority, message=message)
+        condition["count"] += 1
+        if condition["raised_at"] is None and now - condition["since"] >= ACTIVE_RAISE_S - 1e-3:
+            condition["raised_at"] = now
+
+    def _expire_conditions(self, now: float) -> None:
+        for key, condition in list(self.conditions.items()):
+            if now - condition["last"] >= ACTIVE_CLEAR_S:
+                del self.conditions[key]
+
+    def active_alarms(self, now: float | None = None) -> list[dict[str, Any]]:
+        """Conditions raised now: reported for ACTIVE_RAISE_S and not yet clean for ACTIVE_CLEAR_S (cycle 23 A10)."""
+        now = time.time() if now is None else now
+        rows = [
+            {
+                "code": c["code"],
+                "pid": c["pid"],
+                "priority": c["priority"],
+                "message": c["message"],
+                "since": round(c["since"], 3),
+                "last_seen": round(c["last"], 3),
+                "raised_at": round(c["raised_at"], 3),
+                "reports": c["count"],
+            }
+            for c in list(self.conditions.values())
+            if c["raised_at"] is not None and now - c["last"] < ACTIVE_CLEAR_S
+        ]
+        return sorted(rows, key=lambda r: (r["priority"], r["since"], r["code"], r["pid"] if r["pid"] is not None else -1))
 
     def capture(self, name: str | None = None) -> Path:
         self.capture_dir.mkdir(parents=True, exist_ok=True)
@@ -1676,6 +1798,9 @@ class StreamWorker(threading.Thread):
                 for pid, info in self.analyzer.streams.items()
                 if info.get("kind") == "scte35"
             ),
+            "active_alarms": self.active_alarms(),
+            "pid_missing": dict(self.pid_missing),
+            "pid_unreferenced": list(self.pid_unreferenced),
             "srt_tool": self.srt_tool or None,
             "srt": (
                 self.srt_stats.summary
@@ -1846,6 +1971,17 @@ class MonitorManager:
                 "expected bitrate is in bit/s: values below 100 kb/s are almost certainly a unit mistake "
                 "(enter 0 to disable the bitrate alarm)"
             )
+        if "pcr_repetition_limit_ms" in data and (
+            type(data["pcr_repetition_limit_ms"]) not in (int, float)
+            or data["pcr_repetition_limit_ms"] not in PCR_REPETITION_LIMITS_MS
+        ):
+            raise ValueError(
+                "PCR repetition limit must be 40 ms (TR 101 290, strict DVB) or 100 ms (ISO/IEC 13818-1)"
+            )
+        if "pcr_repetition_limit_ms" in data:
+            config.pcr_repetition_limit_ms = float(config.pcr_repetition_limit_ms)
+        if "psi_profile" in data and data["psi_profile"] not in PSI_PROFILES:
+            raise ValueError("PSI profile must be 'atsc' (SDT optional) or 'dvb' (SDT required)")
         if "capture_seconds" in data and not 10 <= config.capture_seconds <= 600:
             raise ValueError("rolling capture must be between 10 and 600 seconds")
         if "srt_latency_ms" in data:

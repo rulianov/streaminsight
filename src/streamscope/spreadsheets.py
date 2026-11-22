@@ -18,7 +18,7 @@ MAX_ROWS = 1000
 COLUMNS = tuple(field.name for field in fields(StreamConfig) if field.name != "passphrase")
 BOOL_COLUMNS = {"enabled", "pcr_accuracy_alarm"}
 INT_COLUMNS = {"expected_bitrate_bps", "capture_seconds", "srt_latency_ms", "encryption_bits", "rist_buffer_ms"}
-FLOAT_COLUMNS = {"bitrate_tolerance_percent", "df_limit_ms", "pcr_jitter_limit_ms"}
+FLOAT_COLUMNS = {"bitrate_tolerance_percent", "df_limit_ms", "pcr_jitter_limit_ms", "pcr_repetition_limit_ms"}
 
 
 def _value(column: str, value: Any) -> Any:

@@ -4,17 +4,25 @@ from typing import Any
 
 MAX_LOCATIONS = 25
 
+# PCR limits shared with analyzer.TsAnalyzer (TR 101 290 2.3a/2.3b, ISO/IEC 13818-1 2.7.2).
+PCR_DVB_INTERVAL_MS = 40.0          # TR 101 290 2.3a PCR_repetition_error (strict DVB; the default)
+PCR_ISO_MAX_INTERVAL_MS = 100.0     # ISO/IEC 13818-1 maximum PCR interval (per-input option, e.g. ATSC feeds)
+PCR_REPETITION_LIMITS_MS = (PCR_DVB_INTERVAL_MS, PCR_ISO_MAX_INTERVAL_MS)
+PCR_DISCONTINUITY_MS = 100.0        # TR 101 290 2.3b: a PCR step outside 0..100 ms without discontinuity_indicator
+
 # code -> (priority, parameter, unit, limit, explanation)
 CHECKS: dict[str, tuple[int, str, str, float | None, str]] = {
-    "PCR_INTERVAL_40MS": (3, "PCR repetition interval", "ms", 40,
-        "PCR interval is above 40 ms. DVB/ETSI TR 101 290 and SCTE recommend a PCR at least every 40 ms. Longer gaps "
-        "make receiver clock recovery (PLL) less stable, which shows up as jitter, audio drift or flicker on analogue "
-        "outputs. Fix: lower the encoder/mux PCR period (20-35 ms)."),
-    "PCR_REPETITION": (2, "PCR repetition interval", "ms", 100,
-        "PCR interval is above 100 ms (TR 101 290 2.3a PCR_repetition_error; ISO/IEC 13818-1 maximum). Decoders can "
-        "lose clock lock, causing freezes, audio clicks or resynchronisation. Typical causes: mux misconfiguration, "
-        "PCR PID starvation or bursty IP delivery."),
-    "PCR_DISCONTINUITY": (2, "PCR jump", "ms", 100,
+    "PCR_INTERVAL_40MS": (3, "PCR repetition interval", "ms", PCR_DVB_INTERVAL_MS,
+        "PCR interval is above 40 ms but within this input's 100 ms limit. TR 101 290 2.3a (DVB) and SCTE require a "
+        "PCR at least every 40 ms; ISO/IEC 13818-1 (and ATSC) allow 100 ms. Longer gaps make receiver clock recovery "
+        "(PLL) less stable, which shows up as jitter, audio drift or flicker on analogue outputs. Fix: lower the "
+        "encoder/mux PCR period (20-35 ms)."),
+    "PCR_REPETITION": (2, "PCR repetition interval", "ms", PCR_DVB_INTERVAL_MS,
+        "PCR interval is above the input's PCR repetition limit: 40 ms by default (TR 101 290 2.3a "
+        "PCR_repetition_error, strict DVB) or 100 ms when the input is set to the ISO/IEC 13818-1 maximum. Decoders "
+        "can lose clock lock, causing freezes, audio clicks or resynchronisation. Typical causes: mux "
+        "misconfiguration, PCR PID starvation or bursty IP delivery."),
+    "PCR_DISCONTINUITY": (2, "PCR jump", "ms", PCR_DISCONTINUITY_MS,
         "PCR jumped (backwards or by more than 100 ms) without discontinuity_indicator (TR 101 290 2.3b). The decoder "
         "sees a clock error and must re-lock its STC: black or frozen frames and A/V glitches. At splice points the "
         "splicer must set discontinuity_indicator or keep PCR continuous."),
@@ -23,7 +31,8 @@ CHECKS: dict[str, tuple[int, str, str, float | None, str]] = {
         "(TR 101 290 2.4 PCR_accuracy_error). Caused by re-multiplexing without PCR restamping or by jitter added "
         "before PCR stamping. Receivers see it as clock jitter. Only valid for constant-bitrate TS."),
     "PTS_REPETITION": (2, "PTS repetition interval", "ms", 700,
-        "No PTS on this PID for more than 700 ms (TR 101 290 2.5 PTS_error). The decoder has nothing to present on "
+        "No PTS on this video or audio PID for more than 700 ms (TR 101 290 2.5 PTS_error; subtitle, teletext and "
+        "private-data PIDs are sporadic and not checked). The decoder has nothing to present on "
         "time: frozen video or muted audio. Caused by encoder stalls, missing packets or gaps in the source."),
     "TIMESTAMP_DISCONTINUITY": (3, "DTS jump", "ms", 1000,
         "Decode timestamp jumped backwards or forward by more than 1 s. Expected at splice points and source "
@@ -62,8 +71,9 @@ CHECKS: dict[str, tuple[int, str, str, float | None, str]] = {
 
 
 class TimingDiagnostics:
-    def __init__(self) -> None:
+    def __init__(self, limits: dict[str, float] | None = None) -> None:
         self.items: dict[tuple[str, int | None], dict[str, Any]] = {}
+        self.limits = dict(limits or {})  # per-input limits that replace CHECKS' default in the report
 
     def record(self, code: str, pid: int | None, packet: int, stream_time: float | None, value: float,
                expected: float | None = None, higher_is_worse: bool = True) -> None:
@@ -86,6 +96,7 @@ class TimingDiagnostics:
         rows = []
         for (code, pid), item in self.items.items():
             priority, parameter, unit, limit, explanation = CHECKS[code]
+            limit = self.limits.get(code, limit)
             rows.append({"code": code, "priority": priority, "parameter": parameter, "pid": pid, "unit": unit,
                          "limit": limit, "count": item["count"], "worst": item["worst"],
                          "locations": item["locations"], "explanation": explanation})
