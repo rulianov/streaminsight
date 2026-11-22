@@ -253,6 +253,22 @@ class PgStore:
                 params.append(value)
         return self.qd(sql + " ORDER BY ts DESC, id DESC LIMIT %s", (*params, limit))
 
+    def coverage(self, start: float, end: float, node: str | None = None, max_events: int = 20000) -> dict[str, Any]:
+        """Cycle 22: monitoring health for live-stream reports (design 3.3 "Monitoring health"): events in [start, end) oldest first (the monolith
+        reads its `events` table the same way) and host CPU p95/max and memory max over `host_samples`, all nodes and per node. p95 is
+        percentile_disc(0.95): the value at index ceil(0.95 n) - 1 of the sorted samples, the monolith report's `_p95`."""
+        where, args = ("ts >= %s AND ts < %s", [start, end])
+        if node:
+            where += " AND node = %s"
+            args.append(node)
+        events = self.qd(f"SELECT ts, severity, source, code, message, node FROM events WHERE {where} ORDER BY ts, id LIMIT %s",
+                         (*args, max_events + 1))
+        stats = "percentile_disc(0.95) WITHIN GROUP (ORDER BY cpu) AS cpu_p95, max(cpu) AS cpu_max, max(memory) AS memory_max, count(cpu) AS n"
+        total = self.qd(f"SELECT {stats} FROM host_samples WHERE {where}", tuple(args))[0]
+        nodes = self.qd(f"SELECT node, {stats} FROM host_samples WHERE {where} GROUP BY node ORDER BY node", tuple(args))
+        return {"events": events[:max_events], "events_truncated": len(events) > max_events, "host": {**total, "n": int(total["n"] or 0)},
+                "nodes": [{**n, "n": int(n["n"] or 0)} for n in nodes]}
+
     def last_sample_ts(self, node: str) -> float | None:
         r = self.q("SELECT last_sample_ts FROM nodes WHERE node = %s", (node,))
         return r[0][0] if r else None

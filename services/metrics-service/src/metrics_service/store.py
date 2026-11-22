@@ -331,6 +331,7 @@ class PgStore:
             with c.transaction():
                 c.execute(f"SELECT pg_advisory_xact_lock(hashtext('metrics-service-migrate-{self.schema}'))")
                 c.execute(S.SCHEMA_SQL)
+                c.execute(reports_schema())             # step 2 (cycle 22): report_15m, report_intervals, report_meta; expand only
             return int(c.execute("SELECT max(v) FROM schema_version").fetchone()[0])
 
     def drop_schema(self) -> None:
@@ -553,6 +554,7 @@ class PgStore:
     def purge(self, stream_id: str | None) -> dict[str, int]:
         """Every tier and origin (cycle 11 owner contract with the confirmation field). stream_id None = all."""
         deleted: dict[str, int] = {}
+        self.tl.report_purge = None
         with self._conn() as c:
             key = None
             if stream_id is not None:
@@ -566,15 +568,28 @@ class PgStore:
                     c.execute(f"TRUNCATE {t}")
                 else:
                     deleted[t] = c.execute(f"DELETE FROM {t} WHERE source_key = %s", (key,)).rowcount
+            report = {}                                 # cycle 22: report aggregates, returned under their own key (the `deleted` keys stay as they were)
+            for t in ("report_15m", "report_intervals"):
+                report[t] = c.execute(f"DELETE FROM {t}" + (" WHERE source_key = %s" if key is not None else ""), (key,) if key is not None else ()).rowcount
+            self.tl.report_purge = report               # per request thread; the API adds it as `report_aggregates_deleted`
             if key is None:
+                c.execute("DELETE FROM report_meta")
                 c.execute("UPDATE sources SET record_origin = NULL, record_ts = NULL, last_boot = NULL")
             else:
+                c.execute("DELETE FROM report_meta WHERE key IN (%s, %s)", (f"bf:{stream_id}", f"bf_lo:{stream_id}"))     # nothing left to backfill
+                c.execute("INSERT INTO report_meta (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                          (f"live:{stream_id}", float(int(self.clock() // 900) * 900)))                                # the live rollup resumes now
                 c.execute("UPDATE sources SET record_origin = NULL, record_ts = NULL, last_boot = NULL WHERE source_key = %s", (key,))
         return deleted
 
     @staticmethod
     def _count_all(c: psycopg.Connection, table: str) -> int:
         return c.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+def reports_schema() -> str:
+    from .reports import SCHEMA_SQL
+    return SCHEMA_SQL
 
 
 def finite(value: Any) -> bool:

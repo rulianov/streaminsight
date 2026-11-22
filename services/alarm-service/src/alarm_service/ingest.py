@@ -232,6 +232,7 @@ class Ingest:
                 self.force_resync.set()
         if now - self.last_prune >= PRUNE_EVERY_S:
             self.last_prune = now
+            self.refresh_counts(now)                          # cycle 22: snapshot the report counts BEFORE the prune drops their rows
             pruned = self.store.prune(self.cfg.retention_days)
             if pruned:
                 log("alarms.pruned", count=pruned)
@@ -242,6 +243,13 @@ class Ingest:
             self.metrics.set("antientropy_mismatched_blocks", self.synced_changed)
             self.synced_changed = 0
             self.antientropy.run()
+
+    def refresh_counts(self, now: float) -> None:
+        try:
+            out = self.store.refresh_counts(now, self.cfg.retention_days, getattr(self.cfg, "counts_retention_days", 400))
+            log("alarms.counts_refreshed", **{k: v for k, v in out.items() if k != "ranges"})
+        except psycopg.Error as exc:                            # never stop the ingest for the report counts
+            log("alarms.counts_failed", level="warning", error=str(exc).strip()[:200])
 
     def publish_status(self) -> None:
         info = self.source.stream_info()

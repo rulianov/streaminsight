@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (cycle 22 W5; version assigned at merge, design 1.2.0)
+- `POST /v1/notifications/deliver` (report-service only; 403 when it came through the Gateway): one report mail per email destination with
+  attachments (base64, at most 4 MB decoded, body at most 6 MB), the monolith's `Notifier.send_report`: disabled / unknown destinations are
+  errors, `to` = one test address, the destination's minimum interval is kept, every send is a delivery of kind `report`.
+- `GET /v1/notifications/settings` also returns `instance_name`, `public_url` and `email_destinations` ([{id, name, enabled}], no secrets).
+- `notify_vendored.py` regenerated from main c3edee3 (`build_message(..., attachments=())`); the AST identity test passes.
+
 ## 1.1.0
 Email destinations (cycle 17, design `docs/email-notification-design.md`, monolith streamscope 0.15.0). Additive API, new channel type; every 1.0.x settings row and event is read unchanged.
 - New destination type `email`: plain SMTP (STARTTLS, TLS or none; account sign-in or relay by address) or Microsoft 365 through Graph `sendMail` (application permission `Mail.Send`).

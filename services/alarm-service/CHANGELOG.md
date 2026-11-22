@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (cycle 22 W5; version assigned at merge, design 1.2.0)
+- `GET /v1/alarms/counts?sources=&from=&to=[&reasons=1]`: alarm counts per source, 15-minute bucket, code and priority (the monolith report
+  rollup's GROUP BY), plus the input-state alarms report-service needs for outage reasons. New table `alarm_counts_15m` (schema step 2, expand
+  only) snapshots the counts hourly before the prune, so reports cover 400 days (AL_COUNTS_RETENTION_DAYS) while alarm rows stay 30 days.
+
 ## 1.1.2
 Same observability and budget changes as metrics-service 1.1.2 (docs/cycle14-fix-tg10.md section 2b): `http_503_total`, `http_503_seconds`, `http_503_by_reason_total{reason}`,
 headers `X-SI-Handler-Ms` / `X-SI-Accept-Delay-Ms`, wait budget starting at accept(), /readyz ready while the pool is busy. Chart 0.2.2.

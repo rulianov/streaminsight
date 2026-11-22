@@ -35,6 +35,7 @@ config:
   subjectFilter: "si.v1.scte35.>"
   resyncSubject: si.v1.legacy.bridge.resync.scte35      # core request-reply, never in a stream
   retentionDays: 30           # = `retention_days` of the staging config (/api/status); the tester verifies it
+  countsRetentionDays: 400    # cycle 22: scte35_counts_15m (15-minute counts for live-stream reports, kept beyond the 30-day rows)
   # First start only: "first" replays the retained EVENTS stream (the ts-analysis file events published since the cycle 6 tests, which closes
   # the cycle 6 gap); "new" skips it. Ignored once the ingest has a stored cursor.
   ingestStart: first

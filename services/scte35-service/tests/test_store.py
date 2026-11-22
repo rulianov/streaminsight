@@ -57,8 +57,8 @@ class Store(unittest.TestCase):
         return self.store.apply_batch(ops, len(ops))
 
     def test_migrate_is_idempotent_and_sets_the_sequence_base(self):
-        self.assertEqual(self.store.migrate(), 1)
-        self.assertEqual(self.store.migrate(), 1)
+        self.assertEqual(self.store.migrate(), 2)          # cycle 22: step 2 (scte35_counts_15m)
+        self.assertEqual(self.store.migrate(), 2)
         self.put(analysis_event_env(1000007, 0, sample_event(self.t), ts=self.t))
         self.assertEqual(self.store.v1_events({"since": 0, "until": time.time() + 60}, 10, None)[0]["id"], 1_000_000_000)
         other = make_store(id_base=5_000_000_000)

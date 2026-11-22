@@ -7,7 +7,7 @@ from __future__ import annotations
 import time
 from datetime import datetime, timezone
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 1             # step 1; step 2 (cycle 22 report tables) is reports.SCHEMA_SQL, applied by PgStore.migrate after this one
 
 NETWORK_COLUMNS = ("iat_jitter_ms", "iat_max_ms", "df_ms", "mlr_pps", "loss_ts_packets", "pcr_oj_ms", "pcr_ac_ns", "pcr_drift_ppm",
                    "rtp_jitter_ms", "receiver_lag_ms", "sample_interval_s", "socket_drops", "socket_drops_total", "telemetry_drops",

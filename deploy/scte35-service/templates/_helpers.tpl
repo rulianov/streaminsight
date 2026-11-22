@@ -43,6 +43,7 @@ seccompProfile: { type: RuntimeDefault }
 - { name: SC_DB_SCHEMA, value: {{ .Values.database.schema | quote }} }
 - { name: SC_ID_BASE, value: {{ .Values.config.idBase | int64 | quote }} }
 - { name: SC_RETENTION_DAYS, value: {{ .Values.config.retentionDays | quote }} }
+- { name: SC_COUNTS_RETENTION_DAYS, value: {{ .Values.config.countsRetentionDays | default 400 | quote }} }
 - { name: SC_VERSION, value: {{ .Chart.AppVersion | quote }} }
 - { name: SC_NATS_URL, value: {{ .Values.config.natsUrl | quote }} }
 - { name: SC_STREAM, value: {{ .Values.config.stream | quote }} }

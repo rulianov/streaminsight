@@ -119,6 +119,16 @@ partitions:
     requests: { cpu: "50m", memory: 64Mi }
     limits: { memory: 256Mi }
 
+# --- Report aggregates (cycle 22, 1.2.0) ------------------------------------------------------------------------------
+# report_15m / report_intervals (schema step 2) are computed by the rollup CronJob after the 1-minute rollup, within its budget, from samples_1s with the
+# vendored monolith state.py; the first run backfills the raw rows already stored (8 days), newest first, resumable. Read by report-service through
+# GET /v1/reports/{states,aggregates,sources,status} (cluster-internal: the route below does not claim /v1/reports).
+reports:
+  enabled: true
+  retentionDays: 400          # report rows (the monolith's report_retention_days)
+  lagSeconds: 90              # a quarter hour is rolled up once it ended this long ago
+  maxWindows: 672             # live quarter hours per source per run (7 days: catches up after a long stop)
+
 # --- Gateway route (strangler) ---------------------------------------------------------------------------------------
 # DEFAULT FALSE: the history paths /api/streams/{id}/bitrates|srt|series reach the UI through probe-gateway's route (cycle 11) and its
 # config.historyUrl, NOT through this route. This route claims only Exact /api/metrics and PathPrefix /v1/metrics. Deploy, run the gates and the

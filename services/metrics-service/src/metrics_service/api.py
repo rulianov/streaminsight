@@ -21,6 +21,7 @@ import psycopg
 import psycopg_pool
 from streamscope.app import ApiHandler, history_window
 
+from . import reports
 from . import schema as S
 from .config import Config
 from .http_client import HttpClient, Unavailable
@@ -264,6 +265,12 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._v1_series(path.split("/")[4], query)
             elif path == "/v1/metrics/stats":
                 self._stats()
+            elif path in ("/v1/reports/data", "/v1/reports/states", "/v1/reports/aggregates"):
+                self._report_data(path.rsplit("/", 1)[-1], query)
+            elif path == "/v1/reports/status":
+                self._report_status()
+            elif path == "/v1/reports/sources":
+                self._json({"sources": ctx.store.source_ids()})          # every source with telemetry (report-service pages "all inputs" by it)
             elif path.startswith("/v1/"):
                 self._json({"error": "not found"}, 404)
             else:
@@ -289,6 +296,29 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             rows = ctx.store.metric_series(source_id, since, int(step), until)
             self._json({"source_id": source_id, "step_s": int(step), "fields": fields,
                         "rows": [[r["t"]] + [r[f] for f in fields] for r in rows]})
+
+        def _report_data(self, kind: str, query: dict[str, str]) -> None:
+            """Cycle 22 (cluster-internal, read by report-service): report intervals and 15-minute rows with the live tail (design 5.2).
+            `step` other than 900 is refused (the aggregation to hours/days in a zone is report-service's)."""
+            if query.get("step") not in (None, "", "900"):
+                raise ValueError("step must be 900 (15-minute rows)")
+            start, end = reports.parse_range(query)
+            parts = {"data": ("intervals", "buckets"), "states": ("intervals",), "aggregates": ("buckets",)}[kind]
+            out = reports.report_data(ctx.store, reports.parse_sources(query.get("sources")), start, end, parts=parts)
+            if kind == "states":
+                out.pop("buckets")
+            elif kind == "aggregates":
+                out.pop("intervals")
+                out.pop("last_sample")
+            self._json({"from": start, "to": end, "step": 900, **out})
+
+        def _report_status(self) -> None:
+            with ctx.store._conn() as conn:
+                state = reports.backfill_state(conn, time.time())
+                first = conn.execute("SELECT min(start) FROM report_intervals").fetchone()[0]
+                cursors = conn.execute("SELECT min(value), max(value) FROM report_meta WHERE key LIKE 'live:%'").fetchone()
+            self._json({"backfill": state, "data_from": first, "live_cursor_min": cursors[0], "live_cursor_max": cursors[1],
+                        "retention_days": ctx.cfg.report_retention_days, "enabled": ctx.cfg.report_enabled})
 
         def _stats(self) -> None:
             stats = ctx.store.stats()
@@ -325,7 +355,9 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 stream_id = data.get("stream_id")
                 if scope == "stream" and (not isinstance(stream_id, str) or not stream_id or "\x00" in stream_id):
                     raise ValueError("select an input")
-                self._json({"deleted": ctx.store.purge(stream_id if scope == "stream" else None)})
+                deleted = ctx.store.purge(stream_id if scope == "stream" else None)
+                report = getattr(ctx.store.tl, "report_purge", None)
+                self._json({"deleted": deleted, **({"report_aggregates_deleted": report} if report is not None else {})})
             else:
                 self._json({"error": "not found"}, 404)
 

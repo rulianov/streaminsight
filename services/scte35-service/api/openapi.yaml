@@ -101,6 +101,15 @@ paths:
       responses:
         "200": {description: '{"deleted":{"scte35":n},"note":"..."} (idempotent)'}
         "400": {description: bad body}
+  /v1/scte35/counts:
+    get:
+      summary: "Cycle 22 (report-service): live SCTE-35 events counted per source, 15-minute bucket and command for from <= ts < to; buckets older than the event retention come from scte35_counts_15m (400 days)"
+      parameters:
+        - {name: sources, in: query, schema: {type: string}, description: 'comma separated, at most 500; omitted = all'}
+        - {name: from, in: query, required: true, schema: {type: number}}
+        - {name: to, in: query, required: true, schema: {type: number}}
+        - {name: step, in: query, schema: {type: integer, enum: [900]}}
+      responses: {"200": {description: '{from, to, step: 900, columns: [source, bucket, command, n], rows}'}, "400": {description: bad parameter}}
   /healthz: {get: {summary: liveness, responses: {"200": {description: '{"status":"ok"}'}}}}
   /readyz: {get: {summary: the database answers, responses: {"200": {description: ready}, "503": {description: not ready}}}}
   /metrics: {get: {summary: Prometheus text, responses: {"200": {description: ok}}}}

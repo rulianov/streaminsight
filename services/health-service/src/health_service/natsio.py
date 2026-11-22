@@ -22,9 +22,9 @@ class Publisher(Protocol):
 
 class KvWatcher(threading.Thread):
     def __init__(self, url: str, nodes: NodeCache, feed: SourceFeed, node_bucket: str, state_bucket: str, bridge_bucket: str, bridge_key: str,
-                 name: str = "health-service") -> None:
+                 name: str = "health-service", detail_bucket: str = "SOURCE_DETAIL") -> None:
         super().__init__(name="kv-watch", daemon=True)
-        self.url, self.nodes, self.feed = url, nodes, feed
+        self.url, self.nodes, self.feed, self.detail_bucket = url, nodes, feed, detail_bucket
         self.node_bucket, self.state_bucket, self.bridge_bucket, self.bridge_key, self.client_name = node_bucket, state_bucket, bridge_bucket, bridge_key, name
         self.halt = threading.Event()
         self.connected = False
@@ -50,7 +50,7 @@ class KvWatcher(threading.Thread):
                 js = nc.jetstream()
                 self.connected = True
                 log("kv.connected")
-                await asyncio.gather(self._watch_nodes(js, nc), self._watch_state(js, nc), self._watch_bridge(js, nc))
+                await asyncio.gather(self._watch_nodes(js, nc), self._watch_state(js, nc), self._watch_bridge(js, nc), self._watch_detail(js, nc))
             except Exception as exc:                               # noqa: BLE001
                 log("kv.watch_failed", level="warning", error=type(exc).__name__)
             finally:
@@ -106,6 +106,26 @@ class KvWatcher(threading.Thread):
             self.feed.synced = True
         log("kv.watching", bucket=self.state_bucket)
         await self._updates(watcher, nc, handle, synced)
+
+    async def _watch_detail(self, js: Any, nc: Any) -> None:
+        """Containers C3: SOURCE_DETAIL is optional (created by the platform step; an empty name disables it). A missing bucket never stops
+        the other watches: retried every 30 s, over-size states then keep `truncated` (the UI shows them without per-PID detail)."""
+        if not self.detail_bucket:
+            return
+        while not self.halt.is_set() and not nc.is_closed:
+            try:
+                kv = await js.key_value(self.detail_bucket)
+                watcher = await kv.watchall()
+            except Exception as exc:                               # noqa: BLE001 - bucket not created yet
+                log("kv.detail_unavailable", level="warning", bucket=self.detail_bucket, error=type(exc).__name__)
+                await asyncio.sleep(30.0)
+                continue
+
+            def handle(entry: Any) -> None:
+                self.feed.on_detail(entry.key, None if entry.operation in ("DEL", "PURGE") or not entry.value else json.loads(entry.value))
+            log("kv.watching", bucket=self.detail_bucket)
+            await self._updates(watcher, nc, handle)
+            return
 
     async def _watch_bridge(self, js: Any, nc: Any) -> None:
         kv = await js.key_value(self.bridge_bucket)

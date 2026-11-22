@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (cycle 22 W5; version assigned at merge, design 1.1.0)
+- Containers C3: `/api/status` merges KV `SOURCE_DETAIL/<CR name>` back into an over-size state (`pid_names`, `metrics.pid_packets`,
+  `metrics.pes_timing`) while its `published_at` equals the state's `detail.published_at`; `truncated` is no longer stripped: it stays visible
+  when the detail could not be merged (missing, expired, other publish) or was itself cut. HS_KV_SOURCE_DETAIL (default SOURCE_DETAIL, "" off);
+  a missing bucket never stops the other KV watches.
+- `/api/status` has the monolith's cycle 23 W4 fields: per input `telemetry_drops_recent`, `telemetry_drops_last_at`, `cc_errors_15m`,
+  `sync_errors_15m` (from the KV values this replica saw: after a restart the window covers the time since the start); top level `server_time`,
+  `telemetry_window_s`, `error_window_s`, `lite` (`?lite=1` drops per-PID detail and adds `metrics.pid_active`); additive `server_time_zone`.
+  `/api/health` carries `server_time_zone` (cycle 23 U4a) after `range_s`, as the monolith.
+- `GET /v1/health/coverage?from=&to=[&node=]`: events of the period (oldest first, at most 20,000) and host CPU p95 / max and memory max
+  (all nodes and per node) for the "Monitoring health" section of live-stream reports. Read only, no schema change.
+
 ## Unreleased (cycle 19; version assigned at merge)
 - Receiver rows carry `telemetry_drops_recent` / `telemetry_drops_last_at`, `/api/health` has `telemetry_window_s` (HS_TELEMETRY_RECENT_S, 600 s); the leader
   emits `TELEMETRY_LOSS:<input>` (node `cluster`, 60 s coalescing) like the monolith.

@@ -33,7 +33,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if role == "rollup":
         from . import rollup
+        import time as _time
+        started = _time.monotonic()
         result = rollup.run(store, cfg.rollup_lag_s, cfg.rollup_budget_s)
+        if cfg.report_enabled:                              # cycle 22: report aggregates with what is left of the budget
+            from .reports import ReportRollup
+            ReportRollup(store, cfg.report_lag_s, cfg.report_retention_days, cfg.report_max_windows).run(
+                max(5.0, cfg.rollup_budget_s - (_time.monotonic() - started)))
         return 0 if result["complete"] else 0               # an incomplete run resumes at the watermark next time
     if role == "writer":
         from .writer_app import run_writer

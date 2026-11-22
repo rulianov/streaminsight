@@ -84,6 +84,16 @@ paths:
     post:
       summary: 'Body {scope: all|stream, stream_id?, before_ts?, confirmation: "DELETE"}. Deletes NATIVE (probe-origin) rows only; legacy rows mirror legacy-core and come back through anti-entropy unless legacy deleted them too.'
       responses: {"200": {description: "{deleted:{alarms:n}}"}, "400": {description: invalid body}}
+  /v1/alarms/counts:
+    get:
+      summary: "Cycle 22 (report-service): alarm rows counted per source, 15-minute bucket (of their own ts), code and priority for from <= ts < to; buckets older than the alarm retention come from alarm_counts_15m (400 days)"
+      parameters:
+        - {name: sources, in: query, schema: {type: string}, description: 'comma separated, at most 500; omitted = all'}
+        - {name: from, in: query, required: true, schema: {type: number}}
+        - {name: to, in: query, required: true, schema: {type: number}}
+        - {name: step, in: query, schema: {type: integer, enum: [900]}}
+        - {name: reasons, in: query, schema: {type: string, enum: ["1"]}, description: 'also the input-state alarms (INPUT_FAILED, INPUT_RECONNECT, RECEIVER_RESTART) as [ts, source, code, message]'}
+      responses: {"200": {description: '{from, to, step: 900, columns: [source, bucket, code, priority, n], rows, reasons?}'}, "400": {description: bad parameter}}
   /healthz: {get: {summary: liveness, responses: {"200": {description: ok}}}}
   /readyz: {get: {summary: readiness (database only), responses: {"200": {description: ready}, "503": {description: database unavailable}}}}
   /metrics: {get: {summary: Prometheus text, responses: {"200": {description: ok}}}}

@@ -33,6 +33,7 @@ config:
   stream: EVENTS
   kvNodeState: NODE_STATE
   kvSourceState: SOURCE_STATE
+  kvSourceDetail: SOURCE_DETAIL          # containers C3: PID detail of over-size states, merged into /api/status (a missing bucket is retried every 30 s)
   kvBridge: SI_LEGACY_BRIDGE
   # Event subject: `shadow` (default until the switch, design 12 step 5: the notifier never sees it) or `live` (si.v1.health.event). Seeds the runtime setting at the
   # FIRST start only; afterwards POST /v1/health/settings {"event_subject": "live"} changes it without a restart (needs the user's go-ahead, Q1/Q14).

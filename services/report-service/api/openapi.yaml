@@ -1,0 +1,68 @@
+openapi: 3.0.3
+info:
+  title: report-service
+  version: 1.0.0
+  description: >
+    Live-stream reports (cycle 22, design docs/cycle22-live-stream-reports.md 5.1/5.2). The legacy paths /api/reports/* answer exactly as the
+    monolith's (same validation, JSON shapes, status codes and error texts: the code is the monolith's streamscope.reporting.api.ReportService);
+    the same resources are also served under /v1/reports/*. POST bodies must be application/json (400 "send report requests as
+    application/json" otherwise). Every response carries X-Served-By: report-service. There is no authentication (plan 12.1).
+    Data comes from metrics-service, alarm-service, scte35-service, health-service and source-registry; mail goes through notification-service.
+    An owner that is older or down makes its section empty with a note in meta.data_notes.
+paths:
+  /api/reports/capabilities:
+    get: {summary: "pdf, xlsx, formats, timezone {effective, mode, source}, data_from, backfill {done, pct}, destinations [{id, name, enabled}], presets, sections, defaults, limits, public_url", responses: {"200": {description: ok}}}
+  /api/reports/inputs:
+    get: {summary: inputs for the scope picker (source-registry + removed ones from the source history), responses: {"200": {description: '{inputs: [{id, name, enabled, removed, protocol}]}'}}}
+  /api/reports/definitions:
+    get: {responses: {"200": {description: '{definitions: [...]}'}}}
+    post:
+      summary: create or update (body = the definition, or {definition, revision}); at most 50
+      responses: {"200": {description: the stored definition with revision}, "400": {description: validation}, "409": {description: changed elsewhere (revision)}}
+  /api/reports/definitions/{id}:
+    delete: {parameters: [{name: id, in: path, required: true, schema: {type: string}}], responses: {"200": {description: '{deleted}'}, "404": {description: not found}}}
+  /api/reports/definitions/{id}/send:
+    post:
+      summary: send now to the schedule's destinations (body {to?} = one test address)
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: '{run_id, ok, delivery: [{destination, ok, detail | error}]}'}, "400": {description: no destination}, "404": {description: not found}}
+  /api/reports/sets:
+    get: {responses: {"200": {description: '{sets: [...]}'}}}
+    post: {responses: {"200": {description: the stored input set}, "400": {description: validation}, "409": {description: revision}}}
+  /api/reports/sets/{id}:
+    delete: {parameters: [{name: id, in: path, required: true, schema: {type: string}}], responses: {"200": {description: deleted}, "404": {description: not found}}}
+  /api/reports/maintenance:
+    get: {responses: {"200": {description: '{maintenance: [...]}'}}}
+    post: {responses: {"200": {description: the stored window}, "400": {description: validation}, "409": {description: revision}}}
+  /api/reports/maintenance/{id}:
+    delete: {parameters: [{name: id, in: path, required: true, schema: {type: string}}], responses: {"200": {description: deleted}, "404": {description: not found}}}
+  /api/reports/run:
+    post:
+      summary: "{id | definition, overrides}: the report JSON (design 5.4) and its view model; budget 10 s, else 202 {run_id, status: running}"
+      responses: {"200": {description: '{run_id, report, view}'}, "202": {description: '{run_id, status}'}, "400": {description: validation}, "404": {description: unknown definition}}
+  /api/reports/export:
+    post:
+      summary: "{id | definition, overrides, format | formats}: creates a run, files are produced by a worker (one at a time per replica)"
+      responses: {"202": {description: '{run_id, status: queued}'}, "400": {description: validation}}
+  /api/reports/runs:
+    get:
+      parameters: [{name: limit, in: query, schema: {type: integer, maximum: 200}}, {name: definition, in: query, schema: {type: string}}]
+      responses: {"200": {description: '{runs: [...], queue}'}}
+  /api/reports/runs/{id}:
+    get:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}, {name: report, in: query, schema: {type: string, enum: ["1"]}}]
+      responses: {"200": {description: the run (and report + view with report=1)}, "404": {description: not found}}
+  /api/reports/runs/{id}/file:
+    get:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}, {name: format, in: query, required: true, schema: {type: string, enum: [pdf, xlsx, csv, html]}}]
+      responses: {"200": {description: the file (Content-Disposition attachment)}, "404": {description: no such file (or pruned after 90 days)}}
+  /v1/reports/status:
+    get: {summary: "lease state of this replica {me, leader, epoch, last_tick, last_error}, export queue, version", responses: {"200": {description: ok}}}
+  /v1/reports/{resource}:
+    get:
+      summary: the same resources as /api/reports/* (capabilities, inputs, definitions, sets, maintenance, runs ...)
+      parameters: [{name: resource, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: as the /api/reports path}}
+  /healthz: {get: {responses: {"200": {description: the leader loop and the export worker are alive}, "503": {description: stalled}}}}
+  /readyz: {get: {responses: {"200": {description: database reachable}, "503": {description: not ready}}}}
+  /metrics: {get: {responses: {"200": {description: Prometheus text (report_*)}}}}

@@ -18,7 +18,12 @@ from . import crmap
 A_ENGINE = "streaminsight.io/engine"
 A_RECORD = "streaminsight.io/record"
 INTERNAL_KEYS = ("pod", "pod_uid", "node", "boot", "cr_name", "shadow", "active", "published_at", "engine_hint", "origin", "polled_at", "producer",
-                 "cgroup", "publisher_drops", "probe_meta_failures", "analysis_failures", "truncated")
+                 "cgroup", "publisher_drops", "probe_meta_failures", "analysis_failures", "detail")
+# `truncated` is NOT internal (containers C3): it stays visible when the PID detail of an over-size state could not be merged back (detail missing,
+# expired or from another publish), or when the detail itself was cut (pes_timing dropped above 900 KiB); after a full merge it is removed.
+DETAIL_FIELDS = ("pid_packets", "pes_timing")
+ERROR_WINDOW_S = 900.0               # the monolith's MonitorManager.ERROR_WINDOW_S (cycle 23 W4: cc_errors_15m, sync_errors_15m)
+ERROR_COUNTERS = ("cc_errors", "sync_errors")
 # The monolith's ProcessWorker.state (receiver.py): a "running" snapshot older than this is served as "unresponsive" (cycle 23 C1).
 UNRESPONSIVE_S = 5.0
 UNRESPONSIVE_ERROR = "Receiver status is stale; reception may be delayed"
@@ -39,22 +44,100 @@ def select(cr: dict[str, Any], entry: dict[str, Any] | None, bridge_fresh: bool,
     return "legacy"
 
 
+def merge_detail(entry: dict[str, Any], detail: dict[str, Any] | None) -> dict[str, Any]:
+    """Containers C3: a state value over 64 KiB carries `truncated` and a pointer `detail {bucket, key, published_at}`; its per-PID detail is in KV
+    `SOURCE_DETAIL/<CR name>` ({cr_name, published_at, pid_names, metrics: {pid_packets, pes_timing}, truncated?}). Merge it back while its
+    `published_at` equals the pointer's (a detail of another publish is never mixed in), as the monolith serves the full state."""
+    pointer = entry.get("detail")
+    if not entry.get("truncated") or not isinstance(pointer, dict) or not isinstance(detail, dict):
+        return entry
+    if detail.get("published_at") != pointer.get("published_at"):
+        return entry
+    merged = {**entry, "metrics": {**(entry.get("metrics") or {})}}
+    if detail.get("pid_names") is not None:
+        merged["pid_names"] = detail["pid_names"]
+    for key in DETAIL_FIELDS:
+        value = (detail.get("metrics") or {}).get(key)
+        if value is not None:
+            merged["metrics"][key] = value
+    if detail.get("truncated"):
+        merged["truncated"] = True                     # the detail itself was cut (pes_timing dropped): say so
+    else:
+        merged.pop("truncated", None)
+    return merged
+
+
+class ErrorWindows:
+    """Per CR name: the cumulative `metrics.cc_errors` / `metrics.sync_errors` of the state values seen by this replica's KV watch, and their
+    increase over the last 15 minutes with the monolith's `Store.error_windows` rule (the first sample of the window is the baseline; a value
+    lower than the one before is a receiver restart and counts in full). In memory: after a restart the window covers the time since the start."""
+
+    def __init__(self, window_s: float = ERROR_WINDOW_S) -> None:
+        self.window_s = window_s
+        self._lock = threading.Lock()
+        self.samples: dict[str, list[tuple[float, int, int]]] = {}
+
+    def add(self, key: str, ts: float, metrics: Any) -> None:
+        if not isinstance(metrics, dict) or not any(c in metrics for c in ERROR_COUNTERS):
+            return
+        row = (float(ts), int(metrics.get("cc_errors") or 0), int(metrics.get("sync_errors") or 0))
+        with self._lock:
+            rows = self.samples.setdefault(key, [])
+            if rows and row[0] <= rows[-1][0]:
+                return                                 # the same publish seen again (or an older one)
+            rows.append(row)
+            cutoff = row[0] - self.window_s - 60.0
+            while len(rows) > 1 and rows[0][0] < cutoff:
+                rows.pop(0)
+
+    def forget(self, key: str) -> None:
+        with self._lock:
+            self.samples.pop(key, None)
+
+    def window(self, key: str, now: float) -> dict[str, int] | None:
+        with self._lock:
+            rows = [r for r in self.samples.get(key, ()) if r[0] >= now - self.window_s]
+        if not rows:
+            return None
+        totals = dict.fromkeys(ERROR_COUNTERS, 0)
+        previous = rows[0]
+        for row in rows[1:]:
+            for i, name in enumerate(ERROR_COUNTERS, 1):
+                value, before = row[i], previous[i]
+                totals[name] += value - before if value >= before else value
+            previous = row
+        return totals
+
+
 class SourceFeed:
-    """KV `SOURCE_STATE` (latest value per CR name) and `SI_LEGACY_BRIDGE/status`, filled by the KV watch on every replica."""
+    """KV `SOURCE_STATE` (latest value per CR name), `SOURCE_DETAIL` (containers C3: PID detail of over-size states) and
+    `SI_LEGACY_BRIDGE/status`, filled by the KV watch on every replica."""
 
     def __init__(self, clock: Callable[[], float] = time.time, feed_stale_s: float = 10.0, probe_stale_s: float = 10.0) -> None:
         self.clock, self.feed_stale_s, self.probe_stale_s = clock, feed_stale_s, probe_stale_s
         self._lock = threading.RLock()
         self.state: dict[str, dict[str, Any]] = {}
+        self.detail: dict[str, dict[str, Any]] = {}
         self.bridge: dict[str, Any] | None = None
         self.synced = False
+        self.errors = ErrorWindows()
 
     def on_state(self, key: str, value: dict[str, Any] | None) -> None:
         with self._lock:
             if value is None:
                 self.state.pop(key, None)
+                self.errors.forget(key)
             elif isinstance(value, dict):
                 self.state[key] = value
+                if not value.get("shadow"):
+                    self.errors.add(key, float(value.get("published_at") or value.get("polled_at") or self.clock()), value.get("metrics"))
+
+    def on_detail(self, key: str, value: dict[str, Any] | None) -> None:
+        with self._lock:
+            if isinstance(value, dict):
+                self.detail[key] = value
+            else:
+                self.detail.pop(key, None)
 
     def on_bridge(self, value: dict[str, Any] | None) -> None:
         with self._lock:
@@ -68,6 +151,12 @@ class SourceFeed:
     def entry(self, cr_name: str) -> dict[str, Any] | None:
         with self._lock:
             return self.state.get(cr_name)
+
+    def merged_entry(self, cr_name: str) -> dict[str, Any] | None:
+        """The state with its SOURCE_DETAIL merged back (C3)."""
+        with self._lock:
+            entry = self.state.get(cr_name)
+            return merge_detail(entry, self.detail.get(cr_name)) if entry else entry
 
     def count(self) -> int:
         with self._lock:
@@ -110,7 +199,7 @@ def compose(crs: list[dict[str, Any]], feed: SourceFeed, now: float | None = Non
         enabled = spec.get("enabled", True) is not False
         status = cr.get("status") or {}
         base = crmap.public_config(spec)
-        entry = feed.entry(meta["name"])
+        entry = feed.merged_entry(meta["name"])
         row: dict[str, Any] = {"name": meta["name"], "id": sid, "enabled": enabled, "engine": ann.get(A_ENGINE), "record": ann.get(A_RECORD),
                                "phase": status.get("phase"), "reason": status.get("reason"), "shadow": ann.get("streaminsight.io/shadow"),
                                "conditions": status.get("conditions") or [], "pod_name": status.get("podName"), "node_name": status.get("nodeName"),
