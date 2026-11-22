@@ -8589,10 +8589,11 @@ ${r.warnings.map((w) => `<p class="pq-warn">⚠ ${esc(w)}</p>`).join('')}
     .join('')}`;
   $$('#pq-details [data-csv]').forEach((b) => (b.onclick = () => (location.href = `/api/pq/jobs/${encodeURIComponent(b.dataset.csv)}/csv`)));
   $$('#pq-details [data-ts]').forEach((b) => (b.onclick = () => pqTransport(b.dataset.ts)));
+  PqViewer.sync();
   pqShowView(PQ.view);
 }
 const PQ_HINTS = {
-  frames: 'x: encode time · hover for per-picture values · markers on top: sync events',
+  frames: 'x: encode time · hover for per-picture values · click to see the pictures · markers on top: sync events · grey bands: low alignment match',
   rq: 'x: bitrate (file size × 8 / duration) · y: mean of the metric · encodes sharing their first tag are joined',
   cdf: 'x: metric · y: share of pictures at or below · a curve further right is better; its left tail shows the worst pictures',
 };
@@ -8623,6 +8624,7 @@ $('#pq-tabs').addEventListener('keydown', (event) => {
   tabs[next].focus();
 });
 $('#pq-close-result').onclick = () => {
+  PqViewer.clear();
   PQ.overlay.clear();
   PQ.rows = [];
   $('#pq-result').classList.add('hidden');
@@ -8932,6 +8934,461 @@ $$('#pq-metric button').forEach(
     }),
 );
 
+/* ---- frame viewer (cycle 21 W4, docs/cycle21-alignment-viewer-inspector.md 3.1, 3.3): click the per-picture chart
+   -> the aligned reference and encode pictures of that pair, drawn by a FrameStage of its own. Pictures come from the
+   frame API by path + stream + picture number (found from the pair's pts_time in the file's index) + field, i.e.
+   original resolution, deinterlaced exactly as the comparison scored them. Results made before cycle 21 have no
+   pts: the picture nearest the relative time is shown and labelled approximate. */
+const PQV_LOW = 0.8, PQV_HIGH = 0.9, PQV_WORST = 12;
+const PQV_MODES = ['a', 'b', 'sbs', 'split', 'overlay', 'diff', 'butterfly'];
+const PqViewer = {
+  root: $('#pq-viewer'),
+  stage: new FrameStage($('#pq-viewer .pqv-stage'), {
+    onSplit: (value) => ($('#pqv-split').value = Math.round(value * 100)),
+    redraw: () => PqViewer.render(),
+  }),
+  id: null, // job id of the encode on show
+  i: null, // pair index into that result's frames arrays
+  images: {a: null, b: null},
+  info: {a: null, b: null},
+  pair: null, // resolved specs of the pair on show
+  indexes: new Map(),
+  token: 0,
+  worst: [],
+  worstKey: '',
+  prefetchAbort: null,
+  losslessTimer: null,
+  losslessAbort: null,
+  row(id = this.id) {
+    return PQ.rows.find((row) => row.id === id) || null;
+  },
+  exact(row) {
+    return !!row?.r.frames.ref_pts?.length;
+  },
+  // Called by renderPqResults: keep the pair when its encode is still shown, else start empty.
+  sync() {
+    const select = $('#pqv-output');
+    select.innerHTML = PQ.rows.map((row) => `<option value="${esc(row.id)}">${esc(pqRowName(row))}</option>`).join('');
+    $('.pqv-output-ctl').classList.toggle('hidden', PQ.rows.length < 2);
+    if (!this.row()) {
+      this.clear();
+      this.id = PQ.rows[0]?.id || null;
+    }
+    select.value = this.id || '';
+    this.worstKey = '';
+    this.renderWorst();
+    this.renderPair();
+  },
+  clear() {
+    this.token++;
+    this.i = null;
+    this.pair = null;
+    this.images = {a: null, b: null};
+    this.info = {a: null, b: null};
+    this.prefetchAbort?.abort();
+    this.losslessAbort?.abort();
+    clearTimeout(this.losslessTimer);
+    this.render();
+  },
+  index(path, stream) {
+    const key = `${path}|${stream}`;
+    if (!this.indexes.has(key)) {
+      const request = api(`/api/media/index?path=${encodeURIComponent(path)}&stream=${stream}`, {timeout: 0});
+      request.catch(() => this.indexes.get(key) === request && this.indexes.delete(key));
+      this.indexes.set(key, request);
+    }
+    return this.indexes.get(key);
+  },
+  // Picture of `index` whose pts_time is nearest t (within half a picture), as media.frame_at_time; `near` (index
+  // timeline seconds) chooses between repeated timestamps after a PTS reset.
+  pictureAt(index, t, near) {
+    const pts = index.pts, wrap = 2 ** 33, target = (((t * 90000) % wrap) + wrap) % wrap;
+    let half = 1501.5;
+    if (pts.length > 1) {
+      const steps = [];
+      for (let k = 1; k < pts.length && steps.length < 400; k++) if (pts[k] > pts[k - 1]) steps.push(pts[k] - pts[k - 1]);
+      if (steps.length) half = steps.sort((p, q) => p - q)[steps.length >> 1] / 2;
+    }
+    let best = null, bestKey = Infinity;
+    for (let k = 0; k < pts.length; k++) {
+      const d = Math.abs((pts[k] % wrap) - target);
+      if (d > half + 1) continue;
+      const key = near != null && index.t ? Math.abs(index.t[k] - near) * 1e6 + d : d;
+      if (key < bestKey) [best, bestKey] = [k, key];
+    }
+    return best;
+  },
+  async resolve(row, i) {
+    const r = row.r, f = r.frames, exact = this.exact(row);
+    const side = async (info, key, relative) => {
+      const index = await this.index(info.path, info.index);
+      const t = exact ? f[`${key}_pts`][i] : index.pts[0] / 90000 + relative;
+      const n = this.pictureAt(index, t, relative);
+      if (n == null) throw new Error(`No picture at ${fmtNum(t, 3)} s in ${info.name}`);
+      const field = exact ? f[`${key}_field`]?.[i] ?? null : null;
+      return {path: info.path, stream: info.index, version: index.version, n, field, count: index.count,
+        deint: `deint=off&parity=${info.parity || 'auto'}`, name: info.name, t};
+    };
+    const [a, b] = await Promise.all([side(r.reference, 'ref', f.ref_t[i]), side(r.output, 'out', f.t[i])]);
+    return {a, b, exact};
+  },
+  spec(s, fmt = 'jpg', single = false) {
+    return {path: s.path, stream: s.stream, version: s.version, n: s.n, field: s.field, fmt, deint: s.deint, single};
+  },
+  async select(id, i, {focus = false, direction = 1} = {}) {
+    const row = this.row(id);
+    if (!row) return;
+    const total = row.r.frames.t.length;
+    if (this.id !== id) $('#pqv-output').value = id;
+    this.id = id;
+    this.i = Math.max(0, Math.min(total - 1, i));
+    if (focus) this.root.focus({preventScroll: true});
+    this.renderPair();
+    this.renderWorst();
+    drawPqChart();
+    const token = ++this.token;
+    clearTimeout(this.losslessTimer);
+    this.losslessAbort?.abort();
+    const slow = setTimeout(() => token === this.token && this.stage.message('Decoding…'), 150);
+    try {
+      const pair = await this.resolve(row, this.i);
+      if (token !== this.token) return;
+      this.pair = pair;
+      // A lossless picture already fetched for this pair is shown directly.
+      const pictures = await Promise.all(['a', 'b'].map((side) =>
+        FrameSource.peek(this.spec(pair[side], 'png')) || FrameSource.fetch(this.spec(pair[side]))));
+      if (token !== this.token) return;
+      ['a', 'b'].forEach((side, k) => {
+        this.images[side] = pictures[k].bitmap;
+        this.info[side] = pictures[k].info;
+      });
+      clearTimeout(slow);
+      this.stage.message('');
+      this.render();
+      this.renderPair();
+      this.prefetch(direction);
+      this.scheduleLossless();
+    } catch (error) {
+      clearTimeout(slow);
+      if (token !== this.token) return;
+      this.images = {a: null, b: null};
+      this.render();
+      this.stage.message(`Pictures not available: ${error.message}${/does not exist|outside/.test(error.message) ? ' (the file was moved or deleted after the comparison)' : ''}`);
+    }
+  },
+  wantsLossless() {
+    return this.stage.mode === 'diff' || (this.stage.zoom !== 'fit' && +this.stage.zoom >= 2);
+  },
+  // As the Inspector: JPEG while stepping, lossless PNG of the visible pair after 350 ms (at once in Difference mode).
+  scheduleLossless() {
+    clearTimeout(this.losslessTimer);
+    this.losslessAbort?.abort();
+    if (!this.pair || ($('#lossless') && !$('#lossless').checked)) return;
+    const token = this.token, pair = this.pair;
+    this.losslessTimer = setTimeout(async () => {
+      if (this.info.a?.format === 'lossless' && this.info.b?.format === 'lossless') return;
+      const controller = (this.losslessAbort = new AbortController());
+      try {
+        const pictures = await Promise.all(['a', 'b'].map((side) => FrameSource.fetch(this.spec(pair[side], 'png', true), controller.signal)));
+        if (token !== this.token || controller.signal.aborted) return;
+        ['a', 'b'].forEach((side, k) => {
+          this.images[side] = pictures[k].bitmap;
+          this.info[side] = pictures[k].info;
+        });
+        this.render();
+      } catch {}
+    }, this.wantsLossless() ? 0 : 350);
+  },
+  // The next 6 pairs in the direction of travel, at most 4 requests in flight; a new selection aborts them.
+  prefetch(direction) {
+    this.prefetchAbort?.abort();
+    const controller = (this.prefetchAbort = new AbortController()),
+      row = this.row(),
+      total = row.r.frames.t.length,
+      queue = [];
+    for (let k = 1; k <= 6; k++) {
+      const j = this.i + direction * k;
+      if (j >= 0 && j < total) queue.push(j);
+    }
+    let active = 0;
+    const next = () => {
+      while (active < 4 && queue.length && !controller.signal.aborted) {
+        const j = queue.shift();
+        active++;
+        this.resolve(row, j)
+          .then((pair) => Promise.all(['a', 'b'].map((side) => FrameSource.fetch(this.spec(pair[side]), controller.signal))))
+          .catch(() => {})
+          .finally(() => {
+            active--;
+            next();
+          });
+      }
+    };
+    next();
+  },
+  render() {
+    const drawn = this.stage.draw(this.images.a, this.images.b);
+    if (!drawn && this.i == null) this.stage.message('No pair selected yet');
+    this.renderBadges();
+  },
+  renderBadges() {
+    const mode = this.stage.mode, pair = this.pair, row = this.row();
+    for (const side of ['a', 'b']) {
+      const el = this.stage.badge(side), s = pair?.[side], info = this.info[side];
+      const visible = !!(s && info && this.images[side] && !(mode === 'a' && side === 'b') && !(mode === 'b' && side === 'a'));
+      el.style.display = visible ? 'block' : 'none';
+      if (!visible) continue;
+      el.className = `fbadge ${side} ${side === 'a' || mode === 'b' ? 'left' : 'right'}`;
+      const name = side === 'a' ? 'Reference' : pqRowName(row).slice(0, 28);
+      el.textContent = `${side === 'a' ? 'Reference' : 'Encode'}${side === 'b' ? ' · ' + name : ''} · #${s.n}${s.field != null ? ` field ${s.field}` : ''} · ${info.format === 'lossless' ? 'lossless' : 'JPEG'}`;
+    }
+  },
+  renderPair() {
+    const row = this.row(), box = $('#pqv-pair');
+    const ready = row && this.i != null;
+    $('#pqv-prev').disabled = $('#pqv-next').disabled = !row;
+    $('#pqv-inspector').disabled = !ready;
+    $('#pqv-help').classList.toggle('hidden', !!ready);
+    if (!ready) {
+      box.innerHTML = row ? '<span class="muted-text">No pair selected yet.</span>' : '';
+      if (this.i == null) this.stage.message(row ? 'Click a point on the chart above, or a worst picture below' : '');
+      return;
+    }
+    const f = row.r.frames, i = this.i, sim = f.similarity?.[i];
+    const scores = Object.entries(PQ_METRICS).filter(([key]) => f[key]).map(([key, [label, d]]) =>
+      `<span class="pqv-score${key === PQ.metric ? ' current' : ''}">${esc(label.replace(' (dB)', ''))} <b>${fmtNum(f[key][i], d)}</b>${key === 'psnr_y' ? ' dB' : ''}</span>`).join('');
+    const level = sim == null ? null : sim >= PQV_HIGH ? 'high' : sim >= PQV_LOW ? 'medium' : 'low';
+    const match = sim == null ? '' : `<span class="pqv-match" title="Content similarity of the two pictures used for alignment (1 = identical structure)">match ${fmtNum(sim, 3)} <span class="align-conf ${level}">${level === 'low' ? 'low match' : level}</span></span>`;
+    box.innerHTML = `<div class="pqv-where"><b>Pair ${i + 1} / ${f.t.length}</b> · encode #${f.output_frame[i]} ↔ reference #${f.reference_frame[i]} · encode time ${fmtSec(f.t[i])}${this.exact(row) ? '' : ' · <span class="pqv-approx" title="This comparison was made before pictures carried timestamps: the nearest picture in time is shown">approximate (comparison made before v1.1)</span>'}</div><div class="pqv-scores">${scores}${match}</div>`;
+  },
+  // Lowest values of the metric, at least 1 s apart (local minima), 12 at most, worst first.
+  computeWorst(row, metric) {
+    const f = row.r.frames, v = f[metric];
+    if (!v) return [];
+    const order = [...v.keys()].filter((k) => v[k] != null).sort((p, q) => v[p] - v[q]), picked = [];
+    for (const k of order) {
+      if (picked.length >= PQV_WORST) break;
+      if (picked.every((p) => Math.abs(f.t[p] - f.t[k]) >= 1)) picked.push(k);
+    }
+    return picked;
+  },
+  renderWorst() {
+    const row = this.row(), box = $('#pqv-worst');
+    if (!row) return (box.innerHTML = '');
+    const key = `${row.id}|${PQ.metric}`;
+    if (key !== this.worstKey) {
+      this.worstKey = key;
+      this.worst = this.computeWorst(row, PQ.metric);
+    }
+    const [label, d] = PQ_METRICS[PQ.metric], f = row.r.frames;
+    box.innerHTML = this.worst.length
+      ? `<span class="worst-label">Worst ${esc(label.replace(' (dB)', ''))}:</span>` +
+        this.worst.map((k, rank) => `<button type="button" class="worst-chip${k === this.i ? ' active' : ''}" data-i="${k}" aria-pressed="${k === this.i}" title="Rank ${rank + 1}: ${esc(label)} ${fmtNum(f[PQ.metric][k], d)} at encode time ${fmtSec(f.t[k])}${f.similarity?.[k] != null && f.similarity[k] < PQV_LOW ? ' (low alignment match)' : ''}"><b>${fmtNum(f[PQ.metric][k], PQ.metric.startsWith('vmaf') ? 1 : d)}</b> @ ${fmtSec(f.t[k]).replace(/^00:/, '').slice(0, 8)}</button>`).join('')
+      : '<span class="muted-text">This metric was not computed for this encode.</span>';
+  },
+  step(delta) {
+    const row = this.row();
+    if (!row) return;
+    if (this.i == null) return this.select(row.id, delta < 0 ? row.r.frames.t.length - 1 : 0);
+    this.select(row.id, this.i + delta, {direction: delta < 0 ? -1 : 1});
+  },
+  stepSeconds(seconds) {
+    const row = this.row();
+    if (!row) return;
+    const f = row.r.frames, from = this.i == null ? 0 : f.t[this.i];
+    let j = pqFrameAt(row.r, from + seconds);
+    if (seconds < 0 && f.t[j] > from + seconds && j > 0) j--;
+    this.select(row.id, j, {direction: seconds < 0 ? -1 : 1});
+  },
+  stepWorst(direction) {
+    const row = this.row();
+    if (!row || !this.worst.length) return;
+    const at = this.worst.indexOf(this.i);
+    const next = at < 0 ? (direction > 0 ? 0 : this.worst.length - 1) : (at + direction + this.worst.length) % this.worst.length;
+    this.select(row.id, this.worst[next]);
+  },
+  setMode(mode) {
+    this.stage.setMode(mode);
+    $$('#pqv-modes button').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mode === mode);
+      b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+    });
+    $('#pqv-split-ctl').classList.toggle('hidden', !['split', 'butterfly'].includes(mode));
+    $('#pqv-opacity-ctl').classList.toggle('hidden', mode !== 'overlay');
+    $('#pqv-gain-ctl').classList.toggle('hidden', mode !== 'diff');
+    try { localStorage.setItem('si-pqv-mode', mode); } catch {}
+    this.render();
+    if (mode === 'diff') this.scheduleLossless();
+  },
+  // Chart overlay: grey bands where the alignment match is low, and the cursor of the pair on show.
+  lowRuns(row) {
+    if (row.lowRuns) return row.lowRuns;
+    const f = row.r.frames, s = f.similarity || [], runs = [];
+    let start = null;
+    for (let k = 0; k <= s.length; k++) {
+      const low = k < s.length && s[k] != null && s[k] < PQV_LOW;
+      if (low && start == null) start = k;
+      else if (!low && start != null) {
+        runs.push([f.t[start], f.t[k - 1]]);
+        start = null;
+      }
+    }
+    return (row.lowRuns = runs);
+  },
+  draw(x, plot) {
+    const {px, py, T, B, h} = plot;
+    x.save();
+    x.fillStyle = cssVar('--chart-hidden');
+    x.globalAlpha = 0.35;
+    for (const row of PQ.rows)
+      for (const [t0, t1] of this.lowRuns(row)) {
+        const x0 = px(t0) - 1, x1 = px(t1) + 1;
+        x.fillRect(x0, T, Math.max(3, x1 - x0), h - T - B);
+      }
+    x.restore();
+    const row = this.row();
+    if (row && this.i != null) {
+      const f = row.r.frames, X = Math.round(px(f.t[this.i])) + 0.5;
+      x.save();
+      x.strokeStyle = chartText();
+      x.lineWidth = 1;
+      x.setLineDash([4, 3]);
+      x.beginPath();
+      x.moveTo(X, T);
+      x.lineTo(X, h - B);
+      x.stroke();
+      x.setLineDash([]);
+      const v = f[plot.metric]?.[this.i];
+      if (v != null) {
+        x.fillStyle = tc(row.color);
+        x.strokeStyle = cssVar('--panel');
+        x.lineWidth = 2;
+        x.beginPath();
+        x.arc(X, py(v), 5, 0, Math.PI * 2);
+        x.fill();
+        x.stroke();
+      }
+      x.restore();
+    }
+    if (this.worstKey !== `${this.id}|${PQ.metric}`) this.renderWorst();
+  },
+  // Click on the chart: the encode whose curve is nearest the pointer (within 30 px), else the one in the viewer.
+  click({t, hits, event}) {
+    const plot = $('#pq-chart')._pq, y = event.clientY - $('#pq-chart').getBoundingClientRect().top;
+    let best = null, distance = 30;
+    for (const {row, index} of hits) {
+      const v = row.r.frames[PQ.metric]?.[index];
+      if (v == null) continue;
+      const d = Math.abs(plot.py(v) - y);
+      if (d < distance) [best, distance] = [{row, index}, d];
+    }
+    best ||= hits.find((hit) => hit.row.id === this.id) || hits[0];
+    if (!best) return;
+    this.select(best.row.id, best.index, {focus: true});
+    const box = this.root.getBoundingClientRect();
+    if (box.top > innerHeight - 120 || box.bottom < 0) this.root.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  },
+  async openInInspector() {
+    const row = this.row();
+    if (!row || this.i == null) return;
+    try {
+      const pair = await this.resolve(row, this.i);
+      show('inspector');
+      Insp.offsets = {a: 0, b: 0};
+      $('#a-offset').value = 0;
+      $('#b-offset').value = 0;
+      for (const [side, s] of [['a', pair.a], ['b', pair.b]]) {
+        const box = $(`.source[data-side="${side}"]`), select = box.querySelector('.src-file');
+        if (![...select.options].some((o) => o.value === s.path)) select.add(new Option(`${s.name} (picture quality)`, s.path));
+        select.value = s.path;
+        await Insp.loadSource(side, s.path);
+        if (Insp.src[side] && Insp.src[side].stream !== s.stream) {
+          box.querySelector('.src-stream').value = s.stream;
+          await Insp.loadStream(side, s.path, s.stream);
+        }
+      }
+      if (!Insp.src.a || !Insp.src.b) return;
+      Insp.offsets.b = pair.b.n - pair.a.n;
+      $('#b-offset').value = Insp.offsets.b;
+      Insp.updateRange();
+      await Insp.go(pair.a.n);
+      toast(`Video Inspector: A = reference #${pair.a.n}, B = encode #${pair.b.n} (B offset ${Insp.offsets.b > 0 ? '+' : ''}${Insp.offsets.b} frames)`);
+    } catch (error) {
+      toast(error.message);
+    }
+  },
+  key(ev) {
+    if (ev.target.closest('input,select,textarea') || ev.metaKey || ev.ctrlKey || ev.altKey || !this.row()) return;
+    const actions = {
+      ArrowRight: () => (ev.shiftKey ? this.stepSeconds(1) : this.step(1)),
+      ArrowLeft: () => (ev.shiftKey ? this.stepSeconds(-1) : this.step(-1)),
+      Home: () => this.select(this.id, 0),
+      End: () => this.select(this.id, Infinity),
+      ']': () => this.stepWorst(1),
+      '[': () => this.stepWorst(-1),
+      f: () => $('#pqv-fs').click(),
+      F: () => $('#pqv-fs').click(),
+    };
+    const action = actions[ev.key] || ('1234567'.includes(ev.key) && ev.key.length === 1 ? () => this.setMode(PQV_MODES[+ev.key - 1]) : null);
+    if (!action) return;
+    ev.preventDefault();
+    action();
+  },
+};
+FrameSource.inUse = () => [Insp.images.a, Insp.images.b, PqViewer.images.a, PqViewer.images.b].filter(Boolean);
+PQ.hooks.draw.push((x, plot) => PqViewer.draw(x, plot));
+PQ.hooks.click.push((hit) => PqViewer.click(hit));
+$$('#pqv-modes button').forEach((b) => (b.onclick = () => PqViewer.setMode(b.dataset.mode)));
+$('#pqv-output').onchange = (e) => {
+  const row = PqViewer.row(e.target.value), current = PqViewer.row();
+  // Same encode time on the other encode, so switching compares like with like.
+  const t = current && PqViewer.i != null ? current.r.frames.t[PqViewer.i] : null;
+  PqViewer.id = e.target.value;
+  PqViewer.worstKey = '';
+  if (t == null) {
+    PqViewer.clear();
+    PqViewer.renderWorst();
+    PqViewer.renderPair();
+    return drawPqChart();
+  }
+  PqViewer.select(row.id, pqFrameAt(row.r, t));
+};
+$('#pqv-split').oninput = (e) => {
+  PqViewer.stage.split = e.target.value / 100;
+  PqViewer.render();
+};
+$('#pqv-opacity').oninput = (e) => {
+  PqViewer.stage.opacity = e.target.value / 100;
+  PqViewer.render();
+};
+$('#pqv-gain').onchange = (e) => {
+  PqViewer.stage.gain = +e.target.value;
+  PqViewer.render();
+};
+$('#pqv-zoom').onchange = (e) => {
+  PqViewer.stage.zoom = e.target.value;
+  PqViewer.stage.fit();
+  if (PqViewer.wantsLossless()) PqViewer.scheduleLossless();
+};
+$('#pqv-prev').onclick = () => PqViewer.step(-1);
+$('#pqv-next').onclick = () => PqViewer.step(1);
+$('#pqv-inspector').onclick = () => PqViewer.openInInspector();
+$('#pqv-worst').addEventListener('click', (event) => {
+  const chip = event.target.closest('[data-i]');
+  if (chip) PqViewer.select(PqViewer.id, +chip.dataset.i, {focus: false});
+});
+$('#pqv-fs').onclick = () =>
+  document.fullscreenElement ? document.exitFullscreen() : PqViewer.root.requestFullscreen().catch((e) => toast(e.message));
+document.addEventListener('fullscreenchange', () => requestAnimationFrame(() => PqViewer.stage.fit()));
+window.addEventListener('resize', () => PqViewer.stage.fit());
+PqViewer.root.addEventListener('keydown', (ev) => PqViewer.key(ev));
+$('#pq-chart').addEventListener('keydown', (ev) => PqViewer.key(ev));
+(() => {
+  let mode = null;
+  try { mode = localStorage.getItem('si-pqv-mode'); } catch {}
+  PqViewer.setMode(PQV_MODES.includes(mode) ? mode : 'sbs');
+})();
+
 /* ---- reports (cycle 20 W6 API, section 7; feature-detected: without /api/pq/reports/capabilities the buttons stay hidden) */
 const PQR = {available: false, checked: false, caps: {formats: [], thumbnails: false}, templates: [], reports: [], timer: null};
 const PQR_SECTIONS = [
@@ -9017,7 +9474,7 @@ function pqReportOpen(jobIds, title) {
   $('#pq-report-formats').innerHTML = Object.entries(PQR_FORMATS)
     .map(([k, v]) => `<label class="check"${formats.includes(k) ? '' : ' title="Not available on this server"'}><input type="checkbox" name="format" value="${k}" ${formats.includes(k) ? '' : 'disabled'}/> ${v}</label>`)
     .join('');
-  $('#pq-report-pdf-hint').textContent = formats.includes('pdf') ? '' : "PDF output is not available on this server; use HTML and the browser's Save as PDF.";
+  $('#pq-report-pdf-hint').textContent = formats.includes('pdf') ? '' : PQR.caps.pdf_reason || "PDF output is not available on this server; use HTML and the browser's Save as PDF.";
   pqReportApplyTemplate(0);
   pqReportCount();
   $('#pq-report-dialog').showModal();
@@ -9057,13 +9514,19 @@ function pqReportCollect() {
     checked = (sel) => $$(sel).filter((b) => b.checked).map((b) => b.value),
     metrics = checked('#pq-report-metrics input'),
     jobIds = checked('#pq-report-jobs input[name="job"]');
+  const chosenTemplate = PQR.templates[+$('#pq-report-template').value]?.template,
+    templateOptions = new Map((chosenTemplate?.sections || []).map((s) => (typeof s === 'string' ? [s, {}] : [s.type, s])));
   const sections = $$('#pq-report-sections [data-section]')
     .filter((box) => box.querySelector('input[name="section"]').checked)
     .map((box) => {
       const type = box.dataset.section,
-        base = {...PQR_SECTIONS.find(([t]) => t === type)[2]};
-      if (['summary_table', 'rate_quality', 'per_frame', 'distribution', 'worst_segments', 'thresholds'].includes(type)) base.metric = metrics.includes('vmaf') ? 'vmaf' : metrics[0];
-      if (type === 'summary_table') base.sort = base.metric;
+        {type: _type, ...kept} = templateOptions.get(type) || {},
+        // The template's own options (e.g. the stats of a saved template) over the defaults.
+        base = {...PQR_SECTIONS.find(([t]) => t === type)[2], ...kept},
+        main = metrics.includes('vmaf') ? 'vmaf' : metrics[0];
+      // W6 contract 2.2: summary_table sorts by `sort` and has no `metric` option (the server refuses unknown keys).
+      if (['rate_quality', 'per_frame', 'distribution', 'worst_segments', 'thresholds'].includes(type) && !metrics.includes(base.metric)) base.metric = main;
+      if (type === 'summary_table' && base.sort && !metrics.includes(base.sort)) base.sort = main;
       box.querySelectorAll('[data-opt]').forEach((o) => (base[o.dataset.opt] = o.type === 'checkbox' ? o.checked : +o.value));
       return {type, ...base};
     });
@@ -9102,8 +9565,8 @@ $('#pq-report-preview').onclick = async () => {
     const r = await fetch('/api/pq/reports/preview', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...body, template: {...body.template, formats: ['html']}})});
     const text = await r.text();
     if (!r.ok) throw new Error((() => { try { return JSON.parse(text).error; } catch { return r.statusText; } })());
-    if (!win) throw new Error('The browser blocked the preview window; allow pop-ups for this page');
     // Sandboxed frame without scripts: the report is data, never code running with this page's origin.
+    if (!win) return pqReportPreviewInPage(text); // pop-ups blocked (or an embedded browser): show it in the page
     win.document.title = 'Report preview';
     win.document.body.style.margin = '0';
     const frame = win.document.createElement('iframe');
@@ -9116,6 +9579,20 @@ $('#pq-report-preview').onclick = async () => {
     $('#pq-report-error').textContent = e.message;
   }
 };
+function pqReportPreviewInPage(html) {
+  let dialog = $('#pq-report-preview-dialog');
+  if (!dialog) {
+    dialog = document.createElement('dialog');
+    dialog.id = 'pq-report-preview-dialog';
+    dialog.className = 'pq-report-preview-dialog';
+    dialog.setAttribute('aria-label', 'Report preview');
+    dialog.innerHTML = '<div class="dialog-head"><h3>Report preview</h3><button type="button" data-close aria-label="Close the preview">Close</button></div><iframe sandbox="" title="Report preview"></iframe>';
+    dialog.querySelector('[data-close]').onclick = () => dialog.close();
+    document.body.append(dialog);
+  }
+  dialog.querySelector('iframe').srcdoc = html;
+  dialog.showModal();
+}
 $('#pq-report-save-tpl').onclick = async () => {
   const {body} = pqReportCollect(),
     name = prompt('Name of the new template', `${body.template.name} (copy)`);
@@ -9148,7 +9625,9 @@ async function loadPqReports() {
   clearTimeout(PQR.timer);
   if (!PQR.available) return;
   try {
-    PQR.reports = pqrList(await api('/api/pq/reports'), 'reports');
+    const data = await api('/api/pq/reports');
+    PQR.reports = pqrList(data, 'reports');
+    PQR.warning = (!Array.isArray(data) && data?.warning) || '';
   } catch (e) {
     $('#pq-reports-sub').textContent = e.message;
     return;
@@ -9159,12 +9638,13 @@ async function loadPqReports() {
 }
 function renderPqReports() {
   const total = PQR.reports.reduce((s, r) => s + (r.size ?? r.bytes ?? 0), 0);
-  $('#pq-reports-sub').textContent = PQR.reports.length ? `${PQR.reports.length} report${PQR.reports.length === 1 ? '' : 's'} · ${fmtBytes(total)}` : 'Reports you generate are kept here until you delete them.';
+  $('#pq-reports-sub').textContent = (PQR.reports.length ? `${PQR.reports.length} report${PQR.reports.length === 1 ? '' : 's'} · ${fmtBytes(total)} · pinned (★) reports are never deleted automatically` : 'Reports you generate are kept here until you delete them.') + (PQR.warning ? ` · ${PQR.warning}` : '');
   $('#pq-reports-rows').innerHTML =
     PQR.reports
       .map((r) => {
         const id = encodeURIComponent(r.id),
-          formats = r.formats || r.template?.formats || r.request?.template?.formats || [],
+          // Files actually written (W6 contract 3.3 `files`); a format that failed at render time is in `unavailable`.
+          formats = r.files?.length ? r.files.map((f) => f.format) : r.formats || r.template?.formats || r.request?.template?.formats || [],
           status =
             r.status === 'complete'
               ? '<span class="chip-status chip-ok">ready</span>'
@@ -9174,9 +9654,22 @@ function renderPqReports() {
         const links = r.status === 'complete'
           ? formats.map((k) => `<a href="/api/pq/reports/${id}/download?format=${encodeURIComponent(k)}" download>${esc(k.toUpperCase())}</a>`).join(' ') + (formats.includes('html') ? ` <a href="/api/pq/reports/${id}/download?format=html&inline=1" target="_blank" rel="noopener">Open</a>` : '')
           : '';
-        return `<tr data-report="${esc(r.id)}"><td class="wrap"><b>${esc(r.title || r.template?.name || 'Report')}</b>${r.template?.name ? `<small class="mono">${esc(r.template.name)}</small>` : ''}</td><td class="wrap">${status}</td><td class="mono">${fmtTime(r.created)}</td><td class="num">${(r.job_ids || r.jobs || []).length || '—'}</td><td class="num">${fmtBytes(r.size ?? r.bytes ?? null)}</td><td class="pq-report-links">${links}</td><td><button type="button" class="danger-text" data-del-report aria-label="Delete report ${esc(r.title || '')}" title="Delete">×</button></td></tr>`;
+        return `<tr data-report="${esc(r.id)}"><td class="wrap"><b>${esc(r.title || r.template?.name || 'Report')}</b>${r.template?.name ? `<small class="mono">${esc(r.template.name)}</small>` : ''}</td><td class="wrap">${status}</td><td class="mono">${fmtTime(r.created)}</td><td class="num">${(r.job_ids || r.jobs || []).length || '—'}</td><td class="num">${fmtBytes(r.size ?? r.bytes ?? null)}</td><td class="pq-report-links">${links}${Object.entries(r.unavailable || {}).map(([k, why]) => `<small class="pq-warn" title="${esc(why)}">${esc(k.toUpperCase())} not available</small>`).join('')}${(r.warnings || []).length ? `<small class="pq-warn" title="${esc(r.warnings.join('\n'))}">${r.warnings.length} warning${r.warnings.length === 1 ? '' : 's'}</small>` : ''}</td><td class="pq-report-acts"><button type="button" class="pq-pin${r.pinned ? ' pinned' : ''}" data-pin-report aria-pressed="${!!r.pinned}" aria-label="${r.pinned ? 'Unpin' : 'Pin'} report ${esc(r.title || '')}" title="${r.pinned ? 'Pinned: never deleted automatically. Click to unpin' : 'Pin: never delete automatically'}">${r.pinned ? '★' : '☆'}</button><button type="button" class="danger-text" data-del-report aria-label="Delete report ${esc(r.title || '')}" title="Delete">×</button></td></tr>`;
       })
       .join('') || '<tr><td colspan="7" class="muted-text">No reports yet. Use Report… on a comparison set.</td></tr>';
+  $$('#pq-reports-rows [data-pin-report]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        const id = b.closest('[data-report]').dataset.report,
+          pinned = b.getAttribute('aria-pressed') !== 'true';
+        try {
+          await api(`/api/pq/reports/${encodeURIComponent(id)}`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({pinned})});
+          await loadPqReports();
+        } catch (e) {
+          toast(e.message);
+        }
+      }),
+  );
   $$('#pq-reports-rows [data-del-report]').forEach(
     (b) =>
       (b.onclick = async () => {
