@@ -21,6 +21,9 @@ from media_inspector.adapters import proxy_key
 
 A = app.ApiHandler
 # sha256 of inspect.getsource(...) in the baseline (BASELINE in prepare-context.sh). A mismatch means the originals changed: re-check copy and reuse.
+# Cycle 24 re-review: _serve_file (one open, then _serve_handle), probe (GOP read miss-safe), _decoder_revision (KEY_THREADS),
+# ProxyManager.request (free-space check, NoSpace; key derivation unchanged: proxy_key copy still equal), .status (a complete
+# in-memory job whose file the cleaner removed is "missing"), ._build (build lease, provenance note, no stray .tmp.mp4).
 BASELINE_DIGESTS = {
     # cycle 21 W2: t=/field=/win=/w=, sessions, cache before the decode slot
     "ApiHandler._frame": ("4c127d35029b57dcfd1f18b1459c61b3042b118578f88f2467efc5ee38fa5b52", A._frame),
@@ -28,24 +31,24 @@ BASELINE_DIGESTS = {
     "ApiHandler._index": ("6841aa01d40e3cd7b9d98c67a11ff5596253c1535d7dd28e0ce596aa22d288d9", A._index),
     # cycle 21 inbox fix: falls back to type(self).inbox.moved_path (Handler.inbox = PqMoved, pq-service /v1/moved)
     "ApiHandler._media": ("587d712f35840e1687e427ceadf5172f66b057a21dcfbc495e52dd7d6c3f24af", A._media),
-    "ApiHandler._serve_file": ("a43bbe9fed1b4a815cb87c6c0c25ee29731023dbab358d77a77b927bf604e573", A._serve_file),
+    "ApiHandler._serve_file": ("d0f7bbdd19296a6c5c0cd789d6b89bbb7ef32d3ae1228d317d93a61969ce68ec", A._serve_file),
     "ApiHandler._send": ("ce62ec10683a5edfe468cc56e4a005a8e58d9c279155976ec0b180a6c9875873", A._send),
     # cycle 23 W3: _send_json_bytes (gzip when asked)
     "ApiHandler._json": ("26779b35d13ce3482d393d63df595c1c90f99de6e320759e75218ea02ef4ce58", A._json),
     "ApiHandler._request_json": ("e1bbfdbb4d6864f414793c999792fe26a508ead785b8a92ec476fc1c4409a762", A._request_json),
     "ApiHandler._query": ("353ab1b1719ac60f7bdede9e2dad75f028a1542c78c8f470ff6b8ddf0dea0dbc", A._query),
     "IndexCache.get": ("29f193341064459b44294477e094d03ef49f5b785c19ed4cbb0a4f159f766d69", app.IndexCache.get),
-    "media.probe": ("8ef1366de269c4180d60e22025a8ca5212ce0c5c1a0875fdf0bf257d6a3ecd41", media.probe),
+    "media.probe": ("66d846cbbac52f264f0861109cf05385cf8383b8ee2e01a9a8ea9c5f6f0ab957", media.probe),
     "media._file_key": ("66ba9bd66b0fb03914bedd9241d0b201b4c81c4b9e81abc8838d4be18a978e15", media._file_key),
     # cycle 21 W2: version parameter (index v7; keys keep KEY_INDEX_VERSION 6)
     "media._index_key": ("8cf70f694052b82a8cfec22bd83bb26ec94b19a0c98b86816d12314abd134aaf", media._index_key),
-    "media._decoder_revision": ("2fcfe64f9aaad7ff00f4d9d56887e3cdaffa41233849182dac9433f2f1b5ab20", media._decoder_revision),
+    "media._decoder_revision": ("7ce89f2ff58a5ed0c8f91d5af886705b443227c85d1259ab18d85442d9466219", media._decoder_revision),
     "media.deint_settings": ("29968706dccfba8b442254c9c833c490b8a502dfd636bca2faee50f9056d1aa8", media.deint_settings),
     # cycle 21 W2: _index_key(..., KEY_INDEX_VERSION); proxy_key copies it
-    "ProxyManager.request": ("f6ac0bac19c95d8b70853adff45f8d56f9b39d642aafa674f3fe6b5f2b537d31", media.ProxyManager.request),
-    "ProxyManager.status": ("c8961140f452aee431d449962738b85e20d9cb6ba4f617fb4a29fd4d2e46ee3d", media.ProxyManager.status),
+    "ProxyManager.request": ("a150c2091d4d6f71348fa0f7acbad2f16006348a1537a939bd78a7ba2aeb09f9", media.ProxyManager.request),
+    "ProxyManager.status": ("1bee20033a84ce341b355b6f4db8d56f3b82679911276d57aa3da32ea2dc2f9b", media.ProxyManager.status),
     "ProxyManager.path_for": ("264dce49df3de6b056e99529b1c719dc50c33cf7a64a716b31efc3f9b708f24e", media.ProxyManager.path_for),
-    "ProxyManager._build": ("9189930d11b0cd42fc0189ab1c1dcc2e4d861cc92e37433476f1a9b3268b7585", media.ProxyManager._build),
+    "ProxyManager._build": ("7511e3bbd36f02b3a920254466aba7882338c9022d88ff26a5c1e8eb93b3c3fa", media.ProxyManager._build),
     # cycle 21 W2 + W9: PQ references/outputs/inbox (Files supplies settings["pq_dir"] from MI_PQ_DIR)
     "MonitorManager.resolve_media": ("09af9404fb529de69173a9a4ca5620c5194da4e49f99e704a8068026e42bad43", MonitorManager.resolve_media),
 }

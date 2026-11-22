@@ -2293,7 +2293,8 @@ tr.clickable:hover td {
     opacity: 0.2;
   }
 }
-.card-actions button.danger {
+.card-actions button.danger,
+.dialog-actions button.danger {
   color: #fff;
   background: var(--red-fill);
   border-color: var(--red-fill);
@@ -5128,4 +5129,132 @@ th .tz {
 .scte-table .scte-pos {
   width: 7em;
   white-space: normal;
+}
+
+} /* cycle 24: closes the "@media (max-width: 600px)" opened at the PQ viewer block above, which was never closed, so every
+     rule since then only applies below 600 px (pre-existing; left as it is for those rules, reported in
+     docs/cycle24-implementation.md). The media-cache rules below apply at every width. */
+
+/* Admin > Maintenance > Media cache (cycle 24): theme variables only */
+.mc-card {
+  margin-top: 28px;
+  max-width: 1100px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.mc-card h3 {
+  margin: 0;
+}
+.mc-card h4 {
+  margin: 22px 0 6px;
+}
+.mc-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line);
+  margin: 8px 0 4px;
+}
+.mc-summary .fleet-stat strong {
+  font-size: 19px;
+}
+.mc-bad strong {
+  color: var(--red);
+}
+.mc-table th[scope='row'] {
+  font-weight: 600;
+  text-align: left;
+}
+.mc-over {
+  color: var(--red);
+  font-weight: 600;
+}
+#mc-error,
+#mc-settings-error,
+#mc-plan-error,
+#mc-results-error {
+  color: var(--red);
+}
+#mc-error:empty,
+#mc-settings-error:empty,
+#mc-plan-error:empty,
+#mc-results-error:empty {
+  display: none;
+}
+#mc-settings-error {
+  grid-column: 1 / -1;
+}
+.mc-form-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.mc-events {
+  margin: 14px 0;
+}
+#mc-plan-dialog {
+  width: min(980px, calc(100% - 24px));
+}
+#mc-results-dialog {
+  width: min(720px, calc(100% - 24px));
+}
+.mc-classes-pick {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 6px 12px;
+}
+.mc-classes-pick > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+}
+.mc-plan-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: flex-end;
+  margin: 10px 0;
+}
+.mc-plan-table {
+  max-height: 320px;
+  overflow: auto;
+}
+.mc-results-ul {
+  max-height: 280px;
+  overflow: auto;
+  padding-left: 18px;
+}
+button.danger:disabled {
+  opacity: 0.5;
+}
+.mc-table td.num,
+.mc-table th.num,
+.mc-plan-table td.num {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.mc-table th[scope='row'] {
+  text-transform: none;
+  letter-spacing: 0;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  position: static;
+  white-space: normal;
+  min-width: 12em;
+}
+.mc-table th[scope='row'] .hint-text {
+  font-weight: 400;
+}
+.mc-table td:last-child {
+  white-space: nowrap;
+}
+#cache-pin-btn[aria-pressed='true'] {
+  border-color: var(--green);
+  color: var(--green);
+}
+@media (max-width: 720px) {
+  .mc-summary {
+    grid-template-columns: 1fr 1fr;
+  }
 }

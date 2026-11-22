@@ -49,6 +49,10 @@ class MemoryStore:
         with self.lock:
             yield MemoryTx(self)
 
+    def active_keys(self) -> list[str]:
+        with self.lock:
+            return [k for k, r in self.rows.items() if r["status"] in ("queued", "running")]
+
     def get_doc(self, key: str) -> dict[str, Any] | None:
         with self.lock:
             r = self.rows.get(key)

@@ -622,8 +622,8 @@
         <div class="admin-section-head">
           <h2>Maintenance <span class="scope-chip">Server-wide</span></h2>
           <p class="muted-text">
-            Delete stored records from the database. Capture files and input
-            settings are kept; monitoring continues.
+            Delete stored records from the database, and manage the media cache.
+            Capture files and input settings are kept; monitoring continues.
           </p>
         </div>
         <div class="admin-actions">
@@ -638,6 +638,89 @@
           The history of a single input can also be deleted from its details on
           the Overview (<b>Delete history…</b>).
         </p>
+        <div id="media-cache" class="mc-card" aria-labelledby="mc-title">
+          <div class="graph-head">
+            <h3 id="mc-title">Media cache</h3>
+            <button id="mc-refresh" type="button" class="icon" title="Refresh media cache usage" aria-label="Refresh media cache usage">↻</button>
+          </div>
+          <p class="muted-text">
+            Files StreamInsight can rebuild: decoded frames, playback proxies,
+            frame indexes, alignment signatures and probes. Unused entries are
+            removed automatically within the limits below. Entries in use
+            (comparisons, open viewers, playback, reports) and pinned entries are
+            never removed, and anything removed is rebuilt when it is needed
+            again. Job results are listed separately and are only removed by
+            you.
+          </p>
+          <p id="mc-error" role="alert"></p>
+          <div id="mc-summary" class="mc-summary" aria-live="polite"></div>
+          <div class="admin-actions">
+            <button id="mc-clean-all" type="button">Clean all cache…</button>
+            <span class="muted-text">Shows a preview of what would be removed and why entries are kept. Nothing is removed until you press <b>Clean now</b>.</span>
+          </div>
+          <div class="table-wrap">
+            <table id="mc-classes" class="kv-table mc-table">
+              <caption class="sr-only">Media cache usage per class</caption>
+              <thead><tr><th scope="col">Class</th><th scope="col" class="num">Size</th><th scope="col" class="num">Entries</th><th scope="col">Oldest use</th><th scope="col" class="num">Re-use 7 d</th><th scope="col" class="num">In use</th><th scope="col" class="num">Pinned</th><th scope="col" class="num">Limit</th><th scope="col">When removed</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <h4>Job results</h4>
+          <p class="muted-text">
+            Picture-quality comparison results and alignment and caption results
+            are not cache: they cannot be rebuilt without running the job again.
+            They are never removed automatically; you can remove the results of
+            files that were deleted.
+          </p>
+          <div class="admin-actions">
+            <span id="mc-results-line" class="muted-text"></span>
+            <button id="mc-results-clean" type="button">Remove results of deleted files…</button>
+          </div>
+          <h4>Automatic cleaning</h4>
+          <form id="mc-settings" class="admin-grid" novalidate>
+            <label class="admin-field"><span>Automatic cleaning</span
+              ><select id="mc-mode" name="mode"><option value="on">On</option><option value="dry-run">Preview only (log what would be removed)</option><option value="off">Off</option></select
+              ><small>Manual cleaning works in every mode. New cache files are refused below the emergency floor even when off.</small></label>
+            <label class="admin-field"><span>Total cache limit</span
+              ><input name="max_total" autocomplete="off" spellcheck="false" /><small>Size (e.g. 20GiB) or share of the disk (e.g. 20%). Capped at <span data-mc="max_total_cap"></span>.</small></label>
+            <label class="admin-field"><span>Playback proxies limit</span
+              ><input name="b_proxy" autocomplete="off" spellcheck="false" /><small>Size or % of the disk.</small></label>
+            <label class="admin-field"><span>Decoded frames limit</span
+              ><input name="b_frames" autocomplete="off" spellcheck="false" /><small>Size or % of the disk.</small></label>
+            <label class="admin-field"><span>Alignment signatures limit</span
+              ><input name="b_signature" autocomplete="off" spellcheck="false" /></label>
+            <label class="admin-field"><span>Frame indexes limit</span
+              ><input name="b_index" autocomplete="off" spellcheck="false" /></label>
+            <label class="admin-field"><span>HDR and audio probes limit</span
+              ><input name="b_probe" autocomplete="off" spellcheck="false" /></label>
+            <label class="admin-field"><span>Start cleaning when free space is below</span
+              ><input name="high_watermark" autocomplete="off" spellcheck="false" /><small>% of the disk or a size.</small></label>
+            <label class="admin-field"><span>Clean until free space is back to</span
+              ><input name="low_watermark" autocomplete="off" spellcheck="false" /><small>Must be more than the start value.</small></label>
+            <label class="admin-field"><span>Emergency floor</span
+              ><input name="floor" autocomplete="off" spellcheck="false" /><small>Below the larger of this and the minimum, no new cache files are written.</small></label>
+            <label class="admin-field"><span>Emergency floor minimum</span
+              ><input name="floor_min" autocomplete="off" spellcheck="false" /></label>
+            <label class="admin-field"><span>Keep signatures of finished comparisons (days)</span
+              ><input name="pin_days" type="number" min="0" max="365" step="1" /></label>
+            <label class="admin-field"><span>Remove indexes and probes unused for (days)</span
+              ><input name="stale_days" type="number" min="1" max="3650" step="1" /></label>
+            <label class="admin-field"><span>Check every (seconds)</span
+              ><input name="interval_s" type="number" min="60" max="86400" step="60" /></label>
+            <p id="mc-settings-error" class="admin-field" role="alert"></p>
+            <div class="admin-field mc-form-actions"><button type="submit" class="primary">Save cache settings</button><button type="button" id="mc-defaults">Restore defaults</button></div>
+          </form>
+          <p id="mc-effective" class="muted-text"></p>
+          <details class="mc-events">
+            <summary>Cleaner log (last 50 events)</summary>
+            <div class="table-wrap">
+              <table id="mc-events" class="kv-table">
+                <thead><tr><th scope="col">Time</th><th scope="col">Action</th><th scope="col">Class</th><th scope="col">Entry</th><th scope="col" class="num">Size</th><th scope="col">Reason</th><th scope="col">By</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </details>
+        </div>
       </section>
 
       <section id="admin-server" class="view admin-view">
@@ -687,6 +770,7 @@
               <tr><td class="mono">retention_days</td><td class="mono">30</td><td>Days of history kept before pruning (current value above)</td></tr>
               <tr><td class="mono">max_upload_bytes</td><td class="mono">built-in limit</td><td>Largest accepted upload</td></tr>
               <tr><td class="mono">max_capture_bytes, rcvbuf_bytes, srt_receiver</td><td class="mono">built-in, built-in, auto</td><td>Capture size limit, socket receive buffer, SRT receiver tool</td></tr>
+              <tr><td class="mono">cache_key_threads</td><td class="mono">4</td><td>Thread count written into media-cache keys (hosts and pods with different CPU counts share entries); changing it makes existing cache entries unreachable once. The media-cache limits themselves are edited live in Maintenance</td></tr>
               <tr><td class="mono">notifications_file</td><td class="mono">&lt;database folder&gt;/notifications.json</td><td>Where notification settings are kept (edited on the Notifications tab)</td></tr>
             </tbody>
           </table>
@@ -1660,6 +1744,7 @@
             >
             <button id="metrics-btn">PSNR / SSIM</button>
             <label class="inline" title="Size of the browser playback copy. Original is sharpest and, for progressive H.264, ready fastest; smaller sizes play over slow links.">Playback quality<select id="proxy-width"><option value="0" selected>Original</option><option value="1280">720p</option><option value="960">540p for slow links</option></select></label>
+            <button type="button" id="cache-pin-btn" aria-pressed="false" title="Keep this file's playback proxy, frame index and signatures in the media cache (the cleaner does not remove pinned entries)">Keep in cache</button>
             <button type="button" id="align-btn" title="Find a verified picture-content offset between A and B">Auto-align A/B</button>
             <button data-save="a" title="Save decoded frame A as lossless PNG">
               ⤓ Save A
@@ -2899,6 +2984,38 @@
           ><button id="database-submit" type="submit">
             Delete permanently
           </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="mc-plan-dialog" aria-labelledby="mc-plan-title">
+      <form id="mc-plan-form" method="dialog">
+        <div class="dialog-head"><h2 id="mc-plan-title">Clean media cache</h2></div>
+        <fieldset class="mc-classes-pick"><legend>Classes</legend><div id="mc-plan-classes"></div></fieldset>
+        <div class="mc-plan-options">
+          <label>Only entries unused for at least (days)<input id="mc-plan-older" type="number" min="0" max="3650" step="1" value="0" /></label>
+          <label class="check"><input id="mc-plan-orphans" type="checkbox" /> Only entries that can never be used again (source file changed or deleted)</label>
+          <label class="check"><input id="mc-plan-pinned" type="checkbox" /> Also remove pinned entries</label>
+          <button type="button" id="mc-plan-preview">Preview</button>
+        </div>
+        <div id="mc-plan-result" aria-live="polite"></div>
+        <p id="mc-plan-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" id="mc-plan-cancel">Close</button
+          ><button type="button" id="mc-plan-run" class="danger" disabled>Clean now</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="mc-results-dialog" aria-labelledby="mc-results-title">
+      <form id="mc-results-form">
+        <div class="dialog-head"><h2 id="mc-results-title">Remove results of deleted files</h2></div>
+        <p class="muted-text">Results are removed permanently; they cannot be rebuilt. Only results whose files were deleted can be removed here (results of existing files are deleted on the Picture quality page).</p>
+        <label class="check"><input id="mc-results-any" type="checkbox" /> Also results where one of the two files still exists</label>
+        <div id="mc-results-list" class="mc-results-list"></div>
+        <label>Type DELETE to confirm<input name="confirmation" required pattern="DELETE" autocomplete="off" spellcheck="false" /></label>
+        <p id="mc-results-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" id="mc-results-cancel">Cancel</button
+          ><button type="submit" id="mc-results-submit" class="danger">Remove permanently</button>
         </div>
       </form>
     </dialog>

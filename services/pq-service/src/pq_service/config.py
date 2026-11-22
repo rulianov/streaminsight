@@ -36,6 +36,9 @@ class Config:
     reports_max_bytes: int = 5 << 30
     max_reports: int = 200
     report_tz: str = "UTC"
+    # cycle 24: signature leases through the owner of PQ_SIG_CACHE_DIR's volume ("" = none), pin days after a job
+    cache_owner_url: str = ""
+    cache_pin_days: float = 14
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -68,6 +71,8 @@ class Config:
             reports_max_bytes=int(e.get("PQ_REPORTS_MAX_BYTES", str(5 << 30))),
             max_reports=int(e.get("PQ_MAX_REPORTS", "200")),
             report_tz=e.get("PQ_REPORT_TZ", "UTC") or "UTC",
+            cache_owner_url=e.get("PQ_CACHE_OWNER_URL", "").rstrip("/"),
+            cache_pin_days=float(e.get("PQ_CACHE_PIN_DAYS", "14")),
         )
 
     def require_db(self) -> None:

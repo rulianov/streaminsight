@@ -30,6 +30,8 @@ class Config:
     queue_limit: int
     pod_name: str
     pq_dir: str = DEFAULT_PQ_DIR
+    cache_managed: bool = True             # cycle 24: catalog + leader cleaner (index/, audio/, align/)
+    cache_defaults: dict | None = None     # MB_CACHE_SETTINGS (JSON): defaults until an admin saves settings
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -58,6 +60,8 @@ class Config:
             queue_limit=int(e.get("MB_QUEUE_LIMIT", "4")),     # legacy constant (media_jobs.py); changing it breaks parity
             pod_name=e.get("POD_NAME") or socket.gethostname(),
             pq_dir=e.get("MB_PQ_DIR") or DEFAULT_PQ_DIR,
+            cache_managed=(e.get("MB_CACHE_MANAGED", "true").strip().lower() in ("1", "true", "yes", "on")),
+            cache_defaults=json.loads(e.get("MB_CACHE_SETTINGS") or "{}"),
         )
 
     def require_db(self) -> None:

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (cycle 24: media-cache cleaning; planned 1.2.0)
+- Needs the cycle 24 baseline: move `BASELINE`. Older baselines: `/v1/cache/*` answers 501.
+- Cache owner of `index/`, `audio/`, `align/` (catalog in the MB schema, `migrate` adds `cache_*`, one leader-elected cleaner in the API);
+  alignment/caption job pods lease what they read (`cache_job` run_job parameter, not part of the job identity).
+- `/v1/cache/results` and `/v1/cache/results/clean` (typed DELETE): alignment results whose source files are all gone; `media-jobs/` is
+  never cleaned automatically. `PgStore.active_keys`.
+- The handler binds the monolith's `_serve_handle`/`_serve_open` (`_serve_file` opens once). Identity pins re-reviewed
+  (`MediaJobs.request/.status`, `MonitorManager.audio_levels`; keys unchanged).
+- Chart: `cacheManagement.enabled`, `cacheManagement.defaults`.
+
 ## 1.1.1 (chart 0.2.1)
 - In-image unit run (python as PID 1, default AppArmor profile, no PostgreSQL) had 3 failures, all environment-only: kill(2) is refused, so the
   self-SIGTERM of `test_sigterm_requeues_the_job_and_kills_descendants` and `test_sigterm_audio_keeps_running_doc` never arrived and

@@ -13,6 +13,16 @@ DEFAULT_PQ_DIR = "/var/lib/streamscope/pq"     # cycle 21: resolve_media also se
 DEFAULT_PEERS_DNS = "media-inspector-peers.streaminsight-ingest.svc.cluster.local"
 
 
+def _size(value: str) -> int:
+    """Kubernetes quantity or plain bytes (3Gi, 512Mi, 3221225472)."""
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(Ki|Mi|Gi|Ti|K|M|G|T)?\s*", value or "")
+    if not match:
+        raise ValueError(f"invalid size {value!r}")
+    unit = {"Ki": 1 << 10, "Mi": 1 << 20, "Gi": 1 << 30, "Ti": 1 << 40, "K": 10 ** 3, "M": 10 ** 6, "G": 10 ** 9,
+            "T": 10 ** 12}.get(match.group(2) or "", 1)
+    return int(float(match.group(1)) * unit)
+
+
 def _bool(value: str) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on")
 
@@ -39,6 +49,10 @@ class Config:
     pod_ip: str
     pq_dir: str = DEFAULT_PQ_DIR
     pq_url: str = ""              # pq-service: GET /v1/moved for links to files moved out of the PQ inbox ("" = off)
+    # cycle 24: cache management (catalog + cleaners). The frames budget stays below the emptyDir sizeLimit.
+    cache_managed: bool = True
+    frames_size_limit: int = 3 << 30
+    cache_defaults: dict | None = None    # MI_CACHE_SETTINGS (JSON): defaults until an admin saves settings
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -70,6 +84,9 @@ class Config:
             pod_ip=e.get("POD_IP", ""),
             pq_dir=e.get("MI_PQ_DIR") or DEFAULT_PQ_DIR,
             pq_url=(e.get("MI_PQ_URL") or "").rstrip("/"),
+            cache_managed=_bool(e.get("MI_CACHE_MANAGED", "true")),
+            frames_size_limit=_size(e.get("MI_FRAMES_SIZE_LIMIT") or "3Gi"),
+            cache_defaults=json.loads(e.get("MI_CACHE_SETTINGS") or "{}"),
         )
 
     def require_db(self) -> None:

@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import cachectl
 from .worker import run_job
 
 FRAME_EPSILON_S = 0.002
@@ -26,7 +27,11 @@ DECODE_THREADS = max(2, min(8, CPUS // 4))
 DECODE_CONCURRENCY = max(2, min(6, CPUS // 5))
 # Frames decoded per request; neighbours are cached so stepping does not decode again.
 FRAME_WINDOW = {"jpg": 24, "png": 12}
-FRAME_CACHE_BYTES = 2 << 30
+FRAME_CACHE_BYTES = 2 << 30  # cycle 24: the frames budget of the cache cleaner (cachectl); no inline pruning any more
+# Cycle 24 (Q5): the thread count in cache keys is fixed (config cache_key_threads, default 4) instead of the CPU-derived
+# DECODE_THREADS, so hosts and pods with different CPU counts share indexes, frames and proxies. Decoding still uses
+# DECODE_THREADS; FFmpeg output does not depend on the thread count.
+KEY_THREADS = int(os.environ.get("STREAMSCOPE_CACHE_KEY_THREADS") or 4)
 PTS_WRAP = 1 << 33
 DEINT_MODES = ("off", "auto", "bwdif", "yadif", "w3fdif")
 PARITIES = ("auto", "tff", "bff")
@@ -90,7 +95,19 @@ def _decoder_revision() -> tuple[Any, ...]:
         tool = shutil.which(name)
         stat = Path(tool).stat() if tool else None
         tools.append((tool, stat.st_size, stat.st_mtime_ns) if stat else (name, 0, 0))
-    return DECODE_THREADS, tuple(tools)
+    return KEY_THREADS, tuple(tools)
+
+
+def cache_revision() -> str:
+    """Decoder revision as stored in the cache catalog (entries built with another one are orphans)."""
+    return repr(_decoder_revision())
+
+
+cachectl.set_revision(cache_revision)
+
+
+def _rel(cache_dir: Path, path: Path) -> str:
+    return path.relative_to(cache_dir).as_posix()
 
 
 def _index_key(path: Path, stream: int, version: int = INDEX_VERSION) -> str:
@@ -201,11 +218,12 @@ def _hdr_frames(path: Path, stream: int, cache_dir: Path | None) -> dict[str, An
     if cache_dir is not None:
         key = _file_key(path, stream, "hdr-v1", HDR_SAMPLE_SECONDS, _decoder_revision())
         cached = cache_dir / "hdr" / f"{key}.json"
-        if cached.is_file():
-            try:
-                return json.loads(cached.read_text())
-            except (OSError, ValueError):
-                pass
+        try:
+            hit = json.loads(cached.read_text())
+            cachectl.touch(cache_dir, f"hdr/{key}.json")
+            return hit
+        except (OSError, ValueError):  # missing, removed by the cleaner meanwhile (ESTALE on NFS) or damaged: rebuild
+            cachectl.miss(cache_dir, f"hdr/{key}.json")
     try:
         process = subprocess.run(
             _low(
@@ -238,11 +256,15 @@ def _hdr_frames(path: Path, stream: int, cache_dir: Path | None) -> dict[str, An
             result["error"] = (process.stderr.strip() or "ffprobe failed")[:300]
     except (subprocess.TimeoutExpired, ValueError) as exc:
         return {"frames": [], "sampled": 0, "error": str(exc)[:300]}
-    if cached is not None and "error" not in result:
-        cached.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cached.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(result))
-        tmp.replace(cached)
+    if cached is not None and "error" not in result and cachectl.writes_allowed(cache_dir, "probe")[0]:
+        try:
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cached.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(result))
+            tmp.replace(cached)
+            cachectl.note(cache_dir, _rel(cache_dir, cached), path, cache_revision())
+        except OSError:
+            pass  # the cache only saves time
     return result
 
 
@@ -507,10 +529,10 @@ def probe(path: Path, cache_dir: Path | None = None) -> dict[str, Any]:
                 / "index"
                 / f"{_index_key(path, item['index'])}.json"
             )
-            if cached.is_file():
-                item["gop"] = (
-                    json.loads(cached.read_text()).get("stream", {}).get("gop")
-                )
+            try:
+                item["gop"] = json.loads(cached.read_text()).get("stream", {}).get("gop")
+            except (OSError, ValueError):
+                pass  # no index yet (or removed meanwhile): GOP is shown once the index exists
     return {
         "path": str(path),
         "start_time": start,
@@ -708,9 +730,15 @@ def frame_at_time(index: dict[str, Any], t: float, near: float | None = None) ->
 
 
 def frame_index(path: Path, stream: int, cache_dir: Path) -> dict[str, Any]:
-    cache = cache_dir / "index" / f"{_index_key(path, stream)}.json"
-    if cache.is_file():
-        return json.loads(cache.read_text())
+    rel = f"index/{_index_key(path, stream)}.json"
+    # Read, do not check-then-read (cycle 24 W0): the cleaner may remove the file between the two; any failure is a
+    # miss and the index is rebuilt.
+    try:
+        index = json.loads((cache_dir / rel).read_text())
+        cachectl.touch(cache_dir, rel)
+        return index
+    except (OSError, ValueError):
+        cachectl.miss(cache_dir, rel)
     # Building the index parses the whole file; keep that out of the live process.
     return run_job(
         "frame_index",
@@ -905,8 +933,16 @@ def build_frame_index(path: Path, stream: int, cache_dir: Path) -> dict[str, Any
             if i == 0 or f["segment"] != frames[i - 1]["segment"]
         ],
     }
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps(result))
+    ok, _ = cachectl.writes_allowed(cache_dir, "index")
+    if ok:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            temporary = cache.with_name(f".{cache.name}.{os.getpid()}.tmp")  # atomic: readers never see half a file
+            temporary.write_text(json.dumps(result))
+            temporary.replace(cache)
+            cachectl.note(cache_dir, _rel(cache_dir, cache), path, cache_revision())
+        except OSError:
+            pass  # the index is still returned; it is rebuilt next time
     return result
 
 
@@ -1071,24 +1107,39 @@ def _frame_cache_dir(
     )
 
 
+def _frames_root(folder: Path) -> tuple[Path, str]:
+    """(cache dir, catalog key) of a frame folder <cache>/frames/<name>."""
+    return folder.parent.parent, f"frames/{folder.name}"
+
+
 def _cache_get(folder: Path, n: int, fmt: str) -> tuple[bytes, dict[str, Any]] | None:
+    root, key = _frames_root(folder)
+    # A session lease (renewed by every request, cycle 24) keeps the cleaner away from the folder of an open viewer;
+    # a refused lease (folder gone or being removed) is a miss and the picture is decoded again.
+    if not os.path.isdir(folder) or not cachectl.use(root, key, "session", "viewer"):
+        return None
     try:
         data = (folder / f"{n}.{fmt}").read_bytes()
         info = json.loads((folder / f"{n}.json").read_text())
     except (OSError, ValueError):
         return None
-    try:
-        os.utime(folder)  # least-recently-used pruning works on folder mtimes
-    except OSError:
-        pass
     return data, {**info, "cached": True}
 
 
 def _cache_put(
-    folder: Path, frames: dict[int, tuple[bytes, dict[str, Any]]], fmt: str, prune: bool = True
+    folder: Path, frames: dict[int, tuple[bytes, dict[str, Any]]], fmt: str, prune: bool = True,
+    source: Path | None = None,
 ) -> None:
+    root, key = _frames_root(folder)
+    if not cachectl.writes_allowed(root, "frames")[0]:
+        return  # emergency: the disk is kept for captures and the database
     try:
+        new = not folder.is_dir()
+        # The writer holds a session lease while it fills the folder (cycle 24).
+        cachectl.use(root, key, "session", "decoder", must_exist=False)
         folder.mkdir(parents=True, exist_ok=True)
+        if new:
+            cachectl.note(root, key, source, cache_revision())
         for n, (data, info) in frames.items():
             # Image first, info last: _cache_get only trusts a frame once its info exists.
             for name, payload in (
@@ -1099,12 +1150,13 @@ def _cache_put(
                 temp.write_bytes(payload)
                 temp.replace(folder / name)
         if prune:
-            _cache_prune(folder.parent)
+            cachectl.catalog_for(root).signal(key)  # the cleaner enforces the frames budget (debounced)
     except OSError:
         pass  # the cache only saves time; a full disk must not fail the request
 
 
 def _cache_prune(root: Path, limit: int = FRAME_CACHE_BYTES) -> None:
+    """Pre-cycle 24 LRU by folder mtime (kept for tools and tests; the service uses the cache cleaner)."""
     with _CACHE_LOCK:
         folders = []
         total = 0
@@ -1338,7 +1390,7 @@ class _Decoder:
                 if self.folder is not None and (self.cache_only is None or k in self.cache_only):
                     target = self.folder if not self.field_mode else self.folder.with_name(
                         self.folder.name + f"-f{field}")
-                    _cache_put(target, {k: (image, info)}, self.fmt, prune=count - last_prune >= 32)
+                    _cache_put(target, {k: (image, info)}, self.fmt, prune=count - last_prune >= 32, source=self.path)
                     if count - last_prune >= 32:
                         last_prune = count
                 with self.cond:
@@ -1477,6 +1529,9 @@ def extract_frame(
     hit = cached_frame(path, index, n, fmt, deint, parity, cache_dir, field)
     if hit:
         return hit
+    if cache_dir is not None and index.get("decoded_index") and not cachectl.writes_allowed(cache_dir, "frames")[0]:
+        # Emergency (cycle 24): no cache writes; decode this picture alone from a nearby keyframe.
+        return _with_slot(slots, lambda: _locked_legacy(path, index, n, fmt, deint, parity, None, field))
     if not index.get("decoded_index") or cache_dir is None:
         return _with_slot(slots, lambda: _locked_legacy(path, index, n, fmt, deint, parity, cache_dir, field))
     lock_key = (str(path), index["stream"]["index"], fmt, deint if field is None else "field", parity)
@@ -1820,6 +1875,10 @@ def compare_metrics(
     return result
 
 
+class NoSpace(ValueError):
+    """A cache write refused because the disk is almost full (cycle 24 emergency floor): HTTP 503."""
+
+
 class ProxyManager:
     """Builds browser-playable MP4 proxies in the background."""
 
@@ -1835,14 +1894,27 @@ class ProxyManager:
 
     def status(self, key: str) -> dict[str, Any]:
         if self.path_for(key).is_file():
-            meta = self.dir / f"{key}.json"
-            return {
-                "key": key,
-                "status": "complete",
-                "progress": 1.0,
-                **(json.loads(meta.read_text()) if meta.is_file() else {}),
-            }
-        return self.jobs.get(key, {"key": key, "status": "missing"})
+            try:
+                meta = json.loads((self.dir / f"{key}.json").read_text())
+            except (OSError, ValueError):
+                meta = {}
+            return {"key": key, "status": "complete", "progress": 1.0, **meta}
+        job = self.jobs.get(key)
+        if job and job.get("status") == "complete":
+            # Published earlier, removed by the cache cleaner since: a new request rebuilds it (cycle 24).
+            return {"key": key, "status": "missing"}
+        return job or {"key": key, "status": "missing"}
+
+    def open(self, key: str) -> Any:
+        """The proxy file opened for playback, or None (not built, or removed by the cache cleaner: the player asks
+        for it again). The playback session lease is renewed by every range request (cycle 24)."""
+        path = self.path_for(key)
+        if not cachectl.use(self.dir.parent, f"proxy/{key}.mp4", "session", "playback"):
+            return None
+        try:
+            return path.open("rb")
+        except OSError:  # removed meanwhile (or ESTALE): a miss, the player rebuilds
+            return None
 
     def request(
         self, path: Path, stream: int, deint: str = "off", parity: str = "auto", width: int = 1280
@@ -1855,6 +1927,9 @@ class ProxyManager:
             current = self.status(key)
             if current["status"] in ("complete", "running"):
                 return current
+            ok, why = cachectl.writes_allowed(self.dir.parent, "proxy", path.stat().st_size)
+            if not ok:
+                raise NoSpace(why.replace("mp4 playback proxies cache", "playback proxy"))
             self.jobs[key] = {"key": key, "status": "running", "progress": 0.0}
         threading.Thread(
             target=self._build, args=(key, path, stream, deint, parity, width), daemon=True
@@ -1865,6 +1940,11 @@ class ProxyManager:
         self, key: str, path: Path, stream: int, deint: str, parity: str, width: int = 1280
     ) -> None:
         job = self.jobs[key]
+        root, entry = self.dir.parent, f"proxy/{key}.mp4"
+        holder = f"proxy:{key[:8]}"
+        temporary = self.dir / f"{key}.tmp.mp4"
+        # A build lease keeps the cleaner away from the target and its temporary file (cycle 24).
+        cachectl.use(root, entry, "build", holder, must_exist=False)
         try:
             info = probe(path)
             index = frame_index(path, stream, self.dir.parent)
@@ -1914,7 +1994,6 @@ class ProxyManager:
                 ]
             )
             self.dir.mkdir(parents=True, exist_ok=True)
-            temporary = self.dir / f"{key}.tmp.mp4"
             command = _low(
                 [
                     _tool("ffmpeg"),
@@ -1960,6 +2039,8 @@ class ProxyManager:
             )
             assert process.stdout is not None
             duration = info["duration"] or 1
+            stopped = ""
+            checked = time.monotonic()
             for line in process.stdout:
                 if line.startswith("out_time_us="):
                     try:
@@ -1968,7 +2049,17 @@ class ProxyManager:
                         )
                     except ValueError:
                         pass
+                if time.monotonic() - checked > 5:
+                    checked = time.monotonic()
+                    cachectl.use(root, entry, "build", holder, must_exist=False)  # renew the build lease
+                    ok, why = cachectl.writes_allowed(root, "proxy")
+                    if not ok:  # the disk filled up meanwhile: stop before captures and the database suffer
+                        stopped = why
+                        process.kill()
             stderr = process.stderr.read() if process.stderr else ""
+            if stopped:
+                process.wait()
+                raise NoSpace(f"proxy stopped: {stopped}")
             if process.wait():
                 raise ValueError(
                     stderr.strip().splitlines()[-1]
@@ -1987,6 +2078,13 @@ class ProxyManager:
             }
             (self.dir / f"{key}.json").write_text(json.dumps(meta))
             temporary.replace(self.path_for(key))
+            cachectl.note(root, entry, path, cache_revision())
             job.update({"status": "complete", "progress": 1.0, **meta})
         except Exception as exc:
             job.update({"status": "failed", "error": str(exc)})
+            try:
+                temporary.unlink()  # no stray *.tmp.mp4 after a failed build (cycle 24)
+            except OSError:
+                pass
+        finally:
+            cachectl.release(root, entry, holder)

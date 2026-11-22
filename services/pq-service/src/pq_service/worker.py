@@ -54,6 +54,9 @@ def run_worker(cfg: Config, store: Any, install_signals: bool = True, on_adapter
         return 0
     log("job.claimed", id=job["id"], pod=cfg.pod_name, output=job["output"]["name"], reference=job["reference"]["name"])
     adapter = RunAdapter(job, cfg.work_dir, cfg.threads, store, cfg.results_dir, cfg.pod_name, cfg.sig_cache_dir)
+    adapter.cache_pin_days = cfg.cache_pin_days      # cycle 24: signatures of the finished comparison stay pinned
+    from .cache import worker_env
+    worker_env(cfg)                                  # cycle 24: where the job's signature leases go
 
     def on_term(signum: int, _frame: Any) -> None:
         log("worker.sigterm", id=job["id"])

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (cycle 24: media-cache cleaning; planned 1.2.0)
+- Needs the cycle 24 baseline for signature leases and pins (`PqJobs._run` passes `cache_job`).
+- Comparison jobs lease the signatures they read and pin them for `PQ_CACHE_PIN_DAYS` (14) when they complete: through the owner's API
+  when `PQ_CACHE_OWNER_URL` is set, no catalog for a read-only `PQ_SIG_CACHE_DIR`, a pod-local catalog otherwise.
+- `/v1/cache/results`, `/v1/cache/results/clean` (typed DELETE): PQ results whose source files are gone (health-service, Admin > Maintenance).
+- Chart: `cacheManagement.ownerUrl`, `cacheManagement.pinDays`.
+
 ## 1.1.1 (chart 0.2.1)
 - Tests only: the four worker tests that kill the comparison process group skip when signals are refused (default AppArmor
   profile, `tests/sigprobe.py`); `alive()` treats a zombie as gone (python as PID 1 never reaps the orphaned grandchild) and

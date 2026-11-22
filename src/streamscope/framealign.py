@@ -129,12 +129,16 @@ def signatures(path: Path, stream: int, *, mode: str, scan: dict[str, Any] | Non
     scan = scan or {}
     interlaced = mode == "pq" and bool(scan.get("interlaced"))
     parity = scan.get("parity", "auto") if interlaced else "auto"
+    from . import cachectl
     cache = None
     if cache_dir is not None:
         key = media._file_key(path, stream, SIG_VERSION, "copyts", mode, interlaced, parity, max_seconds, max_frames,
                               SIG_W, SIG_H, _decoder_revision())
         cache = Path(cache_dir) / "align" / f"{key}-{SIG_VERSION}.npz"
-        if cache.is_file():
+        rel = f"align/{cache.name}"
+        # Inside a PQ/alignment job the read takes a job lease (pinned when the comparison finishes, cycle 24);
+        # any failure (missing, removed meanwhile, ESTALE, damaged) is a miss and the signatures are decoded again.
+        if cachectl.use(cache_dir, rel, "read", "signature"):
             try:
                 with np.load(cache, allow_pickle=False) as data:
                     fields = data["fields"] if data["fields"].size else None
@@ -202,13 +206,15 @@ def signatures(path: Path, stream: int, *, mode: str, scan: dict[str, Any] | Non
     pts = np.asarray(times)
     fields = (np.arange(len(frames)) % 2).astype(np.int8) if interlaced else None
     result = Signatures.from_frames(frames, SIG_W, SIG_H, pts, fields=fields, name=path.name)
-    if cache is not None:
+    if cache is not None and cachectl.writes_allowed(cache_dir, "signature", int(frames.nbytes))[0]:
         try:
             cache.parent.mkdir(parents=True, exist_ok=True)
             temporary = cache.with_suffix(".tmp.npz")
             np.savez(temporary, frames=frames, pts=pts,
                      fields=fields if fields is not None else np.zeros(0, np.int8))
             temporary.replace(cache)
+            cachectl.note(cache_dir, rel, path, _decoder_revision())
+            cachectl.use(cache_dir, rel, "read", "signature")  # inside a job: leased and pinned like a hit
         except OSError:
             pass
     progress(1)

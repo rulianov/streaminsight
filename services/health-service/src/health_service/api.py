@@ -54,6 +54,9 @@ class Context:
         self.alarms, self.cleaner, self.tz, self.pvc, self.procinfo, self.analyses_running, self.clock = alarm_source, cleaner, tz, pvc, procinfo, analyses_running, clock
         self.ready = ready or self._ready
         self.started = clock()
+        from .cachemgmt import CacheOrchestrator                       # cycle 24: /api/cache* over the cache owners
+        self.cache = CacheOrchestrator(list(cfg.cache_owners), store, cfg.cache_timeout_s, cfg.cache_clean_timeout_s) \
+            if cfg.cache_owners else None
         self.telemetry = TelemetryLossTracker(cfg.telemetry_recent_s)     # per replica, updated by every /api/health (design A.4)
         self.storage = StorageView(store, build_spec(cfg.storage), cfg.storage_interval_s, clock) if cfg.storage else None
         self.draining = threading.Event()             # SIGTERM: /readyz answers 503 and every response carries `Connection: close` (D-5, rolling updates)
@@ -243,6 +246,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._metrics()
             elif path == "/api/health":
                 self._health(query, v1=False)
+            elif path in ("/api/cache", "/api/cache/results", "/api/cache/pins"):
+                self._cache_get(path, query)
             elif path == "/api/interfaces":
                 node = ctx.primary_node()
                 entry = ctx.nodes.get(node) if node else None
@@ -337,6 +342,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             # cycle 23 U4a: server_time_zone after the sampler report, before receivers (the monolith's MonitorManager.health order)
             body = {**latest, "history": history, "events": events, "range_s": range_s, "server_time_zone": ctx.tz.zone().key, "receivers": recs,
                     "telemetry_window_s": ctx.telemetry.window_s, "inputs": inputs}
+            if ctx.cache is not None and not v1:
+                body["cache"] = ctx.cache.health_block()          # cycle 24: the monolith's /api/health `cache` block
             if v1:
                 body["node"] = node
                 body["nodes"] = self._nodes_summary()
@@ -447,6 +454,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 ctx.runtime.flags_at = 0.0
                 ctx.runtime.refresh_flags(ctx.clock())                 # the rule flags take effect at once on this replica, the leader re-reads them every 5 s
                 self._jsonh(self._settings())
+            elif path in ("/api/cache/plan", "/api/cache/clean", "/api/cache/pins", "/api/cache/results/clean"):
+                self._cache_post(path, self._request_json())
             elif path == "/v1/maintenance/clean":
                 if self.headers.get_content_type() != "application/json":
                     raise ValueError("send as application/json")
@@ -454,6 +463,39 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._jsonh({**body, "run_id": run_id, "owners": owners}, status)
             else:
                 self._json({"error": "not found"}, 404)
+
+        # ------------------------------------------------------------------ cycle 24: media cache (Admin > Maintenance)
+        def _cache_get(self, path: str, query: dict[str, str]) -> None:
+            if ctx.cache is None:
+                self._json({"available": False, "reason": "no cache owners configured (HS_CACHE_OWNERS)"})
+            elif path == "/api/cache":
+                self._json(ctx.cache.usage())
+            elif path == "/api/cache/results":
+                self._json(ctx.cache.results(query.get("any") == "1"))
+            else:
+                self._json({"path": query.get("path"), "pinned": False, "entries": 0})   # state is per owner; the toggle works
+
+        def _cache_post(self, path: str, body: Any) -> None:
+            if ctx.cache is None:
+                self._json({"error": "no cache owners configured (HS_CACHE_OWNERS)"}, 501)
+                return
+            handler = {"/api/cache/plan": ctx.cache.plan, "/api/cache/clean": ctx.cache.clean, "/api/cache/pins": ctx.cache.pins,
+                       "/api/cache/results/clean": ctx.cache.clean_results}[path]
+            status, out = handler(body)
+            self._json(out, status)
+
+        def do_PUT(self) -> None:
+            self._guard(self._put, (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError))
+
+        def _put(self) -> None:
+            path, _ = self._query()
+            if path != "/api/cache/settings":
+                self._json({"error": "not found"}, 404)
+            elif ctx.cache is None:
+                self._json({"error": "no cache owners configured (HS_CACHE_OWNERS)"}, 501)
+            else:
+                status, out = ctx.cache.settings(self._request_json())
+                self._json(out, status)
 
         def do_DELETE(self) -> None:
             self._guard(self._delete, (KeyError, TypeError, ValueError, OSError))

@@ -155,6 +155,11 @@ class PgStore:
             row = conn.execute("SELECT doc FROM jobs WHERE key=%s", (key,)).fetchone()
         return row[0] if row else None
 
+    def active_keys(self) -> list[str]:
+        """Queued or running jobs (cycle 24: their results are never offered for removal)."""
+        with self._conn() as conn:
+            return [r[0] for r in conn.execute("SELECT key FROM jobs WHERE status IN ('queued','running')")]
+
     def reap(self, stale_s: float, max_attempts: int) -> tuple[list[str], list[str]]:
         """Running jobs whose worker stopped heartbeating: re-queue, or fail once attempts are used up."""
         params = {"stale": float(stale_s), "max": int(max_attempts)}

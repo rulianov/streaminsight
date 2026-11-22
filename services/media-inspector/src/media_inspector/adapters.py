@@ -87,9 +87,11 @@ class DbProxyJobs(Mapping):
 
 
 class Proxies:
-    """Duck-typed ProxyManager for the unbound status() and path_for(), with jobs backed by the database."""
+    """Duck-typed ProxyManager for the unbound status(), path_for() and (cycle 24) open(), with jobs backed by the
+    database. open() takes the playback lease in the shared catalog and opens the MP4 once (no 404 mid-playback)."""
     status = media.ProxyManager.status
     path_for = media.ProxyManager.path_for
+    open = getattr(media.ProxyManager, "open", None)
 
     def __init__(self, cache_dir: str | Path, store: Any) -> None:
         self.dir = Path(cache_dir) / "proxy"
@@ -108,6 +110,12 @@ class ProxyService:
             current = self.proxies.status(key)
             if current["status"] in ("complete", "running"):
                 return current
+            no_space = getattr(media, "NoSpace", None)
+            if no_space is not None:   # cycle 24: the emergency floor of the cache volume refuses new proxies
+                from streamscope import cachectl
+                ok, why = cachectl.writes_allowed(self.proxies.dir.parent, "proxy", path.stat().st_size)
+                if not ok:
+                    raise no_space(why.replace("mp4 playback proxies cache", "playback proxy"))
             tx.upsert(key, {"path": str(path), "stream": stream, "deint": deint, "parity": parity, "width": width},
                       {"key": key, "status": "running", "progress": 0.0})
         return {"key": key, "status": "running", "progress": 0.0}

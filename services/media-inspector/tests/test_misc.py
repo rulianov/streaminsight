@@ -77,9 +77,10 @@ class DecoderRevisionTest(unittest.TestCase):
     def test_document_and_digest(self):
         rev = decoder_revision()
         self.assertEqual(rev["index_version"], media.INDEX_VERSION)
-        self.assertEqual(rev["decode_threads"], media.DECODE_THREADS)
+        threads = "KEY_THREADS" if hasattr(media, "KEY_THREADS") else "DECODE_THREADS"   # cycle 24: fixed key threads
+        self.assertEqual(rev["decode_threads"], getattr(media, threads))
         self.assertEqual(rev, decoder_revision())
-        with mock.patch.object(media, "DECODE_THREADS", media.DECODE_THREADS + 1):
+        with mock.patch.object(media, threads, getattr(media, threads) + 1):
             self.assertNotEqual(decoder_revision()["digest"], rev["digest"])
 
     def test_logged_at_api_and_worker_start(self):
