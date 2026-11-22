@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (cycle 23 W6 parity; the main session sets VERSION)
+- `GET /v1/in-use`: capture names with the UTC offset of cycle 23 U4d (`<id>-YYYYmmdd-HHMMSS[+-]hhmm-<kind>.ts`, also `+0000`
+  and positive offsets) are attributed to their source; old names without an offset still are. Before, a name with `+hhmm`
+  had no owner, so a probe's recording in progress was not reported in use.
+
 ## 1.1.0
 - Fix F-G1 (cycle 11 gate G7): an unreachable bus now answers **503** `probe command bus is unavailable; try again` quickly, never 400
   `receiver command timed out`. A client that is not connected (closed, reconnecting, not yet connected) is refused at once (nats-py would

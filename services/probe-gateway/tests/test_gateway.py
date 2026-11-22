@@ -641,6 +641,43 @@ class InUseTests(unittest.TestCase):
         self.assertIsNone(owner_of("upload.ts", ids))
         self.assertIsNone(owner_of("la-2026-0102-030405-x.ts", ids))
 
+    def test_names_with_a_utc_offset(self):
+        """cycle 23 U4d: new names carry the server's UTC offset ([+-]hhmm, also +0000 and positive ones); old names none."""
+        from probe_gateway.api import owner_of
+        from streamscope.monitor import CAPTURE_NAME
+        ids = ["la", "la-2", "SPORTS1-VVC"]
+        cases = [("la-20261111-134702-0500-buffer.ts", "la"), ("la-20261111-134702+0530-buffer.ts", "la"),
+                 ("la-20261111-134702+0000-rec-30s.ts", "la"), ("la-2-20261111-134702-0000-trigger-alarm.ts", "la-2"),
+                 ("la-2-20261111-134702+1245-buffer.ts", "la-2"), ("SPORTS1-VVC-20261111-134702+0100-buffer.ts", "SPORTS1-VVC"),
+                 ("la-20261111-134702-buffer.ts", "la")]
+        for name, owner in cases:
+            self.assertEqual(owner_of(name, ids), owner, name)
+            self.assertEqual(CAPTURE_NAME.match(name).group("stream"), owner, name)     # same reading as the monolith
+        for bad in ("la-20261111-134702+05-buffer.ts", "la-20261111-134702+05300-buffer.ts", "la-20261111-134702_0500-buffer.ts"):
+            self.assertIsNone(owner_of(bad, ids), bad)
+
+    def test_names_written_by_the_monolith_stamp(self):
+        """capture_stamp in every kind of zone produces a name that owner_of attributes to its source."""
+        import os
+        import time as _time
+        from probe_gateway.api import owner_of
+        from streamscope import monitor
+        if not hasattr(monitor, "capture_stamp"):
+            self.skipTest("baseline before cycle 23 U4d")
+        old = os.environ.get("TZ")
+        try:
+            for zone in ("UTC", "Asia/Kolkata", "America/New_York", "Pacific/Chatham"):
+                os.environ["TZ"] = zone
+                _time.tzset()
+                name = f"la-2-{monitor.capture_stamp(1_700_000_000)}-buffer.ts"
+                self.assertEqual(owner_of(name, ["la", "la-2"]), "la-2", name)
+        finally:
+            if old is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old
+            _time.tzset()
+
     def rig(self, handler):
         rig = GatewayRig([], bus=FakeBus(handler), with_legacy=False)
         rig.probe_source("la")
