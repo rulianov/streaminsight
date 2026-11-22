@@ -135,7 +135,7 @@ class Nav(unittest.TestCase):
         order = [INDEX.index('<section id="%s"' % v) for v in ["notifications"] + NEW_VIEWS + ["alarms"]]
         self.assertEqual(order, sorted(order))
         nt = section("notifications")
-        for needle in ('<h1>Notifications</h1>', 'id="nt-enabled"', 'id="nt-channels"', 'id="nt-rules"', 'id="nt-general"', 'id="nt-log"'):
+        for needle in ('<h2 class="view-title">Notifications</h2>', 'id="nt-enabled"', 'id="nt-channels"', 'id="nt-rules"', 'id="nt-general"', 'id="nt-log"'):
             self.assertIn(needle, nt)
 
 

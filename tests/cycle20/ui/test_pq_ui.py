@@ -75,7 +75,7 @@ class Markup(unittest.TestCase):
 
     def test_viewer_mount_point_after_legend(self):
         """Cycle 21 W4 mounts its PQ viewer here (docs/cycle21-alignment-viewer-inspector.md section 6)."""
-        self.assertRegex(QUALITY, r'<div class="legend" id="pq-legend"></div>\s*<div id="pq-viewer"></div>')
+        self.assertRegex(QUALITY, r'<div class="legend" id="pq-legend"></div>\s*<div id="pq-viewer"[ >]')
         self.assertIn('<canvas id="pq-chart" height="300"', QUALITY)
 
     def test_every_control_has_a_name(self):
