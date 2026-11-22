@@ -281,22 +281,42 @@
           <h2>Resources</h2>
           <div id="health-resources" class="health-resources"></div>
         </section>
-        <section class="health-band">
-          <h2>Disk space</h2>
-          <div class="table-wrap">
-            <table>
+        <section class="health-band" id="health-storage-band">
+          <h2>Disk usage</h2>
+          <p class="hint-text" id="health-storage-meta" role="status"></p>
+          <div id="health-filesystems"></div>
+          <div class="table-wrap" id="health-storage-wrap">
+            <table class="storage-table">
               <thead>
                 <tr>
-                  <th>Storage</th>
+                  <th>Category</th>
                   <th>Path</th>
-                  <th class="num">Free</th>
-                  <th class="num">Total</th>
-                  <th>Used</th>
+                  <th class="num">Size</th>
+                  <th class="num">Files</th>
+                  <th>Share of disk</th>
+                  <th class="num">Share of StreamInsight data</th>
                 </tr>
               </thead>
-              <tbody id="health-disks"></tbody>
+              <tbody id="health-storage"></tbody>
             </table>
           </div>
+          <details id="health-disks-legacy">
+            <summary>Configured paths (free space)</summary>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Storage</th>
+                    <th>Path</th>
+                    <th class="num">Free</th>
+                    <th class="num">Total</th>
+                    <th>Used</th>
+                  </tr>
+                </thead>
+                <tbody id="health-disks"></tbody>
+              </table>
+            </div>
+          </details>
         </section>
         <section class="health-band">
           <h2>Network interfaces · cumulative counters since boot</h2>

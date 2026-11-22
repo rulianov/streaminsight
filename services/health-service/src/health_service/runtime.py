@@ -24,7 +24,9 @@ from .metrics import Metrics
 from .natsio import Publisher
 from .nodes import NodeCache, pod_accounting
 from .selection import SourceFeed, compose
+from .storage import StorageRunner, build_spec
 from .store import FencedError, PgStore, envelope_uuid, msg_id
+from .telemetry_vendored import TelemetryLossTracker
 from .tz import TimezoneProvider
 
 PERIODIC_S = 5.0
@@ -61,6 +63,9 @@ class Runtime:
         self.flags = {"rmem_max_low": cfg.flag_rmem_max_low, "node_stale": cfg.flag_node_stale, "source_unschedulable": cfg.flag_source_unschedulable,
                       "service_crash": cfg.flag_service_crash}
         self.flags_at = 0.0
+        self.telemetry = TelemetryLossTracker(cfg.telemetry_recent_s)        # leader: TELEMETRY_LOSS events (the API replicas keep their own for display)
+        self.storage = StorageRunner(store, build_spec(cfg.storage), cfg.storage_interval_s, cfg.storage_timeout_s, cfg.storage_max_entries,
+                                     cfg.storage_postgres, cfg.nats_url, cfg.storage_jetstream, clock, threaded=start_threads) if cfg.storage else None
         self.lease_thread = threading.Thread(target=self.lease_loop, name="lease", daemon=True)
         metrics.set("health_leader", 0)
 
@@ -240,8 +245,11 @@ class Runtime:
             self.metrics.inc("health_events_total", severity=e["severity"])
 
     def periodic(self, now: float, subject: str) -> None:
-        """Every 5 s: NODE_STALE, PVC disks (node `cluster`), pod restarts (SERVICE_CRASH), unschedulable sources. Each result commits on its own."""
+        """Every 5 s: NODE_STALE, PVC disks (node `cluster`), pod restarts (SERVICE_CRASH), unschedulable sources, receiver telemetry losses
+        (TELEMETRY_LOSS), the disk-usage scan when due. Each result commits on its own."""
         self.refresh_flags(now)
+        if self.storage is not None:
+            self.storage.due(now, self.epoch)
         if self.flags["node_stale"] and self.kcache.synced():
             for name in [n for n in self.engine.nodes if n != CLUSTER]:
                 ready = bool((self.kcache.nodes.get(name) or {}).get("ready"))
@@ -262,7 +270,11 @@ class Runtime:
         if self.flags["source_unschedulable"] and self.kcache.crs_at:
             unsched = self._unschedulable_flags(now)
         disks = list(self.pvc.values) if self.pvc is not None else []
-        res = self.engine.process_cluster(now, disks, pods, self.flags["service_crash"], unsched)
+        fresh = None
+        if self.kcache.crs_at:
+            items = [row["public"] for row in compose(self.kcache.cr_list(), self.feed, now) if row["enabled"]]
+            fresh = self.telemetry.observe(items, now)
+        res = self.engine.process_cluster(now, disks, pods, self.flags["service_crash"], unsched, fresh)
         if res is not None:
             self._guarded(CLUSTER, res, subject)
 

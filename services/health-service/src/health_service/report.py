@@ -96,15 +96,25 @@ def history_sample(report: dict[str, Any]) -> dict[str, Any]:
 
 
 def receivers(items: list[dict[str, Any]], restarts: Callable[[dict[str, Any]], int] = lambda item: item.get("receiver_restarts", 0),
-              age: Callable[[dict[str, Any]], Any] = lambda item: item.get("snapshot_age_s")) -> list[dict[str, Any]]:
-    """`MonitorManager.health()["receivers"]` over the composed (public) streams: one per enabled stream."""
-    return [{
-        "id": item["id"], "status": item["status"], "pid": item.get("receiver_pid"), "cpu_percent": item.get("receiver_cpu_percent"),
-        "rss_bytes": item.get("receiver_rss_bytes"), "lag_ms": (item.get("metrics") or {}).get("receiver_lag_ms"),
-        "sample_interval_s": (item.get("metrics") or {}).get("sample_interval_s"), "socket_drops": item.get("socket_drops_total", 0),
-        "restarts": restarts(item), "telemetry_drops": item.get("telemetry_drops", 0), "telemetry_error": item.get("telemetry_error", ""),
-        "snapshot_age_s": age(item),
-    } for item in items if item.get("enabled", True)]
+              age: Callable[[dict[str, Any]], Any] = lambda item: item.get("snapshot_age_s"), telemetry: Any = None,
+              now: float | None = None) -> list[dict[str, Any]]:
+    """`MonitorManager.health()["receivers"]` over the composed (public) streams: one per enabled stream. With a `TelemetryLossTracker` the rows
+    carry `telemetry_drops_recent` and `telemetry_drops_last_at` after `telemetry_drops` (cycle 19), as the monolith."""
+    out = []
+    for item in items:
+        if not item.get("enabled", True):
+            continue
+        row = {
+            "id": item["id"], "status": item["status"], "pid": item.get("receiver_pid"), "cpu_percent": item.get("receiver_cpu_percent"),
+            "rss_bytes": item.get("receiver_rss_bytes"), "lag_ms": (item.get("metrics") or {}).get("receiver_lag_ms"),
+            "sample_interval_s": (item.get("metrics") or {}).get("sample_interval_s"), "socket_drops": item.get("socket_drops_total", 0),
+            "restarts": restarts(item), "telemetry_drops": item.get("telemetry_drops", 0)}
+        if telemetry is not None:
+            row["telemetry_drops_recent"] = telemetry.recent(item["id"], now if now is not None else time.time())
+            row["telemetry_drops_last_at"] = telemetry.last_at(item["id"])
+        row.update({"telemetry_error": item.get("telemetry_error", ""), "snapshot_age_s": age(item)})
+        out.append(row)
+    return out
 
 
 def inputs(items: list[dict[str, Any]], now: float, running_analyses: int) -> dict[str, Any]:
@@ -121,7 +131,8 @@ def inputs(items: list[dict[str, Any]], now: float, running_analyses: int) -> di
     }
 
 
-def v1_receivers(rows: list[dict[str, Any]], pods: dict[str, Any], cache_pods: dict[str, dict[str, Any]], now: float) -> list[dict[str, Any]]:
+def v1_receivers(rows: list[dict[str, Any]], pods: dict[str, Any], cache_pods: dict[str, dict[str, Any]], now: float,
+                 telemetry: Any = None) -> list[dict[str, Any]]:
     """`/v1/health` receivers: the legacy fields plus pod, node, phase, reason, conditions and the pod's cgroup totals (design 7.2)."""
     out = []
     by_name = {p["name"]: p for p in cache_pods.values()}
@@ -129,7 +140,7 @@ def v1_receivers(rows: list[dict[str, Any]], pods: dict[str, Any], cache_pods: d
         if not row["enabled"]:
             continue
         item, full = row["public"], row["full"]
-        base = receivers([item])[0] if "status" in item else {}
+        base = receivers([item], telemetry=telemetry, now=now)[0] if "status" in item else {}
         pod_name = row.get("pod_name") or full.get("pod")
         pod = by_name.get(pod_name) if pod_name else None
         acct = pods.get(pod["uid"]) if pod else None

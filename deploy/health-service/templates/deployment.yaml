@@ -69,21 +69,16 @@ spec:
           resources: {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
-            {{- range .Values.disks }}
-            - name: {{ printf "pvc-%s" .claimName }}
-              mountPath: {{ .mountPath }}
-              readOnly: true
-              {{- if .subPath }}
-              subPath: {{ .subPath }}
-              {{- end }}
+            {{- if not (include "hs.noPvc" .) }}
+            {{- range .Values.volumes }}
+            - { name: {{ printf "pvc-%s" .claimName }}, mountPath: {{ .mountPath }}, readOnly: true }
+            {{- end }}
             {{- end }}
       volumes:
         - name: tmp
           emptyDir: { sizeLimit: {{ .Values.tmpSize }} }
-        {{- $seen := dict }}
-        {{- range .Values.disks }}
-        {{- if not (hasKey $seen .claimName) }}
-        {{- $_ := set $seen .claimName true }}
+        {{- if not (include "hs.noPvc" .) }}
+        {{- range .Values.volumes }}
         - name: {{ printf "pvc-%s" .claimName }}
           persistentVolumeClaim: { claimName: {{ .claimName }}, readOnly: true }
         {{- end }}

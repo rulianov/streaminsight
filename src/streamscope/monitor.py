@@ -23,7 +23,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from .analyzer import SrtDeframer, TsAnalyzer, strip_rtp
 from .media import _showinfo
-from .health import HealthSampler
+from .health import HealthSampler, StorageScanner, storage_spec
 from .notify import Notifier
 from .psi import SPLICE_COMMANDS
 from .receiver import ProcessWorker
@@ -1722,6 +1722,14 @@ class MonitorManager:
                 "Cache": self.cache_dir,
             },
             store=self.store,
+            receivers=lambda: self.streams(),
+            storage=StorageScanner(
+                storage_spec(self.settings, self.capture_dir, self.upload_dir, self.cache_dir),
+                interval_s=float(self.settings.get("storage_scan_interval_s", 300)),
+                timeout_s=float(self.settings.get("storage_scan_timeout_s", 60)),
+                max_entries=int(self.settings.get("storage_scan_max_entries", 2_000_000)),
+            ),
+            telemetry_window_s=float(self.settings.get("telemetry_recent_s", 600)),
         )
         self.notifier = Notifier(
             Path(
@@ -1968,6 +1976,7 @@ class MonitorManager:
     def health(self, range_s: float = 900) -> dict[str, Any]:
         streams = self.streams()
         now = time.time()
+        telemetry = self.health_sampler.telemetry
         enabled = [item for item in streams if item.get("enabled", True)]
         live = [
             item
@@ -1991,12 +2000,15 @@ class MonitorManager:
                     "socket_drops": item.get("socket_drops_total", 0),
                     "restarts": item.get("receiver_restarts", 0),
                     "telemetry_drops": item.get("telemetry_drops", 0),
+                    "telemetry_drops_recent": telemetry.recent(item["id"], now),
+                    "telemetry_drops_last_at": telemetry.last_at(item["id"]),
                     "telemetry_error": item.get("telemetry_error", ""),
                     "snapshot_age_s": item.get("snapshot_age_s"),
                 }
                 for item in streams
                 if item.get("enabled", True)
             ],
+            "telemetry_window_s": telemetry.window_s,
             "inputs": {
                 "configured": len(streams),
                 "enabled": len(enabled),

@@ -257,6 +257,19 @@ class PgStore:
         r = self.q("SELECT last_sample_ts FROM nodes WHERE node = %s", (node,))
         return r[0][0] if r else None
 
+    # ------------------------------------------------------------------ storage report (cycle 19)
+    def storage_put(self, epoch: int, report_id: str, body: dict[str, Any]) -> None:
+        """The leader's disk-usage report; written only while the epoch is ours (a fenced leader writes nothing)."""
+        with self.tx() as c:
+            if int(c.execute("SELECT epoch FROM leader WHERE id = 1 FOR SHARE").fetchone()[0]) != epoch:
+                raise FencedError("epoch changed")
+            c.execute("INSERT INTO storage_report (id, at, body, epoch) VALUES (%s, to_timestamp(%s), %s, %s) ON CONFLICT (id) DO UPDATE SET "
+                      "at = EXCLUDED.at, body = EXCLUDED.body, epoch = EXCLUDED.epoch", (report_id, self.clock(), Jsonb(body), epoch))
+
+    def storage_get(self, report_id: str) -> dict[str, Any] | None:
+        r = self.qd("SELECT id, extract(epoch FROM at)::float8 AS at, body, epoch FROM storage_report WHERE id = %s", (report_id,))
+        return r[0] if r else None
+
     # ------------------------------------------------------------------ dead letter
     def dead_letter_add(self, kind: str, key: str, error: str, raw: bytes) -> None:
         self.x("INSERT INTO dead_letter (at, kind, key, error, raw) VALUES (%s, %s, %s, %s, %s)", (self.clock(), kind, key, error[:300], raw[:65536]))

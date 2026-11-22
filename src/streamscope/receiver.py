@@ -39,13 +39,17 @@ class TelemetryStore:
     def __init__(self, events) -> None:
         self.events = events
         self.dropped = 0
+        self.dropped_by_kind: dict[str, int] = {}
         self.usage = None
 
     def emit(self, kind: str, *args, **kwargs) -> None:
         try:
             self.events.put_nowait((kind, args, kwargs))
         except queue.Full:
-            self.dropped += 1
+            self.dropped_by_kind[kind] = self.dropped_by_kind.get(kind, 0) + 1
+            # A lost `state` snapshot is superseded by the next one 0.5 s later: only lost metrics, alarms, SCTE-35 and PID rates count.
+            if kind != "state":
+                self.dropped += 1
 
     def metric(self, *args, **kwargs) -> None:
         if self.usage is not None:

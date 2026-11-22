@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import contextlib
 import json
+import queue
 import sqlite3
 import threading
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 
 class Store:
@@ -28,6 +30,8 @@ class Store:
         "receiver_cpu_percent",
         "receiver_rss_bytes",
     )
+
+    READERS = 4
 
     def __init__(self, path: str | Path, retention_days: int = 30) -> None:
         self.path = Path(path)
@@ -96,6 +100,45 @@ class Store:
             "UPDATE analyses SET status='failed', error='Service restarted before analysis completed' WHERE status='running'"
         )
         self.db.commit()
+        # Long reads (series, alarm lists, exports) run on separate read-only connections: in WAL mode they do not block the writer, so a
+        # 10 s report never holds `self.lock`, which every receiver supervisor needs to store its metrics (cycle 19, telemetry loss).
+        self.readers: queue.LifoQueue = queue.LifoQueue()
+        self.reader_lock = threading.Lock()
+        self.reader_count = 0
+
+    def _open_reader(self) -> sqlite3.Connection | None:
+        try:
+            reader = sqlite3.connect(
+                self.path.resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False
+            )
+            reader.row_factory = sqlite3.Row
+            reader.execute("PRAGMA query_only=1")
+            return reader
+        except sqlite3.Error:
+            return None
+
+    @contextlib.contextmanager
+    def _reading(self) -> Iterator[sqlite3.Connection]:
+        """A read-only connection from a small pool (at most READERS); falls back to the writer under `self.lock` if none can be opened."""
+        try:
+            reader = self.readers.get_nowait()
+        except queue.Empty:
+            reader = None
+            with self.reader_lock:
+                if self.reader_count < self.READERS:
+                    reader = self._open_reader()
+                    if reader is not None:
+                        self.reader_count += 1
+            if reader is None and self.reader_count:
+                reader = self.readers.get()
+        if reader is None:
+            with self.lock:
+                yield self.db
+            return
+        try:
+            yield reader
+        finally:
+            self.readers.put(reader)
 
     def metric(self, stream_id: str, sample: dict[str, Any]) -> None:
         net = sample.get("network") or {}
@@ -133,8 +176,8 @@ class Store:
     def metric_series(
         self, stream_id: str, since: float, bucket: float, until: float | None = None
     ) -> list[dict[str, Any]]:
-        with self.lock:
-            rows = self.db.execute(
+        with self._reading() as db:
+            rows = db.execute(
                 "SELECT CAST(ts/? AS INTEGER)*? AS t, AVG(bitrate_bps) AS bitrate_bps, MAX(iat_jitter_ms) AS iat_jitter_ms, "
                 "MAX(iat_max_ms) AS iat_max_ms, MAX(df_ms) AS df_ms, MAX(mlr_pps) AS mlr_pps, "
                 "SUM(loss_ts_packets) AS loss_ts_packets, MAX(pcr_oj_ms) AS pcr_oj_ms, MAX(pcr_ac_ns) AS pcr_ac_ns, "
@@ -172,8 +215,8 @@ class Store:
 
     def srt_history(self, stream_id: str, since: float, until: float, bucket: int) -> list[dict[str, Any]]:
         bucket = max(60, bucket)
-        with self.lock:
-            rows = self.db.execute(
+        with self._reading() as db:
+            rows = db.execute(
                 "SELECT CAST(ts/? AS INTEGER)*? AS t,SUM(samples) AS seconds,SUM(rtt_n) AS rtt_samples,"
                 "SUM(rtt_sum)/NULLIF(SUM(rtt_n),0) AS rtt_ms,MIN(rtt_min) AS rtt_min_ms,MAX(rtt_max) AS rtt_max_ms,"
                 "SUM(buffer_sum)/SUM(samples) AS buffer_ms,SUM(latency_sum)/SUM(samples) AS latency_ms,"
@@ -186,8 +229,8 @@ class Store:
         return [dict(row) for row in rows]
 
     def bitrate_series(self, stream_id: str, since: float, until: float, bucket: int) -> list[dict[str, Any]]:
-        with self.lock:
-            rows = self.db.execute(
+        with self._reading() as db:
+            rows = db.execute(
                 "SELECT CAST(ts/? AS INTEGER)*? AS t, AVG(bitrate_bps) AS avg, MIN(bitrate_bps) AS min, "
                 "MAX(bitrate_bps) AS max FROM metrics WHERE stream_id=? AND ts>=? AND ts<=? "
                 "GROUP BY CAST(ts/? AS INTEGER) ORDER BY t",
@@ -197,8 +240,8 @@ class Store:
 
     def pid_rows(self, stream_id: str, since: float, until: float | None = None,
                  bucket: int = 60) -> list[dict[str, Any]]:
-        with self.lock:
-            rows = self.db.execute(
+        with self._reading() as db:
+            rows = db.execute(
                 "SELECT CAST(ts/? AS INTEGER)*? AS ts,pid,AVG(bitrate) AS bitrate "
                 "FROM pid_metrics WHERE stream_id=? AND ts>=? AND ts<=? GROUP BY CAST(ts/? AS INTEGER),pid ORDER BY ts",
                 (bucket, bucket, stream_id, since, until if until is not None else time.time(), bucket),
@@ -260,8 +303,8 @@ class Store:
             self.db.commit()
 
     def host_series(self, since: float, bucket: float) -> list[dict[str, Any]]:
-        with self.lock:
-            rows = self.db.execute(
+        with self._reading() as db:
+            rows = db.execute(
                 "SELECT MIN(ts) AS t, AVG(cpu) AS cpu, MAX(cpu) AS cpu_max, AVG(app_cpu) AS app_cpu, "
                 "MAX(memory) AS memory, MAX(app_memory) AS app_memory, MAX(swap) AS swap, "
                 "AVG(load1) AS load1 FROM host_metrics WHERE ts>=? "
@@ -313,12 +356,12 @@ class Store:
     def health_events(self, since: float, limit: int = 500) -> list[dict[str, Any]]:
         """Host/service events merged with the input alarms that point at receiver health."""
         codes = tuple(self.HEALTH_ALARMS)
-        with self.lock:
-            events = self.db.execute(
+        with self._reading() as db:
+            events = db.execute(
                 "SELECT ts,severity,source,code,message FROM events WHERE ts>=? ORDER BY ts DESC LIMIT ?",
                 (since, limit),
             ).fetchall()
-            alarms = self.db.execute(
+            alarms = db.execute(
                 f"SELECT ts,stream_id,code,message FROM alarms WHERE ts>=? AND code IN ({','.join('?' * len(codes))}) "
                 "ORDER BY ts DESC LIMIT ?",
                 (since, *codes, limit),
@@ -461,8 +504,8 @@ class Store:
             values.append(since)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         columns = "id,ts,path,status,error" if table == "analyses" else "*"
-        with self.lock:
-            rows = self.db.execute(
+        with self._reading() as db:
+            rows = db.execute(
                 f"SELECT {columns} FROM {table}{where} ORDER BY ts DESC LIMIT ?",
                 (*values, limit),
             ).fetchall()
@@ -538,8 +581,8 @@ class Store:
             f.get(k) not in (None, "")
             for k in ("pid", "immediate", "out_of_network", "segmentation")
         ) or f.get("crc_bad")
-        with self.lock:
-            rows = self.db.execute(
+        with self._reading() as db:
+            rows = db.execute(
                 f"SELECT * FROM scte35 WHERE {' AND '.join(clauses)} ORDER BY ts DESC LIMIT ?",
                 (*values, 50000 if post else limit),
             ).fetchall()
@@ -572,14 +615,14 @@ class Store:
         return result
 
     def scte35_facets(self) -> dict[str, Any]:
-        with self.lock:
-            streams = self.db.execute(
+        with self._reading() as db:
+            streams = db.execute(
                 "SELECT stream_id, COUNT(*) AS count FROM scte35 GROUP BY stream_id ORDER BY count DESC"
             ).fetchall()
-            commands = self.db.execute(
+            commands = db.execute(
                 "SELECT command, COUNT(*) AS count FROM scte35 GROUP BY command ORDER BY count DESC"
             ).fetchall()
-            recent = self.db.execute(
+            recent = db.execute(
                 "SELECT data FROM scte35 ORDER BY ts DESC LIMIT 5000"
             ).fetchall()
         pids, labels = Counter(), Counter()
@@ -638,8 +681,8 @@ class Store:
 
     def alarm_list(self, f: dict[str, Any], limit: int = 2000) -> list[dict[str, Any]]:
         where, values = self._alarm_where(f)
-        with self.lock:
-            rows = self.db.execute(
+        with self._reading() as db:
+            rows = db.execute(
                 f"SELECT * FROM alarms{where} ORDER BY ts DESC LIMIT ?",
                 (*values, limit),
             ).fetchall()
@@ -647,8 +690,8 @@ class Store:
 
     def alarm_summary(self, f: dict[str, Any]) -> list[dict[str, Any]]:
         where, values = self._alarm_where(f)
-        with self.lock:
-            rows = self.db.execute(
+        with self._reading() as db:
+            rows = db.execute(
                 "SELECT stream_id, code, pid, MIN(priority) AS priority, COUNT(*) AS count, MIN(ts) AS first_ts, MAX(ts) AS last_ts, "
                 "(SELECT message FROM alarms b WHERE b.stream_id=a.stream_id AND b.code=a.code AND b.pid IS a.pid ORDER BY ts DESC LIMIT 1) AS last_message "
                 f"FROM alarms a{where} GROUP BY stream_id, code, pid ORDER BY priority, count DESC",
@@ -658,8 +701,8 @@ class Store:
 
     def alarm_timeline(self, f: dict[str, Any], bucket: float) -> list[dict[str, Any]]:
         where, values = self._alarm_where(f)
-        with self.lock:
-            rows = self.db.execute(
+        with self._reading() as db:
+            rows = db.execute(
                 f"SELECT CAST((ts-?)/? AS INTEGER) AS b, stream_id, code, MIN(priority) AS priority, COUNT(*) AS count "
                 f"FROM alarms{where} GROUP BY b, stream_id, code ORDER BY b",
                 (f["since"], bucket, *values),
@@ -677,23 +720,23 @@ class Store:
 
     def alarm_facets(self, since: float | None = None) -> dict[str, Any]:
         since = since or 0
-        with self.lock:
-            codes = self.db.execute(
+        with self._reading() as db:
+            codes = db.execute(
                 "SELECT code, MIN(priority) AS priority, COUNT(*) AS count FROM alarms WHERE ts>=? "
                 "GROUP BY code ORDER BY priority, code",
                 (since,),
             ).fetchall()
-            streams = self.db.execute(
+            streams = db.execute(
                 "SELECT stream_id, COUNT(*) AS count FROM alarms WHERE ts>=? GROUP BY stream_id "
                 "ORDER BY stream_id",
                 (since,),
             ).fetchall()
-            pids = self.db.execute(
+            pids = db.execute(
                 "SELECT pid, COUNT(*) AS count FROM alarms WHERE ts>=? AND pid IS NOT NULL GROUP BY pid "
                 "ORDER BY pid",
                 (since,),
             ).fetchall()
-            p1 = self.db.execute(
+            p1 = db.execute(
                 "SELECT COUNT(*) FROM alarms WHERE priority=1 AND ts>=?",
                 (time.time() - 3600,),
             ).fetchone()[0]

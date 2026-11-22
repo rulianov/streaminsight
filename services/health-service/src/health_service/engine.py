@@ -10,7 +10,8 @@ Deviations from the monolith (all deliberate, tested in tests/test_engine.py and
 3. `<node>: ` prefix in messages when there is more than one node (HS_NODE_IN_MESSAGE=auto); with one node the text is byte-identical to legacy;
 4. HOST_REBOOT per node, legacy text without the service-lifecycle suffix; the stamp uses the display timezone;
 5. DISK_LOW also for PVC disks (node `cluster`);
-6. additive rules RMEM_MAX_LOW, NODE_STALE, SOURCE_UNSCHEDULABLE (flags), SERVICE_CRASH (pods) - `_threshold`-style hysteresis with `_OK` recoveries."""
+6. additive rules RMEM_MAX_LOW, NODE_STALE, SOURCE_UNSCHEDULABLE (flags), SERVICE_CRASH (pods) - `_threshold`-style hysteresis with `_OK` recoveries;
+7. TELEMETRY_LOSS (cycle 19, node `cluster`): the monolith's `HealthSampler._detect_telemetry`, same codes, text and 60 s coalescing (`_counter`)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -19,7 +20,7 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from . import rules_clock
-from .rules_vendored import DISK_FREE_PERCENT, _detect, _threshold
+from .rules_vendored import DISK_FREE_PERCENT, _counter, _detect, _threshold
 from .state import State
 
 CLUSTER = "cluster"
@@ -188,7 +189,7 @@ class Engine:
 
     # ------------------------------------------------------------------ cluster scope: PVC disks and pod restarts
     def process_cluster(self, now: float, disks: list[dict[str, Any]], pods: list[dict[str, Any]] | None = None, crash_flag: bool = True,
-                        unschedulable: dict[str, bool] | None = None) -> Result | None:
+                        unschedulable: dict[str, bool] | None = None, telemetry: dict[str, int] | None = None) -> Result | None:
         rt = self.nodes.setdefault(CLUSTER, NodeRuntime())
         st = rt.state
         st.out = []
@@ -202,6 +203,7 @@ class Engine:
             self._pod_restarts(st, pods, now)
         if unschedulable is not None:
             self._unschedulable(st, unschedulable, now)
+        self._telemetry(st, telemetry or {})
         events = [Event(ts, CLUSTER, sev, src, code, msg) for ts, sev, src, code, msg in st.out]
         st.out = []
         state = st.to_json()
@@ -235,3 +237,13 @@ class Engine:
         for source, bad in flags.items():
             _threshold(st, f"SOURCE_UNSCHEDULABLE:{source}", 1.0 if bad else 0.0, 1.0, 0.5, 1, "warning", "input",
                        f"Input {source} cannot be scheduled (no node fits its resources or interface)")
+
+    @staticmethod
+    def _telemetry(st: State, fresh: dict[str, int]) -> None:
+        """Deviation 7: `HealthSampler._detect_telemetry` of the monolith over the persisted State (fresh = new receiver losses per input)."""
+        codes = {f"TELEMETRY_LOSS:{key}" for key in fresh} | {code for code, count in st.pending.items() if code.startswith("TELEMETRY_LOSS:") and count}
+        for code in sorted(codes):
+            key = code.split(":", 1)[1]
+            name = key.replace("{", "{{").replace("}", "}}")
+            _counter(st, code, fresh.get(key, 0), "warning", "receiver",
+                     f"{name}: {{count}} receiver update(s) lost; StreamInsight did not read the receiver's telemetry in time")

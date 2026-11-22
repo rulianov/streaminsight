@@ -33,6 +33,19 @@ DEFAULT_OWNERS: list[dict[str, Any]] = [
     {"name": "metrics-service", "url": "http://metrics-service-api.streaminsight-staging.svc", "kind": "purge",
      "map": {"samples_1s": "metrics", "pid_1m": "pid_metrics", "srt_1m": "srt_metrics"}},
 ]
+CACHE_LABELS = {"proxy": "MP4 proxies", "frames": "Decoded frames", "alignment": "Alignment", "media-jobs": "Media jobs", "index": "Frame indexes",
+                "audio": "Audio", "pq-jobs": "PQ jobs", "hdr": "HDR"}
+# Cycle 19: folders sized for the Health page "Disk usage" band; each PVC is mounted ONCE at its root (chart `volumes`). Nested folders belong to the
+# most specific category, so `media_other` is what is left on si-media.
+DEFAULT_STORAGE: list[dict[str, Any]] = [
+    {"key": "captures", "label": "Captures", "claim": "si-media", "mount": "/mnt/si-media", "subdir": "captures"},
+    {"key": "uploads", "label": "Uploads", "claim": "si-media", "mount": "/mnt/si-media", "subdir": "uploads"},
+    {"key": "pq", "label": "PQ files", "claim": "si-media", "mount": "/mnt/si-media", "subdir": "pq", "breakdown": True,
+     "labels": {"references": "References", "outputs": "Outputs"}},
+    {"key": "media_other", "label": "Other on si-media", "claim": "si-media", "mount": "/mnt/si-media", "subdir": "", "breakdown": True},
+    {"key": "cache", "label": "Media inspector cache", "claim": "media-inspector-cache", "mount": "/mnt/media-inspector-cache", "subdir": "",
+     "breakdown": True, "labels": CACHE_LABELS},
+]
 DEFAULT_DISKS: list[dict[str, str]] = [
     {"label": "Captures", "logical": "pvc:si-media/captures", "mount": "/mnt/si-media/captures"},
     {"label": "Uploads", "logical": "pvc:si-media/uploads", "mount": "/mnt/si-media/uploads"},
@@ -94,6 +107,13 @@ class Config:
     kube_poll_s: float
     version: str
     pod_name: str
+    telemetry_recent_s: float = 600.0    # cycle 19: receiver telemetry losses newer than this are "recent" (Health page alert)
+    storage: tuple[dict[str, Any], ...] = ()
+    storage_interval_s: float = 900.0
+    storage_timeout_s: float = 120.0
+    storage_max_entries: int = 2_000_000
+    storage_postgres: bool = True
+    storage_jetstream: bool = True
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -122,6 +142,10 @@ class Config:
             if o.get("kind") not in ("legacy", "purge") or not o.get("name") or not o.get("url"):
                 raise ValueError('HS_OWNERS entries need name, url and kind ("legacy" | "purge")')
         disks = json.loads(e["HS_DISKS"]) if "HS_DISKS" in e else DEFAULT_DISKS
+        storage = json.loads(e["HS_STORAGE_CATEGORIES"]) if "HS_STORAGE_CATEGORIES" in e else DEFAULT_STORAGE
+        for c in storage:
+            if not c.get("key") or not c.get("mount"):
+                raise ValueError("HS_STORAGE_CATEGORIES entries need key and mount")
         return Config(
             db_url=e.get("HS_DB_URL", ""),
             db_schema=schema,
@@ -175,6 +199,13 @@ class Config:
             kube_poll_s=float(e.get("HS_KUBE_POLL_S", "5")),
             version=e.get("HS_VERSION") or _version(),
             pod_name=pod,
+            telemetry_recent_s=float(e.get("HS_TELEMETRY_RECENT_S", "600")),
+            storage=tuple(storage),
+            storage_interval_s=float(e.get("HS_STORAGE_SCAN_INTERVAL_S", "900")),
+            storage_timeout_s=float(e.get("HS_STORAGE_SCAN_TIMEOUT_S", "120")),
+            storage_max_entries=int(e.get("HS_STORAGE_SCAN_MAX_ENTRIES", "2000000")),
+            storage_postgres=_bool(e.get("HS_STORAGE_POSTGRES"), True),
+            storage_jetstream=_bool(e.get("HS_STORAGE_JETSTREAM"), True),
         )
 
     def require_db(self) -> None:
