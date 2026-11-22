@@ -1285,6 +1285,85 @@ button.danger-text {
   width: 0;
   transition: width 0.2s;
 }
+/* resumable upload queue (cycle 20 W3), shared by TS Analyzer and Picture quality */
+.upload-queue {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  z-index: 39;
+  width: min(440px, calc(100vw - 32px));
+  max-height: 50vh;
+  overflow-y: auto;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--brand);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 18%);
+}
+.upload-queue[hidden] {
+  display: none;
+}
+.upload-item {
+  padding: 10px 12px;
+  border-top: 1px solid var(--row-line);
+}
+.upload-item:first-child {
+  border-top: 0;
+}
+.upload-item-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.upload-item-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.upload-item-state {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.upload-item-state.bad {
+  color: var(--red);
+}
+.upload-item-bar {
+  height: 6px;
+  margin: 6px 0 4px;
+  background: var(--meter-bg);
+}
+.upload-item-bar span {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--brand-border);
+}
+.upload-item-foot {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+}
+.upload-item-foot .actions {
+  display: flex;
+  gap: 6px;
+}
+.upload-item-foot button {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+@media (max-width: 767px) {
+  .upload-queue {
+    left: 16px;
+    bottom: 16px;
+  }
+}
 .analyzer {
   display: grid;
   grid-template-columns: 300px 1fr;

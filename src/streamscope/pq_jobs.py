@@ -120,6 +120,22 @@ def _summary_line(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+MAX_SNAPSHOT_BYTES = 4096
+
+
+def clean_meta_snapshot(meta: Any) -> dict[str, Any]:
+    """Names of a file at submit time (cycle 20 D9): job history stays readable after a rename or delete."""
+    from .monitor import clean_media_meta
+
+    if not isinstance(meta, dict):
+        raise ValueError("metadata snapshot must be an object")
+    keep = {key: meta[key] for key in ("title", "role", "tags", "settings") if key in meta}
+    clean = clean_media_meta(keep)
+    if len(json.dumps(clean)) > MAX_SNAPSHOT_BYTES:
+        raise ValueError("metadata snapshot too large")
+    return clean
+
+
 class PqJobs:
     def __init__(self, cache_dir: Path, roots: dict[str, Path], threads: int | None = None) -> None:
         self.root = cache_dir / "pq-jobs"
@@ -215,7 +231,10 @@ class PqJobs:
         scan = data.get("scan", "auto")
         if scan not in SCANS:
             raise ValueError(f"scan type must be one of: {', '.join(SCANS)}")
-        return {"path": str(path), "name": path.name, "stream": stream, "scan": scan}
+        side = {"path": str(path), "name": path.name, "stream": stream, "scan": scan}
+        if data.get("meta") is not None:
+            side["meta"] = clean_meta_snapshot(data["meta"])
+        return side
 
     def submit(self, data: dict[str, Any]) -> list[dict[str, Any]]:
         reference = self._side(data.get("reference"), "reference")

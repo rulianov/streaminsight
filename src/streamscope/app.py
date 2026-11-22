@@ -20,8 +20,11 @@ from . import media, psi_export, spreadsheets
 from .monitor import MonitorManager, clean_capture_meta, network_interfaces
 from .media_jobs import MediaJobs
 from .pq_jobs import PqJobs
+from .library import Library, LibraryRoots, pq_in_use
+from .uploads import TUS_VERSION, Reply, TusError, TusUploads
 
 MAX_UPLOAD_BYTES = 50 << 30
+TUS_UPLOAD_PATH = re.compile(r"/v1/uploads/([^/]+)")
 DECODE_SLOTS = threading.BoundedSemaphore(media.DECODE_CONCURRENCY)
 
 
@@ -66,6 +69,8 @@ STATIC_CACHED = set(STATIC_TYPES)
 class ApiHandler(BaseHTTPRequestHandler):
     jobs: MediaJobs
     pq: PqJobs
+    library: Library
+    tus: TusUploads
     manager: MonitorManager
     proxies: media.ProxyManager
     indexes = IndexCache()
@@ -320,6 +325,19 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._serve_file(
                     self.proxies.path_for(path.rsplit("/", 1)[-1][:-4]), "video/mp4"
                 )
+            # ---- cycle 20 W1/W3: media library and tus uploads
+            elif path == "/api/library":
+                self._json(self.library.list(query.get("kind") or "all", query.get("q", ""), query.get("role", ""),
+                                             query.get("tag", ""), query.get("root", ""),
+                                             int(query.get("limit") or 3000)))
+            elif path == "/api/library/meta":
+                self._json(self.library.meta(query.get("path")))
+            elif TUS_UPLOAD_PATH.fullmatch(path):
+                upload_id = TUS_UPLOAD_PATH.fullmatch(path).group(1)
+                if self.command == "HEAD":
+                    self._tus(lambda: self.tus.head(upload_id))
+                else:
+                    self._tus(lambda: Reply(200, {}, self.tus.info(upload_id)), check=False)
             else:
                 self._static(path)
         except (
@@ -367,7 +385,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(self.jobs.request("captions", {"path": str(self._media(data.get("path"))),
                            "cache_dir": str(self.manager.cache_dir)}), 202)
             elif path == "/api/pq/jobs":
-                self._json(self.pq.submit(self._request_json()), 202)
+                self._json(self.pq.submit(self._pq_snapshots(self._request_json())), 202)
             elif path == "/api/inputs/apply":
                 data = self._request_json()
                 rows = data.get("rows")
@@ -465,6 +483,14 @@ class ApiHandler(BaseHTTPRequestHandler):
                     ),
                     202,
                 )
+            # ---- cycle 20 W1/W3: media library and tus uploads
+            elif path == "/api/library/meta/bulk":
+                data = self._request_json()  # read first: the connection stays usable after a refusal
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("send the change as application/json")
+                self._json(self.library.bulk_meta(data))
+            elif path == "/v1/uploads":
+                self._tus(lambda: self.tus.create(self.headers))
             else:
                 self._json({"error": "not found"}, 404)
         except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError) as exc:
@@ -472,7 +498,14 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self) -> None:
         try:
-            if re.fullmatch(r"/api/pq/jobs/[0-9a-f-]+", self.path):
+            # ---- cycle 20 W1/W3: media library and tus uploads
+            path, query = self._query()
+            if path == "/api/library/file":
+                body = self._request_json() if int(self.headers.get("Content-Length", "0")) else {}
+                self._json(self.library.delete(body.get("path") or query.get("path")))
+            elif TUS_UPLOAD_PATH.fullmatch(path):
+                self._tus(lambda: self.tus.terminate(TUS_UPLOAD_PATH.fullmatch(path).group(1)))
+            elif re.fullmatch(r"/api/pq/jobs/[0-9a-f-]+", self.path):
                 self._json(self.pq.delete(self.path.rsplit("/", 1)[-1]))
             elif self.path == "/api/capture":
                 self._json(self.manager.delete_capture(self._request_json()["path"]))
@@ -519,6 +552,83 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json({"error": "not found"}, 404)
         except (KeyError, TypeError, ValueError, OSError) as exc:
             self._json({"error": str(exc)}, 400)
+
+    # ------------------------------------------------------------ cycle 20 W1/W3: library and tus
+    def do_PUT(self) -> None:
+        path, _ = self._query()
+        try:
+            if path == "/api/library/meta":
+                data = self._request_json()  # read first: the connection stays usable after a refusal
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("send the metadata as application/json")
+                self._json(self.library.put_meta(data))
+            else:
+                self.close_connection = True
+                self._json({"error": "not found"}, 404)
+        except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError) as exc:
+            self._json({"error": str(exc)}, 400)
+
+    def do_PATCH(self) -> None:
+        path, _ = self._query()
+        upload = TUS_UPLOAD_PATH.fullmatch(path)
+        if not upload:
+            self.close_connection = True
+            self._json({"error": "not found"}, 404)
+            return
+        try:
+            self._tus(lambda: self.tus.patch(self.rfile, self.headers, upload.group(1), self.connection.settimeout))
+        finally:
+            try:
+                self.connection.settimeout(None)
+            except OSError:
+                pass
+
+    def do_OPTIONS(self) -> None:
+        path, _ = self._query()
+        if path == "/v1/uploads":
+            self._tus(self.tus.options, check=False)
+        else:
+            self._json({"error": "not found"}, 404)
+
+    def _tus(self, call: Any, check: bool = True) -> None:
+        """Run a tus operation and send its Reply; errors become tus replies (connection closed when the body is unread)."""
+        try:
+            if check and self.headers.get("Tus-Resumable") != TUS_VERSION:
+                raise TusError(412, f"Tus-Resumable must be {TUS_VERSION}", {"Tus-Version": TUS_VERSION}, close=True)
+            reply = call()
+        except TusError as exc:
+            reply = Reply(exc.status, exc.headers, {"error": exc.message}, exc.close)
+        except (ValueError, OSError) as exc:
+            reply = Reply(400, {}, {"error": str(exc)}, True)
+        if reply.close:
+            self.close_connection = True
+        headers = {"Cache-Control": "no-store", "Tus-Resumable": TUS_VERSION, **reply.headers}
+        if reply.body is None or self.command == "HEAD" or reply.status == 204:
+            self.send_response(reply.status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.send_header("Content-Length", "0")
+            if reply.close:
+                self.send_header("Connection", "close")
+            self.end_headers()
+            return
+        if reply.close:
+            headers["Connection"] = "close"
+        self._send(json.dumps(reply.body, separators=(",", ":"), default=str).encode(), "application/json",
+                   reply.status, headers)
+
+    def _pq_snapshots(self, data: Any) -> Any:
+        """Jobs keep the names of their files at submit time (design D9): fill `meta` from the library when the
+        client did not send a snapshot."""
+        if not isinstance(data, dict):
+            return data
+        sides = [data.get("reference"), *(data.get("outputs") or [] if isinstance(data.get("outputs"), list) else [])]
+        for side in sides:
+            if isinstance(side, dict) and "meta" not in side:
+                snapshot = self.library.snapshot(side.get("path"))
+                if snapshot:
+                    side["meta"] = snapshot
+        return data
 
     # ------------------------------------------------------------ alarms
     def _alarm_report(self, kind: str, query: dict[str, str]) -> Any:
@@ -815,12 +925,16 @@ def main() -> None:
     ApiHandler.proxies = media.ProxyManager(manager.cache_dir)
     ApiHandler.jobs = MediaJobs(manager.cache_dir)
     pq_dir = Path(manager.settings.get("pq_dir") or Path(manager.settings["database"]).parent / "pq")
-    for folder in ("references", "outputs"):
-        (pq_dir / folder).mkdir(parents=True, exist_ok=True)
+    library_roots = LibraryRoots(manager, pq_dir)
+    library_roots.ensure()  # pq/references, pq/outputs, pq/inbox/{references,encodes,other}
     ApiHandler.pq = PqJobs(manager.cache_dir, {"PQ references": pq_dir / "references",
-                                               "PQ outputs": pq_dir / "outputs",
+                                               "PQ outputs": pq_dir / "outputs", "PQ inbox": pq_dir / "inbox",
                                                "Captures": manager.capture_dir, "Uploads": manager.upload_dir},
                            manager.settings.get("pq_threads"))
+    ApiHandler.library = Library(manager, library_roots)
+    ApiHandler.library.in_use.append(pq_in_use(ApiHandler.pq))
+    ApiHandler.tus = TusUploads(manager, library_roots, manager.analyze_async)
+    ApiHandler.tus.start()
     server = ThreadingHTTPServer(
         (
             manager.settings.get("http_bind", "0.0.0.0"),
@@ -845,6 +959,7 @@ def main() -> None:
     try:
         server.serve_forever()
     finally:
+        ApiHandler.tus.stop()
         ApiHandler.pq.stop()
         manager.stop()
         manager.store.prune()
