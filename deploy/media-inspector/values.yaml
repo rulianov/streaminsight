@@ -31,6 +31,10 @@ legacy:
 mediaRoots:
   - /var/lib/streamscope/captures
   - /var/lib/streamscope/uploads
+# Cycle 21: PQ references and outputs (video files only, never the cache) are readable too, as in the monolith's resolve_media.
+# They live on the same volume: legacy-core mounts subPath pq of si-media at /var/lib/streamscope/pq, and this chart mounts the
+# whole si-media (legacy.claimName=si-media since cycle 5 Step A) at /var/lib/streamscope, so no extra mount is needed.
+pqDir: /var/lib/streamscope/pq
 
 # --- Cache -------------------------------------------------------------------------------------------------------
 # NFS RWX PVC owned by media-inspector, legacy layout under cache/: index/, hdr/, proxy/ (<key>.mp4, <key>.json). The

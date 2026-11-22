@@ -20,28 +20,33 @@ from streamscope.monitor import MonitorManager
 from media_inspector.adapters import proxy_key
 
 A = app.ApiHandler
-# sha256 of inspect.getsource(...) in baseline 1eab3b9. A mismatch means the originals changed: re-check copy and reuse.
+# sha256 of inspect.getsource(...) in the baseline (BASELINE in prepare-context.sh). A mismatch means the originals changed: re-check copy and reuse.
 BASELINE_DIGESTS = {
-    "ApiHandler._frame": ("5e58f0dc2d326a561cbba76421e867b2a21f0a87a661fb9ead300fe203a9602d", A._frame),
+    # cycle 21 W2: t=/field=/win=/w=, sessions, cache before the decode slot
+    "ApiHandler._frame": ("4c127d35029b57dcfd1f18b1459c61b3042b118578f88f2467efc5ee38fa5b52", A._frame),
     "ApiHandler._metrics": ("60cb288109a4d3a49ad2811b4aec577875c133c23b369eafed99566d6bb1f733", A._metrics),
     "ApiHandler._index": ("6841aa01d40e3cd7b9d98c67a11ff5596253c1535d7dd28e0ce596aa22d288d9", A._index),
     "ApiHandler._media": ("6d60b0a22b080b9301a65daa90c3d15d1245421f3030d41dafe283954a3e337b", A._media),
     "ApiHandler._serve_file": ("a43bbe9fed1b4a815cb87c6c0c25ee29731023dbab358d77a77b927bf604e573", A._serve_file),
     "ApiHandler._send": ("ce62ec10683a5edfe468cc56e4a005a8e58d9c279155976ec0b180a6c9875873", A._send),
-    "ApiHandler._json": ("3cfa26bf5ee80acb22dd19d23706318586b8cc25f310a0cfbab5873f54756342", A._json),
+    # cycle 23 W3: _send_json_bytes (gzip when asked)
+    "ApiHandler._json": ("26779b35d13ce3482d393d63df595c1c90f99de6e320759e75218ea02ef4ce58", A._json),
     "ApiHandler._request_json": ("e1bbfdbb4d6864f414793c999792fe26a508ead785b8a92ec476fc1c4409a762", A._request_json),
     "ApiHandler._query": ("353ab1b1719ac60f7bdede9e2dad75f028a1542c78c8f470ff6b8ddf0dea0dbc", A._query),
     "IndexCache.get": ("29f193341064459b44294477e094d03ef49f5b785c19ed4cbb0a4f159f766d69", app.IndexCache.get),
     "media.probe": ("8ef1366de269c4180d60e22025a8ca5212ce0c5c1a0875fdf0bf257d6a3ecd41", media.probe),
     "media._file_key": ("66ba9bd66b0fb03914bedd9241d0b201b4c81c4b9e81abc8838d4be18a978e15", media._file_key),
-    "media._index_key": ("2f8415754689f72fc7497cd37277a16e06a0bbc7477621fea06a3cc2e45d3ce4", media._index_key),
+    # cycle 21 W2: version parameter (index v7; keys keep KEY_INDEX_VERSION 6)
+    "media._index_key": ("8cf70f694052b82a8cfec22bd83bb26ec94b19a0c98b86816d12314abd134aaf", media._index_key),
     "media._decoder_revision": ("2fcfe64f9aaad7ff00f4d9d56887e3cdaffa41233849182dac9433f2f1b5ab20", media._decoder_revision),
     "media.deint_settings": ("29968706dccfba8b442254c9c833c490b8a502dfd636bca2faee50f9056d1aa8", media.deint_settings),
-    "ProxyManager.request": ("73bfc130940034d1594baf9f0afc1ac2882a8a87cbd7e501f4fa5c601044d183", media.ProxyManager.request),
+    # cycle 21 W2: _index_key(..., KEY_INDEX_VERSION); proxy_key copies it
+    "ProxyManager.request": ("f6ac0bac19c95d8b70853adff45f8d56f9b39d642aafa674f3fe6b5f2b537d31", media.ProxyManager.request),
     "ProxyManager.status": ("c8961140f452aee431d449962738b85e20d9cb6ba4f617fb4a29fd4d2e46ee3d", media.ProxyManager.status),
     "ProxyManager.path_for": ("264dce49df3de6b056e99529b1c719dc50c33cf7a64a716b31efc3f9b708f24e", media.ProxyManager.path_for),
     "ProxyManager._build": ("9189930d11b0cd42fc0189ab1c1dcc2e4d861cc92e37433476f1a9b3268b7585", media.ProxyManager._build),
-    "MonitorManager.resolve_media": ("fdb487d5b2fbde1c447533cb29beda4c2d0837443a1fd01a3794e0eea8647662", MonitorManager.resolve_media),
+    # cycle 21 W2: PQ references/outputs (Files supplies settings["pq_dir"] from MI_PQ_DIR)
+    "MonitorManager.resolve_media": ("1ead7917f9c466e27a77c073ecdeb59f4d1f236bf28537c0f8c741d6eabf599c", MonitorManager.resolve_media),
 }
 
 
@@ -108,6 +113,26 @@ class ProxyKeyTest(unittest.TestCase):
         from media_inspector.adapters import Proxies
         self.assertIs(Proxies.status, media.ProxyManager.status)
         self.assertIs(Proxies.path_for, media.ProxyManager.path_for)
+
+
+class PqRootsTest(unittest.TestCase):
+    """cycle 21 W2: PQ references/outputs are readable media (video extensions only), exactly as the monolith resolves them."""
+
+    def test_pq_files_resolve_like_the_monolith(self):
+        from media_inspector.adapters import Files
+        tmp = Path(tempfile.mkdtemp(prefix="mi-pq-")).resolve()
+        for name in ("references/m.mov", "outputs/e.mp4", "references/notes.txt"):
+            (tmp / "pq" / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / "pq" / name).write_bytes(b"x")
+        files = Files([str(tmp / "captures")], tmp / "cache", tmp / "pq")
+        for name in ("references/m.mov", "outputs/e.mp4"):
+            self.assertEqual(files.resolve_media(str(tmp / "pq" / name)), tmp / "pq" / name)
+        for bad in (tmp / "pq" / "references" / "notes.txt", tmp / "elsewhere.mp4"):
+            with self.assertRaisesRegex(ValueError, "path is outside the configured media directories"):
+                files.resolve_media(str(bad))
+        legacy_default = Files([str(tmp / "captures")], tmp / "cache")          # no MI_PQ_DIR: PQ files stay outside
+        with self.assertRaisesRegex(ValueError, "outside"):
+            legacy_default.resolve_media(str(tmp / "pq" / "outputs" / "e.mp4"))
 
 
 class DigestTest(unittest.TestCase):

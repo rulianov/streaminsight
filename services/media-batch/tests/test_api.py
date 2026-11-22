@@ -171,6 +171,7 @@ class ApiBase:
         self.assertEqual(self.j("GET", f"/api/media/jobs/{key}")[1], doc)
         claimed = self.store.claim("pod-x", ("align", "captions"))
         self.assertEqual(claimed["params"], {"a": str(self.cap), "b": str(self.up), "as": 0, "bs": 0, "search_s": 60.0,
+                                             "allow_rate_conversion": False, "anchors": [], "method": "framealign-v2",
                                              "cache_dir": str(self.cache)})
         self.store.heartbeat(key, "pod-x", 0.5)
         self.assertEqual(self.j("GET", f"/api/media/jobs/{key}")[1], {**doc, "status": "running", "progress": 0.5})

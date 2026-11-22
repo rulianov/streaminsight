@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (cycle 21 W5, planned 1.1.0; the main session sets VERSION and BASELINE)
+- Needs a streamscope baseline with cycle 21 (framealign) and cycle 23: move `BASELINE` in prepare-context.sh.
+- `POST /api/media/align`: the monolith's v2 request fields `allow_rate_conversion` (bool) and `anchors` (<= 50
+  `{a_frame, b_frame}`), and `"method": "framealign-v2"` in the job params (new job keys; old cached results are not reused).
+  Error texts as the monolith. The worker passes the params to the unmodified `run_job` (framealign).
+- `MB_PQ_DIR` (default `/var/lib/streamscope/pq`, chart `pqDir`): PQ references/outputs are media, as in the monolith.
+- The handler also takes `_send_json_bytes` / `_accepts_gzip` from ApiHandler (cycle 23 W3 `_json`); without them every
+  JSON answer failed against the new baseline.
+
 ## 1.0.1
 - Test-only fix (cycle 3 tester): `ProcessGroupKillTest.test_timeout_kills_grandchildren` treated a killed grandchild that
   is still a zombie as alive. With python as PID 1 (container entrypoint, no reaper) the orphaned, killed `sleep` stays a

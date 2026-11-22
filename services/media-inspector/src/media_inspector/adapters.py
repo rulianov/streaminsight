@@ -5,7 +5,7 @@ worker.py), media.probe / frame_index / extract_frame / compare_metrics (through
 only touch plain attributes (`media_roots`, `cache_dir`, `settings`, `dir`, `jobs`), which Files and Proxies supply.
 
 Copied because the original starts an in-process thread (4 lines):
-  proxy_key()  <- ProxyManager.request lines 1387-1393 (validation + key, unchanged: "proxy-v5", no version bump)
+  proxy_key()  <- ProxyManager.request, validation + key ("proxy-v5"; cycle 21: the index part uses KEY_INDEX_VERSION)
 tests/test_identity.py pins the copy to the original (behaviour and source digests).
 """
 from __future__ import annotations
@@ -26,7 +26,8 @@ def proxy_key(path: Path, stream: int, deint: Any, parity: Any, width: int) -> t
     if width not in (0, 960, 1280):
         raise ValueError(PROXY_WIDTH_ERROR)
     deint, parity = media.deint_settings(deint, parity)
-    key = media._file_key(path, stream, deint, parity, width, media._index_key(path, stream), "proxy-v5")
+    key = media._file_key(path, stream, deint, parity, width, media._index_key(path, stream, media.KEY_INDEX_VERSION),
+                          "proxy-v5")
     return key, deint, parity
 
 
@@ -34,10 +35,13 @@ class Files:
     """Duck-typed MonitorManager: what ApiHandler._media/_index/_frame/_metrics/log_message touch."""
     resolve_media = MonitorManager.resolve_media
 
-    def __init__(self, roots: list[str] | tuple[str, ...], cache_dir: str | Path) -> None:
+    def __init__(self, roots: list[str] | tuple[str, ...], cache_dir: str | Path, pq_dir: str | Path | None = None) -> None:
         self.media_roots = [Path(r).resolve() for r in roots]
         self.cache_dir = Path(cache_dir)
-        self.settings: dict[str, Any] = {"access_log": False}
+        # cycle 21: resolve_media reads settings["pq_dir"] for paths outside media_roots (PQ references/outputs, video
+        # extensions only, never the cache). Without one, a non-existent folder keeps the old "outside" answer.
+        self.settings: dict[str, Any] = {"access_log": False,
+                                         "pq_dir": str(pq_dir) if pq_dir else str(Path(cache_dir) / ".no-pq-dir")}
 
 
 class DbProxyJobs(Mapping):

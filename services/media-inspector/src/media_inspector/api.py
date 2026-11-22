@@ -350,7 +350,7 @@ class Reaper(threading.Thread):
 
 
 def build(cfg: Config, store: Any) -> tuple[Files, Proxies, ProxyService, Affinity]:
-    files = Files(cfg.media_roots, cfg.cache_dir)
+    files = Files(cfg.media_roots, cfg.cache_dir, cfg.pq_dir)
     proxies = Proxies(cfg.cache_dir, store)
     aff = Affinity(cfg.affinity, cfg.pod_ip, cfg.peers_dns, cfg.http_port, cfg.peers_refresh_s, cfg.hop_connect_s,
                    cfg.hop_timeout_s)

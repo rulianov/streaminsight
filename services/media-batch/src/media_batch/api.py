@@ -31,6 +31,9 @@ def make_handler(service: Service, store: Any, cfg: Config) -> type[BaseHTTPRequ
         # ---- the monolith's helpers, unmodified (app.py ApiHandler)
         _send = ApiHandler._send
         _json = ApiHandler._json
+        # cycle 23 W3: _json sends through these (gzip of bodies over 32 KiB when the client accepts it)
+        _send_json_bytes = ApiHandler._send_json_bytes
+        _accepts_gzip = ApiHandler._accepts_gzip
         _query = ApiHandler._query
         _serve_file = ApiHandler._serve_file
         _legacy_request_json = ApiHandler._request_json
@@ -155,7 +158,7 @@ def serve(cfg: Config, store: Any) -> int:
             (cfg.cache_path / sub).mkdir(parents=True, exist_ok=True)
         except OSError as exc:                # /readyz reports an unwritable cache; the pod stays out of rotation
             log("cache.mkdir", level="error", error=str(exc))
-    service = Service(cfg.media_roots, cfg.cache_dir, store, cfg.queue_limit)
+    service = Service(cfg.media_roots, cfg.cache_dir, store, cfg.queue_limit, cfg.pq_dir)
     httpd = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), make_handler(service, store, cfg))
     httpd.daemon_threads = True
     reaper = Reaper(store, cfg)

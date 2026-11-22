@@ -3,11 +3,19 @@
 State: PostgreSQL `uploads` (session, lease, status). Data: `<staging>/<uuid>.part` on the same NFS export as `uploads/`, so
 finishing is one atomic rename. The authoritative offset is `os.fstat` of a freshly opened part file, never the database:
 a hard-killed pod leaves the bytes the kernel flushed, and the next HEAD reports exactly those.
+
+1.2.0 (cycle 20 W1c, design docs/cycle20-pq-library-ingest-reports.md section 5): the monolith's targets and rules
+(`streamscope.uploads.TusUploads.create`): `Upload-Metadata` keys `target` (uploads | pq-references | pq-outputs | pq-inbox),
+`role`, `tags` and `settings` (JSON), PQ video extensions and refuse-on-collision for the PQ targets, `Tus-Max-Size` per target,
+free-space reserve and optional quotas checked at creation and every GiB written. Finishing goes through the monolith's
+`finalize_file` (never overwrites outside `uploads`), the metadata through `update_media_meta` with `origin`, and a background
+SHA-256 (`streamscope.uploads.Checksums`).
 """
 from __future__ import annotations
 
 import base64
 import binascii
+import json
 import os
 import re
 import threading
@@ -18,7 +26,12 @@ from email.utils import formatdate
 from pathlib import Path
 from typing import Any
 
-from .adapters import UPLOADED_SOURCE, Catalog, clean_capture_meta
+from streamscope.library import INBOX_FOLDERS
+from streamscope.monitor import MonitorManager, clean_media_meta
+from streamscope.pq_jobs import VIDEO_EXTENSIONS
+from streamscope.uploads import Checksums, NameClash, NoSpace, Target, check_space, finalize_file, fmt_bytes, safe_name
+
+from .adapters import UPLOADED_SOURCE, Catalog
 from .config import Config
 from .log import log
 from .writeback import SYNC_EVERY, Flusher, flush_and_drop
@@ -29,6 +42,9 @@ OFFSET_CT = "application/offset+octet-stream"
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 CHUNK = 1 << 20
 LEASE_RENEW_S = 5.0
+SPACE_CHECK_EVERY = 1 << 30      # streamscope.uploads.SPACE_CHECK_EVERY
+ACTIVE_S = 600.0                 # a receiving upload of the same name younger than this blocks a second one (monolith ACTIVE_S)
+USAGE_CACHE_S = 30.0
 
 
 class TusError(Exception):
@@ -87,10 +103,84 @@ class Throttle:
 
 
 class TusService:
-    def __init__(self, cfg: Config, store: Any, catalog: Catalog, abort: threading.Event | None = None) -> None:
+    def __init__(self, cfg: Config, store: Any, catalog: Catalog, abort: threading.Event | None = None,
+                 checksums: Any = None) -> None:
         self.cfg, self.store, self.catalog = cfg, store, catalog
         self.abort = abort or threading.Event()          # set when the SIGTERM drain time is over
         self.throttle = Throttle(cfg.upload_write_mbps)
+        pq = Path(cfg.pq_dir or f"{cfg.mount}/pq")
+        ts_max, pq_max = cfg.max_upload_bytes, cfg.max_pq_upload_bytes
+        # The monolith's TusUploads.targets (same ids, labels, extensions, overwrite rule and analysis flag).
+        self.targets = {
+            "uploads": Target("uploads", "Uploads", Path(cfg.upload_dir), MonitorManager.MEDIA_EXTENSIONS, True, ts_max,
+                              analyze=True),
+            "pq-references": Target("pq-references", "PQ references", pq / "references", VIDEO_EXTENSIONS, False, pq_max),
+            "pq-outputs": Target("pq-outputs", "PQ outputs", pq / "outputs", VIDEO_EXTENSIONS, False, pq_max),
+            "pq-inbox": Target("pq-inbox", "PQ inbox", pq / "inbox", VIDEO_EXTENSIONS, False, pq_max),
+        }
+        self.max_size = max(target.max_bytes for target in self.targets.values())
+        self.quotas = dict(cfg.upload_quotas or {})
+        self.usage: dict[str, tuple[float, int]] = {}
+        self.checksums = checksums if checksums is not None else (Checksums(catalog.store) if cfg.checksums else None)
+
+    def start(self) -> None:
+        """Start the background checksum thread (serve() calls this; tests run without it)."""
+        if self.checksums is not None and getattr(self.checksums, "thread", True) is None:
+            self.checksums.start()
+
+    # ------------------------------------------------------------------ targets, quota and space (monolith rules)
+    @staticmethod
+    def target_dir(target: Target, meta: dict[str, Any]) -> Path:
+        if target.id == "pq-inbox":
+            folder = {role: name for name, role in INBOX_FOLDERS.items()}.get(meta.get("role") or "", "other")
+            return target.directory / folder
+        return target.directory
+
+    def _same_fs(self, directory: Path) -> bool:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            return directory.stat().st_dev == self.cfg.staging_path.stat().st_dev
+        except OSError:
+            return False
+
+    def _used(self, target: Target) -> int:
+        cached = self.usage.get(target.id)
+        if cached and time.time() - cached[0] < USAGE_CACHE_S:
+            return cached[1]
+        total = 0
+        for path in target.directory.rglob("*"):
+            try:
+                if path.is_file() and not path.is_symlink():
+                    total += path.stat().st_size
+            except OSError:
+                continue
+        self.usage[target.id] = (time.time(), total)
+        return total
+
+    def _pending(self, target_id: str, exclude: str | None = None) -> int:
+        pending = 0
+        for row in self.store.receiving(target_id, exclude=exclude):
+            try:
+                pending += max(0, row["length"] - self.part_path(row["id"]).stat().st_size)
+            except OSError:
+                continue
+        return pending
+
+    def check_room(self, target: Target, upload_id: str | None, remaining: int) -> None:
+        """TusUploads._check_room: free-space reserve on staging (and the target when on another filesystem), quota."""
+        pending = self._pending(target.id, upload_id) + remaining
+        try:
+            check_space(self.cfg.staging_path, pending, target.label)
+            if not self._same_fs(target.directory):
+                check_space(target.directory, pending, target.label)
+        except NoSpace as exc:
+            raise TusError(507, str(exc), close=True)
+        quota = self.quotas.get(target.id)
+        if quota:
+            used = self._used(target)
+            if used + pending > quota:
+                raise TusError(507, f"upload quota of {target.label} exceeded ({fmt_bytes(used)} used, "
+                                    f"{fmt_bytes(pending)} pending, quota {fmt_bytes(quota)})", close=True)
 
     # ------------------------------------------------------------------ helpers
     def part_path(self, upload_id: str) -> Path:
@@ -137,7 +227,8 @@ class TusService:
     # ------------------------------------------------------------------ OPTIONS / POST (creation)
     def options(self) -> Reply:
         return Reply(204, {"Tus-Version": TUS_VERSION, "Tus-Extension": TUS_EXTENSIONS,
-                           "Tus-Max-Size": str(self.cfg.max_upload_bytes)})
+                           "Tus-Max-Size": str(self.max_size),
+                           "X-SI-Targets": ",".join(f"{t.id}={t.max_bytes}" for t in self.targets.values())})
 
     def create(self, headers: Any) -> Reply:
         if headers.get("Upload-Defer-Length") is not None:
@@ -146,33 +237,56 @@ class TusService:
             meta = parse_metadata(headers.get("Upload-Metadata"))
         except ValueError as exc:
             raise TusError(400, str(exc))
-        name = Path(meta.get("filename", "capture.ts")).name              # _upload's rules, verbatim
-        if name.startswith(".") or not name.lower().endswith(self.catalog.MEDIA_EXTENSIONS):
-            raise TusError(400, "unsupported capture file name")
+        target = self.targets.get(meta.get("target") or "uploads")
+        if target is None:
+            raise TusError(400, f"target must be one of: {', '.join(self.targets)}")
+        try:
+            # 1.1.0 compatibility: a missing filename key means capture.ts for the legacy target (the monolith refuses it).
+            name = safe_name(meta.get("filename", "capture.ts" if target.id == "uploads" else ""), target.extensions)
+        except ValueError as exc:
+            raise TusError(400, "unsupported capture file name" if target.id == "uploads" else str(exc))
         try:
             length = int(headers.get("Upload-Length", ""))
         except ValueError:
             raise TusError(400, "invalid upload size")
         if length <= 0:
             raise TusError(400, "invalid upload size")
-        if length > self.cfg.max_upload_bytes:
-            raise TusError(413, "invalid upload size", {"Tus-Max-Size": str(self.cfg.max_upload_bytes)})
+        if length > target.max_bytes:
+            raise TusError(413, f"the file is larger than the {fmt_bytes(target.max_bytes)} limit of {target.label}",
+                           {"Tus-Max-Size": str(target.max_bytes)})
+        fields: dict[str, Any] = {key: meta.get(key, "") for key in ("title", "reference", "description")}
         try:
-            clean = clean_capture_meta({k: meta.get(k, "") for k in ("title", "reference", "description")})
+            for key in ("tags", "settings"):
+                if meta.get(key):
+                    fields[key] = json.loads(meta[key])
+        except ValueError:
+            raise TusError(400, "tags and settings must be JSON")
+        if meta.get("role"):
+            fields["role"] = meta["role"]
+        try:
+            clean = clean_media_meta(fields)
         except ValueError as exc:
             raise TusError(400, str(exc))
-        analyze = meta.get("analyze", "true").strip().lower() not in ("false", "0", "no")
+        clean["analyze"] = target.analyze and meta.get("analyze", "true").strip().lower() not in ("false", "0", "no")
+        directory = self.target_dir(target, clean)
+        if not target.overwrite:
+            if (directory / name).exists():
+                raise TusError(409, f"a file named {name} already exists in {target.label}")
+            if any(self.target_dir(target, r["meta"] or {}) == directory
+                   for r in self.store.receiving(target.id, filename=name, active_s=ACTIVE_S)):
+                raise TusError(409, f"another upload of {name} to {target.label} is in progress")
+        self.check_room(target, None, length)
         upload_id = str(uuid.uuid4())
         self.cfg.staging_path.mkdir(parents=True, exist_ok=True)
         with open(self.part_path(upload_id), "xb"):
             pass
         try:
-            row = self.store.create_upload(upload_id, name, length, {**clean, "analyze": analyze}, self.cfg.upload_expiry_s)
+            row = self.store.create_upload(upload_id, name, length, clean, self.cfg.upload_expiry_s, target.id)
         except Exception:
             self._unlink_part(upload_id)
             raise
         return Reply(201, {"Location": f"/v1/uploads/{upload_id}", "Upload-Expires": self._expires_header(row)},
-                     {"id": upload_id, "filename": name, "length": length})
+                     {"id": upload_id, "filename": name, "length": length, "target": target.id})
 
     # ------------------------------------------------------------------ HEAD / GET
     def head(self, upload_id: str) -> Reply:
@@ -189,9 +303,10 @@ class TusService:
     def info(self, upload_id: str) -> dict[str, Any]:
         row = self.load(upload_id)
         result = row.get("result") or {}
-        return {"id": row["id"], "filename": row["filename"], "length": row["length"], "offset": self.offset_of(row),
-                "status": row["status"], "path": row.get("target") if row["status"] in ("stored", "complete") else None,
-                "analysis_id": result.get("analysis_id"), "error": row.get("error"),
+        return {"id": row["id"], "filename": row["filename"], "length": row["length"],
+                "target": row.get("target_id") or "uploads", "offset": self.offset_of(row), "status": row["status"],
+                "path": (result.get("path") or row.get("target")) if row["status"] in ("stored", "complete") else None,
+                "analysis_id": result.get("analysis_id"), "sha256": result.get("sha256"), "error": row.get("error"),
                 "expires": self._expires_header(row)}
 
     # ------------------------------------------------------------------ DELETE (termination)
@@ -259,6 +374,8 @@ class TusService:
             if set_timeout:
                 set_timeout(max(1.0, self.cfg.lease_s * 0.5))     # a stalled client gives the lease back before it expires
             remaining, last_renew, unsynced, flusher = content_length, time.monotonic(), 0, Flusher()
+            target = self.targets.get(row.get("target_id") or "uploads", self.targets["uploads"])
+            since_check, written, room_error = 0, request_offset, None
             try:
                 while remaining and not self.abort.is_set():
                     try:
@@ -270,6 +387,15 @@ class TusService:
                     handle.write(chunk)
                     remaining -= len(chunk)
                     unsynced += len(chunk)
+                    written += len(chunk)
+                    since_check += len(chunk)
+                    if since_check >= SPACE_CHECK_EVERY and remaining:
+                        since_check = 0
+                        try:
+                            self.check_room(target, upload_id, length - written)
+                        except TusError as exc:
+                            room_error = exc
+                            break
                     if unsynced >= SYNC_EVERY:                    # bound the page cache charged to the cgroup (see writeback.py)
                         handle.flush()
                         flusher.kick(self.part_path(upload_id))
@@ -290,6 +416,9 @@ class TusService:
                 raise TusError(500, f"upload write failed: {exc}", close=True)
         if lost or not self.store.commit_offset(upload_id, token, stored, self.cfg.upload_expiry_s):
             raise TusError(423, "the upload lease was lost", {"Retry-After": "5", "Upload-Offset": str(stored)}, close=True)
+        if room_error is not None:
+            room_error.headers["Upload-Offset"] = str(stored)
+            raise room_error
         close = remaining > 0
         headers = {"Upload-Offset": str(stored)}
         if stored == length:
@@ -316,7 +445,8 @@ class TusService:
             raise
 
     def finalise(self, row: dict[str, Any]) -> dict[str, Any]:
-        """Idempotent: stored -> rename into uploads/ -> metadata -> analysis -> complete. Returns {path, analysis_id}."""
+        """Idempotent: stored -> move into the target (finalize_file) -> metadata -> checksum -> analysis -> complete.
+        Returns {path, analysis_id, sha256}."""
         upload_id = row["id"]
         current = self.store.get_upload(upload_id)
         if current is None:
@@ -325,29 +455,47 @@ class TusService:
             return current["result"] or {}
         if current["status"] not in ("receiving", "stored"):
             raise TusError(410, "upload " + current["status"])
+        target = self.targets.get(current.get("target_id") or "uploads", self.targets["uploads"])
+        meta = current["meta"] or {}
         part = self.part_path(upload_id)
-        upload_dir = self.catalog.upload_dir
-        target = upload_dir / current["filename"]
-        if not self.store.set_stored(upload_id, str(target), current["length"]):
+        # The `target` column holds the destination once stored: a retry after a crash lands in the same place.
+        if current["status"] == "stored" and current.get("target"):
+            destination = Path(current["target"])
+        else:
+            destination = self.target_dir(target, meta) / current["filename"]
+        if not self.store.set_stored(upload_id, str(destination), current["length"]):
             raise TusError(410, "upload ended")
-        upload_dir.mkdir(parents=True, exist_ok=True)
         if part.exists():
-            os.replace(part, target)                              # atomic rename inside one export; overwrites like legacy
-        elif not target.is_file():
+            try:
+                final = finalize_file(part, destination.parent, destination.name, target.overwrite, target.label)
+            except NameClash as exc:
+                self.store.set_failed(upload_id, str(exc))
+                self._unlink_part(upload_id)
+                raise TusError(409, str(exc), close=True)
+            except OSError as exc:
+                self.store.set_failed(upload_id, f"cannot move the file: {exc}")
+                raise TusError(500, f"cannot move the file: {exc}", close=True)
+        elif destination.is_file():
+            final = destination.resolve()
+        else:
             self.store.set_failed(upload_id, "staging file is missing")
             raise TusError(410, "upload failed: staging file is missing")
-        resolved = target.resolve()
-        meta = current["meta"]
-        self.catalog.store.set_capture_meta(str(resolved), meta.get("title", ""), meta.get("reference", ""),
-                                            meta.get("description", ""), source=UPLOADED_SOURCE)
+        fields = {key: meta[key] for key in ("title", "reference", "description", "role", "tags", "settings") if key in meta}
+        fields["source"] = UPLOADED_SOURCE
+        fields["origin"] = {"kind": "upload", "target": target.id, "upload_id": upload_id, "filename": current["filename"],
+                            "imported_at": time.time()}
+        self.catalog.store.update_media_meta(str(final), fields)
+        if self.checksums is not None:
+            self.checksums.submit(final)
         analysis_id, error = None, None
-        if meta.get("analyze", True):
+        if target.analyze and meta.get("analyze", True):
             try:
-                analysis_id = self.catalog.analyze_async(resolved)
+                analysis_id = self.catalog.analyze_async(final)
             except (OSError, ValueError) as exc:
                 error = f"analysis: {exc}"
                 log("tus.analyze_failed", level="warning", id=upload_id, error=str(exc)[:200])
-        result = {"path": str(resolved), "analysis_id": analysis_id}
+        result = {"path": str(final), "analysis_id": analysis_id, "sha256": None}
         self.store.set_complete(upload_id, result, error)
-        log("tus.complete", id=upload_id, path=str(resolved), bytes=current["length"], analysis_id=analysis_id)
+        self.usage.pop(target.id, None)
+        log("tus.complete", id=upload_id, path=str(final), target=target.id, bytes=current["length"], analysis_id=analysis_id)
         return result

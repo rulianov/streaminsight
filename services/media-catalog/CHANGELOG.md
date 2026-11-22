@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased (planned 1.2.0, cycle 20 W1c; the main session sets VERSION and BASELINE)
+- Needs a streamscope baseline that contains cycles 20-23 (`streamscope.library`, `streamscope.uploads`, `clean_media_meta`):
+  move `BASELINE` in `prepare-context.sh` (and the Dockerfile label) to the merge commit; 1eab3b9 no longer imports.
+- Schema v2 (expand only, `migrate` Job): `capture_meta` gains `role, tags, settings, raw, origin, sha256, sha256_size,
+  sha256_mtime` (the monolith's columns, JSON ones as jsonb) and `uploads.target_id`. 1.1.0 names its columns: rollback is safe.
+- `/api/library`, `/api/library/meta` (GET/PUT), `/api/library/meta/bulk`, `DELETE /api/library/file`: the monolith's
+  `Library`/`LibraryRoots` reused unchanged on the duck-typed manager; deletes ask every `CAT_INUSE_URLS` checker (503 when
+  one does not answer). `/api/files` rows carry the new keys (parity with legacy-core 0.16.0).
+- `PUT /v1/files/meta`: a body with any extended key is a partial update (media-ingest, inbox, checksums); the 1.1.0 body is
+  unchanged. `GET /v1/files/meta` answers the library row (all fields, `effective_role`, `sha256_verified`).
+- Bridge: the importer copies the extended columns from legacy-core >= 0.16.0 (feature: `role` in its rows) and the
+  write-through then uses `PUT /api/library/meta` with every editable field; with an older legacy-core nothing changes.
+- tus: `Upload-Metadata` `target` (uploads | pq-references | pq-outputs | pq-inbox), `role`, `tags`, `settings`; the monolith's
+  extension and collision rules (PQ targets never overwrite: 409), per-target `Tus-Max-Size` (`CAT_MAX_PQ_UPLOAD_BYTES`, 2 TiB),
+  `X-SI-Targets`, free-space reserve (2 GiB) and `CAT_UPLOAD_QUOTAS` at creation and every GiB written (507), `origin` metadata,
+  background SHA-256 (`CAT_CHECKSUMS`). Deliberate difference: a missing `filename` still means `capture.ts` for `uploads`
+  (1.1.0 behaviour; the monolith refuses it).
+- New env: `CAT_PQ_DIR`, `CAT_MAX_PQ_UPLOAD_BYTES`, `CAT_UPLOAD_QUOTAS`, `CAT_CHECKSUMS`. Chart: HTTPRoute `PathPrefix /api/library`,
+  pq-service in `config.inUseUrls`, init container and `storage/si-media.yaml` create `pq/inbox/{references,encodes,other}`.
+
 ## 1.1.0
 - Additive (cycle 12): `PUT /v1/files/meta` accepts an optional `source` text (the "Live recording of input X" line legacy stores next to a capture,
   written by probe pods). Absent or empty keeps the stored value, a non-text value or one longer than 8192 characters is a 400.

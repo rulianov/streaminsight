@@ -37,6 +37,7 @@ appArmorProfile: { type: Unconfined }
     secretKeyRef: { name: {{ .Values.database.secretName }}, key: {{ .Values.database.secretKey }} }
 - { name: MI_DB_SCHEMA, value: {{ .Values.database.schema | quote }} }
 - { name: MI_MEDIA_ROOTS, value: {{ .Values.mediaRoots | toJson | quote }} }
+- { name: MI_PQ_DIR, value: {{ .Values.pqDir | quote }} }
 - { name: MI_CACHE_DIR, value: {{ include "mi.cacheDir" . | quote }} }
 - { name: MI_HEARTBEAT_S, value: {{ .Values.worker.heartbeatSeconds | quote }} }
 - { name: MI_STALE_S, value: {{ .Values.worker.staleSeconds | quote }} }

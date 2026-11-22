@@ -19,6 +19,14 @@ def _list(value: str | None, name: str) -> list[str]:
     return items
 
 
+def _quotas(value: str | None) -> dict[str, int]:
+    """CAT_UPLOAD_QUOTAS: JSON object {tus target id: bytes} (the monolith's settings["upload_quota_bytes"])."""
+    items = json.loads(value or "{}")
+    if not isinstance(items, dict) or not all(isinstance(k, str) and isinstance(v, int) and v >= 0 for k, v in items.items()):
+        raise ValueError("CAT_UPLOAD_QUOTAS must be a JSON object of byte counts")
+    return {k: v for k, v in items.items() if v}
+
+
 @dataclass(frozen=True)
 class Config:
     db_url: str
@@ -41,6 +49,11 @@ class Config:
     http_port: int
     pod_name: str
     pod_ip: str
+    # cycle 20 W1c (1.2.0): library roots under pq/, tus targets for PQ files, quotas
+    pq_dir: str = ""
+    max_pq_upload_bytes: int = 2 << 40
+    upload_quotas: dict[str, int] | None = None
+    checksums: bool = True
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -70,6 +83,10 @@ class Config:
             http_port=int(e.get("CAT_HTTP_PORT", "8080")),
             pod_name=e.get("POD_NAME") or socket.gethostname(),
             pod_ip=e.get("POD_IP", ""),
+            pq_dir=e.get("CAT_PQ_DIR") or f"{mount}/pq",
+            max_pq_upload_bytes=int(e.get("CAT_MAX_PQ_UPLOAD_BYTES", str(2 << 40))),
+            upload_quotas=_quotas(e.get("CAT_UPLOAD_QUOTAS")),
+            checksums=e.get("CAT_CHECKSUMS", "1") not in ("0", "false", "no"),
         )
 
     def require_db(self) -> None:

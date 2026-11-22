@@ -17,10 +17,16 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 POOL_MAX = 8
 IDLE_MAX_S = 20.0          # an idle connection older than this is replaced (PostgreSQL or a proxy may have dropped it)
 META_COLUMNS = ("path", "title", "reference", "description", "source", "created", "updated")
+# Schema v2 (cycle 20 W1c): the monolith's Store.MEDIA_META_COLUMNS, same names, order and defaults (JSON columns as jsonb).
+MEDIA_COLUMNS = ("role", "tags", "settings", "raw", "origin", "sha256", "sha256_size", "sha256_mtime")
+MEDIA_JSON = {"tags": [], "settings": [], "raw": {}, "origin": {}}
+MEDIA_FIELDS = ("title", "reference", "description", "source", *MEDIA_COLUMNS)    # = Store.MEDIA_META_FIELDS
+ALL_META_COLUMNS = (*META_COLUMNS, *MEDIA_COLUMNS)                                 # SELECT * order of the SQLite table
+META_SELECT = ",".join(ALL_META_COLUMNS)
 FINAL_STATUSES = ("complete", "failed", "terminated")
 
 SCHEMA_SQL = """
@@ -48,6 +54,22 @@ CREATE TABLE IF NOT EXISTS legacy_sync (id int PRIMARY KEY CHECK (id = 1), last_
 INSERT INTO schema_version VALUES (1) ON CONFLICT DO NOTHING;
 """
 
+# Schema v2 (cycle 20 W1c, expand only): the extended media metadata and the tus target. 1.1.0 names its columns, so a
+# rollback keeps working and the new values stay in the table.
+SCHEMA_V2_SQL = """
+ALTER TABLE capture_meta ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT '';
+ALTER TABLE capture_meta ADD COLUMN IF NOT EXISTS tags jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE capture_meta ADD COLUMN IF NOT EXISTS settings jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE capture_meta ADD COLUMN IF NOT EXISTS raw jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE capture_meta ADD COLUMN IF NOT EXISTS origin jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE capture_meta ADD COLUMN IF NOT EXISTS sha256 text NOT NULL DEFAULT '';
+ALTER TABLE capture_meta ADD COLUMN IF NOT EXISTS sha256_size bigint NOT NULL DEFAULT 0;
+ALTER TABLE capture_meta ADD COLUMN IF NOT EXISTS sha256_mtime double precision NOT NULL DEFAULT 0;
+ALTER TABLE uploads ADD COLUMN IF NOT EXISTS target_id text NOT NULL DEFAULT 'uploads';
+CREATE INDEX IF NOT EXISTS uploads_target_status ON uploads (target_id, status);
+INSERT INTO schema_version VALUES (2) ON CONFLICT DO NOTHING;
+"""
+
 # Legacy store.py:490-495, with %s placeholders.
 SET_META_SQL = (
     "INSERT INTO capture_meta(path,title,reference,description,source,created,updated) "
@@ -66,8 +88,51 @@ ON CONFLICT (path) DO UPDATE SET title=EXCLUDED.title, reference=EXCLUDED.refere
 WHERE EXCLUDED.updated > capture_meta.updated
 """
 
-UPLOAD_COLUMNS = ('id::text AS id, filename, length, "offset", meta, status, target, result, error, lease_owner, '
+IMPORT_META_V2_SQL = """
+INSERT INTO capture_meta(path,title,reference,description,source,created,updated,role,tags,settings,raw,origin,sha256,sha256_size,
+                         sha256_mtime)
+VALUES (%(path)s,%(title)s,%(reference)s,%(description)s,%(source)s,%(created)s,%(updated)s,%(role)s,%(tags)s,%(settings)s,%(raw)s,
+        %(origin)s,%(sha256)s,%(sha256_size)s,%(sha256_mtime)s)
+ON CONFLICT (path) DO UPDATE SET title=EXCLUDED.title, reference=EXCLUDED.reference, description=EXCLUDED.description,
+  source = CASE WHEN EXCLUDED.source='' THEN capture_meta.source ELSE EXCLUDED.source END,
+  created = LEAST(capture_meta.created, EXCLUDED.created), updated = EXCLUDED.updated,
+  role=EXCLUDED.role, tags=EXCLUDED.tags, settings=EXCLUDED.settings, raw=EXCLUDED.raw, origin=EXCLUDED.origin,
+  sha256=EXCLUDED.sha256, sha256_size=EXCLUDED.sha256_size, sha256_mtime=EXCLUDED.sha256_mtime
+WHERE EXCLUDED.updated > capture_meta.updated
+"""
+
+UPLOAD_COLUMNS = ('id::text AS id, filename, length, "offset", meta, status, target, target_id, result, error, lease_owner, '
                   'lease_until, created, updated, expires, expires < now() AS expired')
+
+
+def meta_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Store._meta_row of the monolith: the JSON columns as their type, a damaged value as the empty default."""
+    if row is None:
+        return None
+    item = dict(row)
+    for key, default in MEDIA_JSON.items():
+        if key in item and not isinstance(item[key], type(default)):
+            item[key] = type(default)()
+    return item
+
+
+def json_values(fields: dict[str, Any]) -> dict[str, Any]:
+    return {k: Jsonb(v) if k in MEDIA_JSON else v for k, v in fields.items()}
+
+
+def clean_imported(row: dict[str, Any]) -> dict[str, Any]:
+    """The extended columns of a legacy row, each coerced to its column type (a damaged value becomes the default)."""
+    out: dict[str, Any] = {}
+    for key, default in MEDIA_JSON.items():
+        out[key] = row.get(key) if isinstance(row.get(key), type(default)) else type(default)()
+    out["role"] = row.get("role") if isinstance(row.get("role"), str) else ""
+    out["sha256"] = row.get("sha256") if isinstance(row.get("sha256"), str) else ""
+    try:
+        out["sha256_size"] = int(row.get("sha256_size") or 0)
+        out["sha256_mtime"] = float(row.get("sha256_mtime") or 0)
+    except (TypeError, ValueError):
+        out["sha256_size"], out["sha256_mtime"] = 0, 0.0
+    return out
 
 
 class PgStore:
@@ -135,6 +200,7 @@ class PgStore:
             conn.execute("SELECT pg_advisory_lock(727105)")
             try:
                 conn.execute(SCHEMA_SQL)
+                conn.execute(SCHEMA_V2_SQL)
             finally:
                 conn.execute("SELECT pg_advisory_unlock(727105)")
             return conn.execute("SELECT max(v) AS v FROM schema_version").fetchone()["v"]
@@ -162,13 +228,12 @@ class PgStore:
     # ------------------------------------------------------------------ capture_meta (the manager.store interface)
     def capture_meta(self) -> dict[str, dict[str, Any]]:
         with self._conn() as conn:
-            rows = conn.execute("SELECT path,title,reference,description,source,created,updated FROM capture_meta").fetchall()
-        return {row["path"]: row for row in rows}
+            rows = conn.execute(f"SELECT {META_SELECT} FROM capture_meta").fetchall()
+        return {row["path"]: meta_row(row) for row in rows}
 
     def get_meta(self, path: str) -> dict[str, Any] | None:
         with self._conn() as conn:
-            return conn.execute("SELECT path,title,reference,description,source,created,updated FROM capture_meta WHERE path=%s",
-                                (path,)).fetchone()
+            return meta_row(conn.execute(f"SELECT {META_SELECT} FROM capture_meta WHERE path=%s", (path,)).fetchone())
 
     def set_capture_meta(self, path: str, title: str, reference: str, description: str,
                          source: str | None = None) -> dict[str, Any]:
@@ -177,18 +242,70 @@ class PgStore:
             conn.execute(SET_META_SQL, (path, title, reference, description, source or "", now, now))
         return self.get_meta(path)
 
+    # ---- cycle 20 W1c: the monolith's Store.media_meta / update_media_meta / bulk_media_meta on PostgreSQL
+    def media_meta(self, path: str) -> dict[str, Any] | None:
+        return self.get_meta(path)
+
+    def update_media_meta(self, path: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """Partial upsert: only the given columns change (fields must be cleaned by the caller)."""
+        unknown = set(fields) - set(MEDIA_FIELDS)
+        if unknown:
+            raise ValueError(f"unknown metadata field {sorted(unknown)[0]}")
+        values = json_values(fields)
+        now = time.time()
+        columns = ["path", *values, "created", "updated"]
+        update = ", ".join([*(f"{key}=EXCLUDED.{key}" for key in values), "updated=EXCLUDED.updated"])
+        with self._conn() as conn:
+            row = conn.execute(
+                f"INSERT INTO capture_meta({','.join(columns)}) VALUES({','.join(['%s'] * len(columns))}) "
+                f"ON CONFLICT (path) DO UPDATE SET {update} RETURNING {META_SELECT}",
+                (path, *values.values(), now, now)).fetchone()
+        return meta_row(row)
+
+    def bulk_media_meta(self, paths: list[str], set_fields: dict[str, Any] | None = None,
+                        tags_add: list[str] | None = None, tags_remove: list[str] | None = None, max_tags: int = 16) -> int:
+        """Same change on many files in one transaction; tags compare case-insensitively. Returns the number of paths."""
+        set_fields = dict(set_fields or {})
+        if set(set_fields) - {"role"}:
+            raise ValueError("only role can be set in bulk")
+        removed = {tag.casefold() for tag in tags_remove or []}
+        unique = list(dict.fromkeys(paths))
+        now = time.time()
+        with self._conn() as conn, conn.transaction():
+            for path in unique:
+                row = conn.execute("SELECT tags FROM capture_meta WHERE path=%s FOR UPDATE", (path,)).fetchone()
+                tags = row["tags"] if row and isinstance(row["tags"], list) else []
+                tags = [tag for tag in tags if isinstance(tag, str) and tag.casefold() not in removed]
+                for tag in tags_add or []:
+                    if tag.casefold() not in {t.casefold() for t in tags}:
+                        tags.append(tag)
+                if len(tags) > max_tags:
+                    raise ValueError(f"at most {max_tags} tags")      # the transaction rolls back: all or nothing
+                values = json_values({**set_fields, "tags": tags})
+                columns = ["path", *values, "created", "updated"]
+                update = ", ".join([*(f"{key}=EXCLUDED.{key}" for key in values), "updated=EXCLUDED.updated"])
+                conn.execute(
+                    f"INSERT INTO capture_meta({','.join(columns)}) VALUES({','.join(['%s'] * len(columns))}) "
+                    f"ON CONFLICT (path) DO UPDATE SET {update}", (path, *values.values(), now, now))
+        return len(unique)
+
     def delete_capture_meta(self, path: str) -> None:
         with self._conn() as conn:
             conn.execute("DELETE FROM capture_meta WHERE path=%s", (path,))
 
     def import_meta(self, rows: list[dict[str, Any]]) -> int:
-        """Upsert legacy rows with the importer rule. Returns how many rows were inserted or changed."""
+        """Upsert legacy rows with the importer rule. Returns how many rows were inserted or changed. Rows of legacy-core
+        >= 0.16.0 carry the extended columns (feature: `role` in the row) and replace them too; older rows leave them as they are."""
         changed = 0
         with self._conn() as conn, conn.transaction():
             for row in rows:
                 params = {k: row.get(k, "" if k not in ("created", "updated") else 0.0) for k in META_COLUMNS}
                 params["source"] = params["source"] or ""
-                changed += conn.execute(IMPORT_META_SQL, params).rowcount
+                if "role" in row:
+                    params.update(json_values(clean_imported(row)))
+                    changed += conn.execute(IMPORT_META_V2_SQL, params).rowcount
+                else:
+                    changed += conn.execute(IMPORT_META_SQL, params).rowcount
         return changed
 
     # ------------------------------------------------------------------ legacy sync state
@@ -204,13 +321,29 @@ class PgStore:
             return conn.execute("SELECT last_run,last_ok,rows FROM legacy_sync WHERE id=1").fetchone()
 
     # ------------------------------------------------------------------ uploads (tus)
-    def create_upload(self, upload_id: str, filename: str, length: int, meta: dict[str, Any], expiry_s: float) -> dict[str, Any]:
+    def create_upload(self, upload_id: str, filename: str, length: int, meta: dict[str, Any], expiry_s: float,
+                      target_id: str = "uploads") -> dict[str, Any]:
         with self._conn() as conn:
             conn.execute(
-                "INSERT INTO uploads(id,filename,length,meta,status,expires) "
-                "VALUES (%s,%s,%s,%s,'receiving', now()+make_interval(secs => %s))",
-                (upload_id, filename, length, Jsonb(meta), float(expiry_s)))
+                "INSERT INTO uploads(id,filename,length,meta,status,expires,target_id) "
+                "VALUES (%s,%s,%s,%s,'receiving', now()+make_interval(secs => %s),%s)",
+                (upload_id, filename, length, Jsonb(meta), float(expiry_s), target_id))
         return self.get_upload(upload_id)
+
+    def receiving(self, target_id: str, exclude: str | None = None, filename: str | None = None,
+                  active_s: float | None = None) -> list[dict[str, Any]]:
+        """Unexpired `receiving` rows of one tus target (quota / free-space reservation, name collision of parallel uploads)."""
+        sql = ("SELECT id::text AS id, filename, length, meta FROM uploads WHERE status='receiving' AND target_id=%(t)s "
+               "AND expires > now()")
+        if exclude:
+            sql += " AND id <> %(x)s::uuid"
+        if filename is not None:
+            sql += " AND filename = %(f)s"
+        if active_s is not None:
+            sql += " AND updated > now()-make_interval(secs => %(a)s)"
+        with self._conn() as conn:
+            return conn.execute(sql, {"t": target_id, "x": exclude, "f": filename,
+                                      "a": float(active_s or 0)}).fetchall()
 
     def get_upload(self, upload_id: str) -> dict[str, Any] | None:
         with self._conn() as conn:

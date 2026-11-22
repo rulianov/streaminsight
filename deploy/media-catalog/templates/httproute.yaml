@@ -28,6 +28,7 @@ spec:
           method: DELETE                                          # POST /api/capture (buffer/record) stays with legacy-core
         - path: { type: PathPrefix, value: /v1/files }
         - path: { type: PathPrefix, value: /v1/uploads }
+        - path: { type: PathPrefix, value: /api/library }                 # 1.2.0 (cycle 20 W1c): /api/library, /meta, /meta/bulk, /file
       backendRefs:
         - name: media-catalog-api
           port: {{ .Values.api.service.port }}

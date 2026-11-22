@@ -3,6 +3,9 @@ gateway's /api/analyze and the in-use checkers. Plain http.client, one short con
 
 Bridge until cycle 12 (docs/cycle5-media-catalog.md 2.4): the catalog never reads legacy-core's SQLite; it polls legacy's own
 GET /api/files and writes its own metadata changes through to POST /api/capture/meta (best effort, retried 1/5/30 s).
+1.2.0 (cycle 20 W1c): legacy-core >= 0.16.0 lists the extended metadata (`role` in its `meta` objects, detected per importer
+run); then the importer copies the extended columns too and the write-through uses PUT /api/library/meta with every editable
+field. Against an older legacy-core both keep the 1.1.0 behaviour.
 """
 from __future__ import annotations
 
@@ -72,6 +75,7 @@ def json_or_none(raw: bytes) -> Any:
 class LegacyClient:
     def __init__(self, base_url: str, connect_s: float = 2.0, read_s: float = 15.0) -> None:
         self.base_url, self.connect_s, self.read_s = base_url, connect_s, read_s
+        self.extended: bool | None = None       # legacy-core >= 0.16.0 (extended metadata); None until an import saw rows
 
     @property
     def enabled(self) -> bool:
@@ -90,6 +94,23 @@ class LegacyClient:
                                 self.connect_s, self.read_s)
         if status != 200:
             raise Unavailable(f"legacy-core /api/capture/meta answered {status}")
+
+    def put_library_meta(self, path: str, fields: dict[str, Any]) -> bool:
+        """PUT /api/library/meta (legacy-core >= 0.16.0). False when legacy-core does not have the route (404)."""
+        status, raw = http_call(self.base_url, "PUT", "/api/library/meta", {"path": path, **fields}, self.connect_s, self.read_s)
+        if status == 404:
+            return False
+        if status != 200:
+            raise Unavailable(f"legacy-core /api/library/meta answered {status}: {raw[:200]!r}")
+        return True
+
+    def write_meta(self, path: str, fields: dict[str, Any]) -> None:
+        """Write-through of one catalog row: every editable field to a new legacy-core, the three texts to an old one."""
+        if self.extended and self.put_library_meta(path, fields):
+            return
+        if self.extended:
+            self.extended = False                     # rolled back to an older legacy-core
+        self.post_meta(path, fields.get("title", ""), fields.get("reference", ""), fields.get("description", ""))
 
     def delete_capture(self, path: str) -> tuple[int, bytes]:
         return http_call(self.base_url, "DELETE", "/api/capture", {"path": path}, self.connect_s, 10.0)
@@ -170,6 +191,8 @@ class Importer:
         try:
             doc = self.legacy.files(read_s)
             rows = [f["meta"] for f in doc["files"] if isinstance(f, dict) and isinstance(f.get("meta"), dict) and f["meta"].get("path")]
+            if rows:
+                self.legacy.extended = any("role" in row for row in rows)      # feature detection, per run
             changed = self.store.import_meta(rows)
             self.last_ok = started
             self._backoff_until = 0.0
@@ -212,18 +235,19 @@ class Importer:
 
 
 class WriteThrough:
-    """Background queue: catalog metadata writes -> POST legacy-core /api/capture/meta, retried 1/5/30 s, then dropped."""
+    """Background queue: catalog metadata writes -> legacy-core (LegacyClient.write_meta), retried 1/5/30 s, then dropped.
+    An item is (path, editable fields of the stored row)."""
 
     def __init__(self, legacy: LegacyClient, counters: Counters, backoff: tuple[float, ...] = RETRY_BACKOFF_S,
                  max_queue: int = 1000) -> None:
         self.legacy, self.counters, self.backoff, self.max_queue = legacy, counters, backoff, max_queue
-        self._heap: list[tuple[float, int, int, tuple[str, str, str, str]]] = []
+        self._heap: list[tuple[float, int, int, tuple[str, dict[str, Any]]]] = []
         self._seq = 0
         self._cond = threading.Condition()
         self.halt = False
         self.thread: threading.Thread | None = None
 
-    def submit(self, path: str, title: str, reference: str, description: str) -> None:
+    def submit(self, path: str, fields: dict[str, Any]) -> None:
         if not self.legacy.enabled:
             return
         with self._cond:
@@ -231,7 +255,7 @@ class WriteThrough:
                 self.counters.add("writethrough_fail")
                 return
             self._seq += 1
-            heapq.heappush(self._heap, (time.monotonic(), self._seq, 0, (path, title, reference, description)))
+            heapq.heappush(self._heap, (time.monotonic(), self._seq, 0, (path, dict(fields))))
             self._cond.notify()
 
     def pending(self) -> int:
@@ -248,7 +272,7 @@ class WriteThrough:
                     return False
             due, seq, attempt, item = heapq.heappop(self._heap)
         try:
-            self.legacy.post_meta(*item)
+            self.legacy.write_meta(*item)
             self.counters.add("writethrough_ok")
         except Exception as exc:
             if attempt < len(self.backoff):

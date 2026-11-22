@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (cycle 21 W5, planned 1.1.0; the main session sets VERSION and BASELINE)
+- Needs a streamscope baseline with cycle 21 (frame API v7, sessions) and cycle 23: move `BASELINE` in prepare-context.sh.
+- Frame API changes come with the baseline (`ApiHandler._frame` reused unchanged): `t=`, `field=`, `win=`, `w=` (JPEG
+  thumbnails for pq-service reports), index v7 for MP4/MOV/MXF/MKV/Y4M, sequential decoder sessions, cache hits without a
+  decode slot. `X-Frame-Info` adds `pts_time`, `field`, `decode_window` ("session" when a session served the picture).
+- `proxy_key` copy follows `ProxyManager.request` (`_index_key(..., KEY_INDEX_VERSION)`): proxy keys are unchanged.
+- New `MI_PQ_DIR` (default `/var/lib/streamscope/pq`, chart `pqDir`): `resolve_media` serves PQ references and outputs
+  (video extensions only) like the monolith. No new mount: the chart already mounts the whole si-media.
+- Identity digests re-pinned (`_frame`, `_json`, `_index_key`, `ProxyManager.request`, `resolve_media`).
+
 ## 1.0.2
 - Cycle 4 fix (tester, warm p95 gate 1.5x legacy missed at 1.46-1.62x): the in-service affinity hop is cheaper.
   The relay now speaks raw HTTP/1.1 to the owner (prebuilt request bytes, `readline` head parsing instead of

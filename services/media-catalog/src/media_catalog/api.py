@@ -1,6 +1,8 @@
 """media-catalog API: /api/files, /api/capture/{download,meta}, DELETE /api/capture, POST /api/upload of the monolith (app.py),
 same shapes, status codes and error texts, plus the additive /v1/files and tus /v1/uploads contract. The handler subclasses
-the monolith's ApiHandler and reuses _upload, _serve_file, _json, _query and the manager methods unchanged."""
+the monolith's ApiHandler and reuses _upload, _serve_file, _json, _query and the manager methods unchanged.
+1.2.0 (cycle 20 W1c): the unified library `/api/library*` of the monolith (streamscope.library.Library, unchanged, on the
+duck-typed manager) and the extended metadata on `PUT /v1/files/meta`."""
 from __future__ import annotations
 
 import json
@@ -18,7 +20,10 @@ import psycopg
 from streamscope.app import ApiHandler
 
 from . import __version__
-from .adapters import Catalog, PgMetaStore, validate_deletable
+from streamscope.library import Library
+from streamscope.monitor import clean_media_meta
+
+from .adapters import Catalog, PgMetaStore, build_library, validate_deletable
 from .config import Config
 from .janitor import Janitor
 from .legacy import Analyzer, Counters, Importer, InUseChecker, LegacyClient, Unavailable, WriteThrough
@@ -30,6 +35,8 @@ SERVED_BY = "media-catalog"
 UPLOAD_ID_PATH = re.compile(r"/v1/uploads/([^/]+)")
 READY_DB_TTL_S = 2.0
 MAX_SOURCE_CHARS = 8192          # legacy texts: "Triggered capture (<reason>) of input <name> (<id>)"; names are up to 4096 characters
+V1_META_CLASSIC = {"path", "title", "reference", "description", "source"}     # the 1.1.0 body of PUT /v1/files/meta
+MAX_ORIGIN_BYTES = 4096
 
 
 class Fail(Exception):
@@ -52,6 +59,7 @@ class App:
     tus: TusService
     janitor: Janitor
     counters: Counters
+    library: Library
     state: dict[str, Any] = field(default_factory=lambda: {"active": 0, "lock": threading.Lock(), "draining": False,
                                                              "db_ok": (-1e9, True, "")})
 
@@ -63,10 +71,62 @@ def build(cfg: Config, store: Any) -> App:
     meta_store = PgMetaStore(store, writethrough.submit)
     catalog = Catalog(cfg, meta_store, Analyzer(cfg.analyze_url))
     tus = TusService(cfg, store, catalog)
+    inuse = InUseChecker(cfg.inuse_urls)
+    library = build_library(catalog, catalog.settings["pq_dir"], [remote_in_use(inuse, counters)])
     return App(cfg=cfg, store=store, catalog=catalog, legacy=legacy,
                importer=Importer(store, legacy, cfg.import_interval_s, counters), writethrough=writethrough,
-               inuse=InUseChecker(cfg.inuse_urls), tus=tus, janitor=Janitor(store, tus, cfg.janitor_interval_s),
-               counters=counters)
+               inuse=inuse, tus=tus, janitor=Janitor(store, tus, cfg.janitor_interval_s),
+               counters=counters, library=library)
+
+
+def remote_in_use(inuse: InUseChecker, counters: Counters) -> Any:
+    """Library in-use check over HTTP (probe-gateway, ts-analysis, pq-service: CAT_INUSE_URLS). A checker that does not
+    answer refuses the delete with 503, like DELETE /api/capture."""
+    def check(path: Path) -> str | None:
+        if not inuse.urls:
+            return None
+        try:
+            busy, reason, _host = inuse.check(str(path))
+        except Unavailable as exc:
+            counters.add("inuse_unavailable")
+            raise Fail(503, f"{exc} is unavailable; try again")
+        return reason if busy else None
+    return check
+
+
+def clean_v1_meta(data: dict[str, Any]) -> dict[str, Any]:
+    """PUT /v1/files/meta with extended keys (media-ingest, inbox, checksums): a partial update of the given fields with
+    the monolith's validation for the editable ones and type checks for the machine-written ones."""
+    fields = clean_media_meta({k: v for k, v in data.items() if k in ("title", "reference", "description", "role", "tags",
+                                                                       "settings", "raw")})
+    unknown = [k for k in data if k not in (*V1_META_CLASSIC, "role", "tags", "settings", "raw", "origin", "sha256",
+                                             "sha256_size", "sha256_mtime")]
+    if unknown:
+        raise ValueError(f"unknown field {unknown[0]}")
+    if "source" in data:
+        if not isinstance(data["source"], str):
+            raise ValueError("source must be text")
+        if len(data["source"]) > MAX_SOURCE_CHARS:
+            raise ValueError(f"source is longer than {MAX_SOURCE_CHARS} characters")
+        if data["source"]:
+            fields["source"] = data["source"]
+    if "origin" in data:
+        if not isinstance(data["origin"], dict) or len(json.dumps(data["origin"])) > MAX_ORIGIN_BYTES:
+            raise ValueError(f"origin must be an object of at most {MAX_ORIGIN_BYTES} bytes")
+        fields["origin"] = data["origin"]
+    if "sha256" in data:
+        if not isinstance(data["sha256"], str) or not re.fullmatch(r"(|[0-9a-f]{64})", data["sha256"]):
+            raise ValueError("sha256 must be 64 lowercase hex digits")
+        fields["sha256"] = data["sha256"]
+    if "sha256_size" in data:
+        if type(data["sha256_size"]) is not int or data["sha256_size"] < 0:
+            raise ValueError("sha256_size must be a byte count")
+        fields["sha256_size"] = data["sha256_size"]
+    if "sha256_mtime" in data:
+        if type(data["sha256_mtime"]) not in (int, float):
+            raise ValueError("sha256_mtime must be a number")
+        fields["sha256_mtime"] = float(data["sha256_mtime"])
+    return fields
 
 
 def make_handler(app: App) -> type[ApiHandler]:
@@ -169,7 +229,14 @@ def make_handler(app: App) -> type[ApiHandler]:
             elif path == "/v1/files":
                 self._json({"files": self._v1_listing(query.get("root"))})
             elif path == "/v1/files/meta":
-                self._json(app.store.get_meta(str(self._media(query.get("path")))))
+                self._json(self._v1_meta(query.get("path")))
+            # ---- cycle 20 W1c: the monolith's library (same routes and handling as app.py)
+            elif path == "/api/library":
+                self._json(app.library.list(query.get("kind") or "all", query.get("q", ""), query.get("role", ""),
+                                            query.get("tag", ""), query.get("root", ""),
+                                            int(query.get("limit") or 3000)))
+            elif path == "/api/library/meta":
+                self._json(app.library.meta(query.get("path")))
             elif path == "/v1/resolve":
                 self._json(self._resolve(self._media(query.get("path"))))
             elif upload and self.command == "HEAD":
@@ -203,6 +270,14 @@ def make_handler(app: App) -> type[ApiHandler]:
                             "mtime": item["mtime"], "path": item["path"], "pcap_available": item["pcap_available"],
                             "deletable": item["deletable"], "meta": item["meta"]})
             return out
+
+        def _v1_meta(self, value: Any) -> dict[str, Any] | None:
+            """1.2.0: the library's row (all fields, effective_role, sha256_verified) for any library path (inbox and PQ
+            folders included); a capture/upload path outside the library roots keeps the 1.1.0 lookup."""
+            try:
+                return app.library.meta(value)
+            except ValueError:
+                return app.store.get_meta(str(self._media(value)))
 
         def _resolve(self, file_path: Path) -> dict[str, Any]:
             root = next(r for r in catalog.media_roots if file_path.is_relative_to(r))
@@ -257,13 +332,32 @@ def make_handler(app: App) -> type[ApiHandler]:
             elif path == "/v1/uploads":
                 self._tus_check()
                 self._tus_send(app.tus.create(self.headers))
+            elif path == "/api/library/meta/bulk":
+                data = self._request_json()  # read first: the connection stays usable after a refusal
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("send the change as application/json")
+                self._json(app.library.bulk_meta(data))
             else:
                 self._json({"error": "not found"}, 404)
 
         def _put(self) -> None:
             path, _ = self._query()
-            if path == "/v1/files/meta":
-                data = self._request_json()
+            if path == "/api/library/meta":
+                data = self._request_json()  # read first: the connection stays usable after a refusal
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("send the metadata as application/json")
+                self._json(app.library.put_meta(data))
+            elif path == "/v1/files/meta" and not set(self._peek_json()) <= V1_META_CLASSIC:
+                # 1.2.0 (additive): any extended key makes it a partial update of exactly the given fields.
+                data = self._peek_json()
+                target = app.library.resolve(data.get("path"))[0] if isinstance(data.get("path"), str) else None
+                if target is None:
+                    raise ValueError("path is required")
+                fields = clean_v1_meta({k: v for k, v in data.items() if k != "path"})
+                catalog.store.update_media_meta(str(target), fields)
+                self._json(app.library.meta(str(target)))
+            elif path == "/v1/files/meta":
+                data = self._peek_json()
                 # 1.1.0 (additive, cycle 12): probe pods send the `source` text legacy stores next to a capture
                 # ("Live recording of input X"). Optional; absent or empty keeps the stored value (SET_META_SQL).
                 source = data.get("source")
@@ -299,12 +393,24 @@ def make_handler(app: App) -> type[ApiHandler]:
             else:
                 self._json({"error": "not found"}, 404)
 
+        def _peek_json(self) -> dict[str, Any]:
+            """The request body as a JSON object, read once per request."""
+            if "_body" not in self.__dict__:
+                data = self._request_json()
+                if not isinstance(data, dict):
+                    raise ValueError("send a JSON object")
+                self._body = data
+            return self._body
+
         # ---------------------------------------------------------------- DELETE
         def _delete(self) -> None:
             path, query = self._query()
             upload = UPLOAD_ID_PATH.fullmatch(path)
             if self.path == "/api/capture":
                 self._delete_capture(self._request_json()["path"])
+            elif path == "/api/library/file":
+                body = self._request_json() if int(self.headers.get("Content-Length", "0")) else {}
+                self._json(app.library.delete(body.get("path") or query.get("path")))
             elif path == "/v1/files":
                 self._delete_capture(query.get("path") or "")
             elif upload:
@@ -368,6 +474,8 @@ def status_doc(app: App) -> dict[str, Any]:
             "active": app.state["active"], "counters": app.counters.snapshot(),
             "importer": {"enabled": app.importer.enabled, "last_ok": app.importer.last_ok},
             "writethrough_pending": app.writethrough.pending(), "inuse_checkers": list(app.inuse.urls),
+            "legacy_extended": app.legacy.extended, "library_roots": [r.id for r in app.library.roots.roots],
+            "quotas": app.tus.quotas,
             "throttle_mb_per_s": app.cfg.upload_write_mbps}
 
 
@@ -379,8 +487,13 @@ def serve(cfg: Config, store: Any) -> int:
     except OSError as exc:                    # /readyz reports an unwritable staging dir; the pod stays out of rotation
         log("staging.mkdir", level="error", error=str(exc))
     app = build(cfg, store)
+    try:
+        app.library.roots.ensure()            # pq/references, pq/outputs, pq/inbox/{references,encodes,other}
+    except OSError as exc:
+        log("library.mkdir", level="warning", error=str(exc))
     httpd = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), make_handler(app))
     httpd.daemon_threads = True
+    app.tus.start()
     app.importer.start()
     app.writethrough.start()
     app.janitor.start()

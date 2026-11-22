@@ -19,13 +19,14 @@ from streamscope.monitor import MonitorManager
 from media_batch import adapters
 from media_batch.adapters import audio_key, media_key
 
-# sha256 of inspect.getsource(...) in baseline 1eab3b9. A mismatch means the originals changed: re-check the copies.
+# sha256 of inspect.getsource(...) in the baseline (BASELINE in prepare-context.sh). A mismatch means the originals changed: re-check the copies.
 BASELINE_DIGESTS = {
     MediaJobs.request: "2cd0037e2f94b4ea13a93ace7743807248b57fe0c1c468392ed1ec1a3dfa31cb",
     MediaJobs.status: "2a55f1b0c5d49f67295d9aa3d47954a6d3999262069251c71d48a5c1800220b2",
     MediaJobs.artifact: "65c1eb4ec47f6e58de1d7d9559288795717691b8ff3d31f4f9770b2bfc721a09",
     MonitorManager.audio_levels: "c7616fc1c45d73545ffc29dd16f32647ac78cb2fad99051287b274199900149b",
-    MonitorManager.resolve_media: "fdb487d5b2fbde1c447533cb29beda4c2d0837443a1fd01a3794e0eea8647662",
+    # cycle 21 W2: PQ references/outputs are media too (Files supplies settings["pq_dir"] and cache_dir)
+    MonitorManager.resolve_media: "1ead7917f9c466e27a77c073ecdeb59f4d1f236bf28537c0f8c741d6eabf599c",
 }
 
 
@@ -102,6 +103,29 @@ class IdentityTest(unittest.TestCase):
         self.a.write_bytes(b"changed again")
         self.assertEqual(audio_key(self.a), duck.audio_levels(str(self.a))["key"])
         self.assertEqual(len(audio_key(self.a)), 40)
+
+    def test_align_validation_copy_is_still_the_monolith_rule(self):
+        """Service.align copies the /api/media/align branch of ApiHandler.do_POST (cycle 21 W1 fields): the lines must still be there."""
+        from streamscope.app import ApiHandler
+        original = inspect.getsource(ApiHandler.do_POST)
+        mine = inspect.getsource(adapters.Service.align)
+        for line in ('raise ValueError("allow_rate_conversion must be true or false")',
+                     'raise ValueError("anchors must be a list of up to 50 {a_frame, b_frame} picture numbers")',
+                     '"method": "framealign-v2"', "len(anchors) > 50", 'type(convert) is not bool',
+                     'raise ValueError("Alignment search must be between 1 and 120 seconds")'):
+            self.assertIn(line, original)
+            self.assertIn(line, mine)
+
+    def test_pq_files_resolve_like_the_monolith(self):
+        pq = self.tmp / "pq"
+        (pq / "references").mkdir(parents=True)
+        (pq / "references" / "m.mov").write_bytes(b"x")
+        (pq / "references" / "notes.txt").write_bytes(b"x")
+        files = adapters.Files([str(self.tmp / "captures")], pq, self.cache)
+        self.assertEqual(files.resolve_media(str(pq / "references" / "m.mov")), (pq / "references" / "m.mov").resolve())
+        for bad in (pq / "references" / "notes.txt", self.tmp / "a.ts"):
+            with self.assertRaisesRegex(ValueError, "path is outside the configured media directories"):
+                files.resolve_media(str(bad))
 
     def test_originals_are_unchanged_in_the_baseline(self):
         for func, digest in BASELINE_DIGESTS.items():
