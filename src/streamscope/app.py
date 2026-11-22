@@ -630,16 +630,46 @@ class ApiHandler(BaseHTTPRequestHandler):
         if query.get("index") is not None and int(query["index"]) != index.get("version"):
             raise ValueError("Frame index revision changed; reload this video source before decoding")
         fmt = "jpg" if query.get("fmt") == "jpg" else "png"
-        with DECODE_SLOTS:
-            data, info = media.extract_frame(
-                source,
-                index,
-                int(query["n"]),
-                fmt,
-                query.get("deint"),
-                query.get("parity"),
-                self.manager.cache_dir,
-            )
+        if query.get("n") in (None, "") and query.get("t") not in (None, ""):
+            # A picture by presentation time (pts_time, s), e.g. a pair of a picture-quality comparison.
+            t = float(query["t"])
+            near = float(query["tm"]) if query.get("tm") not in (None, "") else None
+            if not (math.isfinite(t) and (near is None or math.isfinite(near))):
+                raise ValueError("t must be a number of seconds")
+            n = media.frame_at_time(index, t, near)
+        else:
+            n = int(query["n"])
+        field = query.get("field")
+        if field not in (None, ""):
+            if field not in ("0", "1"):
+                raise ValueError("field must be 0 or 1")
+            field = int(field)
+        else:
+            field = None
+        width = query.get("w")
+        if width not in (None, ""):
+            width = int(width)
+            if not 32 <= width <= 1920:
+                raise ValueError("thumbnail width must be 32 to 1920 pixels")
+            fmt = "jpg"
+        else:
+            width = None
+        # Cache hits are served without a decode slot; new decodes take one inside the per-file lock.
+        data, info = media.extract_frame(
+            source,
+            index,
+            n,
+            fmt,
+            query.get("deint"),
+            query.get("parity"),
+            self.manager.cache_dir,
+            field=field,
+            window=1 if query.get("win") == "1" else None,
+            slots=DECODE_SLOTS,
+        )
+        if width:
+            data = media.thumbnail(data, width)
+            info = {**info, "thumbnail_width": width}
         self._send(
             data,
             "image/jpeg" if fmt == "jpg" else "image/png",

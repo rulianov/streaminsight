@@ -2215,7 +2215,14 @@ class MonitorManager:
     def resolve_media(self, path: str | Path) -> Path:
         file_path = Path(path).expanduser().resolve()
         if not any(file_path.is_relative_to(root) for root in self.media_roots):
-            raise ValueError("path is outside the configured media directories")
+            # Picture-quality references and outputs (any video container) are readable by the frame viewer.
+            from .pq_jobs import VIDEO_EXTENSIONS
+            pq_dir = Path(self.settings.get("pq_dir") or Path(self.settings["database"]).parent / "pq")
+            pq_roots = [(pq_dir / folder).resolve() for folder in ("references", "outputs")]
+            if not (any(file_path.is_relative_to(root) for root in pq_roots)
+                    and file_path.suffix.lower() in VIDEO_EXTENSIONS
+                    and not file_path.is_relative_to(self.cache_dir.resolve())):
+                raise ValueError("path is outside the configured media directories")
         if not file_path.is_file():
             raise ValueError("file does not exist")
         return file_path

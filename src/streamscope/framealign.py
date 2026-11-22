@@ -122,7 +122,7 @@ def signatures(path: Path, stream: int, *, mode: str, scan: dict[str, Any] | Non
     parity = scan.get("parity", "auto") if interlaced else "auto"
     cache = None
     if cache_dir is not None:
-        key = media._file_key(path, stream, SIG_VERSION, mode, interlaced, parity, max_seconds, max_frames,
+        key = media._file_key(path, stream, SIG_VERSION, "copyts", mode, interlaced, parity, max_seconds, max_frames,
                               SIG_W, SIG_H, _decoder_revision())
         cache = Path(cache_dir) / "align" / f"{key}-{SIG_VERSION}.npz"
         if cache.is_file():
@@ -141,7 +141,8 @@ def signatures(path: Path, stream: int, *, mode: str, scan: dict[str, Any] | Non
                "-threads", str(media.DECODE_THREADS)]
     if max_seconds:
         command += ["-t", str(max_seconds)]
-    command += ["-i", str(path), "-map", f"0:{stream}", "-an", "-sn", "-dn", "-vf", ",".join(chain)]
+    # -copyts: pts_time stays the file's own presentation time, so pairs can be fetched from the frame API by t=.
+    command += ["-copyts", "-i", str(path), "-map", f"0:{stream}", "-an", "-sn", "-dn", "-vf", ",".join(chain)]
     if max_frames:
         command += ["-frames:v", str(max_frames)]
     command += ["-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]
