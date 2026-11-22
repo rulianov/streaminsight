@@ -1146,15 +1146,8 @@
                 <option value="bff">Bottom first</option>
               </select></label
             >
-            <label class="inline"
-              >Image
-              <select id="fmt">
-                <option value="jpg">JPEG preview (fast)</option>
-                <option value="png">PNG lossless (≈10× larger, slow on remote links)</option>
-              </select></label
-            >
             <button id="metrics-btn">PSNR / SSIM</button>
-            <label class="inline">Playback<select id="proxy-width"><option value="1280">Balanced 720p preview</option><option value="960">Low-bandwidth 540p preview</option><option value="0">Original dimensions</option></select></label>
+            <label class="inline" title="Size of the browser playback copy. Original is sharpest and, for progressive H.264, ready fastest; smaller sizes play over slow links.">Playback quality<select id="proxy-width"><option value="0" selected>Original</option><option value="1280">720p</option><option value="960">540p for slow links</option></select></label>
             <button type="button" id="align-btn" title="Find a verified picture-content offset between A and B">Auto-align A/B</button>
             <button data-save="a" title="Save decoded frame A as lossless PNG">
               ⤓ Save A
@@ -1171,15 +1164,18 @@
             <label class="inline"
               ><input type="checkbox" id="badges" checked /> Labels</label
             >
+            <label class="inline" title="Pictures are JPEG while you move; when the view settles (and in Difference mode or at 200 % zoom) they are replaced by lossless PNG."
+              ><input type="checkbox" id="lossless" checked /> Lossless when paused</label
+            >
             <button id="fs-btn" title="Fullscreen (F)">⛶ Fullscreen</button>
           </div>
           <div class="stage-box">
             <div id="stage-wrap" class="stage-wrap">
-              <canvas id="stage"></canvas>
-              <div id="stage-msg" class="stage-msg">Choose a video source.</div>
+              <canvas id="stage" class="frame-canvas"></canvas>
+              <div id="stage-msg" class="stage-msg" role="status">Choose a video source.</div>
             </div>
-            <div id="badge-a" class="fbadge left"></div>
-            <div id="badge-b" class="fbadge right"></div>
+            <div id="badge-a" class="fbadge left" data-side="a"></div>
+            <div id="badge-b" class="fbadge right" data-side="b"></div>
           </div>
           <div class="transport">
             <button data-step="first" title="First frame (Home)">⏮</button>
@@ -1250,8 +1246,9 @@
       <form method="dialog"><div class="dialog-head"><h2>Align video A / B</h2><button class="icon" aria-label="Close">×</button></div></form>
       <div class="alignment-body">
         <div class="field-row"><label>Search range (± seconds)<input id="align-search" type="number" min="1" max="120" value="60"></label><label>Adjust offset for<select id="align-target"><option value="b">Video B</option><option value="a">Video A</option></select></label></div>
+        <label class="inline" title="Pairs each picture with the nearest picture in time when the frame rates differ (for example 25 and 29.97 fps)."><input type="checkbox" id="align-convert"> Allow frame-rate conversion</label>
         <p id="align-status" role="status"></p><div id="align-result"></div>
-        <div class="dialog-actions"><button type="button" id="align-run">Find alignment</button><button type="button" id="align-apply" class="primary" disabled>Apply offset</button></div>
+        <div class="dialog-actions"><button type="button" id="align-run">Find alignment</button><button type="button" id="align-follow" disabled title="The offset of the adjusted video follows the per-frame map while stepping and in frame-by-frame playback; proxy playback keeps the offset of the current segment">Follow per-frame map</button><button type="button" id="align-apply" class="primary" disabled>Apply constant offset</button></div>
       </div>
     </dialog>
     <dialog id="stream-detail" class="stream-detail-dialog">
