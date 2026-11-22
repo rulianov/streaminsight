@@ -1,6 +1,6 @@
-"""Runs the real monolith on 127.0.0.1:18020 for the Admin > Upload servers and File sources checks (cycle 20 W5/W9).
+"""Runs the real monolith on 127.0.0.1:18027 (env PORT) for the Admin > Upload servers and File sources checks (cycle 20 W5/W9).
 
-    PYTHONPATH=src python3 tests/cycle20/ingest-ui/run_local.py [workdir] [--no-helper]
+    PORT=18027 PYTHONPATH=src python3 tests/cycle20/ingest-ui/run_local.py [workdir] [--no-helper]
 
 Everything lives in the work dir: a fake root-owned policy (as install.sh would write it, with 127.0.0.0/8 allowed so the
 FTPS child can be tried from this machine), an empty status file (the helper is "installed" but never runs here, so
@@ -36,7 +36,7 @@ if "--no-helper" not in sys.argv:
 settings = {"upload_servers_policy": str(work / "policy.json"), "upload_servers_status": str(work / "status.json"),
             "upload_servers_helper": str(work / "helper"), "upload_ftp_bind": "127.0.0.1"}
 config = {
-    "http_bind": "127.0.0.1", "http_port": 18020, "access_log": False,
+    "http_bind": "127.0.0.1", "http_port": int(os.environ.get("PORT", "18027")), "access_log": False,
     "database": str(work / "streamscope.db"), "capture_dir": str(work / "captures"), "upload_dir": str(work / "uploads"),
     "cache_dir": str(work / "cache"), "media_dirs": [], "retention_days": 30, "streams": [],
     "pq_dir": str(work / "pq"), "ingest_folder_prefixes": [str(work / "mnt")], **settings,
@@ -44,7 +44,7 @@ config = {
 (work / "etc").mkdir(exist_ok=True)
 (work / "etc" / "config.json").write_text(json.dumps(config))
 root = Path(__file__).resolve().parents[3]
-print("monolith on http://127.0.0.1:18020/#admin/uploads  work dir", work, flush=True)
+print(f"monolith on http://127.0.0.1:{config['http_port']}/#admin/uploads  work dir", work, flush=True)
 app = subprocess.Popen([sys.executable, "-m", "streamscope.app", "--config", str(work / "etc" / "config.json")],
                        env={**os.environ, "PYTHONPATH": str(root / "src")})
 try:

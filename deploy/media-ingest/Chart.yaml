@@ -1,0 +1,8 @@
+apiVersion: v2
+name: media-ingest
+description: StreamInsight media-ingest (remote file sources, resumable imports, PQ inbox watcher) and the optional SFTP/FTPS/SMB upload servers; owns /api/ingest, /api/upload-servers and /api/inbox
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+# Namespace: streaminsight-ingest. Cycle 20 W5/W9, design: docs/cycle20-pq-library-ingest-reports.md 6.7 and 6A.7,
+# implementation: docs/cycle20-w5-w9-implementation.md

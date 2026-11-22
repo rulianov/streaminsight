@@ -1,0 +1,53 @@
+{{- if .Values.networkPolicy.enabled }}
+# API pod: ingress from the Gateway (and the FTP pod for /internal/inbox/received); egress to DNS, PostgreSQL,
+# media-catalog, the kube-apiserver and the file servers (0.0.0.0/0 EXCEPT the pod and Service CIDRs: SSRF guard).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: media-ingest
+  labels: {{- include "mi.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "mi.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.gatewayNamespace }} } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: media-ingest, app.kubernetes.io/component: ftp } }
+      ports:
+        - { protocol: TCP, port: {{ .Values.httpPort }} }
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.dnsNamespace }} } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.dataNamespace }} } }
+      ports:
+        - { protocol: TCP, port: 5432 }
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.catalogNamespace }} } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: media-catalog } }
+      ports:
+        - { protocol: TCP, port: 8080 }
+    {{- with .Values.networkPolicy.apiServerCidrs }}
+    - to:
+        {{- range . }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
+      ports:
+        {{- range $.Values.networkPolicy.apiServerPorts }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+    {{- end }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{ toYaml .Values.config.denyCidrs | nindent 14 }}
+      ports:
+        {{- range .Values.networkPolicy.sourcePorts }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+        - { protocol: TCP, port: {{ .Values.networkPolicy.ftpPassiveRange.from }}, endPort: {{ .Values.networkPolicy.ftpPassiveRange.to }} }
+{{- end }}

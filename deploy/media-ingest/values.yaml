@@ -1,0 +1,94 @@
+image:
+  # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-ingest   (required)
+  repository: ""
+  tag: ""                     # required, <semver>-<sha7>, e.g. 1.0.0-abc1234
+  pullPolicy: IfNotPresent
+
+runAsUser: 10001              # image user; the si-media folders are 0777 (storage/si-media.yaml), so it can write .staging and pq/*
+podAnnotations: {}
+imagePullSecrets: []
+
+# --- Database (CNPG cluster si-pg, database `ingest`, role `ingest`) -------------------------------------------------
+# Secret created by deploy/media-ingest/db-init.sh (never in git / values). Key `uri` holds the full connection URI.
+database:
+  secretName: media-ingest-db
+  secretKey: uri
+  schema: ingest
+  migrate: true               # pre-install/pre-upgrade hook Job: `python -m media_ingest migrate` (idempotent)
+
+# --- Media -------------------------------------------------------------------------------------------------------
+media:
+  claimName: si-media         # NFS RWX PVC (storage/si-media.yaml); mounted at the same path as every other service
+  mountPath: /var/lib/streamscope
+  inboxSubPath: pq/inbox      # the upload-server pods mount only this folder
+
+# Read-only in-place shares (W8b, optional): static PVs from csi-driver-nfs / csi-driver-smb, see examples/.
+# Each is mounted at <mountPath>/remote/<name> and allowed as a `folder` source.
+remoteMedia: []
+#  - { name: lab-nas, claimName: remote-lab-nas }
+
+# --- Service configuration ----------------------------------------------------------------------------------------
+config:
+  enabled: true                                   # ingest_enabled: false hides the feature
+  catalogUrl: http://media-catalog.streaminsight-ingest.svc.cluster.local   # PUT /v1/files/meta (media-catalog >= 1.2.0)
+  allowedNetworks: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]   # file servers the pods may connect to
+  denyCidrs: ["10.42.0.0/16", "10.43.0.0/16"]     # k3s pod and Service CIDRs: never reachable through a source (SSRF guard)
+  maxParallel: 2
+  leaseSeconds: 90
+  publicHost: ""                                  # host name shown in the upload-server endpoints (LB address or DNS name)
+
+replicaCount: 1               # max 2; no HPA/KEDA (transfers are bound by the network link, design 6.7)
+httpPort: 8080
+service:
+  port: 80
+resources:
+  requests: { cpu: "100m", memory: 256Mi }
+  limits: { memory: 1Gi }
+terminationGracePeriodSeconds: 60
+tmpSize: 256Mi
+
+route:
+  enabled: false              # DEFAULT OFF until the cluster tester passes; then the gateway sends /api/ingest, /api/upload-servers, /api/inbox here
+  gatewayName: streaminsight
+  gatewayNamespace: streaminsight-staging
+  hostnames: []
+
+secrets:
+  create: true                # created EMPTY once (helm.sh/resource-policy keep); written only by the API (CAS on resourceVersion)
+  sourcesName: si-ingest-sources
+  accountsName: si-upload-accounts
+
+networkPolicy:
+  enabled: true
+  dnsNamespace: kube-system
+  dataNamespace: streaminsight-data           # PostgreSQL
+  gatewayNamespace: streaminsight-staging     # ingress to the API: the Gateway only
+  catalogNamespace: streaminsight-ingest
+  apiServerCidrs: []                          # kube-apiserver (Secrets, deployments/scale); e.g. ["192.0.2.105/32"] on k3s
+  apiServerPorts: [6443]
+  sourcePorts: [21, 22, 445, 990]             # file servers (egress to 0.0.0.0/0 except denyCidrs)
+  ftpPassiveRange: { from: 30000, to: 65535 } # remote FTP passive data ports (NetworkPolicy endPort)
+
+# --- Upload servers (design 6A.7): optional Deployments, 0 replicas until enabled in Admin -------------------------
+uploadServers:
+  allowRootPods: false        # SFTP and SMB need root in the container (chroot/setuid); refused unless true (PSA restricted clusters)
+  allowedNetworksMax: ["192.0.2.0/24", "203.0.113.0/24"]   # what Admin may choose from (answer 20.Q8)
+  serviceType: LoadBalancer   # k3s ServiceLB puts the ports on the node; NodePort as fallback
+  serviceAnnotations: {}      # cloud "internal LB" annotations
+  sftp:
+    enabled: false
+    image: { repository: "", tag: "" }        # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-ingest-sftp
+    port: 2222
+    hostKeySecret: ""         # Secret with ssh_host_ed25519_key (stable fingerprint); empty = generated per pod start
+  ftp:
+    enabled: false            # runs from the media-ingest image (`python -m media_ingest ftp`), non-root
+    port: 21
+    containerPort: 2121
+    passivePorts: { from: 30000, to: 30019 }
+    masqueradeAddress: ""     # REQUIRED when enabled: the address clients use (LB / node IP)
+  smb:
+    enabled: false
+    image: { repository: "", tag: "" }        # .../streaminsight/media-ingest-smb
+    port: 445
+  nfs:
+    externalPath: ""          # e.g. 192.0.2.105:/srv/nfs/si-media/pq/inbox (the NAS export; no NFS server pod)

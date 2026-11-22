@@ -1223,11 +1223,11 @@ class IngestManager:
                 offset = 0
             with self.lock:
                 self._set(transfer, size=size, remote_mtime=mtime, bytes_done=offset)
+            self.staging.mkdir(parents=True, exist_ok=True)
             check_space(self.staging, size - offset, target.label)
             want_hash = transfer["verify"] == "sha256"
             sha = hashlib.sha256()
             md5 = hashlib.md5(usedforsecurity=False)
-            self.staging.mkdir(parents=True, exist_ok=True)
             if want_hash and offset:
                 with open(part, "rb") as handle:     # resume: the part is re-hashed first
                     while chunk := handle.read(4 << 20):

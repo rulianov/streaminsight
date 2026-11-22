@@ -1,0 +1,24 @@
+{{- if .Values.route.enabled }}
+# Lives next to the Service in streaminsight-ingest and attaches cross-namespace to the Gateway (like media-catalog).
+# PathPrefix matches whole path elements; /internal/* is never routed (cluster-internal, FTP pod -> API).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: media-ingest
+  labels: {{- include "mi.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+  {{- with .Values.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /api/ingest }
+        - path: { type: PathPrefix, value: /api/upload-servers }
+        - path: { type: PathPrefix, value: /api/inbox }
+      backendRefs:
+        - name: media-ingest
+          port: {{ .Values.service.port }}
+{{- end }}

@@ -338,9 +338,13 @@ class InboxWatcher:
             reason = self.closed           # hysteresis: reopen only below 90 %
         if reason == self.closed:
             return
+        # Closing: the flag first (a flag inside the inbox needs the folder still writable), then the folders;
+        # opening: the folders first, then the flag.
+        if reason and self.on_closed is not None:
+            self.on_closed(reason)
         self._set_mode(CLOSED_MODE if reason else OPEN_MODE)
         self.closed = reason
-        if self.on_closed is not None:
+        if not reason and self.on_closed is not None:
             self.on_closed(reason)
         try:
             self.store.event("warning" if reason else "info", "upload-server",
