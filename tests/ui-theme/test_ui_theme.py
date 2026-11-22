@@ -62,11 +62,16 @@ class References(unittest.TestCase):
         for icon in manifest["icons"]:
             self.assertTrue((STATIC / icon["src"].lstrip("/")).is_file(), icon["src"])
 
-    def test_header_has_theme_switch(self):
+    def test_admin_has_theme_switch(self):
+        """Cycle 18: the switch moved from the header to Admin > This browser (same id, theme-init.js unchanged)."""
         html = (STATIC / "index.html").read_text()
         m = re.search(r'<select id="theme-select" aria-label="([^"]+)">(.*?)</select>', html, re.S)
         self.assertTrue(m, "theme select missing")
         self.assertEqual(re.findall(r'value="(\w+)"', m.group(2)), ["system", "light", "dark"])
+        section = re.search(r'<section id="admin-display"[^>]*>(.*?)</section>', html, re.S)
+        self.assertTrue(section, "admin-display section missing")
+        self.assertIn('id="theme-select"', section.group(1))
+        self.assertNotIn("theme-select", html.split("<header>")[1].split("</header>")[0])
 
     def test_theme_init_contract(self):
         js = (STATIC / "theme-init.js").read_text()
@@ -136,7 +141,8 @@ class Routing(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("helm"), "helm not installed")
     def test_helm_lint_and_template(self):
-        args = ["--set", "image.repository=example.invalid/web-ui", "--set", "image.tag=1.1.0-test"]
+        app_version = re.search(r'appVersion: "([^"]+)"', (ROOT / "deploy/web-ui/Chart.yaml").read_text()).group(1)
+        args = ["--set", "image.repository=example.invalid/web-ui", "--set", "image.tag=%s-test" % app_version]
         lint = subprocess.run(["helm", "lint", str(ROOT / "deploy/web-ui")] + args, capture_output=True, text=True)
         self.assertEqual(lint.returncode, 0, lint.stdout + lint.stderr)
         out = subprocess.run(["helm", "template", "w", str(ROOT / "deploy/web-ui")] + args, capture_output=True,
@@ -144,7 +150,7 @@ class Routing(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         rendered = set(re.findall(r'type: Exact, value: "([^"]+)"', out.stdout))
         self.assertEqual(rendered, {"/"} | {"/" + n for n in static_files()})
-        self.assertIn('app.kubernetes.io/version: "1.1.0"', out.stdout)
+        self.assertIn('app.kubernetes.io/version: "%s"' % app_version, out.stdout)
 
 
 class ByteIdentical(unittest.TestCase):
@@ -289,11 +295,13 @@ class Palette(unittest.TestCase):
 
 class Versions(unittest.TestCase):
     def test_versions_consistent(self):
-        self.assertIn('version = "0.15.0"', (ROOT / "pyproject.toml").read_text())
-        self.assertEqual((ROOT / "services/web-ui/VERSION").read_text().strip(), "1.1.0")
+        """No pinned numbers (versions are assigned at merge): VERSION and chart appVersion agree, CHANGELOG has a version heading."""
+        self.assertRegex((ROOT / "pyproject.toml").read_text(), r'(?m)^version = "\d+\.\d+\.\d+"$')
+        web = (ROOT / "services/web-ui/VERSION").read_text().strip()
+        self.assertRegex(web, r"^\d+\.\d+\.\d+$")
         chart = (ROOT / "deploy/web-ui/Chart.yaml").read_text()
-        self.assertIn('appVersion: "1.1.0"', chart)
-        self.assertTrue((ROOT / "services/web-ui/CHANGELOG.md").read_text().startswith("# Changelog\n\n## 1.1.0"))
+        self.assertIn('appVersion: "%s"' % web, chart)
+        self.assertRegex((ROOT / "services/web-ui/CHANGELOG.md").read_text(), r"\A# Changelog\n\n## \d+\.\d+\.\d+\n")
 
 
 if __name__ == "__main__":

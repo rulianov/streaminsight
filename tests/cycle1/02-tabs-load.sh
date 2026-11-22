@@ -16,7 +16,9 @@ views=$(grep -Eo 'data-view="[^"]+"' "$html" | sed -E 's/data-view="//; s/"$//' 
 [[ $(echo "$views" | wc -w) -ge 8 ]] && ok "tabs found: $(echo $views)" || bad "expected the 8 tabs, found: $(echo $views)"
 app=$(mktemp); curl -s --max-time 15 "$GATEWAY_URL/app.js" > "$app"
 for v in $views; do
-  grep -q "<section id=\"$v\"" "$html" && ok "tab '$v' has its section" || bad "tab '$v' has no <section id=\"$v\">"
+  # cycle 18: the Admin tab has no own section; it opens its sub-sections (<section id="admin-display"> etc., see ADMIN_VIEWS)
+  s=$v; [[ "$v" == "admin" ]] && s=admin-display
+  grep -q "<section id=\"$s\"" "$html" && ok "tab '$v' has its section" || bad "tab '$v' has no <section id=\"$s\">"
   grep -q "$v" "$app" && ok "tab '$v' is referenced by app.js" || bad "tab '$v' not referenced by app.js"
 done
 rm -f "$app"

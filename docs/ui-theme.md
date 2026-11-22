@@ -41,8 +41,10 @@ Version bump safety: the monolith version appears only in `pyproject.toml` (`__v
 
 ## How to switch
 
-Header, **Theme** select: System (default) / Light / Dark. Keyboard: Tab to it, arrow keys or type the first letter. The notifications
-guide has no control but follows the stored choice and the OS. Reset: choose System (removes `si-theme`).
+**Admin > This browser** (`#admin/display`), **Theme** select: System (default) / Light / Dark. Keyboard: Tab to it, arrow keys or type
+the first letter. Moved there from the header in cycle 18 (same element id `theme-select`, `theme-init.js` unchanged); the header keeps
+only the live clock. The notifications guide has no control but follows the stored choice and the OS. Reset: choose System (removes
+`si-theme`).
 
 ## Adding colours safely
 
