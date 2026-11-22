@@ -1,0 +1,32 @@
+# In-place share over NFS (csi-driver-nfs, already part of the platform): a static, READ-ONLY PV + PVC for remoteMedia.
+# Fill in server/share, apply in streaminsight-ingest, then add `remoteMedia: [{name: lab-nas, claimName: remote-lab-nas}]`
+# to media-ingest (and, for W8b, to media-catalog, pq-service, media-inspector, media-batch and ts-analysis).
+# Driver reference: https://github.com/kubernetes-csi/csi-driver-nfs (deploy/example/pv-nfs-csi.yaml).
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: remote-lab-nas
+spec:
+  capacity: { storage: 10Ti }
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  mountOptions: [nfsvers=4.1, ro, hard]
+  csi:
+    driver: nfs.csi.k8s.io
+    readOnly: true
+    volumeHandle: lab-nas.example#/export/masters##remote-lab-nas   # unique per PV
+    volumeAttributes:
+      server: lab-nas.example         # NAS address
+      share: /export/masters          # exported folder with the raw masters
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: remote-lab-nas
+  namespace: streaminsight-ingest
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: remote-lab-nas
+  resources:
+    requests: { storage: 10Ti }

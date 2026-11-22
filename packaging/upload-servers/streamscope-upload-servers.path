@@ -1,0 +1,14 @@
+# StreamInsight upload servers: run the root helper when the app changes its desired state (cycle 20 W9, design 6A.2).
+# Installed to /etc/systemd/system by packaging/upload-servers/install.sh.
+[Unit]
+Description=Watch the StreamInsight upload-server desired state
+
+[Path]
+PathChanged=/etc/streamscope/upload-servers.json
+PathChanged=/etc/streamscope/upload-servers.secrets.json
+Unit=streamscope-upload-servers.service
+TriggerLimitIntervalSec=10
+TriggerLimitBurst=5
+
+[Install]
+WantedBy=multi-user.target

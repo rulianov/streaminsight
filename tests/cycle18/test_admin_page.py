@@ -24,6 +24,8 @@ SECTIONS = {  # data-admin key -> (view id, scope chips in the heading)
     "inputs": ("admin-inputs", ["Server-wide"]),
     "maintenance": ("admin-maintenance", ["Server-wide"]),
     "server": ("admin-server", ["Server-wide", "Read-only"]),
+    "uploads": ("admin-uploads", ["Server-wide"]),   # cycle 20 W9
+    "sources": ("admin-sources", ["Server-wide"]),   # cycle 20 W5
 }
 NEW_VIEWS = [v for v, chips in SECTIONS.values() if chips]
 THEME_INIT_MD5 = "3d8fab6630792e5f88ef3f442ab7b957"

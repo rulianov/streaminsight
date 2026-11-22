@@ -1,0 +1,25 @@
+# Example values for the reference k3s cluster (single node 192.0.2.105). The deployer sets image tags at install time:
+#   helm upgrade --install media-ingest deploy/media-ingest -n streaminsight-ingest -f deploy/media-ingest/examples/values-lab.yaml \
+#     --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-ingest --set image.tag=1.0.0-<sha7> ...
+config:
+  publicHost: 192.0.2.105
+networkPolicy:
+  apiServerCidrs: ["192.0.2.105/32"]
+route:
+  enabled: false              # turn on after the cluster tester passed
+uploadServers:
+  allowRootPods: true         # streaminsight-ingest is PSA privileged
+  allowedNetworksMax: ["192.0.2.0/24", "203.0.113.0/24"]
+  sftp:
+    enabled: true
+    image: { repository: "r/media-ingest-sftp", tag: "1.0.0-0000000" }
+  ftp:
+    enabled: true
+    masqueradeAddress: 192.0.2.105
+  smb:
+    enabled: true
+    image: { repository: "r/media-ingest-smb", tag: "1.0.0-0000000" }
+  nfs:
+    externalPath: ""          # the NAS export of <si-media>/pq/inbox, if the admin publishes one
+remoteMedia: []
+#  - { name: lab-nas, claimName: remote-lab-nas }    # examples/pv-nfs-remote-media.yaml

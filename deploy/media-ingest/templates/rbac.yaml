@@ -1,0 +1,35 @@
+# Two Secrets by name (get/update/patch, no list/watch) and the scale of the three upload-server Deployments (design 6A.7).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: media-ingest
+  labels: {{- include "mi.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: media-ingest
+  labels: {{- include "mi.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ .Values.secrets.sourcesName | quote }}, {{ .Values.secrets.accountsName | quote }}]
+    verbs: [get, update, patch]
+  - apiGroups: [apps]
+    resources: [deployments/scale, deployments]
+    resourceNames: [media-ingest-sftp, media-ingest-ftp, media-ingest-smb]
+    verbs: [get, patch, update]
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [media-ingest-sftp, media-ingest-ftp, media-ingest-smb]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: media-ingest
+  labels: {{- include "mi.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: media-ingest }
+subjects:
+  - { kind: ServiceAccount, name: media-ingest, namespace: {{ .Release.Namespace }} }

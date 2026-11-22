@@ -24,10 +24,14 @@ from .pq_jobs import PqJobs
 from .pq_reports import PqReports
 from .library import Library, LibraryRoots, pq_in_use
 from .uploads import TUS_VERSION, Reply, TusError, TusUploads
+from .ingest import Conflict, IngestManager, apply_inplace_roots
+from .inbox import InboxWatcher
+from .upload_servers import UploadServers
 
 MAX_UPLOAD_BYTES = 50 << 30
 TUS_UPLOAD_PATH = re.compile(r"/v1/uploads/([^/]+)")
 GZIP_MIN_BYTES = 32 << 10          # JSON answers above this are gzipped when the client accepts it (cycle 23 U5)
+INGEST_PREFIXES = ("/api/ingest/", "/api/upload-servers", "/api/inbox")
 DECODE_SLOTS = threading.BoundedSemaphore(media.DECODE_CONCURRENCY)
 
 
@@ -75,6 +79,9 @@ class ApiHandler(BaseHTTPRequestHandler):
     pq_reports: PqReports
     library: Library
     tus: TusUploads
+    ingest: IngestManager
+    upload_servers: UploadServers
+    inbox: InboxWatcher
     manager: MonitorManager
     proxies: media.ProxyManager
     indexes = IndexCache()
@@ -354,6 +361,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                                              int(query.get("limit") or 3000)))
             elif path == "/api/library/meta":
                 self._json(self.library.meta(query.get("path")))
+            # ---- cycle 20 W5/W9: file sources, upload servers, inbox
+            elif path.startswith(INGEST_PREFIXES):
+                self._ingest_api("GET", path, query)
             elif TUS_UPLOAD_PATH.fullmatch(path):
                 upload_id = TUS_UPLOAD_PATH.fullmatch(path).group(1)
                 if self.command == "HEAD":
@@ -533,6 +543,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._send(self.pq_reports.preview(self._request_json()), "text/html; charset=utf-8", headers={
                     "Cache-Control": "no-store",
                     "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'"})
+            # ---- cycle 20 W5/W9: file sources, upload servers, inbox
+            elif path.startswith(INGEST_PREFIXES):
+                self._ingest_api("POST", path, {})
             else:
                 self._json({"error": "not found"}, 404)
         except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError) as exc:
@@ -547,6 +560,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(self.library.delete(body.get("path") or query.get("path")))
             elif TUS_UPLOAD_PATH.fullmatch(path):
                 self._tus(lambda: self.tus.terminate(TUS_UPLOAD_PATH.fullmatch(path).group(1)))
+            # ---- cycle 20 W5/W9: file sources, upload servers, inbox
+            elif path.startswith(INGEST_PREFIXES):
+                self._ingest_api("DELETE", path, query)
             elif re.fullmatch(r"/api/pq/jobs/[0-9a-f-]+", self.path):
                 self._json(self.pq.delete(self.path.rsplit("/", 1)[-1]))
             # PQ comparison sets (cycle 20 W4)
@@ -620,6 +636,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(self.pq_reports.save_template(self._request_json(), path.rsplit("/", 1)[-1]))
             elif re.fullmatch(r"/api/pq/reports/[0-9a-f-]+", path):
                 self._json(self.pq_reports.pin(path.rsplit("/", 1)[-1], self._request_json()))
+            # ---- cycle 20 W5/W9: file sources, upload servers, inbox
+            elif path.startswith(INGEST_PREFIXES):
+                self._ingest_api("PUT", path, {})
             else:
                 self.close_connection = True
                 self._json({"error": "not found"}, 404)
@@ -647,6 +666,96 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._tus(self.tus.options, check=False)
         else:
             self._json({"error": "not found"}, 404)
+
+    # ------------------------------------------------------------ cycle 20 W5/W9: ingest, upload servers, inbox
+    def _ingest_api(self, method: str, path: str, query: dict[str, str]) -> None:
+        """/api/ingest/*, /api/upload-servers*, /api/inbox*: 404 unknown id, 409 clash/state, 400 refusal texts."""
+        body: Any = {}
+        if method in ("POST", "PUT") or (method == "DELETE" and int(self.headers.get("Content-Length", "0"))):
+            body = self._request_json()  # read first: the connection stays usable after a refusal
+        parts = [unquote(p) for p in path.strip("/").split("/")][1:]   # drop "api"
+        try:
+            result: Any
+            status = 200
+            if parts[0] == "ingest":
+                result, status = self._ingest_route(method, parts[1:], query, body)
+            elif parts[0] == "upload-servers":
+                result, status = self._servers_route(method, parts[1:], body)
+            elif parts == ["inbox"] and method == "GET":
+                result = self.inbox.list()
+            elif parts == ["inbox", "move"] and method == "POST":
+                result = self.inbox.move(body)
+            else:
+                raise LookupError("not found")
+            self._json(result, status)
+        except (LookupError, KeyError) as exc:
+            self._json({"error": str(exc.args[0]) if exc.args else "not found"}, 404)
+        except (FileExistsError, Conflict) as exc:   # NameClash is a FileExistsError
+            self._json({"error": str(exc)}, 409)
+        except (ValueError, TypeError, OSError) as exc:
+            self._json({"error": str(exc)}, 400)
+
+    def _ingest_route(self, method: str, parts: list[str], query: dict[str, str], body: Any) -> tuple[Any, int]:
+        ing = self.ingest
+        if parts == ["capabilities"] and method == "GET":
+            return ing.capabilities(), 200
+        if parts == ["checksum"] and method == "POST":
+            path, _ = self.library.resolve(body.get("path") if isinstance(body, dict) else None)
+            return ing.checksum(path), 202
+        if parts[:1] == ["sources"]:
+            if len(parts) == 1:
+                if method == "GET":
+                    return ing.list_sources(), 200
+                if method == "POST":
+                    return ing.create_source(body), 201
+            elif len(parts) == 2:
+                if method == "GET":
+                    return ing.public_source(ing.get_source(parts[1])), 200
+                if method == "PUT":
+                    return ing.update_source(parts[1], body), 200
+                if method == "DELETE":
+                    return ing.delete_source(parts[1]), 200
+            elif len(parts) == 3:
+                if parts[2] in ("enable", "disable") and method == "POST":
+                    return ing.set_enabled(parts[1], parts[2] == "enable"), 200
+                if parts[2] == "test" and method == "POST":
+                    return ing.test_source(parts[1]), 200
+                if parts[2] == "browse" and method == "GET":
+                    return ing.browse(parts[1], query.get("path", ""), query.get("cursor") or 0), 200
+        if parts[:1] == ["transfers"]:
+            if len(parts) == 1:
+                if method == "GET":
+                    return ing.list_transfers(query.get("status", "")), 200
+                if method == "POST":
+                    return ing.create_transfers(body), 202
+            elif len(parts) == 2:
+                if method == "GET":
+                    return ing.public_transfer(ing.get_transfer(parts[1])), 200
+                if method == "DELETE":
+                    return ing.delete_transfer(parts[1]), 200
+            elif len(parts) == 3 and method == "POST" and parts[2] in ("retry", "pause", "resume", "rename"):
+                return ing.action(parts[1], parts[2], body if isinstance(body, dict) else {}), 200
+        raise LookupError("not found")
+
+    def _servers_route(self, method: str, parts: list[str], body: Any) -> tuple[Any, int]:
+        srv = self.upload_servers
+        if not parts and method == "GET":
+            result = srv.public()
+            result["inbox"].update(used_bytes=self.inbox.used, closed=bool(self.inbox.closed),
+                                   reason=self.inbox.closed or "")
+            return result, 200
+        if parts == ["accounts"] and method == "POST":
+            return srv.create_account(body), 201
+        if len(parts) == 2 and parts[0] == "accounts":
+            if method == "PUT":
+                return srv.update_account(parts[1], body), 200
+            if method == "DELETE":
+                return srv.delete_account(parts[1]), 200
+        if parts == ["inbox"] and method == "PUT":
+            return srv.put_inbox(body), 200
+        if len(parts) == 1 and method == "PUT":
+            return srv.put_server(parts[0], body)
+        raise LookupError("not found")
 
     def _tus(self, call: Any, check: bool = True) -> None:
         """Run a tus operation and send its Reply; errors become tus replies (connection closed when the body is unread)."""
@@ -1011,6 +1120,20 @@ def main() -> None:
     ApiHandler.library.in_use.append(pq_in_use(ApiHandler.pq))
     ApiHandler.tus = TusUploads(manager, library_roots, manager.analyze_async)
     ApiHandler.tus.start()
+    # cycle 20 W5/W9: remote file sources (client), upload servers (desired state + FTP child), inbox watcher
+    data_dir = Path(manager.settings["database"]).parent
+    ApiHandler.ingest = IngestManager(
+        manager.settings, manager.store, ApiHandler.tus.targets, ApiHandler.tus.staging, data_dir, manager.cache_dir,
+        ApiHandler.tus.checksums,
+        on_roots=lambda roots: apply_inplace_roots(library_roots, ApiHandler.pq, manager, roots))
+    ApiHandler.inbox = InboxWatcher(
+        library_roots.inbox, library_roots, manager.store, ApiHandler.tus.checksums,
+        settings=lambda: ApiHandler.upload_servers.desired["inbox_settings"],
+        on_closed=lambda reason: ApiHandler.upload_servers.set_closed(reason),
+        account_for=lambda name: ApiHandler.upload_servers.account_for(name))
+    ApiHandler.upload_servers = UploadServers(manager.settings, library_roots.inbox, data_dir,
+                                              manager.config_path.parent, on_received=ApiHandler.inbox.ftp_received)
+    ApiHandler.inbox.start()
     server = ThreadingHTTPServer(
         (
             manager.settings.get("http_bind", "0.0.0.0"),
@@ -1035,6 +1158,9 @@ def main() -> None:
     try:
         server.serve_forever()
     finally:
+        ApiHandler.inbox.stop()
+        ApiHandler.upload_servers.stop()
+        ApiHandler.ingest.stop()
         ApiHandler.tus.stop()
         ApiHandler.pq.stop()
         ApiHandler.pq_reports.stop()

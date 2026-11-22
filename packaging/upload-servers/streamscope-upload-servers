@@ -1,0 +1,725 @@
+#!/usr/bin/python3 -I
+"""StreamInsight upload-servers helper (root). Version 1.
+
+Installed root:root 0755 as /usr/local/libexec/streamscope-upload-servers and run ONLY by
+streamscope-upload-servers.service (Type=oneshot, User=root), which streamscope-upload-servers.path starts whenever the app
+changes /etc/streamscope/upload-servers.json or its .secrets.json. Python standard library only, isolated mode (-I): it
+never imports anything from the app's virtualenv, which the unprivileged service user can write.
+
+Trust model: the desired-state file is written by an unprivileged, unauthenticated web app, so EVERY value is validated
+again here against the root-owned policy /etc/streamscope-helper/policy.json (not writable by the app). The helper:
+* writes only the files listed in WRITABLE (below the --root prefix, "/" in production) and nothing else;
+* creates, changes and deletes only system users whose names start with the policy prefix (siup-);
+* shares, exports or bind-mounts only policy["inbox"];
+* starts/stops a daemon only when policy["manage_units"][proto] is true, otherwise it only reloads it;
+* runs `sshd -t`, `testparm -s`, `exportfs -ra` before a reload and restores the previous file when a check fails.
+Usage: streamscope-upload-servers [--root DIR] [--dry-run] [--disable-all]
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import fcntl
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+HELPER_VERSION = "1.0"
+POLICY = "/etc/streamscope-helper/policy.json"
+DESIRED = "/etc/streamscope/upload-servers.json"
+SECRETS = "/etc/streamscope/upload-servers.secrets.json"
+STATUS_DIR = "/run/streamscope-upload-servers"
+STATUS = STATUS_DIR + "/status.json"
+LOCK = STATUS_DIR + "/lock"
+SSHD_DROPIN = "/etc/ssh/sshd_config.d/40-streamscope-upload.conf"
+KEYS_DIR = "/etc/ssh/streamscope_keys"
+CHROOT = "/srv/streamscope-upload"
+CHROOT_INBOX = CHROOT + "/inbox"
+MOUNT_UNIT_NAME = "srv-streamscope\\x2dupload-inbox.mount"
+MOUNT_UNIT = "/etc/systemd/system/" + MOUNT_UNIT_NAME
+SMB_SHARE = "/etc/samba/streamscope.conf"
+SMB_GLOBAL = "/etc/samba/streamscope-global.conf"
+SMB_MAIN = "/etc/samba/smb.conf"
+EXPORTS = "/etc/exports.d/streamscope.exports"
+SSH_HOST_KEYS = "/etc/ssh"
+# Exact files (and one directory of key files) this helper may create, change or delete. Nothing else.
+WRITABLE_FILES = {SSHD_DROPIN, MOUNT_UNIT, SMB_SHARE, SMB_GLOBAL, SMB_MAIN, EXPORTS, STATUS, SECRETS, LOCK}
+WRITABLE_DIRS = {KEYS_DIR, CHROOT, CHROOT_INBOX, STATUS_DIR, "/etc/exports.d", "/etc/ssh/sshd_config.d"}
+PROTOCOLS = ("sftp", "ftp", "smb", "nfs")
+ACCOUNT_RE = re.compile(r"[a-z][a-z0-9-]{1,23}")
+PREFIX_RE = re.compile(r"[a-z][a-z0-9]{1,8}-")
+SUBFOLDER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa",
+             "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com")
+KEY_RE = re.compile(r"(?P<type>[a-z0-9@.-]{7,40}) (?P<blob>[A-Za-z0-9+/]{40,8192}={0,3})(?: (?P<comment>[ -~]{0,200}))?")
+SAFE_PATH_RE = re.compile(r"/[A-Za-z0-9._/-]{1,250}")
+MARK = "# managed by streamscope-upload-servers: do not edit"
+INCLUDE_LINE = f"include = {SMB_SHARE}"
+GLOBAL_INCLUDE_LINE = f"include = {SMB_GLOBAL}"
+
+
+class Refused(Exception):
+    """Validation failed: nothing is applied for that part."""
+
+
+# ---------------------------------------------------------------------------------------------- system access
+class Runner:
+    """Runs commands. Tests and --dry-run use a recording subclass."""
+
+    def run(self, argv: list[str], stdin: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
+        result = subprocess.run(argv, input=stdin, text=True, capture_output=True, timeout=120,
+                                env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C"})
+        if check and result.returncode != 0:
+            raise RuntimeError(f"{argv[0]} failed: {(result.stderr or result.stdout).strip()[:300]}")
+        return result
+
+
+class DryRunner(Runner):
+    def __init__(self) -> None:
+        self.commands: list[list[str]] = []
+
+    def run(self, argv: list[str], stdin: str | None = None, check: bool = True) -> subprocess.CompletedProcess:
+        self.commands.append(list(argv))
+        out = ""
+        if argv[:2] == ["getent", "passwd"]:
+            out = ""
+        if argv[:2] == ["firewall-cmd", "--state"]:
+            return subprocess.CompletedProcess(argv, 252, "not running\n", "")
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+
+class Fs:
+    """File access confined to the WRITABLE set below a root prefix."""
+
+    def __init__(self, root: str = "/") -> None:
+        self.root = os.path.abspath(root)
+        self.written: list[str] = []
+
+    def real(self, path: str) -> str:
+        return os.path.join(self.root, path.lstrip("/")) if self.root != "/" else path
+
+    def _check(self, path: str) -> None:
+        norm = os.path.normpath(path)
+        if norm != path or not (norm in WRITABLE_FILES or norm in WRITABLE_DIRS
+                                or os.path.dirname(norm) == KEYS_DIR):
+            raise PermissionError(f"helper refuses to write {path}")
+        real = os.path.realpath(self.real(path))
+        if not real.startswith(os.path.realpath(self.root).rstrip("/") + "/") and self.root != "/":
+            raise PermissionError(f"helper refuses to write {path} (leaves {self.root})")
+
+    def read(self, path: str) -> str | None:
+        try:
+            with open(self.real(path), encoding="utf-8") as handle:
+                return handle.read()
+        except FileNotFoundError:
+            return None
+
+    def exists(self, path: str) -> bool:
+        return os.path.lexists(self.real(path))
+
+    def write(self, path: str, text: str, mode: int = 0o644) -> bool:
+        """Atomic write; returns True when the content changed."""
+        self._check(path)
+        if self.read(path) == text:
+            os.chmod(self.real(path), mode)
+            return False
+        real = self.real(path)
+        os.makedirs(os.path.dirname(real), exist_ok=True)
+        temporary = f"{real}.si-tmp"
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(temporary, mode)
+        os.replace(temporary, real)
+        self.written.append(path)
+        return True
+
+    def remove(self, path: str) -> bool:
+        self._check(path)
+        try:
+            os.unlink(self.real(path))
+            self.written.append(path)
+            return True
+        except FileNotFoundError:
+            return False
+
+    def mkdir(self, path: str, mode: int) -> None:
+        self._check(path)
+        os.makedirs(self.real(path), exist_ok=True)
+        os.chmod(self.real(path), mode)
+
+    def listdir(self, path: str) -> list[str]:
+        try:
+            return sorted(os.listdir(self.real(path)))
+        except FileNotFoundError:
+            return []
+
+
+# ---------------------------------------------------------------------------------------------- validation
+def load_json(fs: Fs, path: str) -> dict | None:
+    text = fs.read(path)
+    if text is None:
+        return None
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise Refused(f"{path} is not a JSON object")
+    return data
+
+
+def networks_of(values: object, name: str) -> list[ipaddress._BaseNetwork]:
+    if not isinstance(values, list):
+        raise Refused(f"{name} must be a list")
+    out = []
+    for value in values:
+        try:
+            out.append(ipaddress.ip_network(str(value), strict=False))
+        except ValueError:
+            raise Refused(f"{name}: {value!r} is not a network") from None
+    return out
+
+
+def check_policy(policy: dict) -> dict:
+    inbox = policy.get("inbox")
+    if not isinstance(inbox, str) or not SAFE_PATH_RE.fullmatch(inbox) or ".." in inbox.split("/") \
+            or inbox.rstrip("/") in ("", "/etc", "/usr", "/root", "/home", "/var", "/srv"):
+        raise Refused("policy: inbox must be an absolute path of letters, digits and . _ - /")
+    protocols = policy.get("protocols", [])
+    if not isinstance(protocols, list) or any(p not in PROTOCOLS for p in protocols):
+        raise Refused("policy: protocols must be a subset of sftp, ftp, smb, nfs")
+    prefix = policy.get("account_prefix", "siup-")
+    if not isinstance(prefix, str) or not PREFIX_RE.fullmatch(prefix):
+        raise Refused("policy: account_prefix must look like siup-")
+    max_accounts = policy.get("max_accounts", 8)
+    if not isinstance(max_accounts, int) or not 1 <= max_accounts <= 64:
+        raise Refused("policy: max_accounts must be 1-64")
+    allowed = networks_of(policy.get("allowed_networks_max", []), "policy: allowed_networks_max")
+    if not allowed:
+        raise Refused("policy: allowed_networks_max is empty")
+    manage = policy.get("manage_units", {})
+    if not isinstance(manage, dict) or any(k not in ("sftp", "smb", "nfs") or not isinstance(v, bool)
+                                           for k, v in manage.items()):
+        raise Refused("policy: manage_units maps sftp/smb/nfs to true/false")
+    if policy.get("firewall", "auto") not in ("auto", "off"):
+        raise Refused("policy: firewall must be auto or off")
+    uid, gid = policy.get("uid"), policy.get("gid")
+    if not all(isinstance(v, int) and 1 <= v < 65534 for v in (uid, gid)):
+        raise Refused("policy: uid and gid of the service user are required")
+    user = policy.get("service_user", "streamscope")
+    if not isinstance(user, str) or not ACCOUNT_RE.fullmatch(user):
+        raise Refused("policy: service_user is not a valid user name")
+    return {"inbox": inbox.rstrip("/"), "protocols": protocols, "prefix": prefix, "max_accounts": max_accounts,
+            "allowed": allowed, "manage": {p: bool(manage.get(p, False)) for p in ("sftp", "smb", "nfs")},
+            "firewall": policy.get("firewall", "auto"), "uid": uid, "gid": gid, "user": user,
+            "sftp_group": policy.get("sftp_group", prefix + "sftp"), "smb_group": policy.get("smb_group",
+                                                                                            prefix + "smb")}
+
+
+def check_key(line: object) -> str:
+    if not isinstance(line, str):
+        raise Refused("ssh key must be text")
+    m = KEY_RE.fullmatch(line.strip())
+    if not m or m.group("type") not in KEY_TYPES:
+        raise Refused("ssh key is not a single OpenSSH public key line")
+    blob = base64.b64decode(m.group("blob"), validate=True)
+    length = int.from_bytes(blob[:4], "big")
+    if blob[4:4 + length].decode("ascii", "replace") != m.group("type"):
+        raise Refused("ssh key type does not match its data")
+    return f"{m.group('type')} {m.group('blob')}"      # the comment is dropped: nothing free-form reaches sshd
+
+
+def check_desired(desired: dict, policy: dict, disable_all: bool = False) -> dict:
+    if desired.get("version") != 1:
+        raise Refused("desired state: version 1 expected")
+    if str(desired.get("inbox", "")).rstrip("/") != policy["inbox"]:
+        raise Refused(f"desired state: inbox must be {policy['inbox']} (policy)")
+    generation = desired.get("generation", 0)
+    if not isinstance(generation, int) or generation < 0:
+        raise Refused("desired state: bad generation")
+    servers = {}
+    raw_servers = desired.get("servers", {})
+    if not isinstance(raw_servers, dict):
+        raise Refused("desired state: servers must be an object")
+    for proto in PROTOCOLS:
+        item = raw_servers.get(proto) or {}
+        enabled = bool(item.get("enabled")) and not disable_all
+        if enabled and proto not in policy["protocols"]:
+            raise Refused(f"{proto} is not permitted by the policy")
+        nets = networks_of(item.get("allowed_networks", []), f"{proto}: allowed_networks")
+        for net in nets:
+            if not any(net.version == top.version and net.subnet_of(top) for top in policy["allowed"]):
+                raise Refused(f"{proto}: {net} is outside the networks the administrator allows")
+        if proto == "nfs" and enabled and not nets:
+            raise Refused("NFS needs at least one allowed network")
+        options = item.get("options") or {}
+        if not isinstance(options, dict):
+            raise Refused(f"{proto}: options must be an object")
+        clean = {}
+        if proto == "sftp":
+            clean["password_auth"] = options.get("password_auth", True) is not False
+        if proto == "smb":
+            if options.get("encrypt", "desired") not in ("desired", "required"):
+                raise Refused("smb: encrypt must be desired or required")
+            clean["encrypt"] = options.get("encrypt", "desired")
+        if proto == "ftp":
+            ports = options.get("passive_ports", [50000, 50049])
+            if not (isinstance(ports, list) and len(ports) == 2 and all(isinstance(p, int) for p in ports)
+                    and 1024 <= ports[0] <= ports[1] <= 65535):
+                raise Refused("ftp: bad passive_ports")
+            port = options.get("port", 21)
+            if not isinstance(port, int) or not 1 <= port <= 65535:
+                raise Refused("ftp: bad port")
+            clean.update(passive_ports=ports, port=port)
+        servers[proto] = {"enabled": enabled, "networks": nets or list(policy["allowed"]), "options": clean,
+                          "explicit_networks": bool(nets)}
+    accounts = []
+    raw_accounts = [] if disable_all else desired.get("accounts", [])
+    if not isinstance(raw_accounts, list) or len(raw_accounts) > policy["max_accounts"]:
+        raise Refused(f"at most {policy['max_accounts']} upload accounts")
+    names = set()
+    for raw in raw_accounts:
+        if not isinstance(raw, dict):
+            raise Refused("account must be an object")
+        name = raw.get("name")
+        if not isinstance(name, str) or not ACCOUNT_RE.fullmatch(name) or name in names:
+            raise Refused(f"bad or duplicate account name {name!r}")
+        names.add(name)
+        protocols = raw.get("protocols", [])
+        if not isinstance(protocols, list) or any(p not in ("sftp", "ftp", "smb") for p in protocols):
+            raise Refused(f"account {name}: bad protocols")
+        keys = raw.get("keys", [])
+        if not isinstance(keys, list) or len(keys) > 8:
+            raise Refused(f"account {name}: at most 8 keys")
+        sub = raw.get("subfolder", "") or ""
+        if sub and not (isinstance(sub, str) and SUBFOLDER_RE.fullmatch(sub)):
+            raise Refused(f"account {name}: bad subfolder")
+        accounts.append({"name": name, "user": policy["prefix"] + name, "protocols": protocols,
+                         "keys": [check_key(k) for k in keys], "locked": bool(raw.get("locked"))})
+    return {"generation": generation, "servers": servers, "accounts": accounts}
+
+
+def check_password(value: object) -> str:
+    if not isinstance(value, str) or not 8 <= len(value) <= 128 or not value.isprintable():
+        raise Refused("password must be 8-128 printable characters on one line")
+    return value
+
+
+# ---------------------------------------------------------------------------------------------- rendering
+def render_sshd(state: dict, policy: dict) -> str:
+    sftp = state["servers"]["sftp"]
+    nets = ",".join(f"!{n}" for n in sftp["networks"])
+    group = policy["sftp_group"]
+    return "\n".join([
+        MARK,
+        "# StreamInsight SFTP upload accounts: chrooted, internal-sftp only, inbox only.",
+        f"Match Group {group}",
+        f"    ChrootDirectory {CHROOT}",
+        "    ForceCommand internal-sftp -u 0002 -d /inbox",
+        f"    AuthorizedKeysFile {KEYS_DIR}/%u",
+        f"    PasswordAuthentication {'yes' if sftp['options']['password_auth'] else 'no'}",
+        "    AllowTcpForwarding no",
+        "    AllowAgentForwarding no",
+        "    AllowStreamLocalForwarding no",
+        "    PermitTunnel no",
+        "    X11Forwarding no",
+        "    PermitTTY no",
+        f"Match Group {group} Address *,{nets}",
+        "    DenyUsers *",
+        "Match all",
+        "",
+    ])
+
+
+def render_mount(policy: dict) -> str:
+    return "\n".join([
+        MARK,
+        "[Unit]",
+        "Description=StreamInsight upload inbox inside the SFTP chroot",
+        "",
+        "[Mount]",
+        f"What={policy['inbox']}",
+        f"Where={CHROOT_INBOX}",
+        "Type=none",
+        "Options=bind",
+        "",
+        "[Install]",
+        "WantedBy=multi-user.target",
+        "",
+    ])
+
+
+def render_smb_share(state: dict, policy: dict) -> str:
+    smb = state["servers"]["smb"]
+    if not smb["enabled"]:
+        return f"{MARK}\n# SMB upload share disabled.\n"
+    hosts = " ".join(str(n) for n in smb["networks"])
+    return "\n".join([
+        MARK,
+        "[pq-inbox]",
+        "    comment = StreamInsight upload inbox",
+        f"    path = {policy['inbox']}",
+        "    browseable = yes",
+        "    read only = no",
+        f"    valid users = @{policy['smb_group']}",
+        f"    force user = {policy['user']}",
+        f"    force group = {policy['user']}",
+        "    create mask = 0664",
+        "    directory mask = 2775",
+        f"    hosts allow = {hosts}",
+        "    hosts deny = ALL",
+        f"    smb encrypt = {smb['options']['encrypt']}",
+        "    follow symlinks = no",
+        "    wide links = no",
+        "",
+    ])
+
+
+def render_smb_global() -> str:
+    return f"{MARK}\n    server min protocol = SMB3\n"
+
+
+def render_exports(state: dict, policy: dict) -> str:
+    nfs = state["servers"]["nfs"]
+    options = f"rw,sync,all_squash,anonuid={policy['uid']},anongid={policy['gid']},no_subtree_check,sec=sys"
+    clients = " ".join(f"{n}({options})" for n in nfs["networks"])
+    return f"{MARK}\n\"{policy['inbox']}\" {clients}\n"
+
+
+def ensure_smb_includes(text: str | None, owned: bool) -> str:
+    """smb.conf with our share include at the end and, when the helper owns Samba, the global include in [global]."""
+    lines = (text or "[global]\n\tworkgroup = WORKGROUP\n\tsecurity = user\n\tmap to guest = Never\n").splitlines()
+    lines = [l for l in lines if l.strip() not in (INCLUDE_LINE, GLOBAL_INCLUDE_LINE)]
+    if owned:
+        for index, line in enumerate(lines):
+            if line.strip().lower() == "[global]":
+                lines.insert(index + 1, "\t" + GLOBAL_INCLUDE_LINE)
+                break
+    lines.append(INCLUDE_LINE)
+    return "\n".join(lines) + "\n"
+
+
+def fingerprint_pub(line: str) -> str | None:
+    parts = line.split()
+    if len(parts) < 2:
+        return None
+    try:
+        blob = base64.b64decode(parts[1], validate=True)
+    except ValueError:
+        return None
+    return f"{parts[0]} SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
+# ---------------------------------------------------------------------------------------------- apply
+class Helper:
+    def __init__(self, fs: Fs, runner: Runner, disable_all: bool = False) -> None:
+        self.fs, self.runner, self.disable_all = fs, runner, disable_all
+        self.status: dict = {"helper_version": HELPER_VERSION, "servers": {}, "accounts": {}, "errors": []}
+
+    def run(self) -> dict:
+        try:
+            policy_raw = load_json(self.fs, POLICY)
+            if policy_raw is None:
+                raise Refused(f"policy {POLICY} is missing")
+            policy = check_policy(policy_raw)
+            desired_raw = load_json(self.fs, DESIRED) or {"version": 1, "inbox": policy["inbox"]}
+            if desired_raw.get("inbox") is None:
+                desired_raw["inbox"] = policy["inbox"]
+            state = check_desired(desired_raw, policy, self.disable_all)
+        except (Refused, ValueError, OSError) as exc:
+            self.status.update(state="error", error=str(exc)[:500], generation=0)
+            self._consume_secrets()       # a refused state never keeps plaintext passwords around
+            self._write_status()
+            return self.status
+        self.status["generation"] = state["generation"]
+        self.status["policy"] = {"protocols": policy["protocols"], "inbox": policy["inbox"]}
+        secrets = self._secrets(state, policy)
+        for name, step in (("accounts", lambda: self.accounts(state, policy, secrets)),
+                           ("sftp", lambda: self.sftp(state, policy)),
+                           ("smb", lambda: self.smb(state, policy)),
+                           ("nfs", lambda: self.nfs(state, policy)),
+                           ("firewall", lambda: self.firewall(state, policy))):
+            try:
+                step()
+            except (Refused, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                if name in ("sftp", "smb", "nfs"):
+                    self.status["servers"][name] = {"state": "error", "error": str(exc)[:500]}
+                else:
+                    self.status["errors"].append(f"{name}: {str(exc)[:500]}")
+        self._consume_secrets()
+        self.status["host_key_fingerprints"] = self.host_keys()
+        self.status["applied_at"] = time.time()
+        self.status["state"] = "ok" if not self.status["errors"] else "error"
+        self._write_status()
+        return self.status
+
+    # --- secrets
+    def _secrets(self, state: dict, policy: dict) -> dict[str, str]:
+        try:
+            data = load_json(self.fs, SECRETS) or {}
+        except (ValueError, Refused):
+            self.status["errors"].append("secrets file unreadable; passwords not applied")
+            return {}
+        out = {}
+        users = {a["user"] for a in state["accounts"]}
+        for user, value in (data.get("passwords") or {}).items():
+            if user in users and value is not None:
+                try:
+                    out[user] = check_password(value)
+                except Refused as exc:
+                    self.status["errors"].append(f"{user}: {exc}")
+        return out
+
+    def _consume_secrets(self) -> None:
+        if self.fs.exists(SECRETS):
+            self.fs.remove(SECRETS)
+
+    # --- accounts
+    def existing_users(self, prefix: str) -> dict[str, list[str]]:
+        result = self.runner.run(["getent", "passwd"], check=False)
+        users = {}
+        for line in (result.stdout or "").splitlines():
+            name = line.split(":", 1)[0]
+            if name.startswith(prefix) and ACCOUNT_RE.fullmatch(name[len(prefix):]):
+                users[name] = []
+        return users
+
+    def accounts(self, state: dict, policy: dict, secrets: dict[str, str]) -> None:
+        prefix = policy["prefix"]
+        existing = self.existing_users(prefix)
+        enabled = {p for p in ("sftp", "smb") if state["servers"][p]["enabled"]}
+        smb_permitted = "smb" in policy["protocols"]
+        wanted = {}
+        for account in state["accounts"]:
+            system = [p for p in account["protocols"] if p in ("sftp", "smb") and p in policy["protocols"]]
+            if system:
+                wanted[account["user"]] = (account, system)
+        for user, (account, system) in wanted.items():
+            groups = [policy["sftp_group"] if p == "sftp" else policy["smb_group"] for p in system]
+            if user not in existing:
+                self.runner.run(["useradd", "--system", "--no-create-home", "--home-dir", CHROOT, "--shell",
+                                 "/sbin/nologin", "--gid", policy["user"], "--groups", ",".join(groups), user])
+            else:
+                self.runner.run(["usermod", "--groups", ",".join(groups), user])
+            password = secrets.get(user)
+            if password is not None:
+                # The system password is only for SFTP; Samba keeps its own NT hash (passdb), so an SMB-only account
+                # never gets a usable system password and cannot log in over SSH (not even for port forwarding).
+                if "sftp" in system:
+                    self.runner.run(["chpasswd"], stdin=f"{user}:{password}\n")
+                if "smb" in system:
+                    self.runner.run(["smbpasswd", "-s", "-a", user], stdin=f"{password}\n{password}\n")
+            ssh_active = not account["locked"] and "sftp" in system and "sftp" in enabled
+            smb_active = not account["locked"] and "smb" in system and "smb" in enabled
+            if ssh_active:
+                self.runner.run(["usermod", "--expiredate", "", user])
+                self.runner.run(["usermod", "-U", user], check=False)   # fails harmlessly for key-only accounts
+            else:   # locked AND expired: an expired account is refused for keys too
+                self.runner.run(["usermod", "-L", "--expiredate", "1", user])
+            if "smb" in system:
+                self.runner.run(["smbpasswd", "-e" if smb_active else "-d", user], check=False)
+            elif smb_permitted:
+                self.runner.run(["smbpasswd", "-x", user], check=False)
+            active = ssh_active or smb_active
+            keys = "".join(k + "\n" for k in account["keys"])
+            if keys:
+                self.fs.mkdir(KEYS_DIR, 0o755)
+                self.fs.write(f"{KEYS_DIR}/{user}", keys, 0o644)
+            else:
+                self.fs.remove(f"{KEYS_DIR}/{user}")
+            self.status["accounts"][user] = {"exists": True, "locked": not active, "protocols": system}
+        for user in existing:
+            if user in wanted:
+                continue
+            if smb_permitted:
+                self.runner.run(["smbpasswd", "-x", user], check=False)
+            self.runner.run(["userdel", user])
+            self.fs.remove(f"{KEYS_DIR}/{user}")
+        for name in self.fs.listdir(KEYS_DIR):
+            if name.startswith(prefix) and name not in wanted:
+                self.fs.remove(f"{KEYS_DIR}/{name}")
+
+    # --- SFTP
+    def sftp(self, state: dict, policy: dict) -> None:
+        if "sftp" not in policy["protocols"]:
+            self.status["servers"]["sftp"] = {"state": "not permitted"}
+            return
+        enabled = state["servers"]["sftp"]["enabled"]
+        previous = self.fs.read(SSHD_DROPIN)
+        if enabled:
+            self.fs.mkdir(CHROOT, 0o755)
+            self.fs.mkdir(CHROOT_INBOX, 0o755)
+            if self.fs.write(MOUNT_UNIT, render_mount(policy)):
+                self.runner.run(["systemctl", "daemon-reload"])
+            self.runner.run(["systemctl", "enable", "--now", MOUNT_UNIT_NAME])
+            changed = self.fs.write(SSHD_DROPIN, render_sshd(state, policy), 0o600)
+        else:
+            changed = self.fs.remove(SSHD_DROPIN)
+        if changed:
+            check = self.runner.run(["sshd", "-t"], check=False)
+            if check.returncode != 0:
+                if previous is None:
+                    self.fs.remove(SSHD_DROPIN)
+                else:
+                    self.fs.write(SSHD_DROPIN, previous, 0o600)
+                raise RuntimeError(f"sshd -t refused the configuration: {(check.stderr or '').strip()[:300]}")
+            self.runner.run(["systemctl", "reload", "sshd"])
+        if not enabled:
+            if self.fs.exists(MOUNT_UNIT):
+                self.runner.run(["systemctl", "disable", "--now", MOUNT_UNIT_NAME], check=False)
+                self.fs.remove(MOUNT_UNIT)
+                self.runner.run(["systemctl", "daemon-reload"])
+        self.status["servers"]["sftp"] = {"state": "running" if enabled else "off"}
+
+    # --- SMB
+    def smb(self, state: dict, policy: dict) -> None:
+        if "smb" not in policy["protocols"]:
+            self.status["servers"]["smb"] = {"state": "not permitted"}
+            return
+        enabled = state["servers"]["smb"]["enabled"]
+        owned = policy["manage"]["smb"]
+        if not enabled and not self.fs.exists(SMB_SHARE):
+            self.status["servers"]["smb"] = {"state": "off"}
+            return
+        saved = {path: self.fs.read(path) for path in (SMB_SHARE, SMB_GLOBAL, SMB_MAIN)}
+        changed = self.fs.write(SMB_SHARE, render_smb_share(state, policy))
+        if owned:
+            changed |= self.fs.write(SMB_GLOBAL, render_smb_global())
+        changed |= self.fs.write(SMB_MAIN, ensure_smb_includes(saved[SMB_MAIN], owned))
+        check = self.runner.run(["testparm", "-s"], check=False)
+        if check.returncode != 0:
+            for path, text in saved.items():
+                if text is None:
+                    self.fs.remove(path)
+                else:
+                    self.fs.write(path, text)
+            raise RuntimeError(f"testparm refused the configuration: {(check.stderr or '').strip()[:300]}")
+        if enabled:
+            # smbd may only write files labelled samba_share_t (SELinux enforcing); unconfined writers are unaffected.
+            self.selinux_label(policy["inbox"])
+            if owned:
+                self.runner.run(["systemctl", "enable", "--now", "smb"])
+            if changed:
+                self.runner.run(["systemctl", "reload", "smb"], check=False)
+        elif owned:
+            self.runner.run(["systemctl", "disable", "--now", "smb"], check=False)
+        elif changed:
+            self.runner.run(["systemctl", "reload", "smb"], check=False)
+        self.status["servers"]["smb"] = {"state": "running" if enabled else "off"}
+
+    def selinux_label(self, inbox: str) -> None:
+        if self.runner.run(["selinuxenabled"], check=False).returncode != 0:
+            return
+        spec = f"{inbox}(/.*)?"
+        listed = self.runner.run(["semanage", "fcontext", "-l", "-C"], check=False).stdout or ""
+        if spec not in listed:
+            self.runner.run(["semanage", "fcontext", "-a", "-t", "samba_share_t", spec])
+        self.runner.run(["restorecon", "-R", inbox])
+
+    # --- NFS
+    def nfs(self, state: dict, policy: dict) -> None:
+        if "nfs" not in policy["protocols"]:
+            self.status["servers"]["nfs"] = {"state": "not permitted"}
+            return
+        enabled = state["servers"]["nfs"]["enabled"]
+        owned = policy["manage"]["nfs"]
+        if enabled:
+            self.fs.mkdir("/etc/exports.d", 0o755)
+            changed = self.fs.write(EXPORTS, render_exports(state, policy))
+            if owned:
+                self.runner.run(["systemctl", "enable", "--now", "nfs-server"])
+        else:
+            changed = self.fs.remove(EXPORTS)
+        if changed or enabled:
+            result = self.runner.run(["exportfs", "-ra"], check=False)
+            if result.returncode != 0:
+                self.fs.remove(EXPORTS)
+                self.runner.run(["exportfs", "-ra"], check=False)
+                raise RuntimeError(f"exportfs refused the export: {(result.stderr or '').strip()[:300]}")
+        if not enabled and owned:
+            self.runner.run(["systemctl", "disable", "--now", "nfs-server"], check=False)
+        self.status["servers"]["nfs"] = {"state": "running" if enabled else "off"}
+
+    # --- firewall
+    def firewall(self, state: dict, policy: dict) -> None:
+        if policy["firewall"] == "off":
+            self.status["firewall"] = {"state": "off", "message": "firewall changes are off in the policy"}
+            return
+        running = self.runner.run(["firewall-cmd", "--state"], check=False)
+        if running.returncode != 0:
+            self.status["firewall"] = {"state": "inactive", "message": (
+                "firewalld is not running: these ports are reachable from every network that can reach the host; "
+                "per-protocol allow lists still apply")}
+            return
+        services = {"sftp": ["ssh"], "ftp": ["ftp"], "smb": ["samba"], "nfs": ["nfs"]}
+        listed = self.runner.run(["firewall-cmd", "--permanent", "--list-rich-rules"], check=False).stdout or ""
+        ours = {line.strip() for line in listed.splitlines() if "streamscope" in line or 'value="si-' in line}
+        wanted = set()
+        for proto, item in state["servers"].items():
+            if not item["enabled"]:
+                continue
+            for net in item["networks"]:
+                family = "ipv4" if net.version == 4 else "ipv6"
+                for service in services[proto]:
+                    wanted.add(f'rule family="{family}" source address="{net}" service name="{service}" '
+                               f'log prefix="si-{proto}" level="debug" limit value="1/m" accept')
+                if proto == "ftp":
+                    ports = item["options"]["passive_ports"]
+                    wanted.add(f'rule family="{family}" source address="{net}" port port="{ports[0]}-{ports[1]}" '
+                               f'protocol="tcp" log prefix="si-ftp-pasv" level="debug" limit value="1/m" accept')
+        current = {r for r in ours if 'prefix="si-' in r}
+        for rule in current - wanted:
+            self.runner.run(["firewall-cmd", "--permanent", f"--remove-rich-rule={rule}"], check=False)
+        for rule in wanted - current:
+            self.runner.run(["firewall-cmd", "--permanent", f"--add-rich-rule={rule}"])
+        if current != wanted:
+            self.runner.run(["firewall-cmd", "--reload"])
+        self.status["firewall"] = {"state": "active", "message": f"{len(wanted)} firewalld rules applied"}
+
+    # --- status
+    def host_keys(self) -> list[str]:
+        out = []
+        for name in self.fs.listdir(SSH_HOST_KEYS):
+            if name.startswith("ssh_host_") and name.endswith("_key.pub"):
+                text = self.fs.read(f"{SSH_HOST_KEYS}/{name}") or ""
+                fp = fingerprint_pub(text.strip())
+                if fp:
+                    out.append(fp)
+        return out
+
+    def _write_status(self) -> None:
+        self.fs.mkdir(STATUS_DIR, 0o755)
+        self.fs.write(STATUS, json.dumps(self.status, indent=1, sort_keys=True, default=str), 0o644)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--root", default="/", help="prefix for every path (tests, dry runs)")
+    parser.add_argument("--dry-run", action="store_true", help="print commands instead of running them")
+    parser.add_argument("--disable-all", action="store_true", help="turn every protocol off and remove accounts")
+    parser.add_argument("--version", action="version", version=HELPER_VERSION)
+    args = parser.parse_args(argv)
+    if args.root == "/" and not args.dry_run and os.geteuid() != 0:
+        print("must run as root (systemd unit streamscope-upload-servers.service)", file=sys.stderr)
+        return 2
+    os.umask(0o022)
+    fs = Fs(args.root)
+    runner: Runner = DryRunner() if args.dry_run else Runner()
+    fs.mkdir(STATUS_DIR, 0o755)
+    with open(fs.real(LOCK), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        status = Helper(fs, runner, args.disable_all).run()
+    if args.dry_run:
+        for command in runner.commands:
+            print("would run:", " ".join(command))
+        for path in fs.written:
+            print("wrote:", path)
+    print(json.dumps({k: status.get(k) for k in ("state", "error", "generation", "servers", "errors")}))
+    return 0 if status.get("state") == "ok" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

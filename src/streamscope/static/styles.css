@@ -3573,3 +3573,134 @@ nav.subnav {
     padding: 8px 10px;
   }
 }
+
+/* Admin > Upload servers and File sources (cycle 20 W5/W9): variables only */
+.us-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr));
+  gap: 12px;
+  margin: 12px 0;
+}
+.us-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 12px 14px;
+  min-width: 0;
+}
+.us-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.us-card h4 {
+  margin: 0;
+  font-size: 15px;
+}
+.us-card label {
+  margin: 8px 0;
+}
+.us-switch {
+  margin: 0 0 0 auto !important;
+  gap: 6px;
+}
+.us-endpoint {
+  margin: 8px 0 4px;
+  overflow-wrap: anywhere;
+}
+.us-prints {
+  margin: 4px 0;
+  padding-left: 18px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.us-warn {
+  margin: 6px 0;
+  color: var(--warn-ink);
+  font-size: 12px;
+}
+.us-error,
+#uploads-error,
+#sources-error {
+  color: var(--red);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+#uploads-error:empty,
+#sources-error:empty,
+.us-error:empty {
+  display: none;
+}
+.us-card-actions,
+.us-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.us-card-actions {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.us-row-actions button {
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.us-inbox {
+  max-width: 860px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.us-inbox p {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.us-bar {
+  height: 8px;
+  min-width: 80px;
+  background: var(--meter-bg);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.us-bar span {
+  display: block;
+  height: 100%;
+  background: var(--blue-fill);
+}
+.us-protocols {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 12px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.us-protocols legend {
+  font-size: 12px;
+  font-weight: 600;
+}
+.us-protocols label {
+  margin: 4px 0;
+}
+#source-test-result {
+  overflow-wrap: anywhere;
+}
+.ingest-browse-dialog {
+  width: min(820px, calc(100% - 24px));
+}
+.ingest-browse-list {
+  max-height: 50vh;
+  overflow: auto;
+}
+.link-btn {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--blue);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}

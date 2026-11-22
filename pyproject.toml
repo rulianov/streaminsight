@@ -9,6 +9,12 @@ description = "Linux multi-stream MPEG-TS monitoring and analysis service"
 requires-python = ">=3.11"
 dependencies = ["xlrd>=2.0.1,<3", "xlwt>=1.3,<2", "openpyxl>=3.1.5,<4", "defusedxml>=0.7.1,<1", "psutil>=6,<8", "numpy>=1.26,<3", "srt>=3.5,<4"]
 
+[project.optional-dependencies]
+# cycle 20 W5: remote file sources (SFTP, SMB); FTP/FTPS and mounted folders need nothing extra
+ingest = ["paramiko>=3.4,<6", "smbprotocol>=1.15,<2"]
+# cycle 20 W9: the FTPS upload server (pyftpdlib child of the app); SFTP/SMB/NFS servers are system daemons
+upload-servers = ["pyftpdlib>=2,<3", "pyOpenSSL>=24"]
+
 [project.scripts]
 streamscope = "streamscope.app:main"
 streaminsight = "streamscope.app:main"

@@ -1,0 +1,35 @@
+# In-place share over SMB (needs the optional platform add-on csi-driver-smb, INSTALL_SMB_CSI in deploy/platform/site.env,
+# a serial platform change made by the main session). READ-ONLY static PV + PVC for remoteMedia.
+# The credentials Secret is created by the admin (never in git):
+#   kubectl -n streaminsight-ingest create secret generic remote-smb-creds --from-literal=username=... --from-literal=password=...
+# Check the driver's deploy/example/pv-smb.yaml at install time (https://github.com/kubernetes-csi/csi-driver-smb).
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: remote-smb-masters
+spec:
+  capacity: { storage: 10Ti }
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  mountOptions: [ro, dir_mode=0555, file_mode=0444, vers=3.0, seal]
+  csi:
+    driver: smb.csi.k8s.io
+    readOnly: true
+    volumeHandle: fileserver.example/masters##remote-smb-masters
+    volumeAttributes:
+      source: //fileserver.example/masters
+    nodeStageSecretRef:
+      name: remote-smb-creds
+      namespace: streaminsight-ingest
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: remote-smb-masters
+  namespace: streaminsight-ingest
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: remote-smb-masters
+  resources:
+    requests: { storage: 10Ti }

@@ -199,10 +199,14 @@ const ADMIN_VIEWS = {
   inputs: 'admin-inputs',
   maintenance: 'admin-maintenance',
   server: 'admin-server',
+  uploads: 'admin-uploads',
+  sources: 'admin-sources',
 };
 const ADMIN_LOADERS = {
   'admin-inputs': () => loadAdminInputs(),
   'admin-server': () => loadAdminServer(),
+  'admin-uploads': () => loadAdminUploads(),
+  'admin-sources': () => loadAdminSources(),
 };
 const adminSectionOf = (view) =>
   Object.keys(ADMIN_VIEWS).find((key) => ADMIN_VIEWS[key] === view);
@@ -7819,6 +7823,443 @@ $('#admin-reset-filters').onclick = () => {
   resetAlarmView();
   toast('Saved view filters cleared');
 };
+
+/* ------------------------------------------------------------ Admin: upload servers and file sources (cycle 20 W5/W9)
+   Upload servers: /api/upload-servers*, /api/inbox*. File sources: /api/ingest/*. Secrets are write-only: the API answers
+   password_set / private_key_set, never a value; a blank secret field keeps the stored one. Polled every 5 s only while
+   one of these two sections is open (not from refresh()). */
+const US_LABELS = {sftp: 'SFTP', ftp: 'FTPS / FTP', smb: 'SMB', nfs: 'NFS'};
+const US_STATE = {running: 'ok', applying: 'warn', error: 'bad', off: 'muted-pill', 'not permitted': 'muted-pill'};
+const TR_STATE = {complete: 'ok', running: 'ok', queued: 'muted-pill', waiting: 'warn', paused: 'muted-pill',
+  conflict: 'warn', failed: 'bad', cancelled: 'muted-pill'};
+const INBOX_STATE = {receiving: 'muted-pill', settling: 'warn', ready: 'ok', moved: 'ok', conflict: 'warn', failed: 'bad'};
+const US = {data: null, timer: null, editing: null};
+const ING = {caps: null, sources: [], browse: null, editing: null};
+const jsonReq = (method, body) => ({method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body ?? {})});
+const csvList = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+const lineList = (v) => String(v || '').split('\n').map((s) => s.trim()).filter(Boolean);
+function copyText(text) {
+  if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast('Copied'), () => toast(text));
+  else toast(text);
+}
+function adminPoll() {
+  clearTimeout(US.timer);
+  US.timer = setTimeout(() => {
+    if ($('#admin-uploads').classList.contains('active')) loadAdminUploads(true);
+    else if ($('#admin-sources').classList.contains('active')) loadIngestTransfers(true);
+  }, 5000);
+}
+$$('#upload-account-dialog [data-close], #ingest-source-dialog [data-close], #ingest-browse-dialog [data-close]').forEach(
+  (b) => (b.onclick = () => b.closest('dialog').close()),
+);
+
+/* --- upload servers */
+async function loadAdminUploads(poll = false) {
+  try {
+    const [data, inbox] = await Promise.all([api('/api/upload-servers'), api('/api/inbox')]);
+    US.data = data;
+    $('#uploads-error').textContent = '';
+    renderUploadServers(data, poll);
+    renderUploadAccounts(data.accounts);
+    renderInbox(data.inbox, inbox.files, poll);
+  } catch (error) {
+    $('#uploads-error').textContent = 'Upload servers unavailable: ' + error.message;
+  }
+  adminPoll();
+}
+function renderUploadServers(data, poll) {
+  const helper = data.helper;
+  const box = $('#uploads-helper');
+  box.classList.toggle('hidden', helper.installed && helper.compatible);
+  box.innerHTML = !helper.installed
+    ? `<span class="muted-text"><b>The system helper is not installed.</b> SFTP, SMB and NFS need a one-time install by an
+       administrator (as root): <span class="mono">${esc(helper.install_command)}</span>. FTPS works without it.</span>`
+    : `<span class="muted-text"><b>Helper version ${esc(helper.version)} is not supported.</b> Reinstall it from this
+       release: <span class="mono">${esc(helper.install_command)}</span></span>`;
+  const cards = $('#uploads-servers');
+  const editing = cards.contains(document.activeElement) || cards.querySelector('.us-card[data-dirty]');
+  if (poll && editing) {
+    for (const [proto, s] of Object.entries(data.servers)) {
+      const chip = cards.querySelector(`.us-card[data-proto="${proto}"] .us-state`);
+      if (chip) chip.outerHTML = `<span class="pill us-state ${US_STATE[s.state] || 'muted-pill'}">${esc(s.state)}</span>`;
+    }
+    return;
+  }
+  cards.innerHTML = Object.entries(data.servers).map(([proto, s]) => {
+    const blocked = s.state === 'not permitted';
+    const o = s.options || {};
+    const ep = s.endpoint || {};
+    let options = '';
+    if (proto === 'sftp')
+      options = `<label class="check"><input type="checkbox" data-k="password_auth" ${o.password_auth !== false ? 'checked' : ''}> Allow passwords (keys always work)</label>`;
+    if (proto === 'ftp')
+      options = `<label class="check"><input type="checkbox" data-k="plain_allowed" ${o.plain_allowed ? 'checked' : ''}> Also allow plain FTP (clear text)</label>
+        <div class="field-row"><label>Control port<input data-k="port" type="number" min="1" max="65535" value="${esc(o.port || 21)}"></label>
+        <label>Passive ports<input data-k="passive" value="${esc((o.passive_ports || []).join('-'))}" placeholder="50000-50049"></label></div>
+        <div class="field-row">
+        <label>Public address (NAT)<input data-k="masquerade" value="${esc(o.masquerade_address || '')}" placeholder="optional IPv4"></label></div>`;
+    if (proto === 'smb')
+      options = `<label>Encryption<select data-k="encrypt"><option value="desired" ${o.encrypt !== 'required' ? 'selected' : ''}>When the client supports it</option><option value="required" ${o.encrypt === 'required' ? 'selected' : ''}>Required (SMB 3 clients only)</option></select></label>`;
+    const prints = [
+      ...(ep.host_key_fingerprints || []).map((f) => `<li class="mono">${esc(f)}</li>`),
+      ...(ep.tls_fingerprint ? [`<li class="mono">TLS ${esc(ep.tls_fingerprint)}</li>`] : []),
+    ].join('');
+    return `<article class="us-card" data-proto="${proto}">
+      <div class="us-card-head"><h4>${US_LABELS[proto]}</h4><span class="pill us-state ${US_STATE[s.state] || 'muted-pill'}">${esc(s.state)}</span>
+        <label class="check us-switch"><input type="checkbox" data-k="enabled" ${s.enabled ? 'checked' : ''} ${blocked ? 'disabled' : ''}> Enabled</label></div>
+      <p class="us-endpoint"><span class="mono">${esc(ep.url || '')}</span> <button type="button" class="icon" data-copy="${esc(ep.url || '')}" title="Copy address" aria-label="Copy ${US_LABELS[proto]} address">⧉</button></p>
+      ${prints ? `<ul class="us-prints">${prints}</ul>` : ''}
+      ${(s.warnings || []).map((w) => `<p class="us-warn">${esc(w)}</p>`).join('')}
+      <label>Allowed client networks (CIDR, comma separated)<input data-k="networks" value="${esc((s.allowed_networks || []).join(', '))}" placeholder="${proto === 'nfs' ? 'required, e.g. 192.0.2.0/24' : 'empty = every network the administrator allows'}"></label>
+      ${options}
+      ${s.firewall ? `<p class="muted-text">${esc(s.firewall)}</p>` : ''}
+      ${s.error ? `<p class="us-error">${esc(s.error)}</p>` : ''}
+      <div class="us-card-actions"><button type="button" data-save ${blocked ? 'disabled' : ''}>Save ${US_LABELS[proto]}</button></div>
+    </article>`;
+  }).join('');
+  cards.querySelectorAll('[data-copy]').forEach((b) => (b.onclick = () => copyText(b.dataset.copy)));
+  cards.querySelectorAll('.us-card').forEach((card) => {
+    card.oninput = () => (card.dataset.dirty = '1');
+    card.querySelector('[data-save]').onclick = () => saveUploadServer(card);
+  });
+}
+async function saveUploadServer(card) {
+  const proto = card.dataset.proto;
+  const k = (key) => card.querySelector(`[data-k="${key}"]`);
+  const body = {enabled: k('enabled').checked, allowed_networks: csvList(k('networks').value), options: {}};
+  if (proto === 'sftp') body.options.password_auth = k('password_auth').checked;
+  if (proto === 'smb') body.options.encrypt = k('encrypt').value;
+  if (proto === 'ftp') {
+    const ports = k('passive').value.split('-').map((p) => parseInt(p, 10));
+    body.options = {plain_allowed: k('plain_allowed').checked, masquerade_address: k('masquerade').value.trim(), port: +k('port').value || 21,
+      passive_ports: ports.length === 2 ? ports : ports.concat(ports)};
+  }
+  try {
+    const result = await api('/api/upload-servers/' + proto, jsonReq('PUT', body));
+    delete card.dataset.dirty;
+    toast(`${US_LABELS[proto]}: ${result.state}`);
+    loadAdminUploads();
+  } catch (error) {
+    $('#uploads-error').textContent = `${US_LABELS[proto]}: ${error.message}`;
+  }
+}
+function renderUploadAccounts(accounts) {
+  $('#upload-accounts tbody').innerHTML = accounts.length
+    ? accounts.map((a) => `<tr><td class="mono">${esc(a.name)}</td><td>${a.protocols.map((p) => esc(p.toUpperCase())).join(', ')}</td>
+      <td>${a.password_set ? 'password' : ''}${a.password_set && a.keys.length ? ' + ' : ''}${a.keys.length ? `${a.keys.length} SSH key${a.keys.length > 1 ? 's' : ''}` : ''}</td>
+      <td>${esc([a.default_role, ...(a.default_tags || []), a.subfolder ? 'folder ' + a.subfolder : ''].filter(Boolean).join(' · ') || '—')}</td>
+      <td>${a.locked ? pill('locked', 'muted-pill') : pill('active', 'ok')}</td>
+      <td class="us-row-actions"><button type="button" data-edit="${esc(a.name)}">Edit</button><button type="button" data-del="${esc(a.name)}">Delete</button></td></tr>`).join('')
+    : '<tr><td colspan="6" class="muted-text">No upload accounts yet.</td></tr>';
+  $$('#upload-accounts [data-edit]').forEach((b) => (b.onclick = () => openUploadAccount(accounts.find((a) => a.name === b.dataset.edit))));
+  $$('#upload-accounts [data-del]').forEach((b) => (b.onclick = () => uploadAccountDelete(b.dataset.del)));
+}
+function openUploadAccount(account) {
+  const form = $('#upload-account-form');
+  form.reset();
+  US.editing = account || null;
+  $('#upload-account-title').textContent = account ? `Edit ${account.name}` : 'Add upload account';
+  form.name.value = account?.name || '';
+  form.name.readOnly = !!account;
+  form.password.placeholder = account?.password_set ? 'leave blank to keep' : '8-128 characters';
+  form.ssh_keys.placeholder = account?.keys.length ? `${account.keys.length} key(s) stored; paste all keys to replace them` : 'ssh-ed25519 AAAA… user@host';
+  $$('#upload-account-form [name="protocols"]').forEach((c) => (c.checked = (account?.protocols || ['sftp']).includes(c.value)));
+  form.default_role.value = account?.default_role || '';
+  form.default_tags.value = (account?.default_tags || []).join(', ');
+  form.subfolder.value = account?.subfolder || '';
+  form.locked.checked = !!account?.locked;
+  $('#upload-account-error').textContent = '';
+  $('#upload-account-dialog').showModal();
+}
+$('#upload-account-add').onclick = () => openUploadAccount(null);
+$('#upload-account-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const body = {protocols: $$('#upload-account-form [name="protocols"]:checked').map((c) => c.value),
+    default_role: form.default_role.value, default_tags: csvList(form.default_tags.value),
+    subfolder: form.subfolder.value.trim(), locked: form.locked.checked};
+  if (form.password.value) body.password = form.password.value;
+  if (form.ssh_keys.value.trim() || !US.editing) body.ssh_keys = lineList(form.ssh_keys.value);
+  try {
+    if (US.editing) await api('/api/upload-servers/accounts/' + encodeURIComponent(US.editing.name), jsonReq('PUT', body));
+    else await api('/api/upload-servers/accounts', jsonReq('POST', {name: form.name.value.trim(), ...body}));
+    form.password.value = '';
+    $('#upload-account-dialog').close();
+    loadAdminUploads();
+  } catch (error) {
+    $('#upload-account-error').textContent = error.message;
+  }
+};
+async function uploadAccountDelete(name) {
+  if (!confirm(`Delete upload account ${name}? Its system user is removed; files it uploaded stay.`)) return;
+  try {
+    await api('/api/upload-servers/accounts/' + encodeURIComponent(name), {method: 'DELETE'});
+    loadAdminUploads();
+  } catch (error) {
+    $('#uploads-error').textContent = error.message;
+  }
+}
+function renderInbox(inbox, files, poll) {
+  const pct = inbox.quota_bytes ? Math.min(100, (100 * (inbox.used_bytes || 0)) / inbox.quota_bytes) : 0;
+  $('#uploads-inbox').innerHTML = `<p class="mono">${esc(inbox.path)}</p>
+    <div class="us-bar" role="img" aria-label="Inbox usage ${pct.toFixed(0)} percent"><span style="width:${pct.toFixed(1)}%"></span></div>
+    <p class="muted-text">${fmtBytes(inbox.used_bytes || 0)} of ${fmtBytes(inbox.quota_bytes)} used</p>
+    ${inbox.closed ? `<p class="us-error">Inbox closed: ${esc(inbox.reason || 'quota')}. Uploads are refused until usage drops below 90 %.</p>` : ''}`;
+  const form = $('#uploads-inbox-form');
+  if (!(poll && form.contains(document.activeElement))) {
+    $('#inbox-quota').value = Math.round(inbox.quota_bytes / 2 ** 30);
+    $('#inbox-quiet').value = inbox.quiet_s;
+    $('#inbox-auto-move').checked = !!inbox.auto_move;
+  }
+  $('#inbox-files tbody').innerHTML = files.length
+    ? files.map((f) => `<tr><td><span class="mono">${esc(f.name)}</span>${f.error ? `<br><span class="us-error">${esc(f.error)}</span>` : ''}${f.warning ? `<br><span class="muted-text">${esc(f.warning)}</span>` : ''}</td>
+      <td>${fmtBytes(f.size)}</td><td>${pill(f.state, INBOX_STATE[f.state] || 'muted-pill')}</td>
+      <td>${esc([f.protocol, f.account].filter(Boolean).join(' · ') || '—')}</td>
+      <td class="us-row-actions">${['ready', 'conflict'].includes(f.state) ? `<button type="button" data-move="pq-references" data-path="${esc(f.path)}">To references</button><button type="button" data-move="pq-outputs" data-path="${esc(f.path)}">To outputs</button>` : ''}</td></tr>`).join('')
+    : '<tr><td colspan="5" class="muted-text">The inbox is empty.</td></tr>';
+  $$('#inbox-files [data-move]').forEach((b) => (b.onclick = () => inboxMove(b.dataset.path, b.dataset.move)));
+}
+async function inboxMove(path, target, name) {
+  try {
+    await api('/api/inbox/move', jsonReq('POST', {path, target, ...(name ? {name} : {})}));
+    loadAdminUploads();
+  } catch (error) {
+    const fresh = /already exists/.test(error.message) && prompt(`${error.message}. New name:`, path.split('/').pop());
+    if (fresh) return inboxMove(path, target, fresh);
+    $('#uploads-error').textContent = error.message;
+  }
+}
+$('#uploads-inbox-form').onsubmit = async (event) => {
+  event.preventDefault();
+  try {
+    await api('/api/upload-servers/inbox', jsonReq('PUT', {quota_bytes: Math.round(+$('#inbox-quota').value * 2 ** 30),
+      quiet_s: Math.round(+$('#inbox-quiet').value), auto_move: $('#inbox-auto-move').checked}));
+    toast('Inbox settings saved');
+    loadAdminUploads();
+  } catch (error) {
+    $('#uploads-error').textContent = error.message;
+  }
+};
+$('#admin-uploads-refresh').onclick = () => loadAdminUploads();
+
+/* --- file sources */
+async function loadAdminSources() {
+  try {
+    const [caps, list] = await Promise.all([api('/api/ingest/capabilities'), api('/api/ingest/sources')]);
+    ING.caps = caps;
+    ING.sources = list.sources;
+    $('#sources-error').textContent = caps.enabled ? '' : 'File sources are turned off on this server (ingest_enabled in config.json).';
+    const missing = Object.entries(caps.types).filter(([, t]) => !t.available).map(([k, t]) => `${k.toUpperCase()}: ${t.reason}`);
+    $('#sources-caps').textContent = `Mounted folders must be below ${caps.folder_prefixes.join(', ')}. Servers must be in ${caps.allowed_networks.join(', ')}.` +
+      (missing.length && caps.enabled ? ` Not available: ${missing.join('; ')}.` : '');
+    $('#ingest-source-add').disabled = !caps.enabled;
+    renderIngestSources();
+  } catch (error) {
+    $('#sources-error').textContent = 'File sources unavailable: ' + error.message;
+  }
+  loadIngestTransfers();
+}
+function sourceWhere(s) {
+  if (s.type === 'folder') return s.path + (s.mode === 'in_place' ? ' (in place)' : '');
+  return `${s.username ? s.username + '@' : ''}${s.host}:${s.port}${s.type === 'smb' ? '/' + s.share : ''}${s.base_path ? ' ' + s.base_path : ''}`;
+}
+function renderIngestSources() {
+  const rows = ING.sources;
+  $('#ingest-sources tbody').innerHTML = rows.length
+    ? rows.map((s) => `<tr><td>${esc(s.name)}<br><span class="mono muted-text">${esc(s.id)}</span></td><td>${esc(s.type.toUpperCase())}</td>
+      <td class="mono">${esc(sourceWhere(s))}</td>
+      <td>${s.enabled ? pill('enabled', 'ok') : pill('disabled', 'muted-pill')}${s.available ? '' : ' ' + pill('library missing', 'bad')}${(s.warnings || []).map((w) => `<br><span class="us-warn">${esc(w)}</span>`).join('')}</td>
+      <td class="us-row-actions"><button type="button" data-act="test" data-id="${esc(s.id)}">Test</button><button type="button" data-act="browse" data-id="${esc(s.id)}" ${s.enabled ? '' : 'disabled'}>Browse</button><button type="button" data-act="edit" data-id="${esc(s.id)}">Edit</button><button type="button" data-act="${s.enabled ? 'disable' : 'enable'}" data-id="${esc(s.id)}">${s.enabled ? 'Disable' : 'Enable'}</button><button type="button" data-act="delete" data-id="${esc(s.id)}">Delete</button></td></tr>`).join('')
+    : '<tr><td colspan="5" class="muted-text">No file sources yet.</td></tr>';
+  $$('#ingest-sources [data-act]').forEach((b) => (b.onclick = () => ingestSourceAction(b.dataset.act, b.dataset.id)));
+}
+async function ingestSourceAction(act, id) {
+  const source = ING.sources.find((s) => s.id === id);
+  const out = $('#source-test-result');
+  try {
+    if (act === 'edit') return openIngestSource(source);
+    if (act === 'browse') return openIngestBrowse(source, '');
+    if (act === 'delete') {
+      if (!confirm(`Delete source ${source.name}? Its waiting transfers are cancelled; imported files stay.`)) return;
+      await api('/api/ingest/sources/' + encodeURIComponent(id), {method: 'DELETE'});
+    } else if (act === 'enable' || act === 'disable') {
+      await api(`/api/ingest/sources/${encodeURIComponent(id)}/${act}`, jsonReq('POST'));
+    } else if (act === 'test') {
+      out.textContent = `Testing ${source.name}…`;
+      const r = await api(`/api/ingest/sources/${encodeURIComponent(id)}/test`, jsonReq('POST'));
+      out.innerHTML = `${esc(source.name)}: ${r.ok ? 'connected' : 'failed'}${r.latency_ms != null ? ` in ${r.latency_ms} ms` : ''}${r.banner ? ` · ${esc(r.banner)}` : ''}${r.free != null ? ` · ${fmtBytes(r.free)} free` : ''}${r.error ? ` · ${esc(r.error)}` : ''}` +
+        (r.fingerprint && source.type === 'sftp' && !r.host_key_matches ? `<br>Server host key <b>${esc(r.fingerprint)}</b> <button type="button" id="accept-host-key">Accept this key</button>` : '');
+      const accept = $('#accept-host-key');
+      if (accept) accept.onclick = async () => {
+        await api('/api/ingest/sources/' + encodeURIComponent(id), jsonReq('PUT', {host_key: r.fingerprint}));
+        out.textContent = `Host key accepted for ${source.name}.`;
+        loadAdminSources();
+      };
+      return;
+    }
+    loadAdminSources();
+  } catch (error) {
+    out.textContent = `${source.name}: ${error.message}`;
+  }
+}
+function ingestTypeFields() {
+  const type = $('#ingest-type').value;
+  $$('#ingest-source-form [data-types]').forEach((el) => el.classList.toggle('hidden', !el.dataset.types.split(' ').includes(type)));
+  $('#ingest-source-warning').textContent = type === 'ftp' ? 'Plain FTP sends the user name and password in clear text.' : '';
+}
+$('#ingest-type').onchange = ingestTypeFields;
+function openIngestSource(source) {
+  const form = $('#ingest-source-form');
+  form.reset();
+  ING.editing = source || null;
+  $('#ingest-source-title').textContent = source ? `Edit ${source.name}` : 'Add file source';
+  $('#ingest-target').innerHTML = (ING.caps?.targets || []).map((t) => `<option value="${esc(t.id)}">${esc(t.label)}</option>`).join('');
+  const s = source || {type: 'sftp', enabled: true, include: ING.caps?.default_include || [], watch: {}};
+  for (const key of ['name', 'host', 'share', 'base_path', 'username', 'domain', 'host_key', 'ca_pem', 'path'])
+    form[key].value = s[key] || '';
+  form.type.value = s.type;
+  form.type.disabled = !!source;
+  form.port.value = s.port || '';
+  form.mode.value = s.mode || 'in_place';
+  form.default_target.value = s.default_target || 'pq-references';
+  form.default_role.value = s.default_role || '';
+  form.default_tags.value = (s.default_tags || []).join(', ');
+  form.include.value = (s.include || []).join(', ');
+  form.max_parallel.value = s.max_parallel || 1;
+  form.bandwidth_mbps.value = s.bandwidth_mbps || 0;
+  form.tls_verify.checked = s.tls_verify !== false;
+  form.smb_encrypt.checked = s.smb_encrypt !== false;
+  form.watch_enabled.checked = !!s.watch?.enabled;
+  form.watch_interval.value = s.watch?.interval_s || 300;
+  form.watch_auto.checked = !!s.watch?.auto_import;
+  form.enabled.checked = s.enabled !== false;
+  form.password.placeholder = s.password_set ? 'stored; leave blank to keep' : '';
+  form.private_key.placeholder = s.private_key_set ? 'stored; leave blank to keep' : '-----BEGIN OPENSSH PRIVATE KEY-----';
+  $('#ingest-source-error').textContent = '';
+  ingestTypeFields();
+  $('#ingest-source-dialog').showModal();
+}
+$('#ingest-source-add').onclick = () => openIngestSource(null);
+$('#ingest-source-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const type = form.type.value;
+  const net = type !== 'folder';
+  const body = {name: form.name.value.trim(), enabled: form.enabled.checked, default_target: form.default_target.value,
+    default_role: form.default_role.value, default_tags: csvList(form.default_tags.value),
+    include: csvList(form.include.value).length ? csvList(form.include.value) : undefined,
+    watch: {enabled: form.watch_enabled.checked, interval_s: Math.max(60, +form.watch_interval.value || 300), auto_import: form.watch_auto.checked}};
+  if (!ING.editing) body.type = type;
+  if (net) {
+    Object.assign(body, {host: form.host.value.trim(), base_path: form.base_path.value.trim(), username: form.username.value.trim(),
+      max_parallel: +form.max_parallel.value || 1, bandwidth_mbps: +form.bandwidth_mbps.value || 0});
+    if (form.port.value) body.port = +form.port.value;
+    if (form.password.value) body.password = form.password.value;
+  } else Object.assign(body, {path: form.path.value.trim(), mode: form.mode.value});
+  if (type === 'smb') Object.assign(body, {share: form.share.value.trim(), domain: form.domain.value.trim(), smb_encrypt: form.smb_encrypt.checked});
+  if (type === 'sftp') {
+    body.host_key = form.host_key.value.trim();
+    if (form.private_key.value.trim()) body.private_key = form.private_key.value;
+  }
+  if (type === 'ftps') Object.assign(body, {tls_verify: form.tls_verify.checked, ca_pem: form.ca_pem.value.trim()});
+  try {
+    if (ING.editing) await api('/api/ingest/sources/' + encodeURIComponent(ING.editing.id), jsonReq('PUT', body));
+    else await api('/api/ingest/sources', jsonReq('POST', body));
+    form.password.value = form.private_key.value = '';
+    $('#ingest-source-dialog').close();
+    loadAdminSources();
+  } catch (error) {
+    $('#ingest-source-error').textContent = error.message;
+  }
+};
+async function openIngestBrowse(source, path, cursor = 0) {
+  const dialog = $('#ingest-browse-dialog');
+  if (!cursor) {
+    ING.browse = {source, path, entries: []};
+    $('#ingest-browse-title').textContent = `Import from ${source.name}`;
+    $('#ingest-browse-target').innerHTML = (ING.caps?.targets || []).map((t) => `<option value="${esc(t.id)}" ${t.id === source.default_target ? 'selected' : ''}>${esc(t.label)}</option>`).join('');
+    $('#ingest-browse-error').textContent = '';
+    $('#ingest-browse-rows').innerHTML = '<tr><td colspan="4" class="muted-text">Loading…</td></tr>';
+    if (!dialog.open) dialog.showModal();
+  }
+  try {
+    const page = await api(`/api/ingest/sources/${encodeURIComponent(source.id)}/browse?path=${encodeURIComponent(path)}&cursor=${cursor}`);
+    ING.browse.entries = ING.browse.entries.concat(page.entries);
+    ING.browse.cursor = page.cursor;
+    ING.browse.inPlace = page.in_place;
+    $('#ingest-browse-path').textContent = '/' + page.path + (page.in_place ? '   (in place: these files are already in the library)' : '');
+    renderIngestBrowse(page);
+  } catch (error) {
+    $('#ingest-browse-rows').innerHTML = '';
+    $('#ingest-browse-error').textContent = error.message;
+  }
+}
+function renderIngestBrowse(page) {
+  const b = ING.browse;
+  const up = page.parent !== null && page.parent !== undefined
+    ? `<tr><td></td><td colspan="3"><button type="button" class="link-btn" data-dir="${esc(page.parent)}">↑ Parent folder</button></td></tr>` : '';
+  $('#ingest-browse-rows').innerHTML = up + (b.entries.map((e, i) => e.type === 'dir'
+    ? `<tr><td></td><td colspan="3"><button type="button" class="link-btn" data-dir="${esc(e.path)}">${esc(e.name)}/</button></td></tr>`
+    : `<tr><td>${e.importable && !b.inPlace ? `<input type="checkbox" data-i="${i}" aria-label="Select ${esc(e.name)}">` : ''}</td><td class="mono">${esc(e.name)}</td><td>${e.type === 'file' ? fmtBytes(e.size) : esc(e.type)}</td><td>${e.mtime ? fmtTime(e.mtime) : '—'}</td></tr>`).join('') ||
+    '<tr><td colspan="4" class="muted-text">Empty folder.</td></tr>');
+  $$('#ingest-browse-rows [data-dir]').forEach((d) => (d.onclick = () => openIngestBrowse(b.source, d.dataset.dir)));
+  const sync = () => ($('#ingest-browse-import').disabled = !$$('#ingest-browse-rows input:checked').length);
+  $$('#ingest-browse-rows input').forEach((c) => (c.onchange = sync));
+  sync();
+  $('#ingest-browse-more').classList.toggle('hidden', b.cursor == null);
+}
+$('#ingest-browse-more').onclick = () => openIngestBrowse(ING.browse.source, ING.browse.path, ING.browse.cursor);
+$('#ingest-browse-form').onsubmit = async (event) => {
+  event.preventDefault();
+  const b = ING.browse;
+  const items = $$('#ingest-browse-rows input:checked').map((c) => b.entries[+c.dataset.i].path);
+  try {
+    const r = await api('/api/ingest/transfers', jsonReq('POST', {source_id: b.source.id, items,
+      target: $('#ingest-browse-target').value, verify: $('#ingest-browse-verify').value}));
+    toast(`${r.transfers.length} transfer${r.transfers.length === 1 ? '' : 's'} queued`);
+    $('#ingest-browse-dialog').close();
+    loadIngestTransfers();
+  } catch (error) {
+    $('#ingest-browse-error').textContent = error.message;
+  }
+};
+async function loadIngestTransfers(poll = false) {
+  try {
+    const {transfers} = await api('/api/ingest/transfers');
+    const label = (id) => (ING.caps?.targets || []).find((t) => t.id === id)?.label || id;
+    $('#ingest-transfers tbody').innerHTML = transfers.length
+      ? transfers.slice(0, 200).map((t) => {
+        const pct = t.size ? (100 * t.bytes_done) / t.size : 0;
+        const acts = {queued: ['pause'], running: ['pause'], waiting: ['pause', 'retry'], paused: ['resume'],
+          failed: ['retry'], conflict: ['rename', 'retry']}[t.status] || [];
+        return `<tr><td class="mono">${esc(t.name)}${t.error ? `<br><span class="${t.status === 'failed' ? 'us-error' : 'muted-text'}">${esc(t.error)}</span>` : ''}</td>
+        <td>${esc(t.source_name)}<br><span class="mono muted-text">${esc(t.remote_path)}</span></td><td>${esc(label(t.target))}</td>
+        <td><div class="us-bar" role="img" aria-label="${pct.toFixed(0)} percent"><span style="width:${pct.toFixed(1)}%"></span></div>
+          <span class="muted-text">${fmtBytes(t.bytes_done)}${t.size ? ' / ' + fmtBytes(t.size) : ''}${t.status === 'running' && t.rate_bps ? ` · ${fmtBytes(t.rate_bps)}/s` : ''}${t.status === 'complete' ? ` · ${esc(t.checksum)}` : ''}</span></td>
+        <td>${pill(t.status, TR_STATE[t.status] || 'muted-pill')}</td>
+        <td class="us-row-actions">${acts.map((a) => `<button type="button" data-tr="${a}" data-id="${esc(t.id)}">${a[0].toUpperCase() + a.slice(1)}</button>`).join('')}<button type="button" data-tr="delete" data-id="${esc(t.id)}">${['running', 'queued', 'waiting', 'paused'].includes(t.status) ? 'Cancel' : 'Remove'}</button></td></tr>`;
+      }).join('')
+      : '<tr><td colspan="6" class="muted-text">No transfers.</td></tr>';
+    $$('#ingest-transfers [data-tr]').forEach((b) => (b.onclick = () => ingestTransferAction(b.dataset.tr, b.dataset.id, transfers)));
+  } catch (error) {
+    if (!poll) $('#sources-error').textContent = 'Transfers unavailable: ' + error.message;
+  }
+  adminPoll();
+}
+async function ingestTransferAction(act, id, transfers) {
+  try {
+    if (act === 'delete') await api('/api/ingest/transfers/' + id, {method: 'DELETE'});
+    else if (act === 'rename') {
+      const name = prompt('New file name:', transfers.find((t) => t.id === id)?.name || '');
+      if (!name) return;
+      await api(`/api/ingest/transfers/${id}/rename`, jsonReq('POST', {name}));
+    } else await api(`/api/ingest/transfers/${id}/${act}`, jsonReq('POST'));
+    loadIngestTransfers();
+  } catch (error) {
+    $('#sources-error').textContent = error.message;
+  }
+}
+$('#admin-sources-refresh').onclick = () => loadAdminSources();
 
 /* deep links from notifications: #alarms/<input>, #health, #notifications (= #admin/notifications), #admin/<section> */
 function openFromHash() {

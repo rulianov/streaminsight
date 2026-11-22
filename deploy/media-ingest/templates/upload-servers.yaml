@@ -1,0 +1,176 @@
+{{- include "mi.validate" . }}
+{{- /* Optional upload-server pods (design 6A.7). Each Deployment starts at 0 replicas; media-ingest scales it to 1 when the
+       protocol is enabled in Admin > Upload servers. An upgrade keeps the current replica count (lookup), so a helm
+       upgrade never switches a running server off. All mount ONLY the si-media subPath pq/inbox. */ -}}
+{{- $us := .Values.uploadServers }}
+{{- $ns := .Release.Namespace }}
+{{- range $proto := list "sftp" "ftp" "smb" }}
+{{- $cfg := index $us $proto }}
+{{- if $cfg.enabled }}
+{{- $name := printf "media-ingest-%s" $proto }}
+{{- $current := lookup "apps/v1" "Deployment" $ns $name }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "mi.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $proto }}
+spec:
+  replicas: {{ if $current }}{{ $current.spec.replicas | default 0 }}{{ else }}0{{ end }}
+  strategy: { type: Recreate }        # one session per pod; FTP control and data must stay on one pod
+  selector:
+    matchLabels: { app.kubernetes.io/name: media-ingest, app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/component: {{ $proto }} }
+  template:
+    metadata:
+      labels: {{- include "mi.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: {{ $proto }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+{{- with $.Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 6 }}
+{{- end }}
+      {{- if eq $proto "ftp" }}
+      securityContext: {{- include "mi.podSecurityContext" $ | nindent 8 }}
+      {{- else }}
+      securityContext: { seccompProfile: { type: RuntimeDefault } }
+      {{- end }}
+      containers:
+        - name: {{ $proto }}
+          {{- if eq $proto "ftp" }}
+          image: "{{ include "mi.image" $ }}"
+          args: ["ftp"]
+          env:
+            - { name: MI_FTP_PORT, value: {{ $cfg.containerPort | quote }} }
+            - { name: MI_FTP_PASSIVE, value: {{ printf "%d-%d" (int $cfg.passivePorts.from) (int $cfg.passivePorts.to) | quote }} }
+            - { name: MI_FTP_MASQUERADE, value: {{ $cfg.masqueradeAddress | quote }} }
+            - { name: MI_FTP_INBOX, value: /srv/upload/inbox }
+            - { name: MI_ACCOUNTS_DIR, value: /etc/si-accounts }
+            - { name: MI_CACHE_DIR, value: /tmp/ftp }
+            - { name: MI_API_URL, value: {{ printf "http://media-ingest.%s.svc.cluster.local" $ns | quote }} }
+            - { name: MI_PUBLIC_HOST, value: {{ $.Values.config.publicHost | quote }} }
+            - { name: MI_UPLOAD_NETWORKS_MAX, value: {{ $us.allowedNetworksMax | toJson | quote }} }
+            - name: MI_FTP_TOKEN
+              valueFrom: { secretKeyRef: { name: media-ingest-internal, key: ftp-token } }
+          ports:
+            - { name: ftp, containerPort: {{ $cfg.containerPort }}, protocol: TCP }
+          securityContext: {{- include "mi.containerSecurityContext" $ | nindent 12 }}
+          {{- else }}
+          image: "{{ required (printf "uploadServers.%s.image.repository is required" $proto) $cfg.image.repository }}:{{ required (printf "uploadServers.%s.image.tag is required" $proto) $cfg.image.tag }}"
+          {{- if eq $proto "sftp" }}
+          env:
+            - { name: SFTP_PORT, value: {{ $cfg.port | quote }} }
+          ports:
+            - { name: sftp, containerPort: {{ $cfg.port }}, protocol: TCP }
+          {{- else }}
+          env:
+            - { name: SMB_HOSTS_ALLOW, value: {{ join " " $us.allowedNetworksMax | quote }} }
+            - { name: SMB_ENCRYPT, value: desired }
+          ports:
+            - { name: smb, containerPort: 445, protocol: TCP }
+          {{- end }}
+          # Root inside the container to chroot / switch user (sshd, smbd); only the capabilities they need.
+          # The root filesystem stays writable: the entrypoints add the upload users to /etc/passwd.
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: [ALL]
+              add: [SYS_CHROOT, SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, NET_BIND_SERVICE]
+          {{- end }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          resources:
+            requests: { cpu: "50m", memory: 64Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - { name: inbox, mountPath: /srv/upload/inbox, subPath: {{ $.Values.media.inboxSubPath }} }
+            - { name: accounts, mountPath: /etc/si-accounts, readOnly: true }
+            - { name: run, mountPath: {{ if eq $proto "ftp" }}/tmp{{ else }}/run/si{{ end }} }
+            {{- if and (eq $proto "sftp") $cfg.hostKeySecret }}
+            - { name: hostkeys, mountPath: /etc/si-hostkeys, readOnly: true }
+            {{- end }}
+      volumes:
+        - name: inbox
+          persistentVolumeClaim: { claimName: {{ $.Values.media.claimName }} }
+        - name: accounts
+          secret: { secretName: {{ $.Values.secrets.accountsName }}, defaultMode: 0400 }
+        - name: run
+          emptyDir: { sizeLimit: 64Mi }
+        {{- if and (eq $proto "sftp") $cfg.hostKeySecret }}
+        - name: hostkeys
+          secret: { secretName: {{ $cfg.hostKeySecret }}, defaultMode: 0400 }
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "mi.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $proto }}
+  {{- with $us.serviceAnnotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $us.serviceType }}
+  externalTrafficPolicy: Local          # the servers see the client address
+  {{- if eq $us.serviceType "LoadBalancer" }}
+  loadBalancerSourceRanges: {{- toYaml $us.allowedNetworksMax | nindent 4 }}
+  {{- end }}
+  selector: { app.kubernetes.io/name: media-ingest, app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/component: {{ $proto }} }
+  ports:
+    {{- if eq $proto "ftp" }}
+    - { name: ftp, port: {{ $cfg.port }}, targetPort: {{ $cfg.containerPort }}, protocol: TCP }
+    {{- range $p := untilStep (int $cfg.passivePorts.from) (int (add1 $cfg.passivePorts.to)) 1 }}
+    - { name: {{ printf "pasv-%d" $p }}, port: {{ $p }}, targetPort: {{ $p }}, protocol: TCP }
+    {{- end }}
+    {{- else if eq $proto "sftp" }}
+    - { name: sftp, port: {{ $cfg.port }}, targetPort: {{ $cfg.port }}, protocol: TCP }
+    {{- else }}
+    - { name: smb, port: {{ $cfg.port }}, targetPort: 445, protocol: TCP }
+    {{- end }}
+{{- if $.Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- include "mi.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: media-ingest, app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/component: {{ $proto }} }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- range $us.allowedNetworksMax }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
+      ports:
+        {{- if eq $proto "ftp" }}
+        - { protocol: TCP, port: {{ $cfg.containerPort }} }
+        - { protocol: TCP, port: {{ $cfg.passivePorts.from }}, endPort: {{ $cfg.passivePorts.to }} }
+        {{- else if eq $proto "sftp" }}
+        - { protocol: TCP, port: {{ $cfg.port }} }
+        {{- else }}
+        - { protocol: TCP, port: 445 }
+        {{- end }}
+  {{- if ne $proto "ftp" }}
+  egress: []                            # SFTP and SMB pods talk to nobody
+  {{- else }}
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ $.Values.networkPolicy.dnsNamespace }} } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - podSelector:
+            matchLabels: {{- include "mi.selector" $ | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ $.Values.httpPort }} }
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
