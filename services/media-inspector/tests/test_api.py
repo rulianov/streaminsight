@@ -103,7 +103,8 @@ class ApiBase:
         doc = self.r.j("GET", "/internal/status")[1]
         self.assertEqual((doc["service"], doc["pod"], doc["version"]), ("media-inspector", "pod-a", "1.0.1"))
         self.assertRegex(doc["decoder_revision"]["digest"], r"^[0-9a-f]{16}$")
-        self.assertEqual(doc["decoder_revision"]["decode_threads"], media.DECODE_THREADS)
+        # cycle 24: the thread count in cache keys is fixed (KEY_THREADS), not the CPU-derived DECODE_THREADS
+        self.assertEqual(doc["decoder_revision"]["decode_threads"], getattr(media, "KEY_THREADS", media.DECODE_THREADS))
 
     def test_readyz_needs_readable_roots_and_writable_frames(self):
         r2 = Replica(self.tmp, self.store, "pod-b", roots=[str(self.tmp / "nonexistent")], cache=self.tmp / "c2")
@@ -253,7 +254,9 @@ class ApiBase:
         self.assertEqual((ms, mh["content-range"]), (416, f"bytes */{size}"))
         ms, mh, mb = self.r.req("HEAD", f"/media/proxy/{key}.mp4")
         self.assertEqual((ms, mh["accept-ranges"], mb), (200, "bytes", b""))
-        self.assertEqual(self.r.j("GET", "/media/proxy/" + "b" * 40 + ".mp4")[:2], (404, {"error": "not ready"}))
+        missing = ({"error": "playback proxy not found; request it again", "missing": True}    # cycle 24 (monolith too)
+                   if hasattr(media.ProxyManager, "open") else {"error": "not ready"})
+        self.assertEqual(self.r.j("GET", "/media/proxy/" + "b" * 40 + ".mp4")[:2], (404, missing))
 
     # ------------------------------------------------------------------ real media (ffmpeg)
     @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg not available")

@@ -36,6 +36,8 @@ appArmorProfile: { type: Unconfined }
 - { name: MB_MEDIA_ROOTS, value: {{ .Values.mediaRoots | toJson | quote }} }
 - { name: MB_PQ_DIR, value: {{ .Values.pqDir | quote }} }
 - { name: MB_CACHE_DIR, value: {{ include "mb.cacheDir" . | quote }} }
+- { name: MB_CACHE_MANAGED, value: {{ .Values.cacheManagement.enabled | quote }} }
+- { name: MB_CACHE_SETTINGS, value: {{ .Values.cacheManagement.defaults | toJson | quote }} }
 - { name: MB_HEARTBEAT_S, value: {{ .Values.worker.heartbeatSeconds | quote }} }
 - { name: MB_STALE_S, value: {{ .Values.worker.staleSeconds | quote }} }
 - { name: MB_MAX_ATTEMPTS, value: {{ .Values.worker.maxAttempts | quote }} }

@@ -116,12 +116,15 @@ class TelemetryLossTracker:
 CACHE_LABELS = {
     "proxy": "MP4 proxies",
     "frames": "Decoded frames",
-    "alignment": "Alignment",
-    "media-jobs": "Media jobs",
+    "alignment": "Old alignment files (unused)",
+    "align": "Alignment signatures",
+    "media-jobs": "Media job results",
     "index": "Frame indexes",
     "audio": "Audio",
-    "pq-jobs": "PQ jobs",
+    "pq-jobs": "PQ job results",
     "hdr": "HDR",
+    ".trash": "Being deleted (cache cleaner)",
+    ".catalog.sqlite": "Cache catalog",
 }
 
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (cycle 24: media-cache cleaning; planned 1.2.0)
+- Needs the cycle 24 baseline (`streamscope.cachectl`, miss-safe readers): move `BASELINE`. Older baselines: `/v1/cache/*` answers 501.
+- Cache owner of `proxy/`, `index/`, `hdr/`: catalog, leases and events in the MI schema (`migrate` adds `cache_*`), one leader-elected cleaner
+  (pg_try_advisory_lock) on every API replica, a per-pod frames cleaner (SQLite catalog on the emptyDir, budget min(2 GiB, 0.66 x
+  `MI_FRAMES_SIZE_LIMIT`)), owner API `/v1/cache/{usage,plan,clean,pins,leases,settings}` (plans shared through the catalog).
+- `/media/proxy/<key>.mp4` opens the MP4 once under a playback lease; a removed proxy answers 404 `{"missing": true}` (monolith parity).
+  `POST /api/media/proxy` answers 503 `{"no_space": true}` below the emergency floor. Proxy workers take their build lease in PostgreSQL.
+- Decoder revision document: `decode_threads` is the fixed key thread count (`KEY_THREADS`, default 4), so pods share keys.
+- Identity pins re-reviewed for `_serve_file`, `probe`, `_decoder_revision`, `ProxyManager.request/.status/._build` (keys unchanged).
+- Chart: `cacheManagement.enabled`, `cacheManagement.defaults`; `MI_FRAMES_SIZE_LIMIT` from `frames.sizeLimit`.
+
 ## 1.1.1 (chart 0.2.1)
 - Tests only: `KillDescendantsTest` skips when signals are refused (default AppArmor profile, `tests/sigprobe.py`).
 - Test race fixed: `test_reaped_job_cancels_the_build_and_leaves_the_row_alone` (PostgreSQL) ages and reaps until the row is re-queued.

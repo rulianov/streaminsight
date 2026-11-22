@@ -36,6 +36,12 @@ roots:                        # ordered, as app.py builds them
   - ["Captures", "/var/lib/streamscope/captures"]
   - ["Uploads", "/var/lib/streamscope/uploads"]
 cacheExclude: /var/lib/streamscope/cache
+# Cycle 24: a comparison leases the signatures it reads and pins them for pinDays when it completes. ownerUrl: the API of
+# the service owning the volume of PQ_SIG_CACHE_DIR (e.g. http://media-batch-api.<ns>.svc.cluster.local) when that
+# directory is shared; "" = read-only or per-pod cache (no leases needed).
+cacheManagement:
+  ownerUrl: ""
+  pinDays: 14
 
 results:
   storageClassName: nfs   # SITE VALUE: expects a ReadWriteMany class (default "nfs"; see deploy/site/README.md, deploy/platform/storage/)

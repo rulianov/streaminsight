@@ -60,6 +60,12 @@ config:
   registryUrl: http://source-registry-api.streaminsight-staging.svc
   # Clean-database owners, ordered. kind legacy = legacy-core's own DELETE /api/database (until cycle 16); kind purge = POST /v1/admin/purge with `map` from the
   # owner's `deleted` keys to the legacy keys (unmapped keys are kept in /v1 owners[] only).
+  # Cycle 24: media-cache owners behind Admin > Maintenance "Media cache" (/api/cache*): cache = has a catalog and a cleaner
+  # (owner API /v1/cache/*), results = owns job results (/v1/cache/results). [] switches the card to "not available".
+  cacheOwners:
+    - { name: media-inspector, url: http://media-inspector-api.streaminsight-ingest.svc, cache: true, results: false }
+    - { name: media-batch, url: http://media-batch-api.streaminsight-ingest.svc, cache: true, results: true }
+    - { name: pq-service, url: http://pq-api.streaminsight-ingest.svc, cache: false, results: true }
   owners:
     - { name: legacy-core, url: http://legacy-core.streaminsight-ingest.svc.cluster.local, kind: legacy }
     - { name: ts-analysis, url: http://ts-analysis-api.streaminsight-ingest.svc, kind: purge, map: { analyses: analyses } }

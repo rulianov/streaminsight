@@ -101,6 +101,7 @@ seccompProfile: { type: RuntimeDefault }
 - { name: HS_ANALYSIS_URL, value: {{ .Values.config.analysisUrl | quote }} }
 - { name: HS_REGISTRY_URL, value: {{ .Values.config.registryUrl | quote }} }
 - { name: HS_OWNERS, value: {{ .Values.config.owners | toJson | quote }} }
+- { name: HS_CACHE_OWNERS, value: {{ .Values.config.cacheOwners | toJson | quote }} }
 - { name: HS_DISKS, value: {{ include "hs.disksJson" . | quote }} }
 - { name: HS_STORAGE_CATEGORIES, value: {{ include "hs.storageJson" . | quote }} }
 - { name: HS_STORAGE_SCAN_INTERVAL_S, value: {{ .Values.storage.intervalSeconds | quote }} }

@@ -23,7 +23,7 @@ CAPTION_PREFIX = "/api/media/captions/"
 JOBS_PREFIX = "/api/media/jobs/"
 
 
-def make_handler(service: Service, store: Any, cfg: Config) -> type[BaseHTTPRequestHandler]:
+def make_handler(service: Service, store: Any, cfg: Config, owner: Any = None) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "media-batch"
@@ -36,6 +36,10 @@ def make_handler(service: Service, store: Any, cfg: Config) -> type[BaseHTTPRequ
         _accepts_gzip = ApiHandler._accepts_gzip
         _query = ApiHandler._query
         _serve_file = ApiHandler._serve_file
+        # cycle 24: _serve_file opens the file once and streams through these (no is_file-then-open race)
+        if hasattr(ApiHandler, "_serve_handle"):
+            _serve_handle = ApiHandler._serve_handle
+            _serve_open = ApiHandler._serve_open
         _legacy_request_json = ApiHandler._request_json
 
         def _request_json(self) -> dict:
@@ -95,8 +99,21 @@ def make_handler(service: Service, store: Any, cfg: Config) -> type[BaseHTTPRequ
                 if len(parts) != 6:
                     raise ValueError("invalid caption export path")
                 self._serve_file(service.jobs.artifact(parts[4], parts[5]), "application/octet-stream", download=True)
+            elif path.startswith("/v1/cache/"):
+                self._cache("GET", path)
             else:
                 self.send_error(404)       # the monolith falls through to its static handler: plain 404
+
+        def _cache(self, method: str, path: str) -> None:
+            from . import cache
+            body = self._request_json() if method in ("POST", "PUT") else None
+            status, out = cache.handle(owner, cfg, store, method, path, body)
+            self._json(out, status)
+
+        def do_PUT(self) -> None:
+            path = self._query()[0]
+            self._guard(lambda: self._cache("PUT", path) if path.startswith("/v1/cache/")
+                        else self._json({"error": "not found"}, 404))
 
         def _ready(self) -> None:
             try:
@@ -120,6 +137,8 @@ def make_handler(service: Service, store: Any, cfg: Config) -> type[BaseHTTPRequ
             elif path == "/api/audio":
                 data = self._request_json()
                 self._json(service.audio_levels(data.get("path") or "", start=True, force=bool(data.get("force"))), 202)
+            elif path.startswith("/v1/cache/"):
+                self._cache("POST", path)
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -159,7 +178,9 @@ def serve(cfg: Config, store: Any) -> int:
         except OSError as exc:                # /readyz reports an unwritable cache; the pod stays out of rotation
             log("cache.mkdir", level="error", error=str(exc))
     service = Service(cfg.media_roots, cfg.cache_dir, store, cfg.queue_limit, cfg.pq_dir)
-    httpd = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), make_handler(service, store, cfg))
+    from . import cache
+    owner = cache.start_owner(cfg)          # cycle 24: catalog + leader-elected cleaner
+    httpd = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), make_handler(service, store, cfg, owner))
     httpd.daemon_threads = True
     reaper = Reaper(store, cfg)
     reaper.start()
@@ -173,4 +194,6 @@ def serve(cfg: Config, store: Any) -> int:
     log("api.listening", port=cfg.http_port, media_roots=list(cfg.media_roots))
     httpd.serve_forever()
     reaper.halt.set()
+    if owner is not None:
+        owner.stop()
     return 0

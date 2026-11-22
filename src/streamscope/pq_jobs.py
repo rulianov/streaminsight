@@ -181,6 +181,7 @@ class PqJobs:
         self.roots = {label: path.resolve() for label, path in roots.items()}
         self.cache_dir = cache_dir.resolve()
         self.threads = threads
+        self.cache_pin_days: float = 14     # cycle 24: signatures of a finished comparison stay this long (settings)
         self.lock = threading.Lock()
         self.wake = threading.Event()
         self.stopping = threading.Event()
@@ -481,7 +482,9 @@ class PqJobs:
                   "extended": job.get("extended", False),
                   "allow_rate_conversion": job.get("allow_rate_conversion", False),
                   "anchors": job.get("anchors") or [], "cache_dir": str(self.cache_dir),
-                  "threads": self.threads, "work_dir": str(work)}
+                  "threads": self.threads, "work_dir": str(work),
+                  "cache_job": {"holder": f"pq:{job['id']}", "pin_days": getattr(self, "cache_pin_days", 14),
+                                "reason": f"PQ comparison {job['id']}"}}
         tail: deque[str] = deque(maxlen=12)
         try:
             with self.lock:

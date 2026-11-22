@@ -33,8 +33,14 @@ DEFAULT_OWNERS: list[dict[str, Any]] = [
     {"name": "metrics-service", "url": "http://metrics-service-api.streaminsight-staging.svc", "kind": "purge",
      "map": {"samples_1s": "metrics", "pid_1m": "pid_metrics", "srt_1m": "srt_metrics"}},
 ]
-CACHE_LABELS = {"proxy": "MP4 proxies", "frames": "Decoded frames", "alignment": "Alignment", "media-jobs": "Media jobs", "index": "Frame indexes",
-                "audio": "Audio", "pq-jobs": "PQ jobs", "hdr": "HDR"}
+CACHE_LABELS = {"proxy": "MP4 proxies", "frames": "Decoded frames", "alignment": "Old alignment files (unused)", "align": "Alignment signatures",
+                "media-jobs": "Media job results", "index": "Frame indexes", "audio": "Audio", "pq-jobs": "PQ job results", "hdr": "HDR",
+                ".trash": "Being deleted (cache cleaner)", ".catalog.sqlite": "Cache catalog"}   # cycle 24: same as the monolith's
+
+
+def _cache_owners(text: str | None) -> list[dict[str, Any]]:
+    from .cachemgmt import owners_from_env
+    return owners_from_env(text)
 # Cycle 19: folders sized for the Health page "Disk usage" band; each PVC is mounted ONCE at its root (chart `volumes`). Nested folders belong to the
 # most specific category, so `media_other` is what is left on si-media.
 DEFAULT_STORAGE: list[dict[str, Any]] = [
@@ -115,6 +121,9 @@ class Config:
     storage_max_entries: int = 2_000_000
     storage_postgres: bool = True
     storage_jetstream: bool = True
+    cache_owners: tuple[dict[str, Any], ...] = ()     # cycle 24: media-cache owners (HS_CACHE_OWNERS), Admin > Maintenance
+    cache_timeout_s: float = 30.0
+    cache_clean_timeout_s: float = 600.0
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -198,6 +207,9 @@ class Config:
             http_inflight_s=float(e.get("HS_HTTP_INFLIGHT_S", "10")),
             clean_legacy_timeout_s=float(e.get("HS_CLEAN_LEGACY_TIMEOUT_S", "120")),
             clean_owner_timeout_s=float(e.get("HS_CLEAN_OWNER_TIMEOUT_S", "30")),
+            cache_owners=tuple(_cache_owners(e["HS_CACHE_OWNERS"])) if e.get("HS_CACHE_OWNERS") else (),   # chart sets it
+            cache_timeout_s=float(e.get("HS_CACHE_TIMEOUT_S", "30")),
+            cache_clean_timeout_s=float(e.get("HS_CACHE_CLEAN_TIMEOUT_S", "600")),
             kube_poll_s=float(e.get("HS_KUBE_POLL_S", "5")),
             version=e.get("HS_VERSION") or _version(),
             pod_name=pod,

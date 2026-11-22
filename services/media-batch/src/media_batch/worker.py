@@ -18,6 +18,7 @@ from typing import Any, Callable
 import psutil
 from streamscope.worker import run_job
 
+from .cache import job_spec
 from .config import Config
 from .log import log
 
@@ -147,8 +148,9 @@ def run_worker(cfg: Config, store: Any, install_signals: bool = True, runner: Ca
         if task == "audio":
             result = runner("audio_levels", {"path": params["path"]}, state.set_progress, timeout=AUDIO_TIMEOUT_S)
         else:
-            result = runner(task, {**params, "output_dir": str(work)}, state.set_progress,
-                            timeout=MEDIA_TIMEOUT_S, isolate=True)
+            spec = job_spec(task, key)        # cycle 24: leases on the indexes/signatures the job reads
+            result = runner(task, {**params, "output_dir": str(work), **({"cache_job": spec} if spec else {})},
+                            state.set_progress, timeout=MEDIA_TIMEOUT_S, isolate=True)
         if state.stopping.is_set() or state.cancelled:
             raise InterruptedError("stopped")
         if task == "audio":

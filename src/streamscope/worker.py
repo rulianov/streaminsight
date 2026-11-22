@@ -107,7 +107,12 @@ def main() -> None:
         print(f"PROGRESS {min(max(value, 0.0), 1.0):.4f}", file=sys.stderr, flush=True)
 
     try:
-        result = TASKS[task](json.loads(params), progress)
+        from . import cachectl
+        data = json.loads(params)
+        # cycle 24: a job holds leases on the cache entries it reads (heartbeat), PQ comparisons pin them at the end
+        spec = data.pop("cache_job", None) if isinstance(data, dict) else None
+        with cachectl.job_scope(spec):
+            result = TASKS[task](data, progress)
         Path(out).write_text(json.dumps(result, default=str))
     except (ValueError, OSError, KeyError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr, flush=True)

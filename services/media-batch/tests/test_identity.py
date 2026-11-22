@@ -20,11 +20,13 @@ from media_batch import adapters
 from media_batch.adapters import audio_key, media_key
 
 # sha256 of inspect.getsource(...) in the baseline (BASELINE in prepare-context.sh). A mismatch means the originals changed: re-check the copies.
+# Cycle 24 re-review: MediaJobs.request (miss-safe cached read, cache_job run_job parameter; identity derivation unchanged),
+# MediaJobs.status (read, not check-then-read), MonitorManager.audio_levels (miss-safe read, atomic write, provenance; key unchanged).
 BASELINE_DIGESTS = {
-    MediaJobs.request: "2cd0037e2f94b4ea13a93ace7743807248b57fe0c1c468392ed1ec1a3dfa31cb",
-    MediaJobs.status: "2a55f1b0c5d49f67295d9aa3d47954a6d3999262069251c71d48a5c1800220b2",
+    MediaJobs.request: "c42a1e93f1809f6268233b5265b2f2f4dd38f4580f06303b5f4e4fb7de72ce08",
+    MediaJobs.status: "3439a117e1dd08f2c460393d9c826a09f3a39857090cb9abacd072c7d98354a4",
     MediaJobs.artifact: "65c1eb4ec47f6e58de1d7d9559288795717691b8ff3d31f4f9770b2bfc721a09",
-    MonitorManager.audio_levels: "c7616fc1c45d73545ffc29dd16f32647ac78cb2fad99051287b274199900149b",
+    MonitorManager.audio_levels: "6dcac5048b0c3e6dfdf108c3d498e6f0ae8482b5b7c356a443169ae3360ee01c",
     # cycle 21 W2: PQ references/outputs are media too (Files supplies settings["pq_dir"] and cache_dir)
     MonitorManager.resolve_media: "09af9404fb529de69173a9a4ca5620c5194da4e49f99e704a8068026e42bad43",
 }

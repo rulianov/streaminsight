@@ -23,6 +23,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from .analyzer import (DEFAULT_PSI_PROFILE, PID_TIMEOUT_S, PSI_PROFILES, SrtDeframer, TsAnalyzer, strip_rtp)
 from .timing import PCR_DVB_INTERVAL_MS, PCR_REPETITION_LIMITS_MS
+from . import cachectl
 from .media import _showinfo
 from .health import HealthSampler, StorageScanner, storage_spec
 from .notify import Notifier
@@ -1955,6 +1956,10 @@ class MonitorManager:
                 "cache_dir", Path(self.settings["database"]).parent / "cache"
             )
         )
+        # cycle 24 (restart-only): the thread count in cache keys; worker subprocesses inherit it
+        from . import media as _media
+        _media.KEY_THREADS = int(self.settings.get("cache_key_threads") or 4)
+        os.environ["STREAMSCOPE_CACHE_KEY_THREADS"] = str(_media.KEY_THREADS)
         self.media_roots = [
             p.resolve()
             for p in (
@@ -2707,12 +2712,12 @@ class MonitorManager:
                 return dict(job)
             if force:
                 cache.unlink(missing_ok=True)
-            if cache.is_file():
-                return {
-                    "status": "complete",
-                    "key": key,
-                    "result": json.loads(cache.read_text()),
-                }
+            try:  # read, not check-then-read: the cache cleaner may remove it meanwhile (cycle 24)
+                result = json.loads(cache.read_text())
+                cachectl.touch(self.cache_dir, f"audio/{key}.json")
+                return {"status": "complete", "key": key, "result": result}
+            except (OSError, ValueError):
+                pass
             if not start:
                 return dict(job) if job else {"status": "missing", "key": key}
             job = self.audio_jobs[key] = {
@@ -2729,9 +2734,15 @@ class MonitorManager:
                     lambda value: job.update(progress=value),
                     timeout=3600,
                 )
-                cache.parent.mkdir(parents=True, exist_ok=True)
-                cache.write_text(json.dumps(result))
-                job.update(status="complete", progress=1.0)
+                if cachectl.writes_allowed(self.cache_dir, "probe")[0]:
+                    cache.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = cache.with_name(f".{cache.name}.{os.getpid()}.tmp")
+                    temporary.write_text(json.dumps(result))
+                    temporary.replace(cache)
+                    cachectl.note(self.cache_dir, f"audio/{key}.json", file_path)
+                    job.update(status="complete", progress=1.0)
+                else:  # emergency: the result is shown once, not kept
+                    job.update(status="complete", progress=1.0, result=result)
             except Exception as exc:
                 job.update(status="failed", error=str(exc))
 

@@ -71,7 +71,7 @@ let sctePage = 0;
 
 /* Every request has a deadline (cycle 23 U2): a fetch that never settles used to freeze the 5 s refresh for good. GET requests get 15 s,
    or 60 s for the endpoints that read long histories or run analyses; other methods none unless `timeout` (ms) is passed. */
-const API_SLOW = /^\/api\/(analys[ei]s|analyze|media|pq|capture|files|library|health|alarms|scte35|inputs|database|streams\/[^/]+\/(series|bitrates|srt|pidstats))/;
+const API_SLOW = /^\/api\/(analys[ei]s|analyze|media|cache|pq|capture|files|library|health|alarms|scte35|inputs|database|streams\/[^/]+\/(series|bitrates|srt|pidstats))/;
 function apiTimeout(path, method, timeout) {
   if (timeout != null) return timeout;
   if (method !== 'GET') return 0;
@@ -2980,6 +2980,299 @@ async function openDatabaseDialog(scope = 'analysis', streamId = '') {
     toast(error.message);
   }
 }
+
+/* Cycle 24: Admin > Maintenance > Media cache (docs/cycle24-media-cache-cleaning.md 3.6). GET /api/cache, POST
+   /api/cache/plan (dry-run preview) then POST /api/cache/clean {plan_id}; PUT /api/cache/settings (validated on the
+   server, applied without restart); results of deleted files: GET /api/cache/results, POST /api/cache/results/clean
+   with typed DELETE. Nothing is removed without a preview. */
+const MC = {
+  data: null,
+  plan: null,
+  ORDER: ['proxy', 'frames', 'signature', 'index', 'probe', 'garbage', 'legacy'],
+  NAMES: {
+    garbage: 'Leftovers',
+    legacy: 'Old leftovers',
+    frames: 'Decoded frames',
+    proxy: 'Playback proxies',
+    signature: 'Alignment signatures',
+    probe: 'HDR and audio probes',
+    index: 'Frame indexes',
+    results: 'Job results',
+  },
+  HINTS: {
+    garbage: 'temporary files of interrupted builds, files being deleted',
+    legacy: 'files from before cache management (old alignment files, stray temporary files); removed only by you',
+  },
+  ago(t) {
+    if (!t) return '—';
+    const s = Math.max(0, Date.now() / 1000 - t);
+    if (s < 90) return `${Math.round(s)} s ago`;
+    if (s < 5400) return `${Math.round(s / 60)} min ago`;
+    if (s < 2 * 86400) return `${Math.round(s / 3600)} h ago`;
+    return `${Math.round(s / 86400)} days ago`;
+  },
+  async load() {
+    $('#mc-error').textContent = '';
+    try {
+      this.data = await api('/api/cache', { timeout: 90000 });
+      this.render();
+    } catch (e) {
+      $('#mc-error').textContent = `Media cache: ${e.message}`;
+    }
+  },
+  render() {
+    const d = this.data;
+    if (!d.available) {
+      $('#mc-summary').innerHTML = `<p class="muted-text">${esc(d.reason || 'Cache management is not available on this server.')}</p>`;
+      $('#mc-classes tbody').innerHTML = '';
+      return;
+    }
+    const r = d.resolved,
+      fs = d.fs,
+      stat = (label, value, sub, cls = '') =>
+        `<div class="fleet-stat${cls ? ' ' + cls : ''}"><span>${label}</span><strong>${value}</strong><small>${sub}</small></div>`,
+      mode = { on: 'On', 'dry-run': 'Preview only', off: 'Off' }[d.mode] || d.mode,
+      state = { normal: 'disk space normal', high: 'freeing space (below start level)', emergency: 'emergency: new cache files refused' }[d.state] || d.state,
+      last = d.last_run && d.last_run.at ? `last run ${this.ago(d.last_run.at)}, removed ${d.last_run.removed} (${fmtBytes(d.last_run.freed_bytes)})` : 'not run yet';
+    $('#mc-summary').innerHTML =
+      stat('Disk free', fmtBytes(fs.free), `of ${fmtBytes(fs.total)} · cleaning starts below ${fmtBytes(r.high_free)}`, d.state === 'emergency' ? 'mc-bad' : '') +
+      stat('Media cache', fmtBytes(d.managed_bytes), `limit ${fmtBytes(r.max_total)}`) +
+      stat('Removable now', fmtBytes(d.reclaimable_bytes), 'unused, not pinned, past the grace period') +
+      stat('Automatic cleaning', esc(mode), `${esc(state)} · ${esc(last)}`);
+    const by = Object.fromEntries(d.classes.map((c) => [c.class, c]));
+    $('#mc-classes tbody').innerHTML = this.ORDER.filter((k) => by[k] && (by[k].entries || !['garbage', 'legacy'].includes(k)))
+      .map((k) => {
+        const c = by[k],
+          over = c.budget != null && c.bytes > c.budget,
+          reuse = c.reuse_7d == null ? '—' : fmtNum(c.reuse_7d, 1),
+          hint = this.HINTS[k] ? `<br><small class="hint-text">${esc(this.HINTS[k])}</small>` : '',
+          orphans = c.orphans ? `<br><small class="hint-text">${c.orphans} can never be used again</small>` : '';
+        return `<tr><th scope="row">${esc(this.NAMES[k] || c.label)}${hint}${orphans}</th><td class="num">${fmtBytes(c.bytes)}</td><td class="num">${c.entries.toLocaleString()}</td><td>${esc(this.ago(c.oldest_access))}</td><td class="num">${reuse}</td><td class="num">${c.leased || '—'}</td><td class="num">${c.pinned || '—'}</td><td class="num${over ? ' mc-over' : ''}">${c.budget == null ? '—' : fmtBytes(c.budget)}${over ? ' <span class="sr-only">(over the limit)</span>' : ''}</td><td><small>${esc(c.rebuild)}</small></td><td><button type="button" class="mc-clean" data-cls="${k}" ${c.entries ? '' : 'disabled'} aria-label="Clean ${esc(this.NAMES[k] || c.label)}">Clean…</button></td></tr>`;
+      })
+      .join('');
+    $$('#mc-classes .mc-clean').forEach((b) => (b.onclick = () => this.openPlan([b.dataset.cls])));
+    const res = d.results || {};
+    $('#mc-results-line').textContent = `${res.entries || 0} results (${fmtBytes(res.bytes || 0)}): ${res.pq || 0} PQ comparisons, ${res.media_jobs || 0} alignment and caption jobs. ${res.sources_gone || 0} belong to deleted files (${fmtBytes(res.sources_gone_bytes || 0)}).`;
+    this.fillSettings(d.settings);
+    $('#mc-effective').textContent = `Effective on this ${fmtBytes(fs.total)} disk: total ${fmtBytes(r.max_total)}, proxies ${fmtBytes(r.budgets.proxy)}, frames ${fmtBytes(r.budgets.frames)}, signatures ${fmtBytes(r.budgets.signature)}, indexes ${fmtBytes(r.budgets.index)}, probes ${fmtBytes(r.budgets.probe)}; cleaning from ${fmtBytes(r.high_free)} free until ${fmtBytes(r.low_free)} free; emergency below ${fmtBytes(r.floor)} free. Grace after last use: frames ${healthAgo(r.grace_s.frames)}, proxies ${healthAgo(r.grace_s.proxy)}, signatures and indexes ${healthAgo(r.grace_s.index)}.`;
+    $('#mc-events tbody').innerHTML =
+      (d.events || [])
+        .map(
+          (e) =>
+            `<tr><td>${fmtTime(e.ts)}</td><td>${esc(e.action)}</td><td>${esc(this.NAMES[e.cls] || e.cls || '')}</td><td class="mono wrap">${esc((e.key || '').slice(0, 60))}</td><td class="num">${e.bytes ? fmtBytes(e.bytes) : '—'}</td><td>${esc(e.reason || '')}</td><td>${esc(e.actor || '')}</td></tr>`,
+        )
+        .join('') || '<tr><td colspan="7">No cleaner events yet.</td></tr>';
+  },
+  fillSettings(s) {
+    const f = $('#mc-settings');
+    if (f.contains(document.activeElement)) return; // do not overwrite while the user edits
+    f.mode.value = s.mode;
+    for (const k of ['max_total', 'high_watermark', 'low_watermark', 'floor', 'floor_min', 'pin_days', 'stale_days', 'interval_s']) f[k].value = s[k];
+    for (const k of Object.keys(s.budgets)) if (f['b_' + k]) f['b_' + k].value = s.budgets[k];
+    $('[data-mc="max_total_cap"]').textContent = s.max_total_cap;
+  },
+  async saveSettings(ev) {
+    ev.preventDefault();
+    const f = ev.target,
+      num = (k) => Number(f[k].value),
+      body = {
+        mode: f.mode.value,
+        max_total: f.max_total.value.trim(),
+        high_watermark: f.high_watermark.value.trim(),
+        low_watermark: f.low_watermark.value.trim(),
+        floor: f.floor.value.trim(),
+        floor_min: f.floor_min.value.trim(),
+        pin_days: num('pin_days'),
+        stale_days: num('stale_days'),
+        interval_s: num('interval_s'),
+        budgets: Object.fromEntries(['frames', 'proxy', 'signature', 'index', 'probe'].map((k) => [k, f['b_' + k].value.trim()])),
+      };
+    $('#mc-settings-error').textContent = '';
+    try {
+      await api('/api/cache/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      toast('Media cache settings saved; the cleaner uses them from its next run.');
+      document.activeElement?.blur();
+      this.load();
+    } catch (e) {
+      $('#mc-settings-error').textContent = e.message;
+    }
+  },
+  defaults() {
+    if (!this.data?.defaults) return;
+    document.activeElement?.blur();
+    this.fillSettings({ ...this.data.defaults, budgets: { ...this.data.defaults.budgets } });
+    $('#mc-settings-error').textContent = 'Defaults filled in; press Save cache settings to apply them.';
+  },
+  openPlan(classes) {
+    const d = this.data;
+    if (!d?.available) return;
+    this.plan = null;
+    $('#mc-plan-run').disabled = true;
+    $('#mc-plan-error').textContent = '';
+    $('#mc-plan-result').innerHTML = '';
+    $('#mc-plan-older').value = 0;
+    $('#mc-plan-orphans').checked = false;
+    $('#mc-plan-pinned').checked = false;
+    const by = Object.fromEntries(d.classes.map((c) => [c.class, c]));
+    $('#mc-plan-classes').innerHTML = this.ORDER.filter((k) => by[k] && (by[k].entries || !['garbage', 'legacy'].includes(k)))
+      .map(
+        (k) =>
+          `<label class="check"><input type="checkbox" value="${k}" ${classes.includes(k) ? 'checked' : ''} /> ${esc(this.NAMES[k])} <span class="muted-text">${fmtBytes(by[k].bytes)}</span></label>`,
+      )
+      .join('');
+    $('#mc-plan-title').textContent = classes.length === 1 ? `Clean ${this.NAMES[classes[0]].toLowerCase()}` : 'Clean all cache';
+    $('#mc-plan-dialog').showModal();
+    this.preview();
+  },
+  async preview() {
+    const classes = $$('#mc-plan-classes input:checked').map((i) => i.value);
+    $('#mc-plan-run').disabled = true;
+    $('#mc-plan-error').textContent = '';
+    if (!classes.length) {
+      $('#mc-plan-result').innerHTML = '<p class="muted-text">Choose at least one class.</p>';
+      return;
+    }
+    $('#mc-plan-result').innerHTML = '<p class="muted-text">Preparing the preview…</p>';
+    try {
+      const p = (this.plan = await api('/api/cache/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        timeout: 120000,
+        body: JSON.stringify({
+          classes,
+          older_than_days: Number($('#mc-plan-older').value) || 0,
+          orphans_only: $('#mc-plan-orphans').checked,
+          include_pinned: $('#mc-plan-pinned').checked,
+        }),
+      }));
+      const row = (c, why) =>
+        `<tr><td>${esc(this.NAMES[c.cls] || c.cls)}</td><td class="wrap">${esc(c.source_name || c.key.split('/').pop())}${c.orphan ? ' <small class="hint-text">(can never be used again)</small>' : ''}</td><td class="num">${fmtBytes(c.bytes)}</td><td>${esc(this.ago(c.last_access))}</td><td>${esc(why)}</td></tr>`;
+      const rebuild = Object.entries(p.rebuild || {})
+        .map(([k, v]) => `${this.NAMES[k]}: ${v}`)
+        .join('; ');
+      $('#mc-plan-result').innerHTML =
+        `<p class="mc-plan-sum"><strong>${p.remove_count.toLocaleString()} entries, ${fmtBytes(p.bytes)}</strong> would be removed; free space ${fmtBytes(p.free_bytes)} → ${fmtBytes(p.free_after)}. ${p.skipped_count.toLocaleString()} kept.${rebuild ? `<br><small class="hint-text">Rebuilt when needed: ${esc(rebuild)}.</small>` : ''}</p>` +
+        (p.remove_count
+          ? `<details open><summary>To remove (${p.remove_count})</summary><div class="table-wrap mc-plan-table"><table class="kv-table"><thead><tr><th scope="col">Class</th><th scope="col">File</th><th scope="col" class="num">Size</th><th scope="col">Last use</th><th scope="col">Why</th></tr></thead><tbody>${p.remove.map((c) => row(c, c.reason)).join('')}</tbody></table></div>${p.remove_count > p.remove.length ? `<p class="hint-text">First ${p.remove.length} shown.</p>` : ''}</details>`
+          : '') +
+        (p.skipped_count
+          ? `<details><summary>Kept (${p.skipped_count})</summary><div class="table-wrap mc-plan-table"><table class="kv-table"><thead><tr><th scope="col">Class</th><th scope="col">File</th><th scope="col" class="num">Size</th><th scope="col">Last use</th><th scope="col">Why kept</th></tr></thead><tbody>${p.skipped.map((c) => row(c, c.reason)).join('')}</tbody></table></div></details>`
+          : '');
+      $('#mc-plan-run').disabled = !p.remove_count;
+    } catch (e) {
+      $('#mc-plan-result').innerHTML = '';
+      $('#mc-plan-error').textContent = e.message;
+    }
+  },
+  async run() {
+    if (!this.plan) return;
+    $('#mc-plan-run').disabled = true;
+    try {
+      const r = await api('/api/cache/clean', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        timeout: 300000,
+        body: JSON.stringify({ plan_id: this.plan.id }),
+      });
+      this.plan = null;
+      $('#mc-plan-dialog').close();
+      toast(`Removed ${r.removed} cache entries (${fmtBytes(r.freed_bytes)})${r.skipped_count ? `; ${r.skipped_count} kept because they were used since the preview` : ''}.`);
+      this.load();
+    } catch (e) {
+      $('#mc-plan-error').textContent = e.message;
+    }
+  },
+  async openResults() {
+    $('#mc-results-form').reset();
+    $('#mc-results-error').textContent = '';
+    $('#mc-results-dialog').showModal();
+    await this.listResults();
+  },
+  async listResults() {
+    const any = $('#mc-results-any').checked;
+    $('#mc-results-list').innerHTML = '<p class="muted-text">Loading…</p>';
+    try {
+      const r = await api('/api/cache/results' + (any ? '?any=1' : ''));
+      const eligible = new Set(r.eligible),
+        rows = r.items.filter((i) => eligible.has(i.kind + ':' + i.id));
+      this.resultIds = rows.map((i) => i.kind + ':' + i.id);
+      $('#mc-results-list').innerHTML = rows.length
+        ? `<p><strong>${rows.length} results, ${fmtBytes(r.eligible_bytes)}</strong></p><ul class="mc-results-ul">${rows
+            .map((i) => `<li><span>${esc(i.label)}</span> <small class="hint-text">${fmtBytes(i.bytes)} · missing: ${esc(i.missing.map((m) => m.split('/').pop()).join(', '))}</small></li>`)
+            .join('')}</ul>`
+        : '<p class="muted-text">No results belong to deleted files.</p>';
+      $('#mc-results-submit').disabled = !rows.length;
+    } catch (e) {
+      $('#mc-results-list').innerHTML = '';
+      $('#mc-results-error').textContent = e.message;
+    }
+  },
+  async cleanResults(ev) {
+    ev.preventDefault();
+    if (!ev.target.reportValidity()) return;
+    try {
+      const r = await api('/api/cache/results/clean', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmation: ev.target.confirmation.value, ids: this.resultIds || [], any_missing: $('#mc-results-any').checked }),
+      });
+      $('#mc-results-dialog').close();
+      toast(`Removed ${r.removed} results (${fmtBytes(r.freed_bytes)})${r.skipped.length ? `; ${r.skipped.length} kept` : ''}.`);
+      this.load();
+    } catch (e) {
+      $('#mc-results-error').textContent = e.message;
+    }
+  },
+};
+
+/* Cycle 24: Inspector "Keep in cache": pins the cache entries (proxy, index, signatures, frames) built from the open
+   files, so the cache cleaner keeps them for later comparisons. POST /api/cache/pins {path, pin}. */
+const CachePin = {
+  paths() {
+    return ['a', 'b'].map((s) => Insp.src[s]?.path).filter(Boolean);
+  },
+  async refresh() {
+    const btn = $('#cache-pin-btn'),
+      paths = this.paths();
+    if (!btn) return;
+    btn.disabled = !paths.length;
+    if (!paths.length) return btn.setAttribute('aria-pressed', 'false');
+    try {
+      const states = await Promise.all(paths.map((p) => api('/api/cache/pins?path=' + encodeURIComponent(p))));
+      const pinned = states.every((s) => s.pinned);
+      btn.setAttribute('aria-pressed', String(pinned));
+      btn.textContent = pinned ? 'Kept in cache ✓' : 'Keep in cache';
+    } catch {
+      btn.disabled = true; // an older server without cache management
+    }
+  },
+  async toggle() {
+    const pin = $('#cache-pin-btn').getAttribute('aria-pressed') !== 'true';
+    try {
+      let count = 0;
+      for (const path of this.paths())
+        count += (await api('/api/cache/pins', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, pin }) })).entries;
+      toast(pin ? `${count} cache entries of these files are kept until you release them.` : 'These files\' cache entries can be cleaned again.');
+    } catch (e) {
+      toast(e.message);
+    }
+    this.refresh();
+  },
+};
+$('#cache-pin-btn').onclick = () => CachePin.toggle();
+ADMIN_LOADERS['admin-maintenance'] = () => MC.load();
+$('#mc-refresh').onclick = () => MC.load();
+$('#mc-clean-all').onclick = () => MC.openPlan(MC.ORDER);
+$('#mc-plan-preview').onclick = () => MC.preview();
+$('#mc-plan-classes').onchange = () => MC.preview();
+$('#mc-plan-run').onclick = () => MC.run();
+$('#mc-plan-cancel').onclick = () => $('#mc-plan-dialog').close();
+$('#mc-settings').onsubmit = (ev) => MC.saveSettings(ev);
+$('#mc-defaults').onclick = () => MC.defaults();
+$('#mc-results-clean').onclick = () => MC.openResults();
+$('#mc-results-any').onchange = () => MC.listResults();
+$('#mc-results-cancel').onclick = () => $('#mc-results-dialog').close();
+$('#mc-results-form').onsubmit = (ev) => MC.cleanResults(ev);
 $('#clean-database').onclick = () => openDatabaseDialog();
 $$('#database-form input[name="scope"]').forEach(
   (input) => (input.onchange = updateDatabaseScope),
@@ -5070,6 +5363,7 @@ const Insp = {
     }
     this.go(Math.min(this.n, this.timelineMax()));
     this.ensureProxies().catch(error => toast(error.message));
+    CachePin.refresh();
   },
   message(text) {
     this.stage.message(text);
@@ -5757,6 +6051,19 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
     }
     if (!this.lastPresentationMap || now - this.lastPresentationMap > 300) {this.renderGopMaps(); this.lastPresentationMap = now;}
   },
+  // Cycle 24: the proxy answered 404 (removed by the media-cache cleaner while not leased, e.g. after a long pause):
+  // request it again (it is rebuilt) and resume real-time playback when it is ready.
+  proxyLost(side, generation) {
+    if (generation !== this.videoGeneration || !this.playing) return;
+    const v = side === 'a' ? $('#vid-a') : $('#vid-b');
+    v.onerror = null;
+    v.removeAttribute('src');
+    v.load();
+    this.proxies[side] = null;
+    this.stop();
+    toast('The playback copy is no longer in the media cache; it is being rebuilt and playback resumes when it is ready.');
+    this.play();
+  },
   async playVideo() {
     this.playKind = 'video';
     const va = $('#vid-a'),
@@ -5784,6 +6091,7 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
             const v = video[s],
               url = `/media/proxy/${this.proxies[s].key}.mp4`;
             if (!v.src.endsWith(url)) v.src = url;
+            v.onerror = () => this.proxyLost(s, generation);
             const n = Math.max(
               0,
               Math.min(this.n + this.offsets[s], this.src[s].index.count - 1),
@@ -6827,6 +7135,7 @@ function storageModel(storage, nowS = Date.now() / 1000) {
   }
   return { meta, filesystems, services, appBytes: storage.app_bytes || 0 };
 }
+let healthCacheBlock = null; // cycle 24: /api/health `cache` (managed and removable bytes on the cache row)
 function storageRowHtml(r) {
   const size = `${r.lower ? '≥ ' : ''}${fmtBytes(r.bytes)}`,
     notes = [r.missing ? 'not created yet' : '', r.unreadable ? 'partly unreadable' : '', r.live ? 'live' : ''].filter(Boolean),
@@ -6840,10 +7149,18 @@ function storageRowHtml(r) {
       r.shareFs == null
         ? '—'
         : `<span class="storage-share" aria-hidden="true"><span style="width:${Math.min(100, r.shareFs).toFixed(1)}%"></span></span>${fmtNum(r.shareFs, 1)}%`;
-  return `<tr${r.key === 'other' ? ' class="storage-other"' : ''}><td>${label}${notes.length ? ` <small class="hint-text">${esc(notes.join(' · '))}</small>` : ''}${r.hint ? `<br><small class="hint-text">${esc(r.hint)}</small>` : ''}</td><td class="wrap mono">${esc(r.path)}</td><td class="num">${size}</td><td class="num">${r.files == null ? '—' : Number(r.files).toLocaleString()}</td><td>${share}</td><td class="num">${r.shareApp == null ? '—' : fmtNum(r.shareApp, 1) + '%'}</td></tr>`;
+  const c = r.key === 'cache' ? healthCacheBlock : null,
+    manage =
+      c && !c.error && !c.pending
+        ? `<br><small class="hint-text">Managed ${fmtBytes(c.managed_bytes)} · removable now ${fmtBytes(c.reclaimable_bytes)} · job results ${fmtBytes(c.results_bytes)} · automatic cleaning ${esc(c.mode)}${c.state === 'emergency' ? ' · <strong>disk almost full: new cache files refused</strong>' : ''} · <a href="#admin/maintenance" class="mc-manage">Manage</a></small>`
+        : c
+          ? ` <small class="hint-text"><a href="#admin/maintenance" class="mc-manage">Manage</a></small>`
+          : '';
+  return `<tr${r.key === 'other' ? ' class="storage-other"' : ''}><td>${label}${notes.length ? ` <small class="hint-text">${esc(notes.join(' · '))}</small>` : ''}${r.hint ? `<br><small class="hint-text">${esc(r.hint)}</small>` : ''}${manage}</td><td class="wrap mono">${esc(r.path)}</td><td class="num">${size}</td><td class="num">${r.files == null ? '—' : Number(r.files).toLocaleString()}</td><td>${share}</td><td class="num">${r.shareApp == null ? '—' : fmtNum(r.shareApp, 1) + '%'}</td></tr>`;
 }
 function renderStorage(h) {
   const pct = (value) => fmtNum(value, 1) + '%';
+  healthCacheBlock = h.cache || null;
   $('#health-disks').innerHTML = (h.disks || [])
     .map(
       (d) =>

@@ -496,8 +496,11 @@ def _child(folder: Path) -> int:
     def progress(value: float, phase: str) -> None:
         print(f"PROGRESS {value:.3f} {phase}", file=sys.stderr, flush=True)
 
-    produced = produce(data["report"], entries, folder, meta_lookup=meta.get, size_lookup=sizes.get,
-                       thumbnails=thumbnails, progress=progress, tz=data.get("tz") or "UTC")
+    from . import cachectl
+    # cycle 24: the frame folders and indexes the report reads are leased while it renders
+    with cachectl.job_scope({"holder": f"report:{str(data['report'].get('id', ''))[:13]}"} if cache_dir else None):
+        produced = produce(data["report"], entries, folder, meta_lookup=meta.get, size_lookup=sizes.get,
+                           thumbnails=thumbnails, progress=progress, tz=data.get("tz") or "UTC")
     temporary = folder / "output.json.tmp"
     temporary.write_text(json.dumps(produced))
     temporary.replace(folder / "output.json")

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (cycle 24: media-cache cleaning; planned 1.2.0)
+- `/api/cache`, `/api/cache/{plan,clean,pins,results,results/clean}`, `PUT /api/cache/settings`: the monolith's Admin > Maintenance
+  "Media cache" API over `HS_CACHE_OWNERS` (usage merged, stateless plan ids, one clean at a time under the clean-database advisory lock,
+  `maintenance_runs` audit row scope `cache` / `cache-results` before anything is removed); `/api/health` gains the `cache` block.
+- `CACHE_LABELS` as the monolith's (signatures, old alignment files, results, trash, catalog).
+- Chart: `config.cacheOwners`; HTTPRoute `PathPrefix /api/cache`.
+
 ## 1.1.1 (chart 0.2.1)
 - Tests only: `test_misc.Signals` (raise_signal SIGTERM) skips when signals are refused (default AppArmor profile, `tests/sigprobe.py`).
 - Test fix: `test_store.NetworkLoss.test_a_dropped_path_fails_fast_and_recovers_in_the_same_process` (PostgreSQL) was flaky: the proxy closed

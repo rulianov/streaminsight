@@ -23,6 +23,7 @@ spec:
         - path: { type: PathPrefix, value: /v1/interfaces }
         - path: { type: PathPrefix, value: /v1/status }
         - path: { type: PathPrefix, value: /v1/maintenance }
+        - path: { type: PathPrefix, value: /api/cache }     # cycle 24: Admin > Maintenance "Media cache" (fan-out to the cache owners)
       backendRefs:
         - name: {{ include "hs.fullname" . }}
           port: {{ .Values.service.port }}

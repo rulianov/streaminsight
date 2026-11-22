@@ -40,10 +40,11 @@ pqDir: /var/lib/streamscope/pq
 pqUrl: http://pq-api.streaminsight-ingest.svc.cluster.local
 
 # --- Cache -------------------------------------------------------------------------------------------------------
-# NFS RWX PVC owned by media-inspector, legacy layout under cache/: index/, hdr/, proxy/ (<key>.mp4, <key>.json). The
-# MP4 proxies are never deleted by the application (legacy parity): alert at 80% (a retention CronJob is not part of cycle 4).
-# cache/frames is NOT on the PVC: a per-pod emptyDir is mounted over it (nested mount) so the frame cache (small files,
-# utime on every hit, tree scan on every put) stays on local disk. The kubelet creates cache/frames on the share at first start.
+# NFS RWX PVC owned by media-inspector, legacy layout under cache/: index/, hdr/, proxy/ (<key>.mp4, <key>.json).
+# Cycle 24: managed by the cache cleaner (catalog + leases in the media-inspector schema, one leader-elected cleaner):
+# per-class budgets, free-space watermarks, leases for playback/builds, rebuild on demand (docs/cycle24-*).
+# cache/frames is NOT on the PVC: a per-pod emptyDir is mounted over it (nested mount) so the frame cache (small files)
+# stays on local disk. The kubelet creates cache/frames on the share at first start.
 data:
   claimName: media-inspector-cache
   storageClassName: nfs   # SITE VALUE: expects a ReadWriteMany class (default "nfs"; see deploy/site/README.md, deploy/platform/storage/)
@@ -54,7 +55,12 @@ data:
 cacheInit:
   runAsUser: 65534            # NFS root-squash target (owner of the directories the kubelet creates on the share)
 frames:
-  sizeLimit: 3Gi              # legacy prune keeps the frame cache at 2 GiB (FRAME_CACHE_BYTES)
+  sizeLimit: 3Gi              # cycle 24: each pod's frames cleaner keeps the cache below min(2 GiB, 0.66 x sizeLimit)
+cacheManagement:
+  enabled: true               # false: no catalog/cleaner (pre-cycle 24 behaviour; proxies grow without bound)
+  # Defaults until an admin saves settings (Admin > Maintenance > Media cache, stored in the database). Same keys as the
+  # monolith's config.json "cache" (docs/cycle24-implementation.md); sizes may be % of the volume.
+  defaults: {}
 
 # --- Frame affinity -------------------------------------------------------------------------------------------------
 # A replica forwards GET /api/media/frame|index one hop to the replica that owns (path, stream) (rendezvous hashing over the

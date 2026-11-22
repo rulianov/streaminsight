@@ -17,6 +17,7 @@ from streamscope import media
 from streamscope.app import ApiHandler, IndexCache
 
 from . import __version__
+from . import cache as cachemod
 from .adapters import Files, PqMoved, ProxyService, Proxies, decoder_revision
 from .affinity import HOP_HEADER, SMALL_BODY, Affinity, RelayCache, log_counters
 from .config import Config
@@ -56,7 +57,7 @@ class FastHeaders:
 
 
 def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: Any, cfg: Config,
-                 affinity: Affinity, state: dict[str, Any] | None = None) -> type[ApiHandler]:
+                 affinity: Affinity, state: dict[str, Any] | None = None, owner: Any = None) -> type[ApiHandler]:
     state = state if state is not None else {"active": 0, "lock": threading.Lock()}
     resolved: dict[str | None, tuple[float, str]] = {}
 
@@ -282,9 +283,28 @@ def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: 
             elif path.startswith("/api/media/proxy/"):
                 self._json(self.proxies.status(path.rsplit("/", 1)[-1]))
             elif path.startswith("/media/proxy/") and path.endswith(".mp4"):
-                self._serve_file(self.proxies.path_for(path.rsplit("/", 1)[-1][:-4]), "video/mp4")
+                key = path.rsplit("/", 1)[-1][:-4]
+                if self.proxies.open is None:     # baseline before cycle 24
+                    self._serve_file(self.proxies.path_for(key), "video/mp4")
+                    return
+                handle = self.proxies.open(key)   # playback lease + one open (cycle 24)
+                if handle is None:
+                    self._json({"error": "playback proxy not found; request it again", "missing": True}, 404)
+                else:
+                    self._serve_handle(handle, "proxy.mp4", "video/mp4")
+            elif path.startswith("/v1/cache/"):
+                self._cache("GET", path)
             else:
                 self.send_error(404)       # the monolith falls through to its static handler: plain 404
+
+        def _cache(self, method: str, path: str) -> None:
+            body = self._request_json() if method in ("POST", "PUT") else None
+            status, out = cachemod.handle(owner, method, path, body)
+            self._json(out, status)
+
+        def do_PUT(self) -> None:
+            self._guard(lambda: self._cache("PUT", self._query()[0]) if self._query()[0].startswith("/v1/cache/")
+                        else self._json({"error": "not found"}, 404))
 
         def _ready(self) -> None:
             try:
@@ -309,8 +329,17 @@ def make_handler(files: Files, proxies: Proxies, pservice: ProxyService, store: 
                 data = self._request_json()
                 source = self._media(data.get("path"))
                 deint = data.get("deint", data.get("deinterlace"))
-                self._json(pservice.request(source, int(data.get("stream", 0)), deint, data.get("parity"),
-                                            int(data.get("width", 1280))), 202)
+                try:
+                    proxy = pservice.request(source, int(data.get("stream", 0)), deint, data.get("parity"),
+                                             int(data.get("width", 1280)))
+                except ValueError as exc:
+                    if type(exc).__name__ != "NoSpace":
+                        raise
+                    self._json({"error": str(exc), "no_space": True}, 503)   # cycle 24 emergency floor
+                    return
+                self._json(proxy, 202)
+            elif path.startswith("/v1/cache/"):
+                self._cache("POST", path)
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -369,8 +398,9 @@ def serve(cfg: Config, store: Any) -> int:
             log("cache.mkdir", level="error", error=str(exc))
     files, proxies, pservice, affinity = build(cfg, store)
     state: dict[str, Any] = {"active": 0, "lock": threading.Lock()}
+    owner = cachemod.start_owner(cfg)       # cycle 24: catalog, leader cleaner, per-pod frames cleaner
     httpd = ThreadingHTTPServer(("0.0.0.0", cfg.http_port),
-                                make_handler(files, proxies, pservice, store, cfg, affinity, state))
+                                make_handler(files, proxies, pservice, store, cfg, affinity, state, owner))
     httpd.daemon_threads = True
     reaper = Reaper(store, cfg)
     reaper.start()
@@ -392,4 +422,6 @@ def serve(cfg: Config, store: Any) -> int:
         time.sleep(0.2)
     reaper.halt.set()
     affinity.halt.set()
+    if owner is not None:
+        owner.stop()
     return 0

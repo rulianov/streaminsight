@@ -37,6 +37,8 @@ appArmorProfile: { type: Unconfined }
 - { name: PQ_DB_SCHEMA, value: {{ .Values.database.schema | quote }} }
 - { name: PQ_ROOTS, value: {{ .Values.roots | toJson | quote }} }
 - { name: PQ_CACHE_EXCLUDE, value: {{ .Values.cacheExclude | quote }} }
+- { name: PQ_CACHE_OWNER_URL, value: {{ .Values.cacheManagement.ownerUrl | quote }} }
+- { name: PQ_CACHE_PIN_DAYS, value: {{ .Values.cacheManagement.pinDays | quote }} }
 - { name: PQ_RESULTS_DIR, value: {{ .Values.results.mountPath | quote }} }
 - { name: PQ_THREADS, value: {{ .Values.worker.threads | quote }} }
 - { name: PQ_HEARTBEAT_S, value: {{ .Values.worker.heartbeatSeconds | quote }} }

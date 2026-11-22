@@ -35,6 +35,11 @@ mediaRoots:
 # They live on the same volume: legacy-core mounts subPath pq of si-media at /var/lib/streamscope/pq, and this chart mounts the
 # whole si-media (legacy.claimName=si-media since cycle 5 Step A) at /var/lib/streamscope, so no extra mount is needed.
 pqDir: /var/lib/streamscope/pq
+# Cycle 24: cache management of index/, audio/ and align/ on the PVC (catalog + leases in the media-batch schema, one
+# leader-elected cleaner in the API). media-jobs/ results are never cleaned automatically.
+cacheManagement:
+  enabled: true
+  defaults: {}                # same keys as the monolith's config.json "cache"; admins change them in Admin > Maintenance
 
 # --- Results and caches -----------------------------------------------------------------------------------------
 # NFS RWX PVC owned by media-batch: cache/media-jobs/<key>.json, media-jobs/artifacts/<key>/, audio/<key>.json, index/, alignment/.

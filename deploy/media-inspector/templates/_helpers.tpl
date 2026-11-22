@@ -44,6 +44,9 @@ appArmorProfile: { type: Unconfined }
 - { name: MI_STALE_S, value: {{ .Values.worker.staleSeconds | quote }} }
 - { name: MI_MAX_ATTEMPTS, value: {{ .Values.worker.maxAttempts | quote }} }
 - { name: MI_REAP_INTERVAL_S, value: {{ .Values.worker.reapIntervalSeconds | quote }} }
+- { name: MI_CACHE_MANAGED, value: {{ .Values.cacheManagement.enabled | quote }} }
+- { name: MI_FRAMES_SIZE_LIMIT, value: {{ .Values.frames.sizeLimit | quote }} }
+- { name: MI_CACHE_SETTINGS, value: {{ .Values.cacheManagement.defaults | toJson | quote }} }
 - name: POD_NAME
   valueFrom:
     fieldRef: { fieldPath: metadata.name }

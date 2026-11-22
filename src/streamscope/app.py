@@ -5,6 +5,7 @@ import gzip
 import json
 import mimetypes
 import math
+import os
 import re
 import signal
 import threading
@@ -20,6 +21,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from . import media, psi_export, spreadsheets
 from .monitor import MonitorManager, clean_capture_meta, network_interfaces
 from .media_jobs import MediaJobs
+from .mediacache import MediaCache
 from .pq_jobs import PqJobs
 from .pq_reports import PqReports
 from .library import Library, LibraryRoots, pq_in_use
@@ -84,6 +86,7 @@ class ApiHandler(BaseHTTPRequestHandler):
     inbox: InboxWatcher
     manager: MonitorManager
     proxies: media.ProxyManager
+    cache: MediaCache
     indexes = IndexCache()
     static_root = files("streamscope").joinpath("static")
     protocol_version = "HTTP/1.1"
@@ -177,7 +180,18 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(self.manager.status(lite=query.get("lite") == "1"))
             elif path == "/api/health":
                 range_s = min(max(float(query.get("range") or 900), 300), 30 * 86400)
-                self._json(self.manager.health(range_s))
+                health = self.manager.health(range_s)
+                cache = getattr(type(self), "cache", None)
+                if cache is not None:
+                    health["cache"] = cache.health_block()  # cycle 24: media cache state, sizes, counters
+                self._json(health)
+            # ---- cycle 24: media cache management (Admin > Maintenance)
+            elif path == "/api/cache":
+                self._json(self.cache.usage())
+            elif path == "/api/cache/results":
+                self._json(self.cache.results(query.get("any") == "1"))
+            elif path == "/api/cache/pins":
+                self._json(self.cache.pin_state(self._media(query.get("path"))))
             elif path == "/api/notifications":
                 self._json(self.manager.notifier.public())
             elif path == "/api/inputs/export":
@@ -361,9 +375,13 @@ class ApiHandler(BaseHTTPRequestHandler):
             elif path.startswith("/api/media/proxy/"):
                 self._json(self.proxies.status(path.rsplit("/", 1)[-1]))
             elif path.startswith("/media/proxy/") and path.endswith(".mp4"):
-                self._serve_file(
-                    self.proxies.path_for(path.rsplit("/", 1)[-1][:-4]), "video/mp4"
-                )
+                # cycle 24: one open() under a playback lease (no is_file-then-open race); a proxy removed by the
+                # cache cleaner answers 404 {"missing": true} and the player requests it again
+                handle = self.proxies.open(path.rsplit("/", 1)[-1][:-4])
+                if handle is None:
+                    self._json({"error": "playback proxy not found; request it again", "missing": True}, 404)
+                else:
+                    self._serve_handle(handle, "proxy.mp4", "video/mp4")
             # ---- cycle 20 W1/W3: media library and tus uploads
             elif path == "/api/library":
                 self._json(self.library.list(query.get("kind") or "all", query.get("q", ""), query.get("role", ""),
@@ -532,12 +550,24 @@ class ApiHandler(BaseHTTPRequestHandler):
                 data = self._request_json()
                 source = self._media(data.get("path"))
                 deint = data.get("deint", data.get("deinterlace"))
-                self._json(
-                    self.proxies.request(
+                try:
+                    proxy = self.proxies.request(
                         source, int(data.get("stream", 0)), deint, data.get("parity"), int(data.get("width", 1280))
-                    ),
-                    202,
-                )
+                    )
+                except media.NoSpace as exc:  # cycle 24: emergency floor, the disk is kept for captures
+                    self._json({"error": str(exc), "no_space": True}, 503)
+                    return
+                self._json(proxy, 202)
+            # ---- cycle 24: media cache management
+            elif path == "/api/cache/plan":
+                self._json(self.cache.plan(self._request_json()))
+            elif path == "/api/cache/clean":
+                self._json(self.cache.clean(self._request_json()))
+            elif path == "/api/cache/pins":
+                data = self._request_json()
+                self._json(self.cache.pins(data, self._media(data.get("path"))))
+            elif path == "/api/cache/results/clean":
+                self._json(self.cache.clean_results(self._request_json()))
             # ---- cycle 20 W1/W3: media library and tus uploads
             elif path == "/api/library/meta/bulk":
                 data = self._request_json()  # read first: the connection stays usable after a refusal
@@ -637,6 +667,9 @@ class ApiHandler(BaseHTTPRequestHandler):
     def do_PUT(self) -> None:
         path, _ = self._query()
         try:
+            if path == "/api/cache/settings":  # cycle 24: validated, stored in config.json, applied without restart
+                self._json(self.cache.save_settings(self._request_json()))
+                return
             if path == "/api/library/meta":
                 data = self._request_json()  # read first: the connection stays usable after a refusal
                 if self.headers.get_content_type() != "application/json":
@@ -1071,10 +1104,19 @@ class ApiHandler(BaseHTTPRequestHandler):
     def _serve_file(
         self, path: Path, content_type: str, download: bool = False
     ) -> None:
-        if not path.is_file():
+        try:
+            handle = path.open("rb")  # open once: no is_file-then-open race with a cleaner (cycle 24 W0)
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             self._json({"error": "not ready"}, 404)
             return
-        size = path.stat().st_size
+        self._serve_handle(handle, path.name, content_type, download)
+
+    def _serve_handle(self, handle: Any, name: str, content_type: str, download: bool = False) -> None:
+        with handle:
+            self._serve_open(handle, name, content_type, download)
+
+    def _serve_open(self, handle: Any, name: str, content_type: str, download: bool) -> None:
+        size = os.fstat(handle.fileno()).st_size
         start, end = 0, size - 1
         match = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
         if match and (match.group(1) or match.group(2)):
@@ -1096,7 +1138,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         if download:
             self.send_header(
                 "Content-Disposition",
-                "attachment; filename*=UTF-8''" + quote(path.name, safe=""),
+                "attachment; filename*=UTF-8''" + quote(name, safe=""),
             )
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Cache-Control", "private, max-age=3600")
@@ -1105,18 +1147,17 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command == "HEAD":
             return
-        with path.open("rb") as handle:
-            handle.seek(start)
-            remaining = end - start + 1
-            try:
-                while remaining:
-                    chunk = handle.read(min(remaining, 1 << 20))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    remaining -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+        handle.seek(start)
+        remaining = end - start + 1
+        try:
+            while remaining:
+                chunk = handle.read(min(remaining, 1 << 20))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _static(self, path: str) -> None:
         relative = "index.html" if path == "/" else path.lstrip("/")
@@ -1158,6 +1199,8 @@ def main() -> None:
                                       int(manager.settings.get("pq_reports_max_bytes") or 5 << 30),
                                       tz=manager.settings.get("report_timezone") or "UTC")
     ApiHandler.library.in_use.append(pq_in_use(ApiHandler.pq))
+    ApiHandler.cache = MediaCache(manager, ApiHandler.pq, ApiHandler.jobs)  # cycle 24: catalog + cleaner
+    ApiHandler.cache.start()
     ApiHandler.tus = TusUploads(manager, library_roots, manager.analyze_async)
     ApiHandler.tus.start()
     # cycle 20 W5/W9: remote file sources (client), upload servers (desired state + FTP child), inbox watcher
@@ -1206,6 +1249,7 @@ def main() -> None:
         ApiHandler.tus.stop()
         ApiHandler.pq.stop()
         ApiHandler.pq_reports.stop()
+        ApiHandler.cache.stop()
         manager.stop()
         manager.store.prune()
         server.server_close()

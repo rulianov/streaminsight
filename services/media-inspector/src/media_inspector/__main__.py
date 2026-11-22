@@ -20,11 +20,15 @@ def main(argv: list[str] | None = None) -> int:
     cfg.require_db()
     from .store import PgStore
     store = PgStore(cfg.db_url, cfg.db_schema)
+    from . import cache
     if role == "migrate":
-        log("migrate.done", schema_version=store.migrate(), schema=cfg.db_schema)
+        version = store.migrate()
+        cache.migrate(cfg)          # cycle 24: cache_* tables (catalog, leases, events)
+        log("migrate.done", schema_version=version, schema=cfg.db_schema)
         return 0
     if role == "worker":
         from .worker import run_worker
+        cache.worker_env(cfg)       # cycle 24: proxy builds take their lease in the shared catalog
         return run_worker(cfg, store)
     from .api import serve
     return serve(cfg, store)
