@@ -23,6 +23,8 @@ from streamscope import media
 from streamscope.media_jobs import MediaJobs
 from streamscope.monitor import MonitorManager
 
+from .config import DEFAULT_PQ_DIR
+
 KEY_VERSION = 2                      # legacy MediaJobs.request uses 1; the bump keeps a later shared cache unmixed
 QUEUE_FULL = "Media analysis queue is full; wait for an existing job"
 
@@ -57,11 +59,15 @@ def audio_key(file_path: Path) -> str:
 
 # ---------------------------------------------------------------------------------------------------- duck types
 class Files:
-    """Duck-typed MonitorManager for resolve_media (it reads only `media_roots`)."""
+    """Duck-typed MonitorManager for resolve_media. It reads `media_roots`, and since cycle 21 `settings["pq_dir"]` and
+    `cache_dir` too (PQ references/outputs with a video extension are readable media, the cache never is)."""
     resolve_media = MonitorManager.resolve_media
 
-    def __init__(self, roots: list[str] | tuple[str, ...]) -> None:
+    def __init__(self, roots: list[str] | tuple[str, ...], pq_dir: str | Path = DEFAULT_PQ_DIR,
+                 cache_dir: str | Path | None = None) -> None:
         self.media_roots = [Path(r).resolve() for r in roots]
+        self.settings = {"pq_dir": str(pq_dir or DEFAULT_PQ_DIR)}
+        self.cache_dir = Path(cache_dir) if cache_dir else Path(pq_dir or DEFAULT_PQ_DIR) / ".no-cache"
 
 
 class DbJobs(Mapping):
@@ -105,9 +111,9 @@ class Service:
     """API side: validation (as app.py), job keys, enqueue. Workers run the jobs."""
 
     def __init__(self, media_roots: list[str] | tuple[str, ...], cache_dir: str | Path, store: Any,
-                 queue_limit: int = 4) -> None:
+                 queue_limit: int = 4, pq_dir: str | Path = DEFAULT_PQ_DIR) -> None:
         self.cache_dir = Path(cache_dir)
-        self.files = Files(media_roots)
+        self.files = Files(media_roots, pq_dir, self.cache_dir)
         self.store = store
         self.jobs = Jobs(self.cache_dir, store)
         self.queue_limit = queue_limit
@@ -118,14 +124,25 @@ class Service:
             raise ValueError("path is required")
         return self.files.resolve_media(value)
 
-    # ---- POST /api/media/align, /api/media/captions (app.py:336-347)
+    # ---- POST /api/media/align, /api/media/captions (app.py do_POST, the "/api/media/align" branch; cycle 21 W1 fields)
     def align(self, data: dict[str, Any]) -> dict[str, Any]:
         search = float(data.get("search_s", 60))
         if not math.isfinite(search) or not 1 <= search <= 120:
             raise ValueError("Alignment search must be between 1 and 120 seconds")
+        convert = data.get("allow_rate_conversion", False)
+        if type(convert) is not bool:
+            raise ValueError("allow_rate_conversion must be true or false")
+        anchors = data.get("anchors") or []
+        if not isinstance(anchors, list) or len(anchors) > 50 or not all(
+                isinstance(item, dict) and all(type(item.get(key)) is int and item[key] >= 0
+                                               for key in ("a_frame", "b_frame")) for item in anchors):
+            raise ValueError("anchors must be a list of up to 50 {a_frame, b_frame} picture numbers")
+        # "method" keys the job cache, so results of the old constant-offset matcher are not reused (as the monolith).
         return self.request_media("align", {"a": str(self.media(data.get("a"))), "b": str(self.media(data.get("b"))),
                                             "as": int(data.get("as", 0)), "bs": int(data.get("bs", 0)),
-                                            "search_s": search, "cache_dir": str(self.cache_dir)})
+                                            "search_s": search, "allow_rate_conversion": convert,
+                                            "anchors": [{"a_frame": a["a_frame"], "b_frame": a["b_frame"]} for a in anchors],
+                                            "method": "framealign-v2", "cache_dir": str(self.cache_dir)})
 
     def captions(self, data: dict[str, Any]) -> dict[str, Any]:
         return self.request_media("captions", {"path": str(self.media(data.get("path"))),

@@ -51,11 +51,44 @@ paths:
       responses: { "200": { description: same as DELETE /api/capture } }
   /v1/files/meta:
     get:
+      summary: "1.2.0: for a library path the row is the library form (all columns, effective_role, sha256_verified), as GET /api/library/meta"
       parameters: [{ name: path, in: query, required: true, schema: { type: string } }]
       responses: { "200": { description: the Meta row or null } }
     put:
+      summary: >-
+        1.1.0 body {path, title, reference, description, source?}: replaces the three texts (probe pods). 1.2.0 (additive): a body with any
+        other key (role, tags, settings, raw, origin, sha256, sha256_size, sha256_mtime) is a partial update of exactly the given keys
+        (media-ingest, inbox watcher, checksums); editable keys use the monolith's clean_media_meta rules; unknown keys are a 400.
       requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/MetaWrite" } } } }
-      responses: { "200": { description: the stored row } }
+      responses: { "200": { description: the stored row (1.2.0 partial form - the library row) } }
+  /api/library:
+    get:
+      summary: "1.2.0 (cycle 20 W1c): the monolith's unified library (streamscope.library.Library.list), same shape"
+      parameters:
+        - { name: kind, in: query, schema: { type: string, enum: [all, ts, pq] } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: role, in: query, schema: { type: string } }
+        - { name: tag, in: query, schema: { type: string } }
+        - { name: root, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 3000, maximum: 10000 } }
+      responses: { "200": { description: '{"roots":[...],"files":[...],"facets":{"tags","roles"},"truncated":bool}' } }
+  /api/library/meta:
+    get:
+      parameters: [{ name: path, in: query, required: true, schema: { type: string } }]
+      responses: { "200": { description: the library row or null } }
+    put:
+      summary: "{path, title?, reference?, description?, role?, tags?, settings?, raw?}; only present keys change; unknown keys 400; application/json required"
+      responses: { "200": { description: the library row }, "400": { description: monolith validation texts } }
+  /api/library/meta/bulk:
+    post:
+      summary: "{paths:[1..500], role?, tags_add?, tags_remove?} -> {updated}; all or nothing"
+      responses: { "200": { description: ok }, "400": { description: validation } }
+  /api/library/file:
+    delete:
+      summary: >-
+        {path} (body or query) -> {deleted, path, bytes}. Library rules (uploads/, pq/references, pq/outputs, pq/inbox; never captures,
+        links or in-place sources). Asks every CAT_INUSE_URLS checker first (400 with its reason; 503 when one does not answer).
+      responses: { "200": { description: deleted }, "400": { description: refused }, "503": { description: a checker is unavailable } }
   /v1/files/content:
     get:
       parameters:
@@ -69,16 +102,18 @@ paths:
       responses: { "200": { description: '{"key","path","size","mtime_ns"}' } }
   /v1/uploads:
     options:
-      responses: { "204": { description: "Tus-Version 1.0.0, Tus-Extension creation,expiration,termination, Tus-Max-Size" } }
+      responses: { "204": { description: "Tus-Version 1.0.0, Tus-Extension creation,expiration,termination, Tus-Max-Size (largest target), X-SI-Targets id=max,..." } }
     post:
       summary: "tus creation. Tus-Resumable 1.0.0 is required on every tus request but OPTIONS (else 412)."
       parameters:
         - { name: Upload-Length, in: header, required: true, schema: { type: integer } }
-        - { name: Upload-Metadata, in: header, description: "filename, title, reference, description (base64 values), analyze (true|false, default true)", schema: { type: string } }
+        - { name: Upload-Metadata, in: header, description: "filename, title, reference, description (base64 values), analyze (true|false, default true); 1.2.0 target (uploads|pq-references|pq-outputs|pq-inbox, default uploads), role, tags and settings (JSON)", schema: { type: string } }
       responses:
         "201": { description: "Location: /v1/uploads/<uuid>, Upload-Expires" }
         "400": { description: "unsupported capture file name | invalid upload size | Upload-Defer-Length is not supported | metadata errors" }
-        "413": { description: "Upload-Length above Tus-Max-Size" }
+        "409": { description: "1.2.0 PQ targets - a file named <name> already exists in <label>, or another upload of <name> to <label> is in progress" }
+        "413": { description: "Upload-Length above the limit of the target (Tus-Max-Size)" }
+        "507": { description: "1.2.0 - not enough free space on <label> (...), or upload quota of <label> exceeded (...)" }
   /v1/uploads/{id}:
     parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
     head:

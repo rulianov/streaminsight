@@ -103,6 +103,9 @@ def make_handler(catalog: Catalog, store: Any, cfg: Config,
                 self._ready()
             elif path == "/v1/in-use":
                 self._json(catalog.in_use(query.get("path")))
+            elif path == "/v1/moved":                      # cycle 21 inbox fix: {"path": current path or null}
+                moved = catalog.moved_path(query.get("path"))
+                self._json({"path": str(moved) if moved else None})
             elif path == "/api/pq/files":
                 self._json(catalog.files())
             elif path == "/api/pq/probe":
@@ -161,6 +164,11 @@ def make_handler(catalog: Catalog, store: Any, cfg: Config,
             path, _ = self._query()
             if path == "/api/pq/jobs":
                 self._json(catalog.submit(self._request_json()), 202)
+            # ---- cycle 21 inbox fix (internal, not routed by the gateway): media-ingest's InboxWatcher relocate hook
+            elif path == "/v1/relocate/check":
+                self._json(catalog.relocate_check(self._request_json()))
+            elif path == "/v1/relocate":
+                self._json(catalog.relocate(self._request_json()))
             elif path == "/api/pq/report-templates":
                 self._json(reports.save_template(self._request_json()), 201)
             elif path == "/api/pq/reports":

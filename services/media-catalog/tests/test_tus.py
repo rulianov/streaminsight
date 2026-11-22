@@ -78,7 +78,9 @@ class CreationAndHeadTest(TusBase):
         status, headers, body = self.svc.req("OPTIONS", "/v1/uploads")
         self.assertEqual(status, 204)
         self.assertEqual((headers["tus-version"], headers["tus-extension"], headers["tus-max-size"], headers["tus-resumable"]),
-                         ("1.0.0", "creation,expiration,termination", str(50 << 30), "1.0.0"))
+                         ("1.0.0", "creation,expiration,termination", str(2 << 40), "1.0.0"))
+        self.assertEqual(headers["x-si-targets"],
+                         f"uploads={50 << 30},pq-references={2 << 40},pq-outputs={2 << 40},pq-inbox={2 << 40}")
         self.assertEqual(body, b"")
 
     def test_tus_resumable_is_required_except_options_and_info(self):
@@ -112,7 +114,8 @@ class CreationAndHeadTest(TusBase):
             (dict(length="-4", meta=md(filename="a.ts")), 400, "invalid upload size"),
             (dict(length="abc", meta=md(filename="a.ts")), 400, "invalid upload size"),
             (dict(length=None, meta=md(filename="a.ts")), 400, "invalid upload size"),
-            (dict(length=str((50 << 30) + 1), meta=md(filename="a.ts")), 413, "invalid upload size"),
+            (dict(length=str((50 << 30) + 1), meta=md(filename="a.ts")), 413,
+             "the file is larger than the 50.0 GiB limit of Uploads"),
             (dict(length="10", meta=md(filename="a.ts", title="t" * 121)), 400, "title is longer than 120 characters"),
             (dict(length="10", meta=md(filename="a.ts", reference="r" * 65)), 400, "reference is longer than 64 characters"),
             (dict(length="10", meta="filename !!!notbase64"), 400, "invalid Upload-Metadata"),
@@ -169,7 +172,7 @@ class PatchTest(TusBase):
         self.assertEqual((self.svc.uploads / "clip.ts").read_bytes(), data)
         self.assertEqual(list((self.svc.mount / ".staging").iterdir()), [])
         row = self.row(uid)
-        self.assertEqual((row["status"], row["result"]), ("complete", {"path": str(self.svc.uploads / "clip.ts"), "analysis_id": 42}))
+        self.assertEqual((row["status"], row["result"]), ("complete", {"path": str(self.svc.uploads / "clip.ts"), "analysis_id": 42, "sha256": None}))
         meta = self.store.get_meta(str(self.svc.uploads / "clip.ts"))
         self.assertEqual((meta["title"], meta["reference"], meta["description"], meta["source"]), ("Up title", "R9", "desc", "Uploaded file"))
         self.assertEqual(json.loads(self.analyze.requests[-1][2]), {"path": str(self.svc.uploads / "clip.ts")})
@@ -280,7 +283,7 @@ class PatchTest(TusBase):
         uid = self.new_upload(188, filename="idem.ts")
         self.patch(uid, 0, b"\x47" * 188)
         again = self.svc.app.tus.finalise(self.row(uid))
-        self.assertEqual(again, {"path": str(self.svc.uploads / "idem.ts"), "analysis_id": 42})
+        self.assertEqual(again, {"path": str(self.svc.uploads / "idem.ts"), "analysis_id": 42, "sha256": None})
         self.assertEqual(len(self.analyze.requests), 1)
         self.assertEqual(list(p.name for p in self.svc.uploads.iterdir()), ["idem.ts"])
 

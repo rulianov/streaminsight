@@ -5,7 +5,7 @@ worker.py), media.probe / frame_index / extract_frame / compare_metrics (through
 only touch plain attributes (`media_roots`, `cache_dir`, `settings`, `dir`, `jobs`), which Files and Proxies supply.
 
 Copied because the original starts an in-process thread (4 lines):
-  proxy_key()  <- ProxyManager.request lines 1387-1393 (validation + key, unchanged: "proxy-v5", no version bump)
+  proxy_key()  <- ProxyManager.request, validation + key ("proxy-v5"; cycle 21: the index part uses KEY_INDEX_VERSION)
 tests/test_identity.py pins the copy to the original (behaviour and source digests).
 """
 from __future__ import annotations
@@ -26,7 +26,8 @@ def proxy_key(path: Path, stream: int, deint: Any, parity: Any, width: int) -> t
     if width not in (0, 960, 1280):
         raise ValueError(PROXY_WIDTH_ERROR)
     deint, parity = media.deint_settings(deint, parity)
-    key = media._file_key(path, stream, deint, parity, width, media._index_key(path, stream), "proxy-v5")
+    key = media._file_key(path, stream, deint, parity, width, media._index_key(path, stream, media.KEY_INDEX_VERSION),
+                          "proxy-v5")
     return key, deint, parity
 
 
@@ -34,10 +35,35 @@ class Files:
     """Duck-typed MonitorManager: what ApiHandler._media/_index/_frame/_metrics/log_message touch."""
     resolve_media = MonitorManager.resolve_media
 
-    def __init__(self, roots: list[str] | tuple[str, ...], cache_dir: str | Path) -> None:
+    def __init__(self, roots: list[str] | tuple[str, ...], cache_dir: str | Path, pq_dir: str | Path | None = None) -> None:
         self.media_roots = [Path(r).resolve() for r in roots]
         self.cache_dir = Path(cache_dir)
-        self.settings: dict[str, Any] = {"access_log": False}
+        # cycle 21: resolve_media reads settings["pq_dir"] for paths outside media_roots (PQ references/outputs, video
+        # extensions only, never the cache). Without one, a non-existent folder keeps the old "outside" answer.
+        self.settings: dict[str, Any] = {"access_log": False,
+                                         "pq_dir": str(pq_dir) if pq_dir else str(Path(cache_dir) / ".no-pq-dir")}
+
+
+class PqMoved:
+    """Stands in for the monolith's InboxWatcher on `ApiHandler.inbox`: `_media` asks `moved_path` when a path no longer
+    resolves (a page or link still holding a PQ inbox path of a file that was picked up since; cycle 21 inbox fix).
+    In the cluster the old -> new map lives in pq-service (`GET /v1/moved?path=`, filled by media-ingest's moves)."""
+
+    def __init__(self, url: str, timeout_s: float = 2.0) -> None:
+        self.url, self.timeout_s = url.rstrip("/"), timeout_s
+
+    def moved_path(self, value: Any) -> Path | None:
+        if not self.url or not isinstance(value, str) or not value or "\0" in value:
+            return None
+        import urllib.parse
+        import urllib.request
+        try:
+            with urllib.request.urlopen(f"{self.url}/v1/moved?" + urllib.parse.urlencode({"path": value}),
+                                        timeout=self.timeout_s) as response:
+                moved = json.loads(response.read()).get("path")
+        except Exception:                     # noqa: BLE001  (pq-service down: the original "outside" error stands)
+            return None
+        return Path(moved) if isinstance(moved, str) and moved else None
 
 
 class DbProxyJobs(Mapping):

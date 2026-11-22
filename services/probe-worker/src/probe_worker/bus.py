@@ -63,6 +63,7 @@ class Bus:
         self._fast: deque[Item] = deque()
         self._events: deque[Item] = deque()
         self._state: Item | None = None
+        self._detail: Item | None = None       # cycle 23 C3: PID detail of an over-size state (latest value only)
         self.drops = 0                                     # queue overflow + aged out
         self.published = 0
         self.publish_errors = 0
@@ -164,6 +165,12 @@ class Bus:
             self._state = Item("state", f"$KV.{bucket}.{key}", payload)
         self._poke()
 
+    def put_detail(self, bucket: str, key: str, payload: bytes) -> None:
+        """Latest-value KV write like put_state, in its own slot (sent right after the state, never retried)."""
+        with self._lock:
+            self._detail = Item("state", f"$KV.{bucket}.{key}", payload)
+        self._poke()
+
     def _poke(self) -> None:
         if self._wake is not None and not self.loop.is_closed():
             try:
@@ -173,7 +180,7 @@ class Bus:
 
     def pending(self) -> int:
         with self._lock:
-            return len(self._fast) + len(self._events) + (1 if self._state else 0) + self._inflight_now
+            return len(self._fast) + len(self._events) + (1 if self._state else 0) + (1 if self._detail else 0) + self._inflight_now
 
     # ------------------------------------------------------------------ drain
     def _next(self) -> Item | None:
@@ -182,6 +189,9 @@ class Bus:
                 return self._events.popleft()
             if self._state is not None:
                 item, self._state = self._state, None
+                return item
+            if self._detail is not None:
+                item, self._detail = self._detail, None
                 return item
             if self._fast:
                 return self._fast.popleft()
@@ -226,7 +236,7 @@ class Bus:
 
     def _next_peek(self) -> bool:
         with self._lock:
-            return bool(self._events or self._fast or self._state)
+            return bool(self._events or self._fast or self._state or self._detail)
 
     async def _send(self, item: Item, sem: asyncio.Semaphore) -> None:
         try:

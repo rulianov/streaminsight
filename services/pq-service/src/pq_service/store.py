@@ -14,7 +14,8 @@ from psycopg.types.json import Jsonb
 
 MAX_QUEUED = 40            # same cap as streamscope.pq_jobs.MAX_QUEUED
 QUEUE_FULL = "too many comparisons are waiting; wait for some to finish"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+MOVED_KEEP = 5000      # streamscope.inbox.MOVED_KEEP
 ID_RE = re.compile(r"[0-9]{10}-[0-9a-f]{8}")
 # Keys that live only in the worker process and are never stored.
 TRANSIENT_KEYS = ("cancel",)
@@ -56,6 +57,15 @@ CREATE TABLE IF NOT EXISTS reports (
 CREATE INDEX IF NOT EXISTS reports_status_created ON reports (status, created);
 CREATE TABLE IF NOT EXISTS report_state (k text PRIMARY KEY, v double precision NOT NULL);
 INSERT INTO schema_version VALUES (2) ON CONFLICT DO NOTHING;
+"""
+
+# Version 3 (cycle 21 inbox fix): old -> new paths of files moved out of the PQ inbox (media-ingest moves them, this service
+# rewrites its jobs); stale selections and links resolve through it (the monolith's <data>/inbox-moved.json).
+SCHEMA_V3_SQL = """
+CREATE TABLE IF NOT EXISTS moved_paths (old text PRIMARY KEY, new text NOT NULL, moved_at double precision NOT NULL);
+CREATE INDEX IF NOT EXISTS moved_paths_new ON moved_paths (new);
+CREATE INDEX IF NOT EXISTS moved_paths_moved_at ON moved_paths (moved_at);
+INSERT INTO schema_version VALUES (3) ON CONFLICT DO NOTHING;
 """
 
 CLAIM_SQL = """
@@ -120,6 +130,7 @@ class PgStore:
             try:
                 conn.execute(SCHEMA_SQL)
                 conn.execute(SCHEMA_V2_SQL)
+                conn.execute(SCHEMA_V3_SQL)
             finally:
                 conn.execute("SELECT pg_advisory_unlock(727101)")
             return conn.execute("SELECT max(v) FROM schema_version").fetchone()[0]
@@ -189,6 +200,38 @@ class PgStore:
                                 "AND (doc->'reference'->>'path' = ANY(%s) OR doc->'output'->>'path' = ANY(%s)) "
                                 "ORDER BY id", (list(paths), list(paths))).fetchall()
         return [r[0] for r in rows]
+
+    # ------------------------------------------------------------------ inbox relocation (cycle 21 fix, PqJobs.relocate)
+    def running_using(self, paths: list[str]) -> list[str]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT id FROM jobs WHERE status='running' "
+                                "AND (doc->'reference'->>'path' = ANY(%s) OR doc->'output'->>'path' = ANY(%s)) "
+                                "ORDER BY id", (list(paths), list(paths))).fetchall()
+        return [r[0] for r in rows]
+
+    def relocate_jobs(self, old: str, new: str, name: str, moved_at: float) -> dict[str, list[str]]:
+        """Every job whose reference/output path is `old` gets `new` (and `name`); records old -> new (chains follow).
+        Returns {job id: [sides changed]}."""
+        changed: dict[str, list[str]] = {}
+        with self._conn() as conn, conn.transaction():
+            for side in ("reference", "output"):
+                rows = conn.execute(
+                    f"UPDATE jobs SET doc = jsonb_set(doc, '{{{side}}}', (doc->'{side}') || "
+                    "jsonb_build_object('path', %(new)s::text, 'name', %(name)s::text)) "
+                    f"WHERE doc->'{side}'->>'path' = %(old)s RETURNING id", {"old": old, "new": new, "name": name}).fetchall()
+                for (job_id,) in rows:
+                    changed.setdefault(job_id, []).append(side)
+            conn.execute("UPDATE moved_paths SET new=%s WHERE new=%s", (new, old))
+            conn.execute("INSERT INTO moved_paths (old, new, moved_at) VALUES (%s, %s, %s) "
+                         "ON CONFLICT (old) DO UPDATE SET new=EXCLUDED.new, moved_at=EXCLUDED.moved_at", (old, new, moved_at))
+            conn.execute("DELETE FROM moved_paths WHERE old IN (SELECT old FROM moved_paths ORDER BY moved_at DESC "
+                         "OFFSET %s)", (MOVED_KEEP,))
+        return changed
+
+    def moved_to(self, old: str) -> str | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT new FROM moved_paths WHERE old=%s", (old,)).fetchone()
+        return row[0] if row else None
 
     def reap(self, stale_s: float, max_attempts: int) -> tuple[list[str], list[str]]:
         """Running jobs whose worker stopped heartbeating: re-queue, or fail once attempts are used up."""

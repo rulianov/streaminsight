@@ -324,6 +324,53 @@ class ApiBase:
             status, doc, _ = self.j("GET", "/api/pq/jobs")
         self.assertEqual((status, doc), (503, {"error": "database unavailable"}))
 
+    # ------------------------------------------------------------------ cycle 21 inbox fix: relocation
+    def test_relocate_rewrites_jobs_and_results_and_resolves_stale_paths(self):
+        """Same outcome as PqJobs.relocate: queued/finished jobs and result files follow the file; old paths resolve."""
+        inbox = self.tmp / "references" / "inbox-ref.mov"          # stands for an inbox file inside a PQ root
+        inbox.write_bytes(b"x" * 100)
+        status, jobs, _ = self.j("POST", "/api/pq/jobs", {"reference": {"path": str(inbox)},
+                                                          "outputs": [{"path": str(self.out)}, {"path": str(self.out2)}]})
+        self.assertEqual(status, 202)
+        first, second = jobs[0]["id"], jobs[1]["id"]
+        claimed = self.store.claim("pod-a")                          # one of them is running
+        running = claimed["id"]
+        other = second if running == first else first
+        status, doc, _ = self.j("POST", "/v1/relocate/check", {"path": str(inbox)})
+        self.assertEqual((status, doc["running"]), (200, [running]))
+        self.assertIn(running, doc["reason"])
+        claimed.update(status="complete", progress=1.0, finished=2.0)
+        self.store.save_from_worker(claimed, "pod-a")
+        (self.tmp / "results" / f"{running}.result.json").write_text(json.dumps(
+            {"reference": {"path": str(inbox), "name": inbox.name}, "output": {"path": str(self.out)}, "frames": []}))
+        self.assertEqual(self.j("POST", "/v1/relocate/check", {"path": str(inbox)})[1]["running"], [])
+        moved = self.tmp / "references" / "master.mov"
+        inbox.rename(moved)                                          # media-ingest moves the file
+        status, doc, _ = self.j("POST", "/v1/relocate", {"old": str(inbox), "new": str(moved)})
+        self.assertEqual((status, doc["jobs"]), (200, sorted([first, second])))
+        for job_id in (running, other):
+            job = self.store.get_doc(job_id)
+            self.assertEqual((job["reference"]["path"], job["reference"]["name"]), (str(moved), "master.mov"))
+            self.assertEqual(job["output"]["path"] in (str(self.out), str(self.out2)), True)
+        result = json.loads((self.tmp / "results" / f"{running}.result.json").read_text())
+        self.assertEqual(result["reference"], {"path": str(moved), "name": "master.mov"})
+        self.assertEqual(result["output"], {"path": str(self.out)})
+        self.assertEqual(self.j("GET", "/v1/moved?path=" + str(inbox))[1], {"path": str(moved)})
+        self.assertEqual(self.j("GET", "/v1/moved?path=" + str(self.out))[1], {"path": None})
+        # a stale selection still submits (PqJobs.resolve falls back to the map)
+        status, jobs, _ = self.j("POST", "/api/pq/jobs", {"reference": {"path": str(inbox)}, "outputs": [{"path": str(self.out)}]})
+        self.assertEqual((status, jobs[0]["reference"]["path"]), (202, str(moved)))
+        # chains: moved again, the first name follows; a retry changes nothing
+        again = self.tmp / "outputs" / "master.mov"
+        moved.rename(again)
+        self.assertEqual(self.j("POST", "/v1/relocate", {"old": str(moved), "new": str(again)})[0], 200)
+        self.assertEqual(self.j("GET", "/v1/moved?path=" + str(inbox))[1], {"path": str(again)})
+        self.assertEqual(self.j("POST", "/v1/relocate", {"old": str(moved), "new": str(again)})[1]["jobs"], [])
+        for body, error in (({"old": "", "new": "/x"}, "old is required"), ({"old": "/a", "new": "/a"}, "old and new are the same path"),
+                            ({}, "old is required")):
+            self.assertEqual(self.j("POST", "/v1/relocate", body)[:2], (400, {"error": error}))
+        self.assertEqual(self.j("POST", "/v1/relocate/check", {})[:2], (400, {"error": "path is required"}))
+
 
 for _kind in store_kinds():
     globals()[f"Api_{_kind}"] = type(f"Api_{_kind}", (ApiBase, unittest.TestCase), {"kind": _kind})

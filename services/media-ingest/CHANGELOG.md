@@ -1,5 +1,15 @@
 # media-ingest changelog
 
+## Unreleased (cycle 21 inbox fix, on top of 1.0.0; the main session sets VERSION)
+
+- Inbox moves (auto pick-up and manual) go through `relocate.PqRelocator`, the cluster form of the monolith's
+  `PqJobs.relocate`: `POST <MI_PQ_URL>/v1/relocate/check` first (a running comparison, or pq-service unreachable, keeps
+  the file in state `in-use`; a manual move answers 400), then the move, then `POST /v1/relocate {old, new}` so pq-service
+  rewrites its jobs and result files and records the old -> new map. A failed rewrite is retried every 30 s (in memory).
+  The watcher's own map is `MI_MOVED_FILE` (default `<staging>/inbox-moved.json`). Needs pq-service with `/v1/relocate`.
+- Chart: `config.pqUrl` (`MI_PQ_URL`, default `http://pq-api.streaminsight-ingest.svc.cluster.local`), NetworkPolicy
+  egress to pq-service:8080; `config.catalogUrl` default fixed to the real Service name `media-catalog-api`.
+
 ## 1.0.0 (cycle 20 W5/W9, not yet released)
 
 - New service. Remote file sources (SFTP, FTP/FTPS, SMB, mounted folders) with browse, resumable imports, SHA-256 and

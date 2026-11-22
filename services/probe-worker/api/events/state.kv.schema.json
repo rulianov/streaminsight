@@ -20,6 +20,13 @@
     "probe_meta_failures": {"type": "integer"},
     "analysis_failures": {"type": "integer"},
     "truncated": {"const": true},
+    "detail": {
+      "type": "object",
+      "description": "cycle 23 C3 (additive): only with truncated=true. The dropped metrics.pid_packets, metrics.pes_timing and pid_names are in KV <bucket>/<key> (detail.kv.schema.json); merge them while their published_at equals this one.",
+      "required": ["bucket", "key", "published_at"],
+      "properties": {"bucket": {"type": "string"}, "key": {"type": "string"}, "published_at": {"type": "number"}},
+      "additionalProperties": false
+    },
     "passphrase_set": {"type": "boolean"},
     "metrics": {"type": "object"},
     "recording": {"type": ["object", "null"]},

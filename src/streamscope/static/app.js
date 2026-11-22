@@ -138,12 +138,92 @@ const fmtBytes = (n) =>
           ? (n / 1024).toFixed(1) + ' KiB'
           : n + ' B';
 let clockFormat = localStorage.getItem('streaminsight.clockFormat') || 'auto';
-const clockOptions = () => clockFormat === 'auto' ? {} : {hourCycle: clockFormat === '24' ? 'h23' : 'h12'};
+/* Display time zone (cycle 18 work stream B, docs/cycle18-admin-page.md section 4). Per browser, localStorage
+   `streaminsight.timeZone`: '' = the browser zone, 'server' = the server zone from /api/health `server_time_zone` (cycle 23 U4a),
+   else an IANA name. APIs stay UTC epoch seconds; only formatting and the datetime-local inputs follow the zone. */
+const TZ_KEY = 'streaminsight.timeZone';
+const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+function validZone(z) {
+  if (!z) return '';
+  try {
+    return new Intl.DateTimeFormat('en-US', {timeZone: z}).resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
+}
+const TZ = {
+  pref: (() => {
+    try {
+      const v = localStorage.getItem(TZ_KEY) || '';
+      return v === 'server' ? v : validZone(v) || '';
+    } catch {
+      return '';
+    }
+  })(),
+  server: '', // IANA name from /api/health, '' until known (an older server or the cluster may not send it)
+};
+// undefined = format in the browser zone (Intl default), else the IANA name.
+const displayZone = () => (TZ.pref === 'server' ? TZ.server || undefined : TZ.pref || undefined);
+const clockOptions = () => ({
+  ...(clockFormat === 'auto' ? {} : {hourCycle: clockFormat === '24' ? 'h23' : 'h12'}),
+  ...(typeof displayZone === 'function' && displayZone() ? {timeZone: displayZone()} : {}),
+});
 const fmtClock = (date, full = false, options = {}) => new Intl.DateTimeFormat(undefined, {
   ...(full ? {year: 'numeric', month: 'numeric', day: 'numeric'} : {}),
   hour: 'numeric', minute: '2-digit', second: '2-digit', ...options, ...clockOptions(),
 }).format(date);
 const fmtTime = (t) => (t ? fmtClock(new Date(t * 1000), true) : '—');
+// Minutes east of UTC of the display zone (or `zone`) at epoch second t.
+function zoneOffset(t, zone = displayZone()) {
+  const s = Math.floor(t);
+  if (!zone) return -new Date(s * 1000).getTimezoneOffset();
+  const p = {};
+  for (const part of new Intl.DateTimeFormat('en-US', {timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit'}).formatToParts(new Date(s * 1000))) p[part.type] = +part.value;
+  return Math.round((Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second) / 1000 - s) / 60);
+}
+// Value for an <input type="datetime-local">: the wall time of t in the display zone.
+const zonedInput = (t) => new Date((Math.floor(t) + zoneOffset(t) * 60) * 1000).toISOString().slice(0, 19);
+/* Epoch seconds of a datetime-local value read as a wall time in the display zone (NaN when invalid). A repeated wall time
+   (fall back) is its first occurrence; a skipped one (spring forward) moves forward by the gap, as reporting/periods.py. */
+function parseZonedInput(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/.exec(String(v || '').trim());
+  if (!m) return NaN;
+  const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)) / 1000;
+  const offsets = [...new Set([-86400, 0, 86400].map((d) => zoneOffset(wall + d)))];
+  const hits = offsets.map((o) => wall - o * 60).filter((t) => wall - t === zoneOffset(t) * 60);
+  return hits.length ? Math.min(...hits) : wall - zoneOffset(wall - 86400) * 60;
+}
+// Short zone name of the display zone at t: "EST", "UTC", "GMT+5:30".
+function zoneAbbr(t = Date.now() / 1000) {
+  try {
+    return new Intl.DateTimeFormat('en-US', {timeZone: displayZone(), timeZoneName: 'short'}).formatToParts(new Date(t * 1000))
+      .find((p) => p.type === 'timeZoneName').value;
+  } catch {
+    return 'UTC';
+  }
+}
+const zoneName = () => displayZone() || browserZone();
+function zoneTitle(t = Date.now() / 1000) {
+  const o = zoneOffset(t),
+    a = Math.abs(o);
+  return `Times in ${zoneName()} (UTC${o < 0 ? '−' : '+'}${String(Math.floor(a / 60)).padStart(2, '0')}:${String(a % 60).padStart(2, '0')}); change it in Admin > This browser`;
+}
+// Header clock; the zone is named when it is not the browser's own zone.
+const zoneDiffers = () => !!displayZone() && validZone(displayZone()) !== browserZone();
+const clockText = () => fmtClock(new Date(), true) + (zoneDiffers() ? ' ' + zoneAbbr() : '');
+// Every [data-tz-label] (table headers, datetime inputs, chart titles) shows the display zone.
+function renderZoneLabels() {
+  const abbr = zoneAbbr(),
+    title = zoneTitle();
+  $$('[data-tz-label]').forEach((e) => {
+    e.textContent = e.dataset.tzLabel === 'bare' ? abbr : `(${abbr})`;
+    e.title = title;
+  });
+  const clock = $('#clock');
+  clock.textContent = clockText();
+  clock.title = zoneTitle();
+}
 (() => {
   const select = $('#theme-select');
   if (!select) return;
@@ -154,18 +234,99 @@ $('#clock-format').value = clockFormat;
 $('#clock-format').onchange = () => {
   clockFormat = $('#clock-format').value;
   localStorage.setItem('streaminsight.clockFormat', clockFormat);
-  $('#clock').textContent = fmtClock(new Date(), true);
-  drawCharts(); drawAlarmChart(); refresh();
-  if ($('#srt-dialog').open) renderSrt();
+  retime();
 };
 window.addEventListener('storage', (event) => {
   if (event.key !== 'streaminsight.clockFormat') return;
   clockFormat = ['24', '12'].includes(event.newValue) ? event.newValue : 'auto';
   $('#clock-format').value = clockFormat;
-  $('#clock').textContent = fmtClock(new Date(), true);
-  drawCharts(); drawAlarmChart(); refresh();
-  if ($('#srt-dialog').open) renderSrt();
+  retime();
 });
+// Admin > This browser > Time zone (cycle 18 B).
+const ZONED_INPUTS = ['af-from', 'af-to', 'graph-from', 'graph-to', 'sf-from', 'sf-to', 'srt-from', 'srt-to'];
+function retime() {
+  renderZoneLabels();
+  drawCharts();
+  drawAlarmChart();
+  refresh();
+  if ($('#srt-dialog').open) renderSrt();
+  if ($('#alarms').classList.contains('active') && state.alarmTimeline) loadAlarms();
+  if (Array.isArray(state.scte35)) renderScte();
+  window.siViews?.reports?.retime?.();
+}
+function syncZoneControl() {
+  const select = $('#time-zone');
+  $('#time-zone-browser').textContent = `Browser (${browserZone()})`;
+  const server = $('#time-zone-server');
+  server.hidden = !TZ.server && TZ.pref !== 'server';
+  server.textContent = TZ.server ? `Server (${TZ.server})` : 'Server (not known yet)';
+  const known = ['', 'UTC', 'server'].includes(TZ.pref);
+  select.value = known ? TZ.pref : 'other';
+  if (!known) $('#time-zone-other').value = TZ.pref;
+  $('#time-zone-other-row').classList.toggle('hidden', select.value !== 'other');
+  $('#time-zone-other').removeAttribute('aria-invalid');
+}
+// Keeps the instants typed in the custom From / To inputs while the zone changes; store = false for another tab's change.
+function setZone(pref, store = true) {
+  const typed = ZONED_INPUTS.map((id) => [id, parseZonedInput($('#' + id)?.value)]);
+  TZ.pref = pref;
+  if (store)
+    try {
+      if (pref) localStorage.setItem(TZ_KEY, pref);
+      else localStorage.removeItem(TZ_KEY);
+    } catch {
+      /* storage blocked: the zone applies to this page only */
+    }
+  for (const [id, t] of typed) if (Number.isFinite(t)) $('#' + id).value = zonedInput(t);
+  syncZoneControl();
+  retime();
+}
+function useOtherZone() {
+  const input = $('#time-zone-other'),
+    zone = validZone(input.value.trim());
+  if (!zone) {
+    input.setAttribute('aria-invalid', 'true');
+    toast(`Unknown time zone “${input.value.trim()}”: use an IANA name such as America/New_York`);
+    return;
+  }
+  setZone(zone);
+}
+$('#time-zone').onchange = () => {
+  const v = $('#time-zone').value;
+  if (v === 'other') {
+    $('#time-zone-other-row').classList.remove('hidden');
+    $('#time-zone-other').focus();
+    return;
+  }
+  setZone(v);
+};
+$('#time-zone-use').onclick = useOtherZone;
+$('#time-zone-other').onkeydown = (e) => {
+  if (e.key === 'Enter') useOtherZone();
+};
+if (typeof Intl.supportedValuesOf === 'function')
+  $('#time-zone-list').innerHTML = Intl.supportedValuesOf('timeZone').map((z) => `<option value="${esc(z)}"></option>`).join('');
+window.addEventListener('storage', (event) => {
+  if (event.key !== TZ_KEY) return;
+  const v = event.newValue || '';
+  setZone(v === 'server' ? v : validZone(v) || '', false);
+});
+// The server zone (cycle 23 U4a): /api/health `server_time_zone`; absent on an older server or in the cluster (option stays hidden).
+function noteServerZone(name) {
+  const zone = validZone(name || '');
+  if (!zone || zone === TZ.server) return;
+  TZ.server = zone;
+  syncZoneControl();
+  if (TZ.pref === 'server') retime();
+}
+async function loadServerZone() {
+  try {
+    noteServerZone((await api('/api/health?range=300')).server_time_zone);
+  } catch {
+    /* health unavailable: 'server' formats in the browser zone until it is known */
+  }
+}
+syncZoneControl();
 const fmtSec = (s) =>
   s == null
     ? '—'
@@ -255,7 +416,41 @@ function show(view) {
   if (view === 'notifications') loadNotifications();
   if (view === 'quality') loadPq();
   window.siViews?.[view]?.show?.();
+  syncTabAria();
 }
+/* Cycle 23 X1: ARIA tab pattern on the main nav. Roles and ids are set here (the nav markup stays as the cycle 18 tests read it);
+   arrow keys, Home and End move the focus between tabs, Enter or Space opens one (manual activation: views load data). */
+function syncTabAria() {
+  const active = $$('.view.active')[0]?.id || '';
+  $$('.tablist .tab').forEach((b) => {
+    const on = b.classList.contains('active');
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+    b.setAttribute('aria-controls', b.dataset.view === 'admin' ? (on ? active : ADMIN_VIEWS[adminStoredSection()]) : b.dataset.view);
+  });
+}
+$$('.tablist .tab').forEach((b) => {
+  b.id = 'tab-' + b.dataset.view;
+  b.setAttribute('role', 'tab');
+});
+$$('.view').forEach((v) => {
+  const tab = $('#tab-' + (adminSectionOf(v.id) ? 'admin' : v.id));
+  if (!tab) return;
+  v.setAttribute('role', 'tabpanel');
+  v.setAttribute('aria-labelledby', tab.id);
+});
+$('.tablist').addEventListener('keydown', (e) => {
+  const tabs = $$('.tablist .tab'),
+    i = tabs.indexOf(document.activeElement);
+  if (i < 0) return;
+  const next = {ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1}[e.key];
+  if (next == null) return;
+  e.preventDefault();
+  const target = tabs[(next + tabs.length) % tabs.length];
+  tabs.forEach((b) => (b.tabIndex = b === target ? 0 : -1));
+  target.focus();
+});
+syncTabAria();
 $$('.tab').forEach((b) => (b.onclick = () => show(b.dataset.view)));
 $$('#admin-nav button').forEach((b) => (b.onclick = () => showAdmin(b.dataset.admin)));
 $('#stream-search').oninput = renderStatus;
@@ -456,7 +651,10 @@ function srtChip(s) {
     : s.srt_tool === 'FFmpeg'
       ? 'SRT · link statistics unavailable (FFmpeg receiver)'
       : `${name} · ${s.link_mode === 'listener' && s.status === 'connecting' ? 'listening, waiting for the sender' : 'waiting for link statistics'}`;
-  return `<button class="srt-chip ${srt ? srtVerdict(srt) : 'off'}" data-act="srt" title="Open ${name} link statistics"><i></i>${esc(text)}</button>`;
+  // cycle 23 X4: the state is in the accessible name and the dot carries a mark, not only a colour
+  const verdict = srt ? srtVerdict(srt) : 'off',
+    state = {good: 'link good', warn: 'link warning', bad: 'link problem', off: 'no link statistics'}[verdict];
+  return `<button class="srt-chip ${verdict}" data-act="srt" title="Open ${name} link statistics (${state})" aria-label="${esc(`${state}: ${text}. Open ${name} link statistics`)}"><i aria-hidden="true">${verdict === 'bad' || verdict === 'warn' ? '!' : ''}</i>${esc(text)}</button>`;
 }
 function streamCard(s) {
   const disabled = s.status === 'disabled';
@@ -475,7 +673,7 @@ function streamCard(s) {
         ? 'signal loss'
         : s.status;
   const cell = (label, value, warn, title = '') =>
-    `<div class="metric"${title ? ` title="${esc(title)}"` : ''}><span>${label}</span><strong style="${warn ? 'color:var(--red)' : ''}">${value}</strong></div>`;
+    `<div class="metric${warn ? ' metric-warn' : ''}"${title ? ` title="${esc(title)}"` : ''}><span>${label}</span><strong style="${warn ? 'color:var(--red)' : ''}">${value}${warn ? '<b class="warn-mark" aria-hidden="true">!</b><span class="sr-only"> (above the limit)</span>' : ''}</strong></div>`;
   const ipCell = (label, value, limit) =>
     link && value == null ? cell(label, 'n/a', false, LINK_NA_TEXT) : cell(label, value != null ? value : '—', limit);
   const rec = s.recording,
@@ -1148,8 +1346,8 @@ function selectedWindow(prefix) {
   if (range === 'custom') return view.bounds || view.last;
   const until = Date.now() / 1000, since = until - Number(range);
   view.last = {since, until};
-  $('#' + prefix + '-from').value = toLocalInput(since);
-  $('#' + prefix + '-to').value = toLocalInput(until);
+  $('#' + prefix + '-from').value = zonedInput(since);
+  $('#' + prefix + '-to').value = zonedInput(until);
   return view.last;
 }
 function applyWindow(prefix, since, until) {
@@ -1158,8 +1356,8 @@ function applyWindow(prefix, since, until) {
   }
   historyViews[prefix].bounds = {since, until};
   $('#' + prefix + '-range').value = 'custom';
-  $('#' + prefix + '-from').value = toLocalInput(since);
-  $('#' + prefix + '-to').value = toLocalInput(until);
+  $('#' + prefix + '-from').value = zonedInput(since);
+  $('#' + prefix + '-to').value = zonedInput(until);
   prefix === 'graph' ? loadGraph() : renderSrt();
 }
 function windowQuery(window) { return new URLSearchParams({since: window.since, until: window.until}).toString(); }
@@ -1168,7 +1366,7 @@ function coverageLabel(rows, window) {
   return rows.length ? `${range} · recorded ${fmtTime(rows[0].t)} → ${fmtTime(rows[rows.length - 1].t)}` : `${range} · no recorded samples`;
 }
 for (const prefix of ['graph', 'srt']) {
-  $('#' + prefix + '-apply').onclick = () => applyWindow(prefix, Date.parse($('#' + prefix + '-from').value) / 1000, Date.parse($('#' + prefix + '-to').value) / 1000);
+  $('#' + prefix + '-apply').onclick = () => applyWindow(prefix, parseZonedInput($('#' + prefix + '-from').value), parseZonedInput($('#' + prefix + '-to').value));
   $('#' + prefix + '-range').onchange = () => {
     const range = $('#' + prefix + '-range').value;
     if (range === 'custom') historyViews[prefix].bounds = historyViews[prefix].last;
@@ -1414,7 +1612,7 @@ function drawLines(c, lines, fmtY, log = false, bounds = null, onRange = null) {
   for (let i = 0; i <= 4; i++) {
     const t = t0 + ((t1 - t0) * i) / 4;
     x.fillText(
-      fmtClock(new Date(t * 1000), false, t1 - t0 >= 86400 ? {month: 'short', day: 'numeric', second: undefined} : {}),
+      fmtClock(new Date(t * 1000), false, t1 - t0 >= 86400 ? {month: 'short', day: 'numeric', second: undefined} : {}) + (i ? '' : ' ' + zoneAbbr(t)),
       Math.min(px(t) - 25, w - 70),
       h - 5,
     );
@@ -1497,8 +1695,10 @@ const inputColor = (id) =>
 const inputName = (id) => state.streams.find((s) => s.id === id)?.name || id;
 const inputLabel = (id) =>
   inputName(id) === id ? id : `${inputName(id)} (${id})`;
-const inputCell = (id, label = id) =>
-  `<span class="input-tag"><i${swatch(inputColor(id))}></i>${esc(label)}</span>`;
+// Cycle 23 U8: the input name with the id in the tooltip; an id no longer configured (once the input list is known) is marked deleted.
+const inputKnown = (id) => !state.streams.length || state.streams.some((s) => s.id === id);
+const inputCell = (id, label = inputName(id)) =>
+  `<span class="input-tag" title="${esc(`Input id: ${id}${inputKnown(id) ? '' : ' (no longer configured)'}`)}"><i${swatch(inputColor(id))}></i>${esc(label)}${inputKnown(id) ? '' : ' <small class="muted-text">(deleted)</small>'}</span>`;
 const comparing = () => AF.inputs.size >= 2;
 const selectedInputs = () => inputOrder().filter((id) => AF.inputs.has(id));
 const PRIORITY_NAMES = {
@@ -1506,15 +1706,10 @@ const PRIORITY_NAMES = {
   2: 'P2 · transport / timing',
   3: 'P3 · advisory',
 };
-const toLocalInput = (t) => {
-  const d = new Date(t * 1000);
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().slice(0, 19);
-};
 function alarmRange() {
   if ($('#af-range').value === 'custom') {
-    const from = Date.parse($('#af-from').value) / 1000,
-      to = Date.parse($('#af-to').value) / 1000;
+    const from = parseZonedInput($('#af-from').value),
+      to = parseZonedInput($('#af-to').value);
     if (!from || !to || from >= to)
       throw new Error('Choose a valid From / To range');
     return { since: from, until: to };
@@ -2096,8 +2291,8 @@ function drawAlarmChart() {
     const t = tl.since + ((tl.until - tl.since) * i) / 5,
       d = new Date(t * 1000);
     x.fillText(
-      (tl.until - tl.since > 86400 ? d.toLocaleDateString() + ' ' : '') +
-        fmtClock(d),
+      (tl.until - tl.since > 86400 ? d.toLocaleDateString(undefined, { timeZone: displayZone() }) + ' ' : '') +
+        fmtClock(d) + (i ? '' : ' ' + zoneAbbr(t)),
       Math.min(L + (W * i) / 5 - 20, w - 120),
       h - 5,
     );
@@ -2231,8 +2426,8 @@ function drawAlarmChart() {
     });
     $('#af-range').value = 'custom';
     syncRangeInputs();
-    $('#af-from').value = toLocalInput(t(Math.min(d.a, d.b)));
-    $('#af-to').value = toLocalInput(t(Math.max(d.a, d.b)));
+    $('#af-from').value = zonedInput(t(Math.min(d.a, d.b)));
+    $('#af-to').value = zonedInput(t(Math.max(d.a, d.b)));
     loadAlarms();
   });
 })();
@@ -2245,8 +2440,8 @@ function syncRangeInputs() {
   $('#af-to-l').classList.toggle('hidden', !custom);
   if (custom && !$('#af-from').value) {
     const now = Date.now() / 1000;
-    $('#af-to').value = toLocalInput(now);
-    $('#af-from').value = toLocalInput(
+    $('#af-to').value = zonedInput(now);
+    $('#af-from').value = zonedInput(
       now - 60 * (+$('#af-minutes').value || 15) * Number($('#af-unit').value),
     );
   }
@@ -2324,11 +2519,12 @@ $$('#at-layout,#at-scale,#at-overlap').forEach(
 $('#al-csv').onclick = () => {
   const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const rows = [
-    ['time', 'priority', 'input', 'alarm', 'pid', 'message', 'value'],
+    ['time_utc', 'priority', 'input', 'input_name', 'alarm', 'pid', 'message', 'value'],
     ...state.alarms.map((a) => [
       new Date(a.ts * 1000).toISOString(),
       'P' + a.priority,
       a.stream_id,
+      inputName(a.stream_id),
       a.code,
       a.pid ?? '',
       a.message,
@@ -2341,7 +2537,7 @@ $('#al-csv').onclick = () => {
   const u = URL.createObjectURL(blob),
     l = document.createElement('a');
   l.href = u;
-  l.download = `alarms_${new Date().toISOString().slice(0, 19).replace(/:/g, '')}.csv`;
+  l.download = `alarms_${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '')}Z.csv`;
   l.click();
   setTimeout(() => URL.revokeObjectURL(u), 1000);
 };
@@ -2404,11 +2600,10 @@ const scteNormalize = (x) =>
 const sctePosition = (b) => (b.stream_time_s != null ? `${fmtSec(b.stream_time_s)} · pkt ${b.packet}` : '—');
 function scteRow(b, source, i, extra = '') {
   const outTitle = b.out_source === 'segmentation' ? ' title="From the segmentation type (start = out, end = in)"' : '';
-  return `<tr><td>${source.ts ? fmtTime(source.ts) : '—'}</td><td>${esc(source.name)}</td><td class="num">${b.pid ?? '—'}</td><td><b>${esc(b.command)}</b></td>
-<td class="num">${b.event_id ?? '—'}</td><td${outTitle}>${yesno(b.out)}</td><td>${yesno(b.immediate)}</td><td class="num"${b.pts != null ? ` title="${b.pts} (90 kHz)"` : ''}>${b.pts_s != null ? fmtNum(b.pts_s, 6) : b.immediate ? 'immediate' : '—'}</td>
+  return `<tr><td class="scte-actions"><button data-scte="${i}">Decode</button>${extra}</td><td class="mono">${source.ts ? fmtTime(source.ts) : '—'}</td><td>${source.input ? inputCell(source.name) : esc(source.name)}</td><td class="num">${b.pid ?? '—'}</td><td><b>${esc(b.command)}</b></td>
+<td class="num">${b.event_id ?? '—'}</td><td${outTitle}>${yesno(b.out)}</td><td>${yesno(b.immediate)}</td><td class="num"${b.pts != null ? ` title="${b.pts} ticks (90 kHz)"` : ''}>${b.pts_s != null ? fmtNum(b.pts_s, 6) : b.immediate ? 'immediate' : '—'}</td>
 <td class="num">${b.preroll_s != null ? fmtNum(b.preroll_s) + ' s' : '—'}</td><td class="num">${b.duration_s != null ? fmtNum(b.duration_s) + ' s' : '—'}</td><td>${yesno(b.auto_return)}</td>
-<td class="wrap">${esc(b.segmentation || '') || '—'}</td><td class="mono">${esc(sctePosition(b))}</td><td>${b.crc_ok == null ? '—' : b.crc_ok ? pill('OK', 'ok') : pill('BAD', 'bad')}</td>
-<td><button data-scte="${i}">Decode</button>${extra}</td></tr>`;
+<td class="wrap scte-seg">${esc(b.segmentation || '') || '—'}</td><td class="mono scte-pos">${esc(sctePosition(b))}</td><td>${b.crc_ok == null ? '—' : b.crc_ok ? pill('OK', 'ok') : pill('BAD', 'bad')}</td></tr>`;
 }
 /* The SCTE-35 tab (cycle 23 U5): summary rows; a full reload when the filters change and every SCTE_FULL_MS, otherwise only the rows
    since the newest one shown (minus SCTE_OVERLAP_S for late inserts), merged by id. */
@@ -2438,8 +2633,8 @@ const readScteControls = () => ({
 function scteQuery(c) {
   const p = new URLSearchParams();
   if (c.range === 'custom') {
-    const from = Date.parse(c.from) / 1000,
-      to = Date.parse(c.to) / 1000;
+    const from = parseZonedInput(c.from),
+      to = parseZonedInput(c.to);
     if (!from || !to || from >= to)
       throw new Error('Choose a valid From / To range');
     p.set('since', from);
@@ -2464,7 +2659,7 @@ async function loadScteFacets() {
     'sf-stream',
     f.streams.map(
       (s) =>
-        `<option value="${esc(s.stream_id)}">${esc(s.stream_id)} (${s.count})</option>`,
+        `<option value="${esc(s.stream_id)}" title="Input id: ${esc(s.stream_id)}">${esc(inputLabel(s.stream_id))}${inputKnown(s.stream_id) ? '' : ' (deleted)'} (${s.count})</option>`,
     ),
     'All sources',
   );
@@ -2501,7 +2696,7 @@ function renderScte() {
   $('#scte-table').innerHTML =
     rows
       .map((x, i) =>
-        scteRow(x, { ts: x.ts, name: x.stream_id }, start + i),
+        scteRow(x, { ts: x.ts, name: x.stream_id, input: true }, start + i),
       )
       .join('') ||
     '<tr><td colspan="15">No SCTE-35 events match the filters. Analyze a capture with an SCTE-35 PID or monitor a live input.</td></tr>';
@@ -2607,6 +2802,7 @@ $('#sf-csv').onclick = () => {
     return [
       new Date(x.ts * 1000).toISOString(),
       x.stream_id,
+      inputName(x.stream_id),
       x.pid,
       x.command,
       x.event_id,
@@ -2626,7 +2822,7 @@ $('#sf-csv').onclick = () => {
   const blob = new Blob(
     [
       [
-        'received,source,pid,command,event_id,out_of_network,immediate,splice_pts_s,preroll_s,duration_s,auto_return,segmentation,position,crc_ok',
+        'received_utc,source,source_name,pid,command,event_id,out_of_network,immediate,splice_pts_s,preroll_s,duration_s,auto_return,segmentation,position,crc_ok',
         ...rows,
       ].join('\n'),
     ],
@@ -3038,7 +3234,7 @@ const Chart = {
     for (let i = 0; i <= 4; i++) {
       const t = x0 + (span * i) / 4;
       g.fillText(
-        spec.fmtX ? spec.fmtX(t, span) : this.fmtTime(t, span),
+        (spec.fmtX ? spec.fmtX(t, span) : this.fmtTime(t, span)) + (spec.xZone && !i ? ' ' + zoneAbbr(t) : ''),
         Math.min(Math.max(px(t) - 20, L - 10), w - 60),
         h - 5,
       );
@@ -3653,7 +3849,7 @@ ${
       });
       return `<p style="margin-top:12px">SCTE-35 is advertised in the PMT. ${pids.join('; ')}. No SCTE-35 sections decoded in this capture. An event-driven SCTE-35 PID can remain silent between cues.</p>`;
     }
-    return `<div class="table-wrap"><table><thead><tr><th>Received</th><th>Source</th><th>PID</th><th>Command</th><th>Event ID</th><th>Out</th><th>Immediate</th><th>Splice PTS</th><th>Pre-roll</th><th>Duration</th><th>Auto return</th><th>Segmentation</th><th>Position</th><th>CRC</th><th></th></tr></thead><tbody>
+    return `<div class="table-wrap"><table class="scte-table"><thead><tr><th><span class="sr-only">Decode</span></th><th>Received</th><th>Source</th><th>PID</th><th>Command</th><th>Event ID</th><th>Out</th><th>Immediate</th><th title="Presentation time of the splice in seconds; hover a value for the 90 kHz count">Splice PTS (s)</th><th>Pre-roll</th><th>Duration</th><th>Auto return</th><th class="scte-seg">Segmentation</th><th>Position</th><th>CRC</th></tr></thead><tbody>
 ${events.map((e, i) => scteRow(scteSummary(e), { name: 'file' }, i, ` <button data-sframe="${i}">Show frame</button>`).replace(`data-scte="${i}"`, `data-rscte="${i}"`)).join('')}</tbody></table></div>`;
   },
   graphs(r) {
@@ -6309,7 +6505,7 @@ async function refresh() {
   else if (view === 'notifications') background('notifications', loadNotifications);
 }
 setInterval(() => {
-  $('#clock').textContent = fmtClock(new Date(), true);
+  $('#clock').textContent = clockText();
   renderStale();
 }, 1000);
 setInterval(() => {
@@ -6317,8 +6513,10 @@ setInterval(() => {
 }, 5000);
 setInterval(refreshThumbnails, 1000);
 Insp.setMode('split');
+renderZoneLabels();
 refresh();
 loadFiles();
+loadServerZone();
 
 let importPreview = null,
   healthPending = false;
@@ -6457,6 +6655,7 @@ function renderHealthEvents() {
 function healthTime(t, span, full = false) {
   const d = new Date(t * 1000);
   if (full) return fmtClock(d, true);
+  // clockOptions() carries the display zone (cycle 18 B)
   if (span > 2 * 86400)
     return d.toLocaleString([], {
       month: 'short',
@@ -6481,6 +6680,7 @@ function drawHealthChart(id, series, hlines) {
     clampY: [0, 100],
     fmtY: (v) => fmtNum(v, 1) + '%',
     fmtX: healthTime,
+    xZone: true,
     hidden: previous?.hidden,
     zoom: previous?.zoom,
   });
@@ -6702,7 +6902,8 @@ async function loadHealth() {
     }
     $('#health-error').textContent = '';
     $('#health-host').textContent =
-      `${h.hostname} · ${h.platform} · StreamInsight ${h.version}`;
+      `${h.hostname} · ${h.platform} · StreamInsight ${h.version}${h.server_time_zone ? ` · server zone ${h.server_time_zone}` : ''}`;
+    noteServerZone(h.server_time_zone);
     $('#health-updated').textContent = `Sample ${fmtTime(h.at)}`;
     const stat = (label, value, sub) =>
       `<div class="fleet-stat"><span>${label}</span><strong>${value}</strong><small>${sub}</small></div>`;
@@ -8590,10 +8791,11 @@ ${r.warnings.map((w) => `<p class="pq-warn">⚠ ${esc(w)}</p>`).join('')}
     .join('')}`;
   $$('#pq-details [data-csv]').forEach((b) => (b.onclick = () => (location.href = `/api/pq/jobs/${encodeURIComponent(b.dataset.csv)}/csv`)));
   $$('#pq-details [data-ts]').forEach((b) => (b.onclick = () => pqTransport(b.dataset.ts)));
+  PqViewer.sync();
   pqShowView(PQ.view);
 }
 const PQ_HINTS = {
-  frames: 'x: encode time · hover for per-picture values · markers on top: sync events',
+  frames: 'x: encode time · hover for per-picture values · click to see the pictures · markers on top: sync events · grey bands: low alignment match',
   rq: 'x: bitrate (file size × 8 / duration) · y: mean of the metric · encodes sharing their first tag are joined',
   cdf: 'x: metric · y: share of pictures at or below · a curve further right is better; its left tail shows the worst pictures',
 };
@@ -8624,6 +8826,7 @@ $('#pq-tabs').addEventListener('keydown', (event) => {
   tabs[next].focus();
 });
 $('#pq-close-result').onclick = () => {
+  PqViewer.clear();
   PQ.overlay.clear();
   PQ.rows = [];
   $('#pq-result').classList.add('hidden');
@@ -8933,6 +9136,461 @@ $$('#pq-metric button').forEach(
     }),
 );
 
+/* ---- frame viewer (cycle 21 W4, docs/cycle21-alignment-viewer-inspector.md 3.1, 3.3): click the per-picture chart
+   -> the aligned reference and encode pictures of that pair, drawn by a FrameStage of its own. Pictures come from the
+   frame API by path + stream + picture number (found from the pair's pts_time in the file's index) + field, i.e.
+   original resolution, deinterlaced exactly as the comparison scored them. Results made before cycle 21 have no
+   pts: the picture nearest the relative time is shown and labelled approximate. */
+const PQV_LOW = 0.8, PQV_HIGH = 0.9, PQV_WORST = 12;
+const PQV_MODES = ['a', 'b', 'sbs', 'split', 'overlay', 'diff', 'butterfly'];
+const PqViewer = {
+  root: $('#pq-viewer'),
+  stage: new FrameStage($('#pq-viewer .pqv-stage'), {
+    onSplit: (value) => ($('#pqv-split').value = Math.round(value * 100)),
+    redraw: () => PqViewer.render(),
+  }),
+  id: null, // job id of the encode on show
+  i: null, // pair index into that result's frames arrays
+  images: {a: null, b: null},
+  info: {a: null, b: null},
+  pair: null, // resolved specs of the pair on show
+  indexes: new Map(),
+  token: 0,
+  worst: [],
+  worstKey: '',
+  prefetchAbort: null,
+  losslessTimer: null,
+  losslessAbort: null,
+  row(id = this.id) {
+    return PQ.rows.find((row) => row.id === id) || null;
+  },
+  exact(row) {
+    return !!row?.r.frames.ref_pts?.length;
+  },
+  // Called by renderPqResults: keep the pair when its encode is still shown, else start empty.
+  sync() {
+    const select = $('#pqv-output');
+    select.innerHTML = PQ.rows.map((row) => `<option value="${esc(row.id)}">${esc(pqRowName(row))}</option>`).join('');
+    $('.pqv-output-ctl').classList.toggle('hidden', PQ.rows.length < 2);
+    if (!this.row()) {
+      this.clear();
+      this.id = PQ.rows[0]?.id || null;
+    }
+    select.value = this.id || '';
+    this.worstKey = '';
+    this.renderWorst();
+    this.renderPair();
+  },
+  clear() {
+    this.token++;
+    this.i = null;
+    this.pair = null;
+    this.images = {a: null, b: null};
+    this.info = {a: null, b: null};
+    this.prefetchAbort?.abort();
+    this.losslessAbort?.abort();
+    clearTimeout(this.losslessTimer);
+    this.render();
+  },
+  index(path, stream) {
+    const key = `${path}|${stream}`;
+    if (!this.indexes.has(key)) {
+      const request = api(`/api/media/index?path=${encodeURIComponent(path)}&stream=${stream}`, {timeout: 0});
+      request.catch(() => this.indexes.get(key) === request && this.indexes.delete(key));
+      this.indexes.set(key, request);
+    }
+    return this.indexes.get(key);
+  },
+  // Picture of `index` whose pts_time is nearest t (within half a picture), as media.frame_at_time; `near` (index
+  // timeline seconds) chooses between repeated timestamps after a PTS reset.
+  pictureAt(index, t, near) {
+    const pts = index.pts, wrap = 2 ** 33, target = (((t * 90000) % wrap) + wrap) % wrap;
+    let half = 1501.5;
+    if (pts.length > 1) {
+      const steps = [];
+      for (let k = 1; k < pts.length && steps.length < 400; k++) if (pts[k] > pts[k - 1]) steps.push(pts[k] - pts[k - 1]);
+      if (steps.length) half = steps.sort((p, q) => p - q)[steps.length >> 1] / 2;
+    }
+    let best = null, bestKey = Infinity;
+    for (let k = 0; k < pts.length; k++) {
+      const d = Math.abs((pts[k] % wrap) - target);
+      if (d > half + 1) continue;
+      const key = near != null && index.t ? Math.abs(index.t[k] - near) * 1e6 + d : d;
+      if (key < bestKey) [best, bestKey] = [k, key];
+    }
+    return best;
+  },
+  async resolve(row, i) {
+    const r = row.r, f = r.frames, exact = this.exact(row);
+    const side = async (info, key, relative) => {
+      const index = await this.index(info.path, info.index);
+      const t = exact ? f[`${key}_pts`][i] : index.pts[0] / 90000 + relative;
+      const n = this.pictureAt(index, t, relative);
+      if (n == null) throw new Error(`No picture at ${fmtNum(t, 3)} s in ${info.name}`);
+      const field = exact ? f[`${key}_field`]?.[i] ?? null : null;
+      return {path: info.path, stream: info.index, version: index.version, n, field, count: index.count,
+        deint: `deint=off&parity=${info.parity || 'auto'}`, name: info.name, t};
+    };
+    const [a, b] = await Promise.all([side(r.reference, 'ref', f.ref_t[i]), side(r.output, 'out', f.t[i])]);
+    return {a, b, exact};
+  },
+  spec(s, fmt = 'jpg', single = false) {
+    return {path: s.path, stream: s.stream, version: s.version, n: s.n, field: s.field, fmt, deint: s.deint, single};
+  },
+  async select(id, i, {focus = false, direction = 1} = {}) {
+    const row = this.row(id);
+    if (!row) return;
+    const total = row.r.frames.t.length;
+    if (this.id !== id) $('#pqv-output').value = id;
+    this.id = id;
+    this.i = Math.max(0, Math.min(total - 1, i));
+    if (focus) this.root.focus({preventScroll: true});
+    this.renderPair();
+    this.renderWorst();
+    drawPqChart();
+    const token = ++this.token;
+    clearTimeout(this.losslessTimer);
+    this.losslessAbort?.abort();
+    const slow = setTimeout(() => token === this.token && this.stage.message('Decoding…'), 150);
+    try {
+      const pair = await this.resolve(row, this.i);
+      if (token !== this.token) return;
+      this.pair = pair;
+      // A lossless picture already fetched for this pair is shown directly.
+      const pictures = await Promise.all(['a', 'b'].map((side) =>
+        FrameSource.peek(this.spec(pair[side], 'png')) || FrameSource.fetch(this.spec(pair[side]))));
+      if (token !== this.token) return;
+      ['a', 'b'].forEach((side, k) => {
+        this.images[side] = pictures[k].bitmap;
+        this.info[side] = pictures[k].info;
+      });
+      clearTimeout(slow);
+      this.stage.message('');
+      this.render();
+      this.renderPair();
+      this.prefetch(direction);
+      this.scheduleLossless();
+    } catch (error) {
+      clearTimeout(slow);
+      if (token !== this.token) return;
+      this.images = {a: null, b: null};
+      this.render();
+      this.stage.message(`Pictures not available: ${error.message}${/does not exist|outside/.test(error.message) ? ' (the file was moved or deleted after the comparison)' : ''}`);
+    }
+  },
+  wantsLossless() {
+    return this.stage.mode === 'diff' || (this.stage.zoom !== 'fit' && +this.stage.zoom >= 2);
+  },
+  // As the Inspector: JPEG while stepping, lossless PNG of the visible pair after 350 ms (at once in Difference mode).
+  scheduleLossless() {
+    clearTimeout(this.losslessTimer);
+    this.losslessAbort?.abort();
+    if (!this.pair || ($('#lossless') && !$('#lossless').checked)) return;
+    const token = this.token, pair = this.pair;
+    this.losslessTimer = setTimeout(async () => {
+      if (this.info.a?.format === 'lossless' && this.info.b?.format === 'lossless') return;
+      const controller = (this.losslessAbort = new AbortController());
+      try {
+        const pictures = await Promise.all(['a', 'b'].map((side) => FrameSource.fetch(this.spec(pair[side], 'png', true), controller.signal)));
+        if (token !== this.token || controller.signal.aborted) return;
+        ['a', 'b'].forEach((side, k) => {
+          this.images[side] = pictures[k].bitmap;
+          this.info[side] = pictures[k].info;
+        });
+        this.render();
+      } catch {}
+    }, this.wantsLossless() ? 0 : 350);
+  },
+  // The next 6 pairs in the direction of travel, at most 4 requests in flight; a new selection aborts them.
+  prefetch(direction) {
+    this.prefetchAbort?.abort();
+    const controller = (this.prefetchAbort = new AbortController()),
+      row = this.row(),
+      total = row.r.frames.t.length,
+      queue = [];
+    for (let k = 1; k <= 6; k++) {
+      const j = this.i + direction * k;
+      if (j >= 0 && j < total) queue.push(j);
+    }
+    let active = 0;
+    const next = () => {
+      while (active < 4 && queue.length && !controller.signal.aborted) {
+        const j = queue.shift();
+        active++;
+        this.resolve(row, j)
+          .then((pair) => Promise.all(['a', 'b'].map((side) => FrameSource.fetch(this.spec(pair[side]), controller.signal))))
+          .catch(() => {})
+          .finally(() => {
+            active--;
+            next();
+          });
+      }
+    };
+    next();
+  },
+  render() {
+    const drawn = this.stage.draw(this.images.a, this.images.b);
+    if (!drawn && this.i == null) this.stage.message('No pair selected yet');
+    this.renderBadges();
+  },
+  renderBadges() {
+    const mode = this.stage.mode, pair = this.pair, row = this.row();
+    for (const side of ['a', 'b']) {
+      const el = this.stage.badge(side), s = pair?.[side], info = this.info[side];
+      const visible = !!(s && info && this.images[side] && !(mode === 'a' && side === 'b') && !(mode === 'b' && side === 'a'));
+      el.style.display = visible ? 'block' : 'none';
+      if (!visible) continue;
+      el.className = `fbadge ${side} ${side === 'a' || mode === 'b' ? 'left' : 'right'}`;
+      const name = side === 'a' ? 'Reference' : pqRowName(row).slice(0, 28);
+      el.textContent = `${side === 'a' ? 'Reference' : 'Encode'}${side === 'b' ? ' · ' + name : ''} · #${s.n}${s.field != null ? ` field ${s.field}` : ''} · ${info.format === 'lossless' ? 'lossless' : 'JPEG'}`;
+    }
+  },
+  renderPair() {
+    const row = this.row(), box = $('#pqv-pair');
+    const ready = row && this.i != null;
+    $('#pqv-prev').disabled = $('#pqv-next').disabled = !row;
+    $('#pqv-inspector').disabled = !ready;
+    $('#pqv-help').classList.toggle('hidden', !!ready);
+    if (!ready) {
+      box.innerHTML = row ? '<span class="muted-text">No pair selected yet.</span>' : '';
+      if (this.i == null) this.stage.message(row ? 'Click a point on the chart above, or a worst picture below' : '');
+      return;
+    }
+    const f = row.r.frames, i = this.i, sim = f.similarity?.[i];
+    const scores = Object.entries(PQ_METRICS).filter(([key]) => f[key]).map(([key, [label, d]]) =>
+      `<span class="pqv-score${key === PQ.metric ? ' current' : ''}">${esc(label.replace(' (dB)', ''))} <b>${fmtNum(f[key][i], d)}</b>${key === 'psnr_y' ? ' dB' : ''}</span>`).join('');
+    const level = sim == null ? null : sim >= PQV_HIGH ? 'high' : sim >= PQV_LOW ? 'medium' : 'low';
+    const match = sim == null ? '' : `<span class="pqv-match" title="Content similarity of the two pictures used for alignment (1 = identical structure)">match ${fmtNum(sim, 3)} <span class="align-conf ${level}">${level === 'low' ? 'low match' : level}</span></span>`;
+    box.innerHTML = `<div class="pqv-where"><b>Pair ${i + 1} / ${f.t.length}</b> · encode #${f.output_frame[i]} ↔ reference #${f.reference_frame[i]} · encode time ${fmtSec(f.t[i])}${this.exact(row) ? '' : ' · <span class="pqv-approx" title="This comparison was made before pictures carried timestamps: the nearest picture in time is shown">approximate (comparison made before v1.1)</span>'}</div><div class="pqv-scores">${scores}${match}</div>`;
+  },
+  // Lowest values of the metric, at least 1 s apart (local minima), 12 at most, worst first.
+  computeWorst(row, metric) {
+    const f = row.r.frames, v = f[metric];
+    if (!v) return [];
+    const order = [...v.keys()].filter((k) => v[k] != null).sort((p, q) => v[p] - v[q]), picked = [];
+    for (const k of order) {
+      if (picked.length >= PQV_WORST) break;
+      if (picked.every((p) => Math.abs(f.t[p] - f.t[k]) >= 1)) picked.push(k);
+    }
+    return picked;
+  },
+  renderWorst() {
+    const row = this.row(), box = $('#pqv-worst');
+    if (!row) return (box.innerHTML = '');
+    const key = `${row.id}|${PQ.metric}`;
+    if (key !== this.worstKey) {
+      this.worstKey = key;
+      this.worst = this.computeWorst(row, PQ.metric);
+    }
+    const [label, d] = PQ_METRICS[PQ.metric], f = row.r.frames;
+    box.innerHTML = this.worst.length
+      ? `<span class="worst-label">Worst ${esc(label.replace(' (dB)', ''))}:</span>` +
+        this.worst.map((k, rank) => `<button type="button" class="worst-chip${k === this.i ? ' active' : ''}" data-i="${k}" aria-pressed="${k === this.i}" title="Rank ${rank + 1}: ${esc(label)} ${fmtNum(f[PQ.metric][k], d)} at encode time ${fmtSec(f.t[k])}${f.similarity?.[k] != null && f.similarity[k] < PQV_LOW ? ' (low alignment match)' : ''}"><b>${fmtNum(f[PQ.metric][k], PQ.metric.startsWith('vmaf') ? 1 : d)}</b> @ ${fmtSec(f.t[k]).replace(/^00:/, '').slice(0, 8)}</button>`).join('')
+      : '<span class="muted-text">This metric was not computed for this encode.</span>';
+  },
+  step(delta) {
+    const row = this.row();
+    if (!row) return;
+    if (this.i == null) return this.select(row.id, delta < 0 ? row.r.frames.t.length - 1 : 0);
+    this.select(row.id, this.i + delta, {direction: delta < 0 ? -1 : 1});
+  },
+  stepSeconds(seconds) {
+    const row = this.row();
+    if (!row) return;
+    const f = row.r.frames, from = this.i == null ? 0 : f.t[this.i];
+    let j = pqFrameAt(row.r, from + seconds);
+    if (seconds < 0 && f.t[j] > from + seconds && j > 0) j--;
+    this.select(row.id, j, {direction: seconds < 0 ? -1 : 1});
+  },
+  stepWorst(direction) {
+    const row = this.row();
+    if (!row || !this.worst.length) return;
+    const at = this.worst.indexOf(this.i);
+    const next = at < 0 ? (direction > 0 ? 0 : this.worst.length - 1) : (at + direction + this.worst.length) % this.worst.length;
+    this.select(row.id, this.worst[next]);
+  },
+  setMode(mode) {
+    this.stage.setMode(mode);
+    $$('#pqv-modes button').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mode === mode);
+      b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+    });
+    $('#pqv-split-ctl').classList.toggle('hidden', !['split', 'butterfly'].includes(mode));
+    $('#pqv-opacity-ctl').classList.toggle('hidden', mode !== 'overlay');
+    $('#pqv-gain-ctl').classList.toggle('hidden', mode !== 'diff');
+    try { localStorage.setItem('si-pqv-mode', mode); } catch {}
+    this.render();
+    if (mode === 'diff') this.scheduleLossless();
+  },
+  // Chart overlay: grey bands where the alignment match is low, and the cursor of the pair on show.
+  lowRuns(row) {
+    if (row.lowRuns) return row.lowRuns;
+    const f = row.r.frames, s = f.similarity || [], runs = [];
+    let start = null;
+    for (let k = 0; k <= s.length; k++) {
+      const low = k < s.length && s[k] != null && s[k] < PQV_LOW;
+      if (low && start == null) start = k;
+      else if (!low && start != null) {
+        runs.push([f.t[start], f.t[k - 1]]);
+        start = null;
+      }
+    }
+    return (row.lowRuns = runs);
+  },
+  draw(x, plot) {
+    const {px, py, T, B, h} = plot;
+    x.save();
+    x.fillStyle = cssVar('--chart-hidden');
+    x.globalAlpha = 0.35;
+    for (const row of PQ.rows)
+      for (const [t0, t1] of this.lowRuns(row)) {
+        const x0 = px(t0) - 1, x1 = px(t1) + 1;
+        x.fillRect(x0, T, Math.max(3, x1 - x0), h - T - B);
+      }
+    x.restore();
+    const row = this.row();
+    if (row && this.i != null) {
+      const f = row.r.frames, X = Math.round(px(f.t[this.i])) + 0.5;
+      x.save();
+      x.strokeStyle = chartText();
+      x.lineWidth = 1;
+      x.setLineDash([4, 3]);
+      x.beginPath();
+      x.moveTo(X, T);
+      x.lineTo(X, h - B);
+      x.stroke();
+      x.setLineDash([]);
+      const v = f[plot.metric]?.[this.i];
+      if (v != null) {
+        x.fillStyle = tc(row.color);
+        x.strokeStyle = cssVar('--panel');
+        x.lineWidth = 2;
+        x.beginPath();
+        x.arc(X, py(v), 5, 0, Math.PI * 2);
+        x.fill();
+        x.stroke();
+      }
+      x.restore();
+    }
+    if (this.worstKey !== `${this.id}|${PQ.metric}`) this.renderWorst();
+  },
+  // Click on the chart: the encode whose curve is nearest the pointer (within 30 px), else the one in the viewer.
+  click({t, hits, event}) {
+    const plot = $('#pq-chart')._pq, y = event.clientY - $('#pq-chart').getBoundingClientRect().top;
+    let best = null, distance = 30;
+    for (const {row, index} of hits) {
+      const v = row.r.frames[PQ.metric]?.[index];
+      if (v == null) continue;
+      const d = Math.abs(plot.py(v) - y);
+      if (d < distance) [best, distance] = [{row, index}, d];
+    }
+    best ||= hits.find((hit) => hit.row.id === this.id) || hits[0];
+    if (!best) return;
+    this.select(best.row.id, best.index, {focus: true});
+    const box = this.root.getBoundingClientRect();
+    if (box.top > innerHeight - 120 || box.bottom < 0) this.root.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  },
+  async openInInspector() {
+    const row = this.row();
+    if (!row || this.i == null) return;
+    try {
+      const pair = await this.resolve(row, this.i);
+      show('inspector');
+      Insp.offsets = {a: 0, b: 0};
+      $('#a-offset').value = 0;
+      $('#b-offset').value = 0;
+      for (const [side, s] of [['a', pair.a], ['b', pair.b]]) {
+        const box = $(`.source[data-side="${side}"]`), select = box.querySelector('.src-file');
+        if (![...select.options].some((o) => o.value === s.path)) select.add(new Option(`${s.name} (picture quality)`, s.path));
+        select.value = s.path;
+        await Insp.loadSource(side, s.path);
+        if (Insp.src[side] && Insp.src[side].stream !== s.stream) {
+          box.querySelector('.src-stream').value = s.stream;
+          await Insp.loadStream(side, s.path, s.stream);
+        }
+      }
+      if (!Insp.src.a || !Insp.src.b) return;
+      Insp.offsets.b = pair.b.n - pair.a.n;
+      $('#b-offset').value = Insp.offsets.b;
+      Insp.updateRange();
+      await Insp.go(pair.a.n);
+      toast(`Video Inspector: A = reference #${pair.a.n}, B = encode #${pair.b.n} (B offset ${Insp.offsets.b > 0 ? '+' : ''}${Insp.offsets.b} frames)`);
+    } catch (error) {
+      toast(error.message);
+    }
+  },
+  key(ev) {
+    if (ev.target.closest('input,select,textarea') || ev.metaKey || ev.ctrlKey || ev.altKey || !this.row()) return;
+    const actions = {
+      ArrowRight: () => (ev.shiftKey ? this.stepSeconds(1) : this.step(1)),
+      ArrowLeft: () => (ev.shiftKey ? this.stepSeconds(-1) : this.step(-1)),
+      Home: () => this.select(this.id, 0),
+      End: () => this.select(this.id, Infinity),
+      ']': () => this.stepWorst(1),
+      '[': () => this.stepWorst(-1),
+      f: () => $('#pqv-fs').click(),
+      F: () => $('#pqv-fs').click(),
+    };
+    const action = actions[ev.key] || ('1234567'.includes(ev.key) && ev.key.length === 1 ? () => this.setMode(PQV_MODES[+ev.key - 1]) : null);
+    if (!action) return;
+    ev.preventDefault();
+    action();
+  },
+};
+FrameSource.inUse = () => [Insp.images.a, Insp.images.b, PqViewer.images.a, PqViewer.images.b].filter(Boolean);
+PQ.hooks.draw.push((x, plot) => PqViewer.draw(x, plot));
+PQ.hooks.click.push((hit) => PqViewer.click(hit));
+$$('#pqv-modes button').forEach((b) => (b.onclick = () => PqViewer.setMode(b.dataset.mode)));
+$('#pqv-output').onchange = (e) => {
+  const row = PqViewer.row(e.target.value), current = PqViewer.row();
+  // Same encode time on the other encode, so switching compares like with like.
+  const t = current && PqViewer.i != null ? current.r.frames.t[PqViewer.i] : null;
+  PqViewer.id = e.target.value;
+  PqViewer.worstKey = '';
+  if (t == null) {
+    PqViewer.clear();
+    PqViewer.renderWorst();
+    PqViewer.renderPair();
+    return drawPqChart();
+  }
+  PqViewer.select(row.id, pqFrameAt(row.r, t));
+};
+$('#pqv-split').oninput = (e) => {
+  PqViewer.stage.split = e.target.value / 100;
+  PqViewer.render();
+};
+$('#pqv-opacity').oninput = (e) => {
+  PqViewer.stage.opacity = e.target.value / 100;
+  PqViewer.render();
+};
+$('#pqv-gain').onchange = (e) => {
+  PqViewer.stage.gain = +e.target.value;
+  PqViewer.render();
+};
+$('#pqv-zoom').onchange = (e) => {
+  PqViewer.stage.zoom = e.target.value;
+  PqViewer.stage.fit();
+  if (PqViewer.wantsLossless()) PqViewer.scheduleLossless();
+};
+$('#pqv-prev').onclick = () => PqViewer.step(-1);
+$('#pqv-next').onclick = () => PqViewer.step(1);
+$('#pqv-inspector').onclick = () => PqViewer.openInInspector();
+$('#pqv-worst').addEventListener('click', (event) => {
+  const chip = event.target.closest('[data-i]');
+  if (chip) PqViewer.select(PqViewer.id, +chip.dataset.i, {focus: false});
+});
+$('#pqv-fs').onclick = () =>
+  document.fullscreenElement ? document.exitFullscreen() : PqViewer.root.requestFullscreen().catch((e) => toast(e.message));
+document.addEventListener('fullscreenchange', () => requestAnimationFrame(() => PqViewer.stage.fit()));
+window.addEventListener('resize', () => PqViewer.stage.fit());
+PqViewer.root.addEventListener('keydown', (ev) => PqViewer.key(ev));
+$('#pq-chart').addEventListener('keydown', (ev) => PqViewer.key(ev));
+(() => {
+  let mode = null;
+  try { mode = localStorage.getItem('si-pqv-mode'); } catch {}
+  PqViewer.setMode(PQV_MODES.includes(mode) ? mode : 'sbs');
+})();
+
 /* ---- reports (cycle 20 W6 API, section 7; feature-detected: without /api/pq/reports/capabilities the buttons stay hidden) */
 const PQR = {available: false, checked: false, caps: {formats: [], thumbnails: false}, templates: [], reports: [], timer: null};
 const PQR_SECTIONS = [
@@ -9018,7 +9676,7 @@ function pqReportOpen(jobIds, title) {
   $('#pq-report-formats').innerHTML = Object.entries(PQR_FORMATS)
     .map(([k, v]) => `<label class="check"${formats.includes(k) ? '' : ' title="Not available on this server"'}><input type="checkbox" name="format" value="${k}" ${formats.includes(k) ? '' : 'disabled'}/> ${v}</label>`)
     .join('');
-  $('#pq-report-pdf-hint').textContent = formats.includes('pdf') ? '' : "PDF output is not available on this server; use HTML and the browser's Save as PDF.";
+  $('#pq-report-pdf-hint').textContent = formats.includes('pdf') ? '' : PQR.caps.pdf_reason || "PDF output is not available on this server; use HTML and the browser's Save as PDF.";
   pqReportApplyTemplate(0);
   pqReportCount();
   $('#pq-report-dialog').showModal();
@@ -9058,13 +9716,19 @@ function pqReportCollect() {
     checked = (sel) => $$(sel).filter((b) => b.checked).map((b) => b.value),
     metrics = checked('#pq-report-metrics input'),
     jobIds = checked('#pq-report-jobs input[name="job"]');
+  const chosenTemplate = PQR.templates[+$('#pq-report-template').value]?.template,
+    templateOptions = new Map((chosenTemplate?.sections || []).map((s) => (typeof s === 'string' ? [s, {}] : [s.type, s])));
   const sections = $$('#pq-report-sections [data-section]')
     .filter((box) => box.querySelector('input[name="section"]').checked)
     .map((box) => {
       const type = box.dataset.section,
-        base = {...PQR_SECTIONS.find(([t]) => t === type)[2]};
-      if (['summary_table', 'rate_quality', 'per_frame', 'distribution', 'worst_segments', 'thresholds'].includes(type)) base.metric = metrics.includes('vmaf') ? 'vmaf' : metrics[0];
-      if (type === 'summary_table') base.sort = base.metric;
+        {type: _type, ...kept} = templateOptions.get(type) || {},
+        // The template's own options (e.g. the stats of a saved template) over the defaults.
+        base = {...PQR_SECTIONS.find(([t]) => t === type)[2], ...kept},
+        main = metrics.includes('vmaf') ? 'vmaf' : metrics[0];
+      // W6 contract 2.2: summary_table sorts by `sort` and has no `metric` option (the server refuses unknown keys).
+      if (['rate_quality', 'per_frame', 'distribution', 'worst_segments', 'thresholds'].includes(type) && !metrics.includes(base.metric)) base.metric = main;
+      if (type === 'summary_table' && base.sort && !metrics.includes(base.sort)) base.sort = main;
       box.querySelectorAll('[data-opt]').forEach((o) => (base[o.dataset.opt] = o.type === 'checkbox' ? o.checked : +o.value));
       return {type, ...base};
     });
@@ -9103,8 +9767,8 @@ $('#pq-report-preview').onclick = async () => {
     const r = await fetch('/api/pq/reports/preview', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({...body, template: {...body.template, formats: ['html']}})});
     const text = await r.text();
     if (!r.ok) throw new Error((() => { try { return JSON.parse(text).error; } catch { return r.statusText; } })());
-    if (!win) throw new Error('The browser blocked the preview window; allow pop-ups for this page');
     // Sandboxed frame without scripts: the report is data, never code running with this page's origin.
+    if (!win) return pqReportPreviewInPage(text); // pop-ups blocked (or an embedded browser): show it in the page
     win.document.title = 'Report preview';
     win.document.body.style.margin = '0';
     const frame = win.document.createElement('iframe');
@@ -9117,6 +9781,20 @@ $('#pq-report-preview').onclick = async () => {
     $('#pq-report-error').textContent = e.message;
   }
 };
+function pqReportPreviewInPage(html) {
+  let dialog = $('#pq-report-preview-dialog');
+  if (!dialog) {
+    dialog = document.createElement('dialog');
+    dialog.id = 'pq-report-preview-dialog';
+    dialog.className = 'pq-report-preview-dialog';
+    dialog.setAttribute('aria-label', 'Report preview');
+    dialog.innerHTML = '<div class="dialog-head"><h3>Report preview</h3><button type="button" data-close aria-label="Close the preview">Close</button></div><iframe sandbox="" title="Report preview"></iframe>';
+    dialog.querySelector('[data-close]').onclick = () => dialog.close();
+    document.body.append(dialog);
+  }
+  dialog.querySelector('iframe').srcdoc = html;
+  dialog.showModal();
+}
 $('#pq-report-save-tpl').onclick = async () => {
   const {body} = pqReportCollect(),
     name = prompt('Name of the new template', `${body.template.name} (copy)`);
@@ -9149,7 +9827,9 @@ async function loadPqReports() {
   clearTimeout(PQR.timer);
   if (!PQR.available) return;
   try {
-    PQR.reports = pqrList(await api('/api/pq/reports'), 'reports');
+    const data = await api('/api/pq/reports');
+    PQR.reports = pqrList(data, 'reports');
+    PQR.warning = (!Array.isArray(data) && data?.warning) || '';
   } catch (e) {
     $('#pq-reports-sub').textContent = e.message;
     return;
@@ -9160,12 +9840,13 @@ async function loadPqReports() {
 }
 function renderPqReports() {
   const total = PQR.reports.reduce((s, r) => s + (r.size ?? r.bytes ?? 0), 0);
-  $('#pq-reports-sub').textContent = PQR.reports.length ? `${PQR.reports.length} report${PQR.reports.length === 1 ? '' : 's'} · ${fmtBytes(total)}` : 'Reports you generate are kept here until you delete them.';
+  $('#pq-reports-sub').textContent = (PQR.reports.length ? `${PQR.reports.length} report${PQR.reports.length === 1 ? '' : 's'} · ${fmtBytes(total)} · pinned (★) reports are never deleted automatically` : 'Reports you generate are kept here until you delete them.') + (PQR.warning ? ` · ${PQR.warning}` : '');
   $('#pq-reports-rows').innerHTML =
     PQR.reports
       .map((r) => {
         const id = encodeURIComponent(r.id),
-          formats = r.formats || r.template?.formats || r.request?.template?.formats || [],
+          // Files actually written (W6 contract 3.3 `files`); a format that failed at render time is in `unavailable`.
+          formats = r.files?.length ? r.files.map((f) => f.format) : r.formats || r.template?.formats || r.request?.template?.formats || [],
           status =
             r.status === 'complete'
               ? '<span class="chip-status chip-ok">ready</span>'
@@ -9175,9 +9856,22 @@ function renderPqReports() {
         const links = r.status === 'complete'
           ? formats.map((k) => `<a href="/api/pq/reports/${id}/download?format=${encodeURIComponent(k)}" download>${esc(k.toUpperCase())}</a>`).join(' ') + (formats.includes('html') ? ` <a href="/api/pq/reports/${id}/download?format=html&inline=1" target="_blank" rel="noopener">Open</a>` : '')
           : '';
-        return `<tr data-report="${esc(r.id)}"><td class="wrap"><b>${esc(r.title || r.template?.name || 'Report')}</b>${r.template?.name ? `<small class="mono">${esc(r.template.name)}</small>` : ''}</td><td class="wrap">${status}</td><td class="mono">${fmtTime(r.created)}</td><td class="num">${(r.job_ids || r.jobs || []).length || '—'}</td><td class="num">${fmtBytes(r.size ?? r.bytes ?? null)}</td><td class="pq-report-links">${links}</td><td><button type="button" class="danger-text" data-del-report aria-label="Delete report ${esc(r.title || '')}" title="Delete">×</button></td></tr>`;
+        return `<tr data-report="${esc(r.id)}"><td class="wrap"><b>${esc(r.title || r.template?.name || 'Report')}</b>${r.template?.name ? `<small class="mono">${esc(r.template.name)}</small>` : ''}</td><td class="wrap">${status}</td><td class="mono">${fmtTime(r.created)}</td><td class="num">${(r.job_ids || r.jobs || []).length || '—'}</td><td class="num">${fmtBytes(r.size ?? r.bytes ?? null)}</td><td class="pq-report-links">${links}${Object.entries(r.unavailable || {}).map(([k, why]) => `<small class="pq-warn" title="${esc(why)}">${esc(k.toUpperCase())} not available</small>`).join('')}${(r.warnings || []).length ? `<small class="pq-warn" title="${esc(r.warnings.join('\n'))}">${r.warnings.length} warning${r.warnings.length === 1 ? '' : 's'}</small>` : ''}</td><td class="pq-report-acts"><button type="button" class="pq-pin${r.pinned ? ' pinned' : ''}" data-pin-report aria-pressed="${!!r.pinned}" aria-label="${r.pinned ? 'Unpin' : 'Pin'} report ${esc(r.title || '')}" title="${r.pinned ? 'Pinned: never deleted automatically. Click to unpin' : 'Pin: never delete automatically'}">${r.pinned ? '★' : '☆'}</button><button type="button" class="danger-text" data-del-report aria-label="Delete report ${esc(r.title || '')}" title="Delete">×</button></td></tr>`;
       })
       .join('') || '<tr><td colspan="7" class="muted-text">No reports yet. Use Report… on a comparison set.</td></tr>';
+  $$('#pq-reports-rows [data-pin-report]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        const id = b.closest('[data-report]').dataset.report,
+          pinned = b.getAttribute('aria-pressed') !== 'true';
+        try {
+          await api(`/api/pq/reports/${encodeURIComponent(id)}`, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({pinned})});
+          await loadPqReports();
+        } catch (e) {
+          toast(e.message);
+        }
+      }),
+  );
   $$('#pq-reports-rows [data-del-report]').forEach(
     (b) =>
       (b.onclick = async () => {

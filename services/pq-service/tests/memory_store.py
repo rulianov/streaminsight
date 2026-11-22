@@ -17,6 +17,7 @@ class MemoryStore:
         self.tpl: dict[str, dict[str, Any]] = {}
         self.reports: dict[str, dict[str, Any]] = {}
         self.pruned_at = 0.0
+        self.moved: dict[str, list[Any]] = {}
 
     def migrate(self) -> int:
         return SCHEMA_VERSION
@@ -78,6 +79,34 @@ class MemoryStore:
         with self.lock:
             return sorted(i for i, r in self.rows.items() if r["status"] in ("queued", "running")
                           and (r["doc"]["reference"]["path"] in paths or r["doc"]["output"]["path"] in paths))
+
+    def running_using(self, paths: list[str]) -> list[str]:
+        with self.lock:
+            return sorted(i for i, r in self.rows.items() if r["status"] == "running"
+                          and (r["doc"]["reference"]["path"] in paths or r["doc"]["output"]["path"] in paths))
+
+    def relocate_jobs(self, old: str, new: str, name: str, moved_at: float) -> dict[str, list[str]]:
+        from pq_service.store import MOVED_KEEP
+        with self.lock:
+            changed: dict[str, list[str]] = {}
+            for side in ("reference", "output"):
+                for job_id in sorted(self.rows):
+                    doc = self.rows[job_id]["doc"]
+                    if doc[side]["path"] == old:
+                        doc[side] = {**doc[side], "path": new, "name": name}
+                        changed.setdefault(job_id, []).append(side)
+            for value in self.moved.values():
+                if value[0] == old:
+                    value[0] = new
+            self.moved[old] = [new, moved_at]
+            for key in sorted(self.moved, key=lambda k: self.moved[k][1])[: max(0, len(self.moved) - MOVED_KEEP)]:
+                del self.moved[key]
+            return changed
+
+    def moved_to(self, old: str) -> str | None:
+        with self.lock:
+            entry = self.moved.get(old)
+            return entry[0] if entry else None
 
     def reap(self, stale_s: float, max_attempts: int) -> tuple[list[str], list[str]]:
         with self.lock:

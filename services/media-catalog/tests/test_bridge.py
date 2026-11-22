@@ -45,7 +45,8 @@ class ImporterRulesTest(PgCase):
 
     def test_key_set_equals_legacy_row_shape(self):
         self.store.import_meta([meta("/p/a.ts", "t")])
-        self.assertEqual(list(self.store.get_meta("/p/a.ts")), ["path", "title", "reference", "description", "source", "created", "updated"])
+        self.assertEqual(list(self.store.get_meta("/p/a.ts")), ["path", "title", "reference", "description", "source", "created", "updated",
+                                                              "role", "tags", "settings", "raw", "origin", "sha256", "sha256_size", "sha256_mtime"])
 
 
 class BridgeTest(PgCase):

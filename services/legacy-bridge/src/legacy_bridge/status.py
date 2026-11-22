@@ -7,6 +7,10 @@ Consumers: notification-service (input-down watch), later source-controller and 
   written (fail closed: a legacy entry must never overwrite a probe's), and the heartbeat says ok=false.
 * The value is the legacy `/api/status` item (it excludes passphrases through `public_config`) plus origin / engine_hint / polled_at / producer, capped at 64 KiB like the
   probe's (metrics.pid_packets, metrics.pes_timing and pid_names dropped, `truncated: true`; as a last resort `metrics` is dropped).
+* cycle 23 C3: when a value is capped, the dropped per-PID detail (metrics.pid_packets, metrics.pes_timing, pid_names) is written to
+  KV <detail_bucket>/<CR name> (BRIDGE_DETAIL_BUCKET, default SOURCE_DETAIL; "" = off) and the capped value points to it with
+  `detail: {bucket, key, published_at}` (published_at = polled_at), the same contract as the probe (detail.kv.schema.json).
+  A failed detail write (bucket missing) is counted and never fails the pass.
 * No SQLite, no cursor: a restart simply polls again. The /status endpoint and the liveness rules of the other bridge modes apply (a failed poll still counts as progress)."""
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ from .metrics import Metrics
 A_ENGINE = "streaminsight.io/engine"
 A_RECORD = "streaminsight.io/record"
 DROP_FIRST = (("metrics", "pid_packets"), ("metrics", "pes_timing"), ("pid_names",))
+DETAIL_MAX_BYTES = 900 * 1024
 
 
 def cr_name(source_id: str) -> str:
@@ -80,11 +85,26 @@ class KubeCrs:
                 if ((i.get("metadata") or {}).get("annotations") or {}).get(A_RECORD) == "probe" and ((i.get("metadata") or {}).get("annotations") or {}).get(A_ENGINE) == "probe"}
 
 
-def cap_value(value: dict[str, Any], limit: int) -> bytes:
+def detail_value(value: dict[str, Any], name: str, published_at: float) -> bytes | None:
+    """The per-PID detail of an over-size value (probe contract, detail.kv.schema.json), or None when even that is too big."""
+    metrics = value.get("metrics") if isinstance(value.get("metrics"), dict) else {}
+    doc = {"cr_name": name, "published_at": published_at, "pid_names": value.get("pid_names"),
+           "metrics": {k: metrics[k] for k in ("pid_packets", "pes_timing") if isinstance(metrics.get(k), dict)}}
+    raw = json.dumps(doc, separators=(",", ":")).encode()
+    if len(raw) > DETAIL_MAX_BYTES:
+        doc["metrics"].pop("pes_timing", None)
+        doc["truncated"] = True
+        raw = json.dumps(doc, separators=(",", ":")).encode()
+    return raw if len(raw) <= DETAIL_MAX_BYTES else None
+
+
+def cap_value(value: dict[str, Any], limit: int, detail: dict[str, Any] | None = None) -> bytes:
     raw = json.dumps(value, separators=(",", ":")).encode()
     if len(raw) <= limit:
         return raw
     value = json.loads(raw)
+    if detail is not None:
+        value["detail"] = detail
     for path in DROP_FIRST:
         node: Any = value
         for key in path[:-1]:
@@ -154,8 +174,19 @@ class StatusBridge:
                         skipped += 1
                         continue
                     value = {**item, "origin": "legacy", "engine_hint": "legacy", "polled_at": now, "producer": self.producer}
-                    self.io.kv_put(self.cfg.state_bucket, name, cap_value(value, self.cfg.value_max_bytes))
+                    detail = None
+                    if self.cfg.detail_bucket and len(json.dumps(value, separators=(",", ":"))) > self.cfg.value_max_bytes:
+                        detail = detail_value(value, name, now)
+                    pointer = {"bucket": self.cfg.detail_bucket, "key": name, "published_at": now} if detail else None
+                    self.io.kv_put(self.cfg.state_bucket, name, cap_value(value, self.cfg.value_max_bytes, pointer))
                     written += 1
+                    if detail:
+                        try:
+                            self.io.kv_put(self.cfg.detail_bucket, name, detail)
+                            self.metrics.inc("detail_published_total")
+                        except Exception as exc:      # noqa: BLE001  (bucket missing): the capped value is still there
+                            self.metrics.inc("detail_errors_total")
+                            log("status.detail_failed", level="warning", key=name, error=f"{type(exc).__name__}: {str(exc)[:150]}")
                 self.skipped_probe = skipped
             self._heartbeat(now, error is None, written, error)
         except Exception as exc:                      # noqa: BLE001  (NATS down)

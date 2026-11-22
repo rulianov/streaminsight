@@ -39,12 +39,13 @@ DISABLED_THUMBNAIL = {"eligible": False, "reason": "Input is disabled"}
 NOT_RUNNING = "input is not running"
 STREAM_NOT_RUNNING = "stream is not running"
 UPSTREAM_DOWN = "{} is unavailable; try again"
-# Capture files are named <source id>-<YYYYmmdd-HHMMSS>-<kind>.ts (monitor.py: capture, start_recording).
-STAMP = re.compile(r"-\d{8}-\d{6}-")
+# Capture files are named <source id>-<YYYYmmdd-HHMMSS>[+-hhmm]-<kind>.ts (monitor.py CAPTURE_NAME / capture_stamp). Names written
+# before cycle 23 (U4d) carry no UTC offset; newer ones carry the server zone's offset, which may be +0000 or positive (+0530).
+STAMP = re.compile(r"-\d{8}-\d{6}(?:[+-]\d{4})?-")
 
 
 def owner_of(file_name: str, source_ids: list[str]) -> str | None:
-    """The engine=probe source a capture file name belongs to: the longest id that is followed by -YYYYmmdd-HHMMSS- (ids may contain '-')."""
+    """The engine=probe source a capture file name belongs to: the longest id that is followed by -YYYYmmdd-HHMMSS[+-hhmm]- (ids may contain '-')."""
     best = None
     for source_id in source_ids:
         if file_name.startswith(source_id) and STAMP.match(file_name, len(source_id)) and (best is None or len(source_id) > len(best)):

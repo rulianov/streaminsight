@@ -47,6 +47,10 @@ seccompProfile: { type: RuntimeDefault }
 - { name: CAT_LEASE_S, value: {{ .Values.config.leaseSeconds | quote }} }
 - { name: CAT_UPLOAD_WRITE_MBPS, value: {{ .Values.config.uploadWriteMBps | quote }} }
 - { name: CAT_JANITOR_INTERVAL_S, value: {{ .Values.config.janitorIntervalSeconds | quote }} }
+- { name: CAT_PQ_DIR, value: {{ .Values.media.pqDir | default (printf "%s/pq" .Values.media.mountPath) | quote }} }
+- { name: CAT_MAX_PQ_UPLOAD_BYTES, value: {{ .Values.media.maxPqUploadBytes | int64 | quote }} }
+- { name: CAT_UPLOAD_QUOTAS, value: {{ .Values.media.uploadQuotas | toJson | quote }} }
+- { name: CAT_CHECKSUMS, value: {{ ternary "1" "0" .Values.config.checksums | quote }} }
 - name: POD_NAME
   valueFrom:
     fieldRef: { fieldPath: metadata.name }

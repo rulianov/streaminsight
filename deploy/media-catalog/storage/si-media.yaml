@@ -20,7 +20,7 @@ spec:
     requests:
       storage: 500Gi
 ---
-# Creates captures/ uploads/ pq/references pq/outputs .staging, all 0777 WITHOUT the sticky bit. NFS squashes root to 65534; this Job runs as
+# Creates captures/ uploads/ pq/references pq/outputs pq/inbox/{references,encodes,other} (cycle 20) .staging, all 0777 WITHOUT the sticky bit. NFS squashes root to 65534; this Job runs as
 # 65534 so it owns what it creates. If the kubelet auto-created the legacy-core subPath folders instead, they would be 0755 and owned by
 # nobody and the catalog (uid 10001) could not write: this Job must complete before legacy-core mounts si-media.
 # Re-running it is harmless (mkdir -p, chmod). A completed Job is kept for 1 h (ttl) and can be deleted and re-applied.
@@ -59,8 +59,8 @@ spec:
             - -ec
             - |
               cd /media
-              mkdir -p captures uploads pq/references pq/outputs .staging
-              chmod 0777 . captures uploads pq pq/references pq/outputs .staging
+              mkdir -p captures uploads pq/references pq/outputs pq/inbox/references pq/inbox/encodes pq/inbox/other .staging
+              chmod 0777 . captures uploads pq pq/references pq/outputs pq/inbox pq/inbox/references pq/inbox/encodes pq/inbox/other .staging
               ls -la . pq
           securityContext:
             allowPrivilegeEscalation: false

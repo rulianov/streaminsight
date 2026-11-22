@@ -170,6 +170,32 @@ Inspector 1.5-3 s. Acceptance for the implementation (W1): >= 99.5 % exact on of
 interlaced, static, outage, fps25 (opt-in), half15; crop and letterbox >= 99 % outside the scrolling segment and every wrong
 pair of the scrolling segment flagged `low`; zero wrong pairs reported with `high` confidence in any case.
 
+### 2.2a Fix after W1: clean periodic content one picture off before a drop
+
+Symptom: ffmpeg `testsrc2` with one dropped picture: every pair before the drop one picture off (VMAF 30-50). Root cause:
+similarity saturates on clean, regularly moving content (test patterns, moving bars, pans): the right lag scores 0.99999
+and the neighbouring lag 0.9996, so the Viterbi cost `1 - similarity` differs by ~3e-4 per picture and 300 pictures
+(0.1) never pay the 1.5 switch penalty; the "undo weak switches" rule also undid any switch whose mismatch was within
+an absolute 2e-3, and could never correct the first segment. The pairs were only reported `ambiguous` (absolute margin
+< 0.01), so the error looked like a content problem. Fix (`framealign._normalised_cost`, `_prune_weak_switches`):
+
+* Viterbi cost = (1 - similarity) / (running median of the output's picture-to-picture mismatch + running median of the
+  best lag's mismatch), capped at 3: a one-picture offset costs ~1 per picture on any moving content; static content
+  (step ~ noise) stays equal for all lags. Phases and registration are still compared on the absolute mismatch.
+* Weak-switch merge is relative on that cost (no absolute slack), weakest segment first, tests both neighbours (the
+  first segment too); when two segments are mutually weak the lag with the lower total over both wins.
+* Ambiguous = another lag within 1.2x + 0.02 of the chosen normalised cost at that picture, or within 1.3x + 0.05 on
+  the +-7-picture mean inside the segment (weak, biased evidence such as a low-detail sub-pixel pan).
+* Registration also tries the window nearest the median similarity (the crop case failed on some noise realisations
+  of `gen_media.py` because only the best and the two poorest windows were tried).
+
+New cases (`gen_media.generate_periodic`, 20 s 29.97p): testsrc2, testsrc, smptebars scrolling 1.3 px/picture, a 2 px/picture
+pan over a mandelbrot still; variants drop1 (picture 300), dup1, multidrop (150/300/450), off7drop1. Exact pairs
+before -> after: testsrc2 100/100/49.9/57.8 -> 100 all; testsrc 50.1/50.2/25.0/57.8 -> 100 all; bars 49.9/50.2/25.0/57.8
+-> 100 all, events at the true positions; pan 49.8/50.3/25.0/57.7 -> 100/49.9/74.8/57.7 with every wrong pair flagged
+ambiguous (0.1 px per picture in the 32x18 feature on a low-detail half: truly ambiguous) and no event at a wrong
+position. The 12 original cases keep their accuracy (crop 0 -> 100 on the media set where registration had failed).
+
 ### 2.3 Module contract
 
 ```python

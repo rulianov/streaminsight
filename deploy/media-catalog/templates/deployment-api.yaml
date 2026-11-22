@@ -35,7 +35,8 @@ spec:
         - name: media-dirs
           image: "{{ include "mc.image" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: ["sh", "-c", "d={{ .Values.media.mountPath }}; mkdir -p $d/captures $d/uploads $d/.staging && chmod 0777 $d/captures $d/uploads $d/.staging"]
+          # 1.2.0: plus the library folders pq/references, pq/outputs and pq/inbox/{references,encodes,other}.
+          command: ["sh", "-c", "d={{ .Values.media.mountPath }}; p=$d/pq; mkdir -p $d/captures $d/uploads $d/.staging $p/references $p/outputs $p/inbox/references $p/inbox/encodes $p/inbox/other && chmod 0777 $d/captures $d/uploads $d/.staging $p $p/references $p/outputs $p/inbox $p/inbox/references $p/inbox/encodes $p/inbox/other"]
           securityContext:
             runAsUser: {{ .Values.init.runAsUser }}
             runAsGroup: {{ .Values.init.runAsUser }}

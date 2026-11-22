@@ -666,9 +666,16 @@ This initial version has no built-in user authentication. Deploy it on a protect
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-pip install -e .
-python -m unittest discover -s tests -v
+pip install -e .        # the package must be installed: some tests read its version through importlib.metadata
+pip install pyyaml      # used by the chart/manifest checks under tests/cycle*
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_*.py' -v   # from the repository root
 streamscope --config config.example.json
 ```
+
+`tests/` is not a package, so run discovery from the repository root with `-p 'test_*.py'` (without the pattern, or with
+`-t .`, unittest stops with "Start directory is not importable"). One cycle folder: `PYTHONPATH=src python -m unittest discover -s tests/cycle23 -t .`.
+Each service under `services/<name>` has its own suite: `cd services/<name> && PYTHONPATH=src python -m unittest discover -s tests -t .`
+(with the monolith package importable; PostgreSQL-backed cases need `<PREFIX>_TEST_DB_URL` or the `pgserver` package and are
+skipped otherwise; helm-based chart checks are skipped without `helm`).
 
 The UI is dependency-free. Python dependencies are installed by pip: `xlrd`/`xlwt` and `openpyxl`/`defusedxml` for Excel workbooks, and `psutil` for host health. FFmpeg/FFprobe and optional SRT tools are external runtime tools.

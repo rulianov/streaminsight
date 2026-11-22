@@ -107,6 +107,73 @@ def generate(directory: Path) -> dict[str, list[int]]:
     return truth
 
 
+# Periodic / regular-motion content (cycle 21 fix): every picture differs only by a small, regular step from its
+# neighbours, so the lag before and after a single dropped or repeated picture is hard to tell apart.
+PERIODIC_SECONDS = 20
+PERIODIC_SOURCES = {
+    "testsrc2": f"testsrc2=s={W}x{H}:r={RATE}:d={PERIODIC_SECONDS}",
+    "testsrc": f"testsrc=s={W}x{H}:r={RATE}:d={PERIODIC_SECONDS}",
+    "barsmove": f"smptebars=s={W}x{H}:r={RATE}:d={PERIODIC_SECONDS},scroll=h=0.002",
+    "pan": (f"mandelbrot=s=2400x{H}:r={RATE},trim=end_frame=1,loop=loop=-1:size=1,"
+            f"trim=end_frame={int(PERIODIC_SECONDS * 30000 / 1001)},setpts=N/(30000/1001)/TB,"
+            f"crop={W}:{H}:x='n*2':y=0"),
+}
+PERIODIC_VARIANTS = ("drop1", "dup1", "multidrop", "off7drop1")
+PERIODIC_VERSION = 1
+
+
+def periodic_mapping(variant: str, count: int) -> list[int]:
+    s = list(range(count))
+    if variant == "drop1":
+        del s[300]
+    elif variant == "dup1":
+        s = s[:301] + [300] + s[301:]
+    elif variant == "multidrop":
+        for at in (450, 300, 150):
+            del s[at]
+    elif variant == "off7drop1":
+        s = s[7:]
+        del s[250]
+    else:
+        raise ValueError(variant)
+    return s
+
+
+def generate_periodic(directory: Path) -> dict[str, list[int]]:
+    """<source>_ref.ts and <source>_<variant>.ts for every periodic source; returns output -> reference picture."""
+    directory.mkdir(parents=True, exist_ok=True)
+    marker = directory / "periodic.json"
+    if marker.is_file():
+        data = json.loads(marker.read_text())
+        if data.get("_version") == PERIODIC_VERSION:
+            return {k: v for k, v in data.items() if not k.startswith("_")}
+    truth: dict[str, list[int]] = {}
+    for source, graph in PERIODIC_SOURCES.items():
+        raw = directory / f"{source}.yuv"
+        if not raw.is_file():
+            temporary = raw.with_suffix(".tmp")
+            _ffmpeg("-f", "lavfi", "-i", f"{graph},format=yuv420p", "-f", "rawvideo", str(temporary))
+            temporary.replace(raw)
+        frames = np.memmap(raw, dtype=np.uint8, mode="r").reshape(-1, FRAME_BYTES)
+        jobs = [("ref", list(range(len(frames))), "12"),
+                *[(v, periodic_mapping(v, len(frames)), "28") for v in PERIODIC_VARIANTS]]
+        for variant, mapping, crf in jobs:
+            command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p",
+                       "-s", f"{W}x{H}", "-framerate", RATE, "-i", "pipe:0", "-c:v", "libx264", "-preset", "veryfast",
+                       "-crf", crf, "-g", "60", "-f", "mpegts", str(directory / f"{source}_{variant}.ts")]
+            process = subprocess.Popen(command, stdin=subprocess.PIPE)
+            assert process.stdin is not None
+            for k in mapping:
+                process.stdin.write(frames[k].tobytes())
+            process.stdin.close()
+            if process.wait():
+                raise RuntimeError(f"encoding {source}_{variant} failed")
+            if variant != "ref":
+                truth[f"{source}_{variant}"] = mapping
+    marker.write_text(json.dumps({**truth, "_version": PERIODIC_VERSION}))
+    return truth
+
+
 if __name__ == "__main__":
     result = generate(Path(sys.argv[1]))
     print({name: len(mapping) for name, mapping in result.items()})

@@ -48,6 +48,7 @@ class Config:
     cr_namespace: str = "streaminsight-ingest"
     cr_poll_s: float = 10.0
     value_max_bytes: int = 65536         # same cap as the probe's state value (state.kv.schema.json)
+    detail_bucket: str = "SOURCE_DETAIL"  # cycle 23 C3: per-PID detail of capped values; "" = off
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -97,4 +98,5 @@ class Config:
             cr_namespace=e.get("BRIDGE_CR_NAMESPACE", "streaminsight-ingest"),
             cr_poll_s=float(e.get("BRIDGE_CR_POLL_S", "10")),
             value_max_bytes=int(e.get("BRIDGE_VALUE_MAX_BYTES", "65536")),
+            detail_bucket=e.get("BRIDGE_DETAIL_BUCKET", "SOURCE_DETAIL").strip(),
         )

@@ -206,6 +206,84 @@ class SyntheticAlignment(unittest.TestCase):
         self.assertIsNone(frames["ref_field"][0])
 
 
+@unittest.skipUnless(tools(), "FFmpeg with libx264 is required")
+class PeriodicAlignment(unittest.TestCase):
+    """Clean, regularly moving content (testsrc2, testsrc, moving bars, a slow pan) with single and multiple drops/dups.
+
+    Before the fix the lag switch was not placed (or was placed at the first picture) because 1 - similarity of the
+    neighbouring lag is only ~3e-4 per picture there: every pair before (or after) the drop was one picture off with
+    VMAF 30-50 and the pairs were reported as merely ambiguous. Set C21P_MEDIA=<dir> to reuse a generated set.
+    """
+    CLEAN = ("testsrc2", "testsrc", "barsmove")
+
+    @classmethod
+    def setUpClass(cls):
+        from gen_media import generate_periodic
+        cls.temporary = None
+        if os.environ.get("C21P_MEDIA"):
+            cls.media = Path(os.environ["C21P_MEDIA"])
+        else:
+            cls.temporary = tempfile.TemporaryDirectory()
+            cls.media = Path(cls.temporary.name)
+        cls.truth = generate_periodic(cls.media)
+        cache = cls.media / "cache"
+        sig = lambda name: framealign.signatures(cls.media / f"{name}.ts", 0, mode="pq", scan={"interlaced": False},
+                                                 cache_dir=cache)
+        refs = {}
+        cls.results = {}
+        for name in cls.truth:
+            source = name.split("_")[0]
+            refs.setdefault(source, sig(f"{source}_ref"))
+            cls.results[name] = framealign.align(refs[source], sig(name))
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.temporary:
+            cls.temporary.cleanup()
+
+    def rows(self, name):
+        result, truth = self.results[name], self.truth[name]
+        return [(d, r == truth[d], result.pair_low[i] or result.pair_ambiguous[i])
+                for i, (r, d) in enumerate(zip(result.ref_frames, result.dis_frames))]
+
+    def switches(self, name):
+        truth = self.truth[name]
+        lags = [r - d for d, r in enumerate(truth)]
+        return [(d, "missing" if lags[d] > lags[d - 1] else "repeated", abs(lags[d] - lags[d - 1]))
+                for d in range(1, len(lags)) if lags[d] != lags[d - 1]]
+
+    def test_clean_content_exact_with_events_at_the_drop(self):
+        for name in self.truth:
+            if name.split("_")[0] not in self.CLEAN:
+                continue
+            with self.subTest(name):
+                rows = self.rows(name)
+                exact = sum(row[1] for row in rows) / len(rows)
+                self.assertGreaterEqual(exact, .995, f"{name}: {exact:.4f} exact")
+                before = [row for row in rows if row[0] < self.switches(name)[0][0]]
+                self.assertTrue(all(row[1] for row in before), f"{name}: pairs before the first drop are off")
+                events = [(e["output_frame"], e["kind"], e["frames"]) for e in self.results[name].events]
+                self.assertEqual(events, self.switches(name))
+
+    def test_no_wrong_pair_unflagged(self):
+        for name in self.truth:
+            with self.subTest(name):
+                bad = [row for row in self.rows(name) if not row[1] and not row[2]]
+                self.assertEqual(bad, [])
+
+    def test_slow_pan_events_only_at_true_positions(self):
+        # 2 px per picture at 640 is 0.1 px in the 32x18 feature: the low-detail half of the pan is truly ambiguous
+        # (flagged above); a reported drop or repeat must still be a real one.
+        for name in self.truth:
+            if not name.startswith("pan_"):
+                continue
+            with self.subTest(name):
+                true = {(d, kind) for d, kind, _ in self.switches(name)}
+                for event in self.results[name].events:
+                    self.assertIn((event["output_frame"], event["kind"]), true)
+        self.assertEqual([e["output_frame"] for e in self.results["pan_drop1"].events], [300])
+
+
 class Timeline(unittest.TestCase):
     def test_pts_reset_gives_a_monotonic_timeline(self):
         pts = np.concatenate([10 + np.arange(600) / 29.97, 1.4 + np.arange(600) / 29.97])

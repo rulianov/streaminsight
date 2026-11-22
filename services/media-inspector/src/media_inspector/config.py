@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_MEDIA_ROOTS = ["/var/lib/streamscope/captures", "/var/lib/streamscope/uploads"]
+DEFAULT_PQ_DIR = "/var/lib/streamscope/pq"     # cycle 21: resolve_media also serves <pq_dir>/references and /outputs (video files)
 DEFAULT_PEERS_DNS = "media-inspector-peers.streaminsight-ingest.svc.cluster.local"
 
 
@@ -36,6 +37,8 @@ class Config:
     drain_s: float
     pod_name: str
     pod_ip: str
+    pq_dir: str = DEFAULT_PQ_DIR
+    pq_url: str = ""              # pq-service: GET /v1/moved for links to files moved out of the PQ inbox ("" = off)
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -65,6 +68,8 @@ class Config:
             drain_s=float(e.get("MI_DRAIN_S", "120")),
             pod_name=e.get("POD_NAME") or socket.gethostname(),
             pod_ip=e.get("POD_IP", ""),
+            pq_dir=e.get("MI_PQ_DIR") or DEFAULT_PQ_DIR,
+            pq_url=(e.get("MI_PQ_URL") or "").rstrip("/"),
         )
 
     def require_db(self) -> None:

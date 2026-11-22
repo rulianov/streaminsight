@@ -30,6 +30,12 @@ media:
   # Staging config `media_dirs` (appended to the roots exactly like legacy). The tester verifies it is []. JSON list in the env.
   mediaDirs: []
   maxUploadBytes: 53687091200 # 50 GiB, equals legacy-core config.base.max_upload_bytes
+  # 1.2.0 (cycle 20 W1c): the library roots pq/references, pq/outputs, pq/inbox live on the same PVC (legacy-core mounts
+  # subPath pq at <mountPath>/pq). "" = <mountPath>/pq.
+  pqDir: ""
+  maxPqUploadBytes: 2199023255552   # 2 TiB: tus Tus-Max-Size of the PQ targets (monolith max_pq_upload_bytes)
+  # Optional quota per tus target in bytes, e.g. {"pq-inbox": 536870912000}. {} = only the 2 GiB free-space reserve applies.
+  uploadQuotas: {}
 # Init container (uid 65534 = NFS root-squash target): makes sure captures/ uploads/ .staging exist and are 0777 even if the
 # storage Job was not run for a new folder. Harmless when Step A already did it.
 init:
@@ -40,7 +46,15 @@ init:
 config:
   legacyUrl: ""               # default http://legacy-core.<release namespace>.svc.cluster.local (importer, write-through, delete delegation)
   analyzeUrl: http://traefik.kube-system.svc.cluster.local/api/analyze   # via the gateway so it follows the owner of /api/analyze; "" = no analysis after upload
-  inUseUrls: []               # base URLs of in-use checkers (GET <url>/v1/in-use?path=); cycle 6 adds ts-analysis
+  # Base URLs of in-use checkers (GET <url>/v1/in-use?path=), asked before DELETE /api/capture and DELETE /api/library/file.
+  # ts-analysis (cycle 6), probe-gateway (cycle 12) and pq-service (cycle 20: a queued or running comparison uses the file).
+  # A listed checker that does not answer makes the delete a 503: remove a URL here BEFORE uninstalling or rolling back its owner
+  # to a version without /v1/in-use (pq-service < 1.1.0, probe-gateway < 1.1.0).
+  inUseUrls:
+    - http://ts-analysis-api.streaminsight-ingest.svc.cluster.local
+    - http://probe-gateway.streaminsight-staging.svc.cluster.local
+    - http://pq-api.streaminsight-ingest.svc.cluster.local
+  checksums: true             # background SHA-256 of finished tus uploads (library "verified" checksum); false = off
   importIntervalSeconds: 10   # legacy-core capture_meta importer; 0 disables it (and the on-demand import)
   uploadExpirySeconds: 86400  # tus session expiry after the last activity
   leaseSeconds: 15            # tus PATCH lease

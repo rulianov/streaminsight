@@ -17,12 +17,13 @@
   <body>
     <header>
       <div class="brand">
-        <span class="signal-mark"></span><strong>StreamInsight</strong
+        <span class="signal-mark"></span><h1 class="brand-name">StreamInsight</h1
         ><span>Transport assurance</span>
       </div>
       <div class="clock-controls"><div id="clock"></div></div>
     </header>
     <nav>
+      <div class="tablist" role="tablist" aria-label="Views">
       <button class="tab active" data-view="overview">Overview</button>
       <button class="tab" data-view="alarms">
         Alarms <span id="alarm-count" class="badge">0</span>
@@ -36,6 +37,7 @@
       <button class="tab" data-view="admin">
         Admin <span id="nt-badge" class="badge hidden">off</span>
       </button>
+      </div>
       <button id="add-stream" class="primary">+ Add input</button>
     </nav>
     <main>
@@ -46,7 +48,7 @@
         <div class="fleet-head">
           <div>
             <p class="eyebrow">ADMINISTRATION</p>
-            <h1>Admin</h1>
+            <h2 class="view-title">Admin</h2>
             <p class="muted-text">
               Anyone who can open StreamInsight can change these settings.
               Restrict network access to the server.
@@ -71,7 +73,7 @@
         <div class="fleet-head">
           <div>
             <p class="eyebrow">TRANSPORT OPERATIONS</p>
-            <h1>Stream wall</h1>
+            <h2 class="view-title">Stream wall</h2>
             <p id="summary">Loading stream state…</p>
           </div>
           <div class="fleet-head-actions">
@@ -135,8 +137,8 @@
             <div class="toolbar-actions">
               <label class="check" style="margin: 0"
                 ><input type="checkbox" id="graph-log" /> Log scale</label
-              ><select id="graph-stream"></select>
-              <select id="graph-range">
+              ><select id="graph-stream" aria-label="Input shown in the history graph"></select>
+              <select id="graph-range" aria-label="History graph time range">
                 <option value="300">5 min</option>
                 <option value="900" selected>15 min</option>
                 <option value="3600">1 hour</option>
@@ -149,8 +151,8 @@
             </div>
           </div>
           <div class="history-window" id="graph-window">
-            <label>From <input id="graph-from" type="datetime-local" step="1"></label>
-            <label>To <input id="graph-to" type="datetime-local" step="1"></label>
+            <label>From <span class="tz" data-tz-label></span> <input id="graph-from" type="datetime-local" step="1"></label>
+            <label>To <span class="tz" data-tz-label></span> <input id="graph-to" type="datetime-local" step="1"></label>
             <button type="button" id="graph-apply">Apply window</button>
             <button type="button" id="graph-reset" title="Reset zoom to the selected preset">Reset zoom</button>
           </div>
@@ -161,7 +163,7 @@
               <h2>Network &amp; clock</h2>
               <span id="net-label"></span>
             </div>
-            <select id="net-metric">
+            <select id="net-metric" aria-label="Network and clock metric">
               <option value="df_ms">MDI delay factor (ms)</option>
               <option value="mlr_pps">Media loss rate (TS pkt/s)</option>
               <option value="loss_ts_packets">Lost TS packets</option>
@@ -199,7 +201,7 @@
         <div class="fleet-head">
           <div>
             <p class="eyebrow">SERVER OPERATIONS</p>
-            <h1>Health</h1>
+            <h2 class="view-title">Health</h2>
             <p id="health-host">Loading server state…</p>
           </div>
           <div class="fleet-head-actions">
@@ -288,7 +290,7 @@
             <table>
               <thead>
                 <tr>
-                  <th>Time</th>
+                  <th>Time <span class="tz" data-tz-label></span></th>
                   <th>Severity</th>
                   <th>Source</th>
                   <th>Event</th>
@@ -391,7 +393,7 @@
         <div class="fleet-head">
           <div>
             <p class="eyebrow">ALERTING</p>
-            <h1>Notifications</h1>
+            <h2 class="view-title">Notifications</h2>
             <p>
               Send live alarms, input outages and server health to Microsoft
               Teams, Slack, Telegram and email.
@@ -533,7 +535,7 @@
             <table>
               <thead>
                 <tr>
-                  <th>Time</th>
+                  <th>Time <span class="tz" data-tz-label></span></th>
                   <th>Destination</th>
                   <th>Result</th>
                   <th>Message</th>
@@ -565,12 +567,26 @@
             ><select id="clock-format" aria-label="Clock format"><option value="auto">System / browser</option><option value="24">24-hour</option><option value="12">12-hour</option></select>
             <small>Header clock, tables and charts on this page.</small></label
           >
+          <div class="admin-field tz-field">
+            <label for="time-zone">Time zone</label>
+            <select id="time-zone">
+              <option value="" id="time-zone-browser">Browser</option>
+              <option value="UTC">UTC</option>
+              <option value="server" id="time-zone-server" hidden>Server</option>
+              <option value="other">Other…</option>
+            </select>
+            <div id="time-zone-other-row" class="tz-other hidden">
+              <input id="time-zone-other" type="text" list="time-zone-list" aria-label="IANA time zone name" placeholder="America/New_York" autocomplete="off" spellcheck="false" /><button type="button" id="time-zone-use">Use</button>
+            </div>
+            <datalist id="time-zone-list"></datalist>
+            <small id="time-zone-note">Clock, tables, charts and the From / To inputs. The server stores UTC; CSV time columns stay UTC.</small>
+          </div>
         </div>
         <div class="admin-actions">
           <button type="button" id="admin-reset-filters">Reset saved view filters</button>
           <span class="muted-text"
             >Forgets the saved Alarms filters (range, inputs, types, layout) and
-            the last Admin section. Theme and clock format are kept.</span
+            the last Admin section. Theme, clock format and time zone are kept.</span
           >
         </div>
       </section>
@@ -779,7 +795,7 @@
       <section id="alarms" class="view">
         <div class="section-head">
           <div>
-            <h1>Alarms</h1>
+            <h2 class="view-title">Alarms</h2>
             <p>
               Priority 1 is service-affecting; priority 3 is advisory (TR 101
               290 priorities). The same alarm on the same input and PID is
@@ -807,10 +823,10 @@
             ><button data-min="10080">7d</button></span
           >
           <label id="af-from-l" class="hidden"
-            >From <input id="af-from" type="datetime-local" step="1"
+            >From <span class="tz" data-tz-label></span> <input id="af-from" type="datetime-local" step="1"
           /></label>
           <label id="af-to-l" class="hidden"
-            >To <input id="af-to" type="datetime-local" step="1"
+            >To <span class="tz" data-tz-label></span> <input id="af-to" type="datetime-local" step="1"
           /></label>
           <div class="type-picker" id="af-inputs">
             <span class="picker-label">Inputs</span>
@@ -952,8 +968,8 @@
                   <th class="num">Per hour</th>
                   <th>Most frequent type</th>
                   <th class="num" title="Time buckets in which this input and at least one other selected input both raised alarms">Shared-time buckets</th>
-                  <th>First</th>
-                  <th>Last</th>
+                  <th>First <span class="tz" data-tz-label></span></th>
+                  <th>Last <span class="tz" data-tz-label></span></th>
                 </tr>
               </thead>
               <tbody id="alarm-compare"></tbody>
@@ -971,8 +987,8 @@
                 <th>PID</th>
                 <th class="num">Count</th>
                 <th class="num">Per hour</th>
-                <th>First</th>
-                <th>Last</th>
+                <th>First <span class="tz" data-tz-label></span></th>
+                <th>Last <span class="tz" data-tz-label></span></th>
                 <th>Last message</th>
               </tr>
             </thead>
@@ -987,7 +1003,7 @@
           <table>
             <thead>
               <tr>
-                <th>Time</th>
+                <th>Time <span class="tz" data-tz-label></span></th>
                 <th>Priority</th>
                 <th>Input</th>
                 <th>Alarm</th>
@@ -1003,7 +1019,7 @@
       <section id="scte35" class="view">
         <div class="section-head">
           <div>
-            <h1>SCTE-35 events</h1>
+            <h2 class="view-title">SCTE-35 events</h2>
             <p>
               Decoded splice_info_sections from live inputs and analyzed files.
               Filters apply to the whole stored history, not just the rows on
@@ -1024,10 +1040,10 @@
             </select></label
           >
           <label id="sf-from-l" class="hidden"
-            >From <input id="sf-from" type="datetime-local" step="1"
+            >From <span class="tz" data-tz-label></span> <input id="sf-from" type="datetime-local" step="1"
           /></label>
           <label id="sf-to-l" class="hidden"
-            >To <input id="sf-to" type="datetime-local" step="1"
+            >To <span class="tz" data-tz-label></span> <input id="sf-to" type="datetime-local" step="1"
           /></label>
           <label
             >Source
@@ -1093,24 +1109,24 @@
           <div class="toolbar-actions"><button id="sf-csv">⤓ CSV</button></div>
         </div>
         <div class="table-wrap">
-          <table>
+          <table class="scte-table">
             <thead>
               <tr>
-                <th>Received</th>
+                <th><span class="sr-only">Decode</span></th>
+                <th>Received <span class="tz" data-tz-label></span></th>
                 <th>Source</th>
                 <th>PID</th>
                 <th>Command</th>
                 <th>Event ID</th>
                 <th>Out</th>
                 <th>Immediate</th>
-                <th>Splice PTS</th>
+                <th title="Presentation time of the splice in seconds; hover a value for the 90 kHz count">Splice PTS (s)</th>
                 <th>Pre-roll</th>
                 <th>Duration</th>
                 <th>Auto return</th>
-                <th>Segmentation</th>
+                <th class="scte-seg">Segmentation</th>
                 <th>Position</th>
                 <th>CRC</th>
-                <th></th>
               </tr>
             </thead>
             <tbody id="scte-table"></tbody>
@@ -1130,14 +1146,14 @@
       <section id="analysis" class="view">
         <div class="analysis-toolbar">
           <div>
-            <h1>TS Analyzer</h1>
+            <h2 class="view-title">TS Analyzer</h2>
             <p>
               PSI/SI decode, PID map, TR 101 290, PCR/PTS timing, video
               structure and SCTE-35.
             </p>
           </div>
           <div class="toolbar-actions">
-            <select id="analyze-file" class="file-select"></select>
+            <select id="analyze-file" class="file-select" aria-label="Capture file to analyze"></select>
             <button id="analyze-btn" class="primary">Analyze</button>
             <button
               id="download-ts"
@@ -1196,7 +1212,7 @@
         <div class="fleet-head pq-head">
           <div>
             <p class="eyebrow">FULL-REFERENCE QUALITY</p>
-            <h1>Picture quality</h1>
+            <h2 class="view-title">Picture quality</h2>
             <p>
               Score encodes or captures against their master: VMAF, PSNR, SSIM
               and MS-SSIM with automatic deinterlacing, scaling and frame
@@ -1470,12 +1486,68 @@
               <button type="button" id="pq-close-result" aria-label="Close the results">Close</button>
             </div>
           </div>
-          <canvas id="pq-chart" height="300" role="img" aria-label="Per-picture score of each encode over the encode's time"></canvas>
+          <canvas id="pq-chart" height="300" role="img" tabindex="0" aria-label="Per-picture score of each encode over the encode's time; click a point to see that pair of pictures in the frame viewer below"></canvas>
           <canvas id="pq-chart-rq" class="pq-alt-chart hidden" height="300" role="img" aria-label="Mean score of each encode against its bitrate"></canvas>
           <canvas id="pq-chart-cdf" class="pq-alt-chart hidden" height="300" role="img" aria-label="Share of pictures at or below each score, per encode"></canvas>
           <p class="mono pq-chart-hint" id="pq-chart-hint"></p>
           <div class="legend" id="pq-legend"></div>
-          <div id="pq-viewer"></div>
+          <div id="pq-viewer" class="pq-viewer" role="region" aria-labelledby="pqv-title" tabindex="-1">
+            <div class="pqv-head">
+              <h3 id="pqv-title">Frame viewer</h3>
+              <span class="muted-text pqv-help" id="pqv-help">Click a point on the per-picture chart, or a worst picture below, to see the reference and the encode side by side.</span>
+            </div>
+            <div class="pqv-toolbar">
+              <label class="inline pqv-output-ctl">Encode <select id="pqv-output"></select></label>
+              <div class="segmented pqv-modes" id="pqv-modes" role="group" aria-label="View">
+                <button type="button" data-mode="a" aria-pressed="false" title="Reference only (1)">Reference</button
+                ><button type="button" data-mode="b" aria-pressed="false" title="Encode only (2)">Encode</button
+                ><button type="button" data-mode="sbs" aria-pressed="true" class="active" title="Side by side (3)">Side by side</button
+                ><button type="button" data-mode="split" aria-pressed="false" title="Split: drag the divider on the picture (4)">Split</button
+                ><button type="button" data-mode="overlay" aria-pressed="false" title="Overlay (5)">Overlay</button
+                ><button type="button" data-mode="diff" aria-pressed="false" title="Difference, amplified (6)">Difference</button
+                ><button type="button" data-mode="butterfly" aria-pressed="false" title="Butterfly mirror (7)">Butterfly</button>
+              </div>
+              <label class="inline hidden" id="pqv-split-ctl">Divider <input id="pqv-split" type="range" min="0" max="100" value="50" /></label>
+              <label class="inline hidden" id="pqv-opacity-ctl">Encode opacity <input id="pqv-opacity" type="range" min="0" max="100" value="50" /></label>
+              <label class="inline hidden" id="pqv-gain-ctl"
+                >Gain
+                <select id="pqv-gain">
+                  <option>1</option>
+                  <option>2</option>
+                  <option selected>4</option>
+                  <option>8</option>
+                  <option>16</option>
+                </select></label
+              >
+              <label class="inline"
+                >Zoom
+                <select id="pqv-zoom">
+                  <option value="fit" selected>Fit</option>
+                  <option value="0.5">50%</option>
+                  <option value="1">100%</option>
+                  <option value="2">200%</option>
+                  <option value="4">400%</option>
+                </select></label
+              >
+              <button type="button" id="pqv-fs" title="Fullscreen (F)">⛶ Fullscreen</button>
+            </div>
+            <div class="stage-box pqv-stage">
+              <div class="stage-wrap">
+                <canvas class="frame-canvas" aria-label="Reference and encode pictures of the selected pair"></canvas>
+                <div class="stage-msg" role="status"></div>
+              </div>
+              <div class="fbadge left a" data-side="a"></div>
+              <div class="fbadge right b" data-side="b"></div>
+            </div>
+            <div class="pqv-transport">
+              <button type="button" id="pqv-prev" title="Previous pair (←)" aria-label="Previous pair">‹</button
+              ><button type="button" id="pqv-next" title="Next pair (→)" aria-label="Next pair">›</button>
+              <div class="pqv-pair" id="pqv-pair" aria-live="polite"></div>
+              <button type="button" id="pqv-inspector" class="primary" disabled title="Open both files in the Video Inspector at this pair, with the encode offset set">Open in Video Inspector</button>
+            </div>
+            <div class="worst-chips" id="pqv-worst" role="group" aria-label="Worst pictures"></div>
+            <p class="pqv-keys muted-text">Keys while the viewer or the chart has focus: <kbd>←</kbd> <kbd>→</kbd> pair, <kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd> one second, <kbd>Home</kbd> <kbd>End</kbd> first/last, <kbd>[</kbd> <kbd>]</kbd> previous/next worst, <kbd>1</kbd>–<kbd>7</kbd> view, <kbd>F</kbd> fullscreen.</p>
+          </div>
           <div id="pq-details"></div>
         </section>
 
@@ -1510,14 +1582,14 @@
         <div class="insp-sources">
           <div class="source" data-side="a">
             <span class="side-tag a">A</span>
-            <select class="src-file file-select"></select
-            ><select class="src-stream"></select
+            <select class="src-file file-select" aria-label="Source A file"></select
+            ><select class="src-stream" aria-label="Source A video stream"></select
             ><span class="src-meta"></span>
           </div>
           <div class="source" data-side="b">
             <span class="side-tag b">B</span>
-            <select class="src-file file-select"></select
-            ><select class="src-stream"></select
+            <select class="src-file file-select" aria-label="Source B file"></select
+            ><select class="src-stream" aria-label="Source B video stream"></select
             ><span class="src-meta"></span>
           </div>
         </div>
@@ -1637,7 +1709,7 @@
               >Frame <input id="frame-n" type="number" min="0" value="0"
             /></label>
             <span id="frame-time" class="mono"></span>
-            <input id="scrub" type="range" min="0" max="0" value="0" />
+            <input id="scrub" type="range" min="0" max="0" value="0" aria-label="Frame position" />
             <label class="inline"
               >A offset <button data-off="a:-1">−</button
               ><input
@@ -1708,8 +1780,8 @@
       </div>
       <div class="history-window srt-window">
         <label>Time range <select id="srt-range"><option value="900">15 min</option><option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400">24 hours</option><option value="604800">7 days</option><option value="2592000">30 days</option><option value="custom">Custom</option></select></label>
-        <label>From <input id="srt-from" type="datetime-local" step="1"></label>
-        <label>To <input id="srt-to" type="datetime-local" step="1"></label>
+        <label>From <span class="tz" data-tz-label></span> <input id="srt-from" type="datetime-local" step="1"></label>
+        <label>To <span class="tz" data-tz-label></span> <input id="srt-to" type="datetime-local" step="1"></label>
         <button type="button" id="srt-apply">Apply window</button>
         <button type="button" id="srt-reset">Reset zoom</button>
       </div>
@@ -2587,7 +2659,7 @@
                   min="0.1"
                   step="any"
                   value="60"
-                /><select name="t_unit">
+                /><select name="t_unit" aria-label="Unit of the time kept after the trigger">
                   <option value="1" selected>seconds</option>
                   <option value="60">minutes</option>
                 </select></span
@@ -2599,6 +2671,7 @@
             capture; wait
             <input
               name="t_cooldown"
+              aria-label="Seconds to wait between captures"
               type="number"
               min="0"
               value="60"

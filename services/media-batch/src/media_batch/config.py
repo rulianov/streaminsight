@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_MEDIA_ROOTS = ["/var/lib/streamscope/captures", "/var/lib/streamscope/uploads"]
+DEFAULT_PQ_DIR = "/var/lib/streamscope/pq"     # cycle 21: resolve_media also accepts <pq_dir>/references and /outputs
 # Which job tasks each worker class claims (the legacy Semaphore(1) covers align+captions; audio runs outside it).
 CLASS_TASKS = {"media": ("align", "captions"), "audio": ("audio",)}
 
@@ -28,6 +29,7 @@ class Config:
     max_attempts: int
     queue_limit: int
     pod_name: str
+    pq_dir: str = DEFAULT_PQ_DIR
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -55,6 +57,7 @@ class Config:
             max_attempts=int(e.get("MB_MAX_ATTEMPTS", "3")),
             queue_limit=int(e.get("MB_QUEUE_LIMIT", "4")),     # legacy constant (media_jobs.py); changing it breaks parity
             pod_name=e.get("POD_NAME") or socket.gethostname(),
+            pq_dir=e.get("MB_PQ_DIR") or DEFAULT_PQ_DIR,
         )
 
     def require_db(self) -> None:

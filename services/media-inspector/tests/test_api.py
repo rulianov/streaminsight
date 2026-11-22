@@ -273,7 +273,12 @@ class ApiBase:
                 self.assertEqual((ms, mb), (ls, lb), q)                                       # identical bytes
                 self.assertEqual(mh["content-type"], "image/jpeg" if fmt == "jpg" else "image/png")
                 self.assertEqual(mh["cache-control"], "private, max-age=3600")
-                self.assertEqual(json.loads(mh["x-frame-info"]), json.loads(lh["x-frame-info"]) | {"cached": json.loads(mh["x-frame-info"])["cached"]})
+                # cached and decode_window (cycle 21: "session" when a sequential decoder session served it) describe how the
+                # picture was produced; both sides share the process-wide session pool of streamscope.media, so they may differ.
+                volatile = ("cached", "decode_window")
+                mine, theirs = json.loads(mh["x-frame-info"]), json.loads(lh["x-frame-info"])
+                self.assertEqual({k: v for k, v in mine.items() if k not in volatile},
+                                 {k: v for k, v in theirs.items() if k not in volatile}, q)
         # second hit is cached (first pass above already filled it for this service)
         q = f"/api/media/frame?path={p}&stream=0&n=5&fmt=png"
         self.assertTrue(json.loads(self.r.req("GET", q)[1]["x-frame-info"])["cached"])

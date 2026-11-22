@@ -94,6 +94,19 @@ UNDECODABLE_VIDEO = {"av1": "AV1 in TS: FFmpeg has no TS demuxer support for AV1
                      "jpegxs": "JPEG XS: no decoder in the installed FFmpeg"}
 MAX_RECORD_SECONDS = 24 * 3600
 MIN_FREE_BYTES = 2 << 30
+# Capture file names (cycle 23 U4d, Q3): server local time plus its UTC offset, e.g. la-20261111-134702-0500-buffer.ts. Names written
+# before cycle 23 have no offset (la-20261111-134702-buffer.ts); CAPTURE_NAME matches both forms. Nothing in the monolith depends on
+# the stamp (library listing, TS Analyzer and PQ work on any file name).
+CAPTURE_NAME = re.compile(r"^(?P<stream>.+?)-(?P<date>\d{8})-(?P<time>\d{6})(?P<offset>[+-]\d{4})?-(?P<kind>buffer|rec-[^.]*|trigger-[^.]*)\.ts$")
+
+
+def capture_stamp(t: float | None = None) -> str:
+    """`YYYYmmdd-HHMMSS+hhmm` (or -hhmm) in the server zone at t (now by default)."""
+    local = time.localtime(t)
+    offset = local.tm_gmtoff or 0
+    sign = "-" if offset < 0 else "+"
+    hours, minutes = divmod(abs(offset) // 60, 60)
+    return f"{time.strftime('%Y%m%d-%H%M%S', local)}{sign}{hours:02d}{minutes:02d}"
 CAPTURE_META_LIMITS = {"title": 120, "reference": 64, "description": 2000}
 
 
@@ -1476,7 +1489,7 @@ class StreamWorker(threading.Thread):
     def capture(self, name: str | None = None) -> Path:
         self.capture_dir.mkdir(parents=True, exist_ok=True)
         filename = (
-            name or f"{self.config.id}-{time.strftime('%Y%m%d-%H%M%S')}-buffer.ts"
+            name or f"{self.config.id}-{capture_stamp()}-buffer.ts"
         )
         path = self.capture_dir / Path(filename).name
         with self.lock:
@@ -1525,7 +1538,7 @@ class StreamWorker(threading.Thread):
             if include_buffer:
                 cutoff = time.time() - pre_s if pre_s is not None else 0.0
                 preroll = [data for stamp, data in self.ring if stamp >= cutoff]
-            stamp = time.strftime("%Y%m%d-%H%M%S")
+            stamp = capture_stamp()
             if kind == "trigger":
                 slug = "".join(
                     c if c.isalnum() else "-" for c in (reason or "event")
@@ -2341,8 +2354,12 @@ class MonitorManager:
             if item.get("status") == "running"
             and now - (item.get("last_packet_at") or 0) < 3
         ]
+        from .reporting.periods import server_zone
+
         return {
             **self.health_sampler.report(range_s),
+            # cycle 23 U4a: zone of the capture file names and e-mail times (the process zone), for the UI's "Server" display zone
+            "server_time_zone": server_zone(),
             "receivers": [
                 {
                     "id": item["id"],
@@ -2584,10 +2601,11 @@ class MonitorManager:
     def resolve_media(self, path: str | Path) -> Path:
         file_path = Path(path).expanduser().resolve()
         if not any(file_path.is_relative_to(root) for root in self.media_roots):
-            # Picture-quality references and outputs (any video container) are readable by the frame viewer.
+            # Picture-quality references, outputs and the inbox (cycle 20 W9; comparisons may use inbox files) are
+            # readable by the frame viewer, any video container.
             from .pq_jobs import VIDEO_EXTENSIONS
             pq_dir = Path(self.settings.get("pq_dir") or Path(self.settings["database"]).parent / "pq")
-            pq_roots = [(pq_dir / folder).resolve() for folder in ("references", "outputs")]
+            pq_roots = [(pq_dir / folder).resolve() for folder in ("references", "outputs", "inbox")]
             if not (any(file_path.is_relative_to(root) for root in pq_roots)
                     and file_path.suffix.lower() in VIDEO_EXTENSIONS
                     and not file_path.is_relative_to(self.cache_dir.resolve())):

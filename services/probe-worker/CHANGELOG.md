@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (cycle 23 W6 C3; the main session sets VERSION and BASELINE)
+- A state value over 64 KiB (large MPTS) no longer loses its PID detail: `metrics.pid_packets`, `metrics.pes_timing` and
+  `pid_names` go to KV `SOURCE_DETAIL/<CR name>` (`PROBE_DETAIL_BUCKET`, "" = off; primary pods only, at most 900 KiB, then
+  without `pes_timing`), and the trimmed state carries `detail: {bucket, key, published_at}` (additive, `state.kv.schema.json`;
+  new `api/events/detail.kv.schema.json`). The Bus keeps a second latest-value slot for it. Until the bucket exists the
+  write fails quietly (`publish_errors`), the state is unaffected.
+
 ## 1.2.0
 - Cycle 14 (scale benchmark): gated `file://` loopback test input. With `PROBE_TEST_INPUTS=1` (set only in the bench `probe-worker-settings` ConfigMap) a LiveSource url
   `file:///opt/si-loadgen/ts/<n>.ts?realtime=1&mbps=<n>` starts the pacer (`PROBE_TEST_PACER`, default `/opt/si-loadgen/bin/si-pace`, present only in the `-bench` image) as a

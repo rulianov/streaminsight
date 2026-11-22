@@ -113,6 +113,21 @@ class PublishTests(unittest.TestCase):
             self.rig.bus.put_state("B", "k", str(i).encode())
         self.assertEqual(self.rig.bus.pending(), 1)
 
+    def test_detail_has_its_own_latest_value_slot(self):
+        """cycle 23 C3: the PID detail never replaces the state in the single state slot."""
+        self.nats.blackhole()
+        for i in range(3):
+            self.rig.bus.put_state("SOURCE_STATE", "k", str(i).encode())
+            self.rig.bus.put_detail("SOURCE_DETAIL", "k", b"d" + str(i).encode())
+        self.assertEqual(self.rig.bus.pending(), 2)
+
+    def test_detail_goes_to_its_bucket(self):
+        self.rig.bus.put_state("SOURCE_STATE", "ls-a", b'{"truncated":true}')
+        self.rig.bus.put_detail("SOURCE_DETAIL", "ls-a", b'{"pid_names":{}}')
+        wait_until(lambda: len(self.nats.messages("$KV.")) == 2, what="both kv puts")
+        self.assertEqual(sorted(m["subject"] for m in self.nats.messages("$KV.")),
+                         ["$KV.SOURCE_DETAIL.ls-a", "$KV.SOURCE_STATE.ls-a"])
+
 
 class RetryTests(unittest.TestCase):
     def test_failed_publish_is_retried_with_the_same_id_and_stored_once(self):
