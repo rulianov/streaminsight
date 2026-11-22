@@ -137,3 +137,28 @@ After restart: service active, 16 of 16 streams running (same as before), Telegr
 (through a temporary SSH tunnel to Mailpit, since removed) was accepted and arrived with the right time zone (EST). No email destination was saved on the lab.
 Rollback: restore `notifications.json` if an email destination was added, `pip install --no-deps --no-index --force-reinstall
 /tsanalyser/streaminsight-0140-release/streamscope-0.14.0-py3-none-any.whl`, restart.
+
+## Release 1.2 (2026-11-22): cycles 18-23
+
+Built by Kaniko from commit `f814381` (ECR 123456789012, us-east-1, immutable tags `<version>-f814381`). BASELINE `d8d1c6d` (monolith 0.16.0) for every service except web-ui and legacy-core, which use BASELINE `7a24218` (monolith 0.16.2). legacy-core uses base `si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f`.
+
+| Component | Chart | App | Image tag | Digest |
+|---|---|---|---|---|
+| alarm-service | 0.3.0 | 1.2.0 | alarm-service: 1.2.0-f814381 | sha256:7b4e45e49151264db89c2a3d62b2758a2b45b8fd67f2181e52ec1a13f22dcaa9 |
+| health-service | 0.2.0 | 1.1.0 | health-service: 1.1.0-f814381 | sha256:696e028779e400bcfbf58364b87ce587aa81cacc34d45ec799c425abf17eb3af |
+| legacy-bridge | 0.5.0 | 1.4.0 | legacy-bridge: 1.4.0-f814381 | sha256:48c17a9521bc14e4fe204537cf8b89388f3e049fd4d0de9bcb21d1d11880926f |
+| legacy-core | 0.1.1 | 0.16.2 | legacy-core: 0.16.2-f814381 | sha256:4cc3cc2b72f0cc335ba14b217c83bb68ae67eab4ece46e78af2592939dd22278 |
+| media-batch | 0.2.0 | 1.1.0 | media-batch: 1.1.0-f814381 | sha256:a37ba035d6f83ce2aec5a5548ea0d905f9bc850bc39a9557e3181061a946ab58 |
+| media-catalog | 0.2.0 | 1.2.0 | media-catalog: 1.2.0-f814381 | sha256:b90ebbe9ea84b5996d495e55a42555b65b1b1d6c9288b735dea19e31f6c4c52d |
+| media-ingest | 0.1.0 | 1.0.0 | media-ingest: 1.0.0-f814381 | sha256:37def637158e2f86cd8cfba7f6a1bc44e8aed1b1b4b259daff9cc8c7457289b0 |
+| media-inspector | 0.2.0 | 1.1.0 | media-inspector: 1.1.0-f814381 | sha256:e4b8ef5444a85d5b89f79fcbdfddad6bba4245a2b877d2e96f44077023236f0e |
+| metrics-service | 0.3.0 | 1.2.0 | metrics-service: 1.2.0-f814381 | sha256:d530b0923bb28278c452a8b80c25614fd6d11cca0b5f242304cb22875487d4b3 |
+| notification-service | 0.3.0 | 1.2.0 | notification-service: 1.2.0-f814381 | sha256:eb3680e83a734361598196b82b64e017489f18b671d9291684b555c2273e8cbf |
+| pq-service | 0.2.0 | 1.1.0 | pq-service: 1.1.0-f814381 | sha256:d605b5f89cc3b00d825a44a10ccab0839c1bb2082e66e6353c12ca4957bef442 |
+| probe-gateway | 0.2.0 | 1.2.0 | probe-gateway: 1.2.0-f814381 | sha256:d6de99251b9afc30f78ed72ad04b18296e3f88d1c30b4416869c48f780c21ba0 |
+| probe-worker | 0.2.0 | 1.3.0 | probe-worker: 1.3.0-f814381 | sha256:d684f13dcb4767430b001e990c39f48b45d7b2d867aca8b8896451b12275cc62 |
+| report-service | 0.1.0 | 1.0.0 | report-service: 1.0.0-f814381 | sha256:22d420e0a7c297be3dca456db1ac8d3ddb26a02eaf0cffa25fd3acd79a670704 |
+| scte35-service | 0.2.0 | 1.1.0 | scte35-service: 1.1.0-f814381 | sha256:ca671569174cb6b4b49a82d0aebbf5fd397ce17a13a40d51b5e8edc59af1dd18 |
+| source-registry | 0.2.0 | 1.1.0 | source-registry: 1.1.0-f814381 | sha256:f654ccf3d46147eef657687af1e391c0bfab287e22d67c82b0562cd6ba3c2671 |
+| ts-analysis | 0.3.0 | 1.3.0 | ts-analysis: 1.3.0-f814381 | sha256:5c9d88a59b8a02034a937114c5e51854952c8e2c6e704a58637ca31136c545b0 |
+| web-ui | 0.2.1 | 1.3.0 | web-ui: 1.3.0-f814381 | sha256:535439a7fb673902273dba963d7a7132953f154e10ebaa84c24a8793e9c4aaca |
