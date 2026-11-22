@@ -1158,6 +1158,14 @@
             >
               Delete capture
             </button>
+            <button
+              id="analyze-compare-pq"
+              type="button"
+              disabled
+              title="Open Picture quality with this file preselected"
+            >
+              Compare picture quality
+            </button>
             <label class="upload"
               >Upload TS<input
                 id="upload-file"
@@ -1183,152 +1191,316 @@
       </section>
 
       <section id="quality" class="view">
-        <div class="fleet-head">
+        <div class="fleet-head pq-head">
           <div>
             <p class="eyebrow">FULL-REFERENCE QUALITY</p>
             <h1>Picture quality</h1>
             <p>
-              VMAF, PSNR, SSIM and MS-SSIM of encoded outputs or captures
-              against their source, with automatic deinterlacing, scaling and
-              frame alignment. Runs one comparison at a time at low priority;
-              live inputs are not affected.
+              Score encodes or captures against their master: VMAF, PSNR, SSIM
+              and MS-SSIM with automatic deinterlacing, scaling and frame
+              alignment. One comparison runs at a time at low priority; live
+              inputs are not affected.
             </p>
           </div>
+          <div class="toolbar-actions pq-head-actions">
+            <div class="pq-menu-wrap">
+              <button
+                type="button"
+                id="pq-add-files"
+                aria-haspopup="true"
+                aria-expanded="false"
+                aria-controls="pq-add-menu"
+              >
+                Add files ▾
+              </button>
+              <div id="pq-add-menu" class="pq-menu" role="menu" hidden>
+                <button type="button" role="menuitem" data-upload="pq-references">
+                  Upload masters (references)…
+                </button>
+                <button type="button" role="menuitem" data-upload="pq-outputs">
+                  Upload encodes…
+                </button>
+                <button type="button" role="menuitem" data-upload="pq-inbox">
+                  Upload to the inbox…
+                </button>
+                <button type="button" role="menuitem" data-menu="copy-hint">
+                  Copy large files to the server…
+                </button>
+              </div>
+              <input
+                type="file"
+                id="pq-upload-file"
+                multiple
+                hidden
+                accept=".mov,.mxf,.mp4,.m4v,.mkv,.avi,.y4m,.webm,.ts,.m2ts,.mts,.mpg,.mpeg,.trp,.264,.h264,.265,.hevc,.266,.vvc,.ivf,.obu"
+              />
+            </div>
+            <button type="button" id="pq-refresh" title="Reload the library and the comparisons">
+              ↻ Refresh
+            </button>
+            <button type="button" id="pq-new-btn" class="primary">
+              New comparison
+            </button>
+          </div>
         </div>
-        <section class="health-band">
+        <div id="pq-copy-hint" class="pq-hint hidden" role="status"></div>
+
+        <section class="health-band" id="pq-library" aria-labelledby="pq-library-title">
           <div class="graph-head">
             <div>
-              <h2>Where to put files</h2>
-              <span class="muted-text" id="pq-roots">Loading…</span>
+              <h2 id="pq-library-title">Library</h2>
+              <span class="muted-text" id="pq-lib-count">Loading…</span>
             </div>
-            <button type="button" id="pq-refresh">↻ Refresh file list</button>
+          </div>
+          <div class="lib-filters" id="pq-lib-filters">
+            <input
+              type="search"
+              id="pq-lib-q"
+              placeholder="Search names, files, tags, descriptions"
+              aria-label="Search the library"
+            />
+            <select id="pq-lib-role" aria-label="Filter by role">
+              <option value="">All roles</option>
+              <option value="reference">Reference</option>
+              <option value="encode">Encode</option>
+              <option value="capture">Capture</option>
+              <option value="other">Other</option>
+              <option value="none">No role</option>
+            </select>
+            <select id="pq-lib-tag" aria-label="Filter by tag"></select>
+            <select id="pq-lib-root" aria-label="Filter by location"></select>
+          </div>
+          <div id="pq-lib-empty" class="lib-empty hidden"></div>
+          <div class="table-wrap lib-wrap" id="pq-lib-wrap">
+            <table class="lib-table">
+              <thead>
+                <tr>
+                  <th class="lib-pick">
+                    <input type="checkbox" id="pq-lib-all" aria-label="Select all shown files" />
+                  </th>
+                  <th>Name / file</th>
+                  <th>Role</th>
+                  <th>Tags</th>
+                  <th class="num">Size</th>
+                  <th>Added</th>
+                  <th><span class="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody id="pq-lib-rows"></tbody>
+            </table>
+          </div>
+          <div class="lib-selbar hidden" id="pq-lib-selbar" role="region" aria-label="Selected library files">
+            <b id="pq-lib-selcount"></b>
+            <button type="button" data-bulk="reference">Use as reference</button>
+            <button type="button" data-bulk="encodes">Add as encodes</button>
+            <label class="lib-inline"
+              >Role<select id="pq-bulk-role">
+                <option value="">Set role…</option>
+                <option value="reference">Reference</option>
+                <option value="encode">Encode</option>
+                <option value="capture">Capture</option>
+                <option value="other">Other</option>
+              </select></label
+            >
+            <label class="lib-inline"
+              >Tag<input id="pq-bulk-tag" maxlength="32" placeholder="e.g. ladder-2026-11" list="pq-tag-list"
+            /></label>
+            <button type="button" data-bulk="tag-add">Add tag</button>
+            <button type="button" data-bulk="tag-remove">Remove tag</button>
+            <button type="button" data-bulk="clear" class="link">Clear selection</button>
+            <datalist id="pq-tag-list"></datalist>
           </div>
         </section>
-        <section class="health-band">
+
+        <section class="health-band pq-new" id="pq-new" aria-labelledby="pq-new-title">
           <div class="graph-head">
             <div>
-              <h2>New comparison</h2>
+              <h2 id="pq-new-title">New comparison</h2>
               <span class="muted-text"
-                >One source, one or more outputs. Each output is compared
-                separately and they are shown side by side.</span
+                >One master, one or more encodes. Each encode is scored against
+                the master; the results are ranked side by side as one set.</span
               >
             </div>
+            <button type="button" id="pq-new-toggle" aria-expanded="true" aria-controls="pq-form">
+              Hide
+            </button>
           </div>
-          <form id="pq-form" class="pq-form">
-            <div class="pq-side">
-              <h3>Reference (source)</h3>
+          <form id="pq-form" class="pq-steps" novalidate>
+            <fieldset class="pq-step" id="pq-step-1">
+              <legend><span class="pq-step-n" aria-hidden="true">1</span> Reference (master)</legend>
               <label
-                >File<select name="reference" id="pq-reference" required></select
+                >File<select name="reference" id="pq-reference"></select
               ></label>
-              <div class="field-row">
-                <label
-                  >Video stream<select name="ref_stream" id="pq-ref-stream"></select
-                ></label>
-                <label
-                  >Scan<select name="ref_scan">
-                    <option value="auto">Auto (from stream / detection)</option>
-                    <option value="progressive">Progressive</option>
-                    <option value="tff">Interlaced, top field first</option>
-                    <option value="bff">Interlaced, bottom field first</option>
-                  </select></label
-                >
+              <p class="muted-text pq-ref-info" id="pq-ref-info"></p>
+              <details class="pq-adv">
+                <summary>Stream and scan</summary>
+                <div class="field-row">
+                  <label
+                    >Video stream<select name="ref_stream" id="pq-ref-stream"></select
+                  ></label>
+                  <label
+                    >Scan<select name="ref_scan" id="pq-ref-scan">
+                      <option value="auto">Auto (from stream / detection)</option>
+                      <option value="progressive">Progressive</option>
+                      <option value="tff">Interlaced, top field first</option>
+                      <option value="bff">Interlaced, bottom field first</option>
+                    </select></label
+                  >
+                </div>
+              </details>
+            </fieldset>
+            <fieldset class="pq-step" id="pq-step-2">
+              <legend><span class="pq-step-n" aria-hidden="true">2</span> Encodes</legend>
+              <div id="pq-selected" class="pq-selected" aria-live="polite"></div>
+              <div class="pq-picker">
+                <div class="pq-picker-head">
+                  <input
+                    id="pq-output-filter"
+                    type="search"
+                    placeholder="Filter files…"
+                    aria-label="Filter the files to add as encodes"
+                  />
+                  <label class="check"
+                    ><input type="checkbox" id="pq-same-tags" /> Same tags as the reference</label
+                  >
+                  <label class="check"
+                    ><input type="checkbox" id="pq-all-roles" /> Show all files</label
+                  >
+                </div>
+                <div id="pq-outputs" class="pq-outputs" role="group" aria-label="Files to compare with the reference"></div>
               </div>
-              <p class="muted-text" id="pq-ref-info"></p>
-            </div>
-            <div class="pq-side">
-              <h3>Outputs (encodes or captures)</h3>
-              <input id="pq-output-filter" type="search" placeholder="Filter files…" />
-              <div id="pq-outputs" class="pq-outputs"></div>
-              <div id="pq-selected" class="pq-selected"></div>
-            </div>
-            <div class="pq-side">
-              <h3>Settings</h3>
+            </fieldset>
+            <fieldset class="pq-step" id="pq-step-3">
+              <legend><span class="pq-step-n" aria-hidden="true">3</span> Settings</legend>
+              <label
+                >Set name<input
+                  name="batch_name"
+                  id="pq-set-name"
+                  maxlength="120"
+                  placeholder="e.g. Ladder test 2026-11-21"
+              /></label>
+              <p id="pq-append-note" class="pq-note hidden"></p>
               <label
                 >Viewing model<select name="model" id="pq-model"></select
-                ><span class="muted-text"
-                  >Scores are computed at this display's resolution (both
-                  sides scaled with bicubic), as VMAF is defined.</span
-                ></label
-              >
+              ></label>
               <label
-                >Compare at most (seconds of output)<input
+                >Compare at most (seconds of each encode)<input
                   name="max_duration_s"
+                  id="pq-max-duration"
                   type="number"
                   min="5"
                   max="3600"
                   value="600"
               /></label>
-              <label
-                >Manual offset (optional, seconds)<input
-                  name="manual_offset_s"
-                  type="number"
-                  step="any"
-                  placeholder="automatic"
-                /><span class="muted-text"
-                  >Reference time minus output time. Only if automatic
-                  alignment reports static or repetitive content.</span
-                ></label
-              >
               <label class="check"
                 ><input name="extended" type="checkbox" /> Also VMAF NEG and
                 MS-SSIM (about 5× longer)</label
               >
-              <button class="primary" id="pq-submit" type="submit">
-                Start comparison
-              </button>
-            </div>
+              <details class="pq-adv">
+                <summary>Manual offset</summary>
+                <label
+                  >Offset in seconds (optional)<input
+                    name="manual_offset_s"
+                    type="number"
+                    step="any"
+                    placeholder="automatic"
+                  /><span class="muted-text"
+                    >Reference time minus encode time. Only if automatic
+                    alignment reports static or repetitive content.</span
+                  ></label
+                >
+              </details>
+              <p class="pq-estimate" id="pq-estimate" aria-live="polite"></p>
+              <div class="pq-submit-row">
+                <button type="button" id="pq-reset">Clear</button>
+                <button class="primary" id="pq-submit" type="submit">
+                  Start comparison
+                </button>
+              </div>
+            </fieldset>
           </form>
         </section>
-        <section class="health-band">
+
+        <section class="health-band" id="pq-sets-band" aria-labelledby="pq-sets-title">
           <div class="graph-head">
             <div>
-              <h2>Comparisons</h2>
+              <h2 id="pq-sets-title">Comparison sets</h2>
               <span class="muted-text"
-                >Tick completed comparisons of the same reference to overlay
-                them.</span
+                >Encodes of a set are ranked by mean VMAF; Δ is the distance to
+                the best. Tick rows of any set to show them together.</span
               >
             </div>
+            <div class="toolbar-actions">
+              <input type="search" id="pq-sets-q" placeholder="Filter sets" aria-label="Filter comparison sets" />
+              <button type="button" id="pq-show-picked" disabled>Show ticked</button>
+              <button type="button" id="pq-report-picked" class="pq-report-btn hidden" disabled>
+                Report…
+              </button>
+            </div>
           </div>
-          <div class="table-wrap">
-            <table class="pq-jobs">
-              <thead>
-                <tr>
-                  <th></th>
-                  <th>Created</th>
-                  <th>Reference</th>
-                  <th>Output</th>
-                  <th>Status</th>
-                  <th class="num" title="Mean VMAF">VMAF</th>
-                  <th class="num" title="Harmonic mean: weights bad pictures more">Harm.</th>
-                  <th class="num" title="5th percentile: the worst 5% of pictures are at or below">5%</th>
-                  <th class="num">Min</th>
-                  <th class="num">PSNR-Y</th>
-                  <th class="num">SSIM</th>
-                  <th class="num">MS-SSIM</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody id="pq-jobs"></tbody>
-            </table>
-          </div>
+          <div id="pq-sets" class="pq-sets"></div>
         </section>
-        <section class="health-band hidden" id="pq-result">
-          <div class="graph-head">
+
+        <section class="health-band hidden" id="pq-result" aria-labelledby="pq-result-title">
+          <div class="graph-head pq-result-head">
             <div>
               <h2 id="pq-result-title">Results</h2>
               <span class="muted-text" id="pq-result-note"></span>
             </div>
-            <div class="segmented" id="pq-metric">
-              <button type="button" data-metric="vmaf" class="active">VMAF</button
-              ><button type="button" data-metric="vmaf_neg">VMAF NEG</button
-              ><button type="button" data-metric="psnr_y">PSNR-Y</button
-              ><button type="button" data-metric="ssim">SSIM</button
-              ><button type="button" data-metric="ms_ssim">MS-SSIM</button>
+            <div class="pq-result-actions">
+              <div class="segmented" id="pq-tabs" role="tablist" aria-label="Chart">
+                <button type="button" role="tab" data-view="frames" class="active" aria-selected="true">
+                  Per picture</button
+                ><button type="button" role="tab" data-view="rq" aria-selected="false">
+                  Rate-quality</button
+                ><button type="button" role="tab" data-view="cdf" aria-selected="false">
+                  Distribution
+                </button>
+              </div>
+              <div class="segmented" id="pq-metric" role="group" aria-label="Metric">
+                <button type="button" data-metric="vmaf" class="active" aria-pressed="true">VMAF</button
+                ><button type="button" data-metric="vmaf_neg" aria-pressed="false">VMAF NEG</button
+                ><button type="button" data-metric="psnr_y" aria-pressed="false">PSNR-Y</button
+                ><button type="button" data-metric="ssim" aria-pressed="false">SSIM</button
+                ><button type="button" data-metric="ms_ssim" aria-pressed="false">MS-SSIM</button>
+              </div>
+              <button type="button" id="pq-report-result" class="pq-report-btn hidden">Report…</button>
+              <button type="button" id="pq-close-result" aria-label="Close the results">Close</button>
             </div>
           </div>
-          <canvas id="pq-chart" height="300"></canvas>
+          <canvas id="pq-chart" height="300" role="img" aria-label="Per-picture score of each encode over the encode's time"></canvas>
+          <canvas id="pq-chart-rq" class="pq-alt-chart hidden" height="300" role="img" aria-label="Mean score of each encode against its bitrate"></canvas>
+          <canvas id="pq-chart-cdf" class="pq-alt-chart hidden" height="300" role="img" aria-label="Share of pictures at or below each score, per encode"></canvas>
+          <p class="mono pq-chart-hint" id="pq-chart-hint"></p>
           <div class="legend" id="pq-legend"></div>
+          <div id="pq-viewer"></div>
           <div id="pq-details"></div>
+        </section>
+
+        <section class="health-band hidden" id="pq-reports" aria-labelledby="pq-reports-title">
+          <div class="graph-head">
+            <div>
+              <h2 id="pq-reports-title">Reports</h2>
+              <span class="muted-text" id="pq-reports-sub"></span>
+            </div>
+            <button type="button" id="pq-report-new" class="pq-report-btn hidden">New report…</button>
+          </div>
+          <div class="table-wrap">
+            <table class="pq-reports-table">
+              <thead>
+                <tr>
+                  <th>Report</th>
+                  <th>Status</th>
+                  <th>Created</th>
+                  <th class="num">Comparisons</th>
+                  <th class="num">Size</th>
+                  <th>Download</th>
+                  <th><span class="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody id="pq-reports-rows"></tbody>
+            </table>
+          </div>
         </section>
       </section>
 
@@ -2495,10 +2667,120 @@
             placeholder="What is recorded and why"
           ></textarea>
         </label>
+        <details id="meta-more" class="lib-meta-more hidden">
+          <summary>More details: role, tags, encoder settings</summary>
+          <label
+            >Role<select name="role" id="meta-role">
+              <option value="">Automatic (from the folder)</option>
+              <option value="reference">Reference (master)</option>
+              <option value="encode">Encode</option>
+              <option value="capture">Capture</option>
+              <option value="other">Other</option>
+            </select></label
+          >
+          <label
+            >Tags<input
+              name="tags"
+              id="meta-tags"
+              placeholder="comma separated, e.g. ladder-2026-11, x264"
+              list="pq-tag-list"
+              aria-describedby="meta-tags-hint"
+            /><span class="muted-text" id="meta-tags-hint"
+              >Up to 16 tags of letters, digits, space and _ . : / + -</span
+            ></label
+          >
+          <fieldset class="lib-settings">
+            <legend>Encoder settings</legend>
+            <div id="meta-settings-rows" class="lib-settings-rows"></div>
+            <button type="button" id="meta-settings-add">+ Add setting</button>
+            <datalist id="meta-setting-keys">
+              <option value="encoder"></option>
+              <option value="version"></option>
+              <option value="codec"></option>
+              <option value="profile"></option>
+              <option value="preset"></option>
+              <option value="rate control"></option>
+              <option value="bitrate"></option>
+              <option value="GOP"></option>
+              <option value="resolution"></option>
+              <option value="notes"></option>
+            </datalist>
+          </fieldset>
+          <p id="meta-origin" class="muted-text lib-origin"></p>
+        </details>
         <p id="meta-error" role="alert"></p>
         <div class="dialog-actions">
           <button type="button" id="cancel-meta">Cancel</button
           ><button class="primary" id="meta-submit">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="pq-report-dialog" class="pq-report-dialog" aria-labelledby="pq-report-heading">
+      <form id="pq-report-form">
+        <div class="dialog-head">
+          <div>
+            <h2 id="pq-report-heading">Picture-quality report</h2>
+            <p class="muted-text" id="pq-report-sub"></p>
+          </div>
+          <button type="button" id="pq-report-close" class="icon" aria-label="Close">×</button>
+        </div>
+        <div class="field-row">
+          <label
+            >Template<select id="pq-report-template" name="template"></select
+          ></label>
+          <label
+            >Title<input name="title" id="pq-report-title" maxlength="200" placeholder="Name of the set"
+          /></label>
+        </div>
+        <label
+          >Notes (optional)<textarea
+            name="notes"
+            maxlength="4000"
+            rows="2"
+            placeholder="Purpose, encoder versions, conclusions"
+          ></textarea>
+        </label>
+        <div class="pq-report-grid">
+          <fieldset class="pq-report-box pq-report-jobs-box">
+            <legend>Comparisons <span class="muted-text" id="pq-report-jobcount"></span></legend>
+            <div id="pq-report-jobs" class="pq-report-jobs"></div>
+          </fieldset>
+          <fieldset class="pq-report-box">
+            <legend>Metrics</legend>
+            <div id="pq-report-metrics"></div>
+          </fieldset>
+          <fieldset class="pq-report-box pq-report-sections-box">
+            <legend>Sections</legend>
+            <div id="pq-report-sections"></div>
+          </fieldset>
+          <fieldset class="pq-report-box">
+            <legend>Format and paper</legend>
+            <div id="pq-report-formats"></div>
+            <p class="muted-text" id="pq-report-pdf-hint"></p>
+            <div class="field-row">
+              <label
+                >Paper<select name="paper" id="pq-report-paper">
+                  <option value="letter">US Letter</option>
+                  <option value="a4">A4</option>
+                </select></label
+              >
+              <label
+                >Orientation<select name="orientation" id="pq-report-orientation">
+                  <option value="portrait">Portrait</option>
+                  <option value="landscape">Landscape</option>
+                </select></label
+              >
+            </div>
+          </fieldset>
+        </div>
+        <p id="pq-report-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" id="pq-report-save-tpl">Save as template…</button
+          ><button type="button" id="pq-report-del-tpl" class="danger-text hidden">Delete template</button
+          ><span class="spacer"></span
+          ><button type="button" id="pq-report-cancel">Cancel</button
+          ><button type="button" id="pq-report-preview">Preview</button
+          ><button class="primary" id="pq-report-generate" type="submit">Generate</button>
         </div>
       </form>
     </dialog>

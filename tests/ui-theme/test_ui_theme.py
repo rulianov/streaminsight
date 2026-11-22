@@ -125,7 +125,11 @@ class Servers(unittest.TestCase):
         # Neither server sends a CSP today; the bootstrap is an external blocking script anyway so a future CSP
         # with script-src 'self' keeps working.
         self.assertNotIn("Content-Security-Policy", self.nginx)
-        self.assertNotIn("Content-Security-Policy", (ROOT / "src/streamscope/app.py").read_text())
+        # The only CSP in app.py is the sandbox for generated PQ report documents (cycle 20 W6), never the app pages.
+        app_py = (ROOT / "src/streamscope/app.py").read_text()
+        for line in app_py.splitlines():
+            if "Content-Security-Policy" in line:
+                self.assertIn("default-src 'none'", line)
         for page in PAGES:
             self.assertNotRegex((STATIC / page).read_text().split("</head>")[0], r"<script>[^<]")
 
