@@ -21,6 +21,7 @@ from . import media, psi_export, spreadsheets
 from .monitor import MonitorManager, clean_capture_meta, network_interfaces
 from .media_jobs import MediaJobs
 from .pq_jobs import PqJobs
+from .pq_reports import PqReports
 from .library import Library, LibraryRoots, pq_in_use
 from .uploads import TUS_VERSION, Reply, TusError, TusUploads
 
@@ -71,6 +72,7 @@ STATIC_CACHED = set(STATIC_TYPES)
 class ApiHandler(BaseHTTPRequestHandler):
     jobs: MediaJobs
     pq: PqJobs
+    pq_reports: PqReports
     library: Library
     tus: TusUploads
     manager: MonitorManager
@@ -358,6 +360,17 @@ class ApiHandler(BaseHTTPRequestHandler):
                     self._tus(lambda: self.tus.head(upload_id))
                 else:
                     self._tus(lambda: Reply(200, {}, self.tus.info(upload_id)), check=False)
+            # ---- cycle 20 W6: PQ reports (docs/cycle20-w6-report-api.md)
+            elif path == "/api/pq/reports/capabilities":
+                self._json(self.pq_reports.capabilities())
+            elif path == "/api/pq/report-templates":
+                self._json(self.pq_reports.templates())
+            elif path == "/api/pq/reports":
+                self._json(self.pq_reports.list())
+            elif re.fullmatch(r"/api/pq/reports/[0-9a-f-]+/download", path):
+                self._pq_report_download(path.split("/")[4], query)
+            elif re.fullmatch(r"/api/pq/reports/[0-9a-f-]+", path):
+                self._json(self.pq_reports.get(path.rsplit("/", 1)[-1]))
             else:
                 self._static(path)
         except (
@@ -511,6 +524,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._json(self.library.bulk_meta(data))
             elif path == "/v1/uploads":
                 self._tus(lambda: self.tus.create(self.headers))
+            # ---- cycle 20 W6: PQ reports
+            elif path == "/api/pq/report-templates":
+                self._json(self.pq_reports.save_template(self._request_json()), 201)
+            elif path == "/api/pq/reports":
+                self._json(self.pq_reports.create(self._request_json()), 202)
+            elif path == "/api/pq/reports/preview":
+                self._send(self.pq_reports.preview(self._request_json()), "text/html; charset=utf-8", headers={
+                    "Cache-Control": "no-store",
+                    "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'"})
             else:
                 self._json({"error": "not found"}, 404)
         except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError) as exc:
@@ -530,6 +552,11 @@ class ApiHandler(BaseHTTPRequestHandler):
             # PQ comparison sets (cycle 20 W4)
             elif re.fullmatch(r"/api/pq/batches/[0-9a-f-]+", self.path):
                 self._json(self.pq.delete_batch(self.path.rsplit("/", 1)[-1]))
+            # ---- cycle 20 W6: PQ reports
+            elif re.fullmatch(r"/api/pq/report-templates/[a-z0-9-]+", path):
+                self._json(self.pq_reports.delete_template(path.rsplit("/", 1)[-1]))
+            elif re.fullmatch(r"/api/pq/reports/[0-9a-f-]+", path):
+                self._json(self.pq_reports.delete(path.rsplit("/", 1)[-1]))
             elif self.path == "/api/capture":
                 self._json(self.manager.delete_capture(self._request_json()["path"]))
             elif self.path == "/api/capture/trigger":
@@ -588,6 +615,11 @@ class ApiHandler(BaseHTTPRequestHandler):
             # PQ comparison sets (cycle 20 W4)
             elif re.fullmatch(r"/api/pq/batches/[0-9a-f-]+", path):
                 self._json(self.pq.rename_batch(path.rsplit("/", 1)[-1], self._request_json()))
+            # ---- cycle 20 W6: PQ reports
+            elif re.fullmatch(r"/api/pq/report-templates/[a-z0-9-]+", path):
+                self._json(self.pq_reports.save_template(self._request_json(), path.rsplit("/", 1)[-1]))
+            elif re.fullmatch(r"/api/pq/reports/[0-9a-f-]+", path):
+                self._json(self.pq_reports.pin(path.rsplit("/", 1)[-1], self._request_json()))
             else:
                 self.close_connection = True
                 self._json({"error": "not found"}, 404)
@@ -872,6 +904,21 @@ class ApiHandler(BaseHTTPRequestHandler):
             201,
         )
 
+    # ---- cycle 20 W6: PQ report download
+    def _pq_report_download(self, report_id: str, query: dict[str, str]) -> None:
+        fmt = query.get("format", "html")
+        try:
+            file, item = self.pq_reports.file(report_id, fmt)
+        except FileNotFoundError as exc:
+            self._json({"error": str(exc)}, 404)
+            return
+        inline = query.get("inline") == "1" and fmt == "html"
+        self._send(file.read_bytes(), item["mime"], headers={
+            "Content-Disposition": ("inline" if inline else "attachment") + "; filename*=UTF-8''" + quote(item["name"], safe=""),
+            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+            # reports are self-contained: no script, no outbound request even when opened inline
+            "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'"})
+
     def _serve_file(
         self, path: Path, content_type: str, download: bool = False
     ) -> None:
@@ -958,6 +1005,9 @@ def main() -> None:
                                                "Captures": manager.capture_dir, "Uploads": manager.upload_dir},
                            manager.settings.get("pq_threads"))
     ApiHandler.library = Library(manager, library_roots)
+    ApiHandler.pq_reports = PqReports(pq_dir, ApiHandler.pq, ApiHandler.library.meta, manager.cache_dir,
+                                      int(manager.settings.get("pq_reports_max_bytes") or 5 << 30),
+                                      tz=manager.settings.get("report_timezone") or "UTC")
     ApiHandler.library.in_use.append(pq_in_use(ApiHandler.pq))
     ApiHandler.tus = TusUploads(manager, library_roots, manager.analyze_async)
     ApiHandler.tus.start()
@@ -987,6 +1037,7 @@ def main() -> None:
     finally:
         ApiHandler.tus.stop()
         ApiHandler.pq.stop()
+        ApiHandler.pq_reports.stop()
         manager.stop()
         manager.store.prune()
         server.server_close()
