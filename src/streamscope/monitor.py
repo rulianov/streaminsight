@@ -2584,10 +2584,11 @@ class MonitorManager:
     def resolve_media(self, path: str | Path) -> Path:
         file_path = Path(path).expanduser().resolve()
         if not any(file_path.is_relative_to(root) for root in self.media_roots):
-            # Picture-quality references and outputs (any video container) are readable by the frame viewer.
+            # Picture-quality references, outputs and the inbox (cycle 20 W9; comparisons may use inbox files) are
+            # readable by the frame viewer, any video container.
             from .pq_jobs import VIDEO_EXTENSIONS
             pq_dir = Path(self.settings.get("pq_dir") or Path(self.settings["database"]).parent / "pq")
-            pq_roots = [(pq_dir / folder).resolve() for folder in ("references", "outputs")]
+            pq_roots = [(pq_dir / folder).resolve() for folder in ("references", "outputs", "inbox")]
             if not (any(file_path.is_relative_to(root) for root in pq_roots)
                     and file_path.suffix.lower() in VIDEO_EXTENSIONS
                     and not file_path.is_relative_to(self.cache_dir.resolve())):

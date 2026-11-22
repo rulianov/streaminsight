@@ -1470,12 +1470,68 @@
               <button type="button" id="pq-close-result" aria-label="Close the results">Close</button>
             </div>
           </div>
-          <canvas id="pq-chart" height="300" role="img" aria-label="Per-picture score of each encode over the encode's time"></canvas>
+          <canvas id="pq-chart" height="300" role="img" tabindex="0" aria-label="Per-picture score of each encode over the encode's time; click a point to see that pair of pictures in the frame viewer below"></canvas>
           <canvas id="pq-chart-rq" class="pq-alt-chart hidden" height="300" role="img" aria-label="Mean score of each encode against its bitrate"></canvas>
           <canvas id="pq-chart-cdf" class="pq-alt-chart hidden" height="300" role="img" aria-label="Share of pictures at or below each score, per encode"></canvas>
           <p class="mono pq-chart-hint" id="pq-chart-hint"></p>
           <div class="legend" id="pq-legend"></div>
-          <div id="pq-viewer"></div>
+          <div id="pq-viewer" class="pq-viewer" role="region" aria-labelledby="pqv-title" tabindex="-1">
+            <div class="pqv-head">
+              <h3 id="pqv-title">Frame viewer</h3>
+              <span class="muted-text pqv-help" id="pqv-help">Click a point on the per-picture chart, or a worst picture below, to see the reference and the encode side by side.</span>
+            </div>
+            <div class="pqv-toolbar">
+              <label class="inline pqv-output-ctl">Encode <select id="pqv-output"></select></label>
+              <div class="segmented pqv-modes" id="pqv-modes" role="group" aria-label="View">
+                <button type="button" data-mode="a" aria-pressed="false" title="Reference only (1)">Reference</button
+                ><button type="button" data-mode="b" aria-pressed="false" title="Encode only (2)">Encode</button
+                ><button type="button" data-mode="sbs" aria-pressed="true" class="active" title="Side by side (3)">Side by side</button
+                ><button type="button" data-mode="split" aria-pressed="false" title="Split: drag the divider on the picture (4)">Split</button
+                ><button type="button" data-mode="overlay" aria-pressed="false" title="Overlay (5)">Overlay</button
+                ><button type="button" data-mode="diff" aria-pressed="false" title="Difference, amplified (6)">Difference</button
+                ><button type="button" data-mode="butterfly" aria-pressed="false" title="Butterfly mirror (7)">Butterfly</button>
+              </div>
+              <label class="inline hidden" id="pqv-split-ctl">Divider <input id="pqv-split" type="range" min="0" max="100" value="50" /></label>
+              <label class="inline hidden" id="pqv-opacity-ctl">Encode opacity <input id="pqv-opacity" type="range" min="0" max="100" value="50" /></label>
+              <label class="inline hidden" id="pqv-gain-ctl"
+                >Gain
+                <select id="pqv-gain">
+                  <option>1</option>
+                  <option>2</option>
+                  <option selected>4</option>
+                  <option>8</option>
+                  <option>16</option>
+                </select></label
+              >
+              <label class="inline"
+                >Zoom
+                <select id="pqv-zoom">
+                  <option value="fit" selected>Fit</option>
+                  <option value="0.5">50%</option>
+                  <option value="1">100%</option>
+                  <option value="2">200%</option>
+                  <option value="4">400%</option>
+                </select></label
+              >
+              <button type="button" id="pqv-fs" title="Fullscreen (F)">⛶ Fullscreen</button>
+            </div>
+            <div class="stage-box pqv-stage">
+              <div class="stage-wrap">
+                <canvas class="frame-canvas" aria-label="Reference and encode pictures of the selected pair"></canvas>
+                <div class="stage-msg" role="status"></div>
+              </div>
+              <div class="fbadge left a" data-side="a"></div>
+              <div class="fbadge right b" data-side="b"></div>
+            </div>
+            <div class="pqv-transport">
+              <button type="button" id="pqv-prev" title="Previous pair (←)" aria-label="Previous pair">‹</button
+              ><button type="button" id="pqv-next" title="Next pair (→)" aria-label="Next pair">›</button>
+              <div class="pqv-pair" id="pqv-pair" aria-live="polite"></div>
+              <button type="button" id="pqv-inspector" class="primary" disabled title="Open both files in the Video Inspector at this pair, with the encode offset set">Open in Video Inspector</button>
+            </div>
+            <div class="worst-chips" id="pqv-worst" role="group" aria-label="Worst pictures"></div>
+            <p class="pqv-keys muted-text">Keys while the viewer or the chart has focus: <kbd>←</kbd> <kbd>→</kbd> pair, <kbd>Shift</kbd>+<kbd>←</kbd> <kbd>→</kbd> one second, <kbd>Home</kbd> <kbd>End</kbd> first/last, <kbd>[</kbd> <kbd>]</kbd> previous/next worst, <kbd>1</kbd>–<kbd>7</kbd> view, <kbd>F</kbd> fullscreen.</p>
+          </div>
           <div id="pq-details"></div>
         </section>
 

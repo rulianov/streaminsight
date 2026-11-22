@@ -4845,3 +4845,219 @@ label.report-check {
     display: block;
   }
 }
+
+
+/* PQ reports band: pin toggle, in-page preview when pop-ups are blocked (cycle 21 W4 integration) */
+.pq-report-acts {
+  white-space: nowrap;
+}
+.pq-pin {
+  padding: 1px 7px;
+  font-size: 15px;
+  line-height: 1.2;
+  color: var(--muted);
+}
+.pq-pin.pinned {
+  color: var(--warn-ink);
+}
+.pq-report-links small {
+  display: block;
+}
+.pq-report-preview-dialog {
+  width: min(1100px, 94vw);
+  height: 88vh;
+  padding: 0;
+  display: none;
+  flex-direction: column;
+}
+.pq-report-preview-dialog[open] {
+  display: flex;
+}
+.pq-report-preview-dialog .dialog-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+}
+.pq-report-preview-dialog .dialog-head h3 {
+  margin: 0;
+}
+.pq-report-preview-dialog iframe {
+  flex: 1;
+  width: 100%;
+  border: 0;
+  background: var(--panel);
+}
+
+/* PQ frame viewer (cycle 21 W4): variables only; the picture stage stays an always-dark surface like the Inspector */
+#pq-chart {
+  cursor: crosshair;
+}
+#pq-chart:focus-visible,
+.pq-viewer:focus-visible {
+  outline: 2px solid var(--brand-border);
+  outline-offset: 2px;
+}
+.pq-viewer {
+  margin: 6px 0 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--sub-bg);
+  min-width: 0;
+}
+.pqv-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+.pqv-head h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.pqv-toolbar,
+.pqv-transport {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 8px;
+}
+.pqv-toolbar select {
+  max-width: 260px;
+}
+/* .inline is styled for the always-dark Inspector toolbar; the viewer toolbar sits on the page surface */
+.pq-viewer .inline {
+  color: var(--muted);
+}
+.pq-viewer .inline select {
+  background: var(--input-bg);
+  border-color: var(--input-border);
+  color: var(--ink);
+}
+.pqv-stage .stage-wrap {
+  height: min(62vh, 620px);
+  min-height: 240px;
+  border-radius: 4px;
+}
+.pqv-stage .frame-canvas {
+  touch-action: none;
+}
+.pqv-stage .fbadge {
+  max-width: calc(50% - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.pqv-transport {
+  margin: 8px 0 6px;
+}
+.pqv-transport > button:not(.primary) {
+  min-width: 40px;
+  font-size: 16px;
+  line-height: 1;
+}
+.pqv-pair {
+  flex: 1 1 320px;
+  min-width: 0;
+  font-size: 13px;
+}
+.pqv-where {
+  overflow-wrap: anywhere;
+}
+.pqv-scores {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-top: 2px;
+  font: 12px var(--mono);
+  color: var(--muted);
+}
+.pqv-score b {
+  color: var(--ink);
+}
+.pqv-score.current b {
+  background: var(--brand-soft);
+  color: var(--ink);
+  padding: 0 3px;
+  border-radius: 3px;
+}
+.pqv-match .align-conf {
+  font-size: 11px;
+  padding: 0 6px;
+}
+.pqv-approx {
+  color: var(--warn-ink);
+}
+.worst-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.worst-label {
+  color: var(--muted);
+  margin-right: 2px;
+}
+.worst-chip {
+  padding: 2px 9px;
+  border-radius: 12px;
+  font: 12px var(--mono);
+  background: var(--panel);
+  border: 1px solid var(--bad-border);
+  color: var(--ink);
+}
+.worst-chip b {
+  color: var(--red);
+}
+.worst-chip.active {
+  background: var(--brand);
+  border-color: var(--brand-border);
+  color: var(--on-brand);
+}
+.worst-chip.active b {
+  color: var(--on-brand);
+}
+.pqv-keys {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+.pqv-keys kbd {
+  font: 11px var(--mono);
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel);
+}
+.pq-viewer:fullscreen {
+  display: flex;
+  flex-direction: column;
+  border-radius: 0;
+  background: var(--paper);
+  overflow: auto;
+}
+.pq-viewer:fullscreen .pqv-stage {
+  flex: 1;
+}
+.pq-viewer:fullscreen .stage-wrap {
+  height: 100%;
+}
+@media (max-width: 600px) {
+  .pq-viewer {
+    padding: 8px;
+  }
+  .pqv-stage .stage-wrap {
+    height: 56vw;
+    min-height: 200px;
+  }
+  .pqv-keys {
+    display: none;
+  }
+  .pqv-toolbar select {
+    max-width: 100%;
+  }
+}
