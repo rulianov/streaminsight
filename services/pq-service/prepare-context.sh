@@ -10,7 +10,7 @@ OUT="${1:-$ROOT/build-context/pq-service}"
 git -C "$ROOT" cat-file -e "${BASELINE}^{commit}" || { echo "baseline $BASELINE not found" >&2; exit 1; }
 rm -rf "$OUT"; mkdir -p "$OUT/baseline"
 git -C "$ROOT" archive "$BASELINE" pyproject.toml src tests | tar -x -C "$OUT/baseline"
-cp "$SVC/Dockerfile" "$SVC/pyproject.toml" "$SVC/VERSION" "$OUT/"
+cp "$SVC/Dockerfile" "$SVC/pyproject.toml" "$SVC/VERSION" "$SVC/constraints.txt" "$OUT/"
 cp -R "$SVC/src" "$SVC/tests" "$OUT/"
 find "$OUT" -name __pycache__ -type d -prune -exec rm -rf {} +
 echo "$BASELINE" > "$OUT/BASELINE_COMMIT"

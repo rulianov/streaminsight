@@ -170,6 +170,41 @@ class StoreContract:
         self.assertEqual(self.s.attempts(jid), 1)
 
 
+    # ------------------------------------------------------------------ comparison sets (cycle 20 W4)
+    def test_batches(self):
+        a = self.add(2, batch="1700000000-aaaaaaaa", batch_name="Set A")
+        b = self.add(1, base=1_700_000_100.0, batch="1700000100-bbbbbbbb", batch_name="")
+        self.add(1, base=1_700_000_200.0)                                   # old job: no batch
+        self.assertEqual(self.s.batch_name("1700000000-aaaaaaaa"), "Set A")
+        self.assertEqual(self.s.batch_name("1700000100-bbbbbbbb"), "")
+        self.assertIsNone(self.s.batch_name("1234567890-deadbeef"))
+        self.assertEqual(self.s.batch_ids("1700000000-aaaaaaaa"), sorted(a))
+        self.assertEqual(self.s.rename_batch("1700000000-aaaaaaaa", "Renamed"), sorted(a))
+        self.assertEqual(self.s.rename_batch("1234567890-deadbeef", "x"), [])
+        self.assertEqual({self.s.get_doc(i)["batch_name"] for i in a}, {"Renamed"})
+        self.assertEqual(self.s.get_doc(b[0])["batch_name"], "")
+
+    def test_rename_while_running_survives_the_final_save(self):
+        [jid] = self.add(1, batch="1700000000-aaaaaaaa", batch_name="Old")
+        job = self.s.claim("pod-a")
+        self.s.rename_batch("1700000000-aaaaaaaa", "New")
+        job.update(status="complete", progress=1.0, finished=2.0)          # worker still holds "Old"
+        self.assertTrue(self.s.save_from_worker(job, "pod-a"))
+        doc = self.s.get_doc(jid)
+        self.assertEqual((doc["status"], doc["batch_name"], doc["finished"]), ("complete", "New", 2.0))
+
+    def test_active_using(self):
+        [q] = self.add(1)
+        [r] = self.add(1, base=1_700_000_100.0)
+        ref = "/var/lib/streamscope/pq/ref.mov"
+        self.assertEqual(self.s.active_using([ref]), sorted([q, r]))
+        self.assertEqual(self.s.active_using(["/var/lib/streamscope/pq/out.mov", "/nope"]), sorted([q, r]))
+        job = self.s.claim("pod-a")
+        job.update(status="failed", finished=1.0)
+        self.s.save_from_worker(job, "pod-a")
+        self.assertEqual(self.s.active_using([ref]), [r if job["id"] == q else q])
+        self.assertEqual(self.s.active_using(["/nope"]), [])
+
 class MemoryContract(StoreContract, unittest.TestCase):
     kind = "memory"
 

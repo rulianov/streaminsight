@@ -3,13 +3,14 @@
 ARG BASE_IMAGE=123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
 FROM ${BASE_IMAGE}
 WORKDIR /opt/pq-service
+COPY constraints.txt ./
 COPY baseline/ ./baseline/
-RUN pip install --no-cache-dir ./baseline
+RUN pip install --no-cache-dir -c constraints.txt ./baseline
 COPY pyproject.toml VERSION ./
 COPY src ./src
 COPY tests ./tests
-RUN pip install --no-cache-dir . \
- && python -c "import streamscope.pq, streamscope.pq_jobs, pq_service; print('pq-service import ok')" \
+RUN pip install --no-cache-dir -c constraints.txt . \
+ && python -c "import streamscope.pq, streamscope.pq_jobs, streamscope.framealign, pq_service; print('pq-service import ok')" \
  && useradd -u 10001 -M -s /usr/sbin/nologin pq
 USER 10001
 EXPOSE 8080

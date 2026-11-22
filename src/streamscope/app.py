@@ -474,6 +474,9 @@ class ApiHandler(BaseHTTPRequestHandler):
         try:
             if re.fullmatch(r"/api/pq/jobs/[0-9a-f-]+", self.path):
                 self._json(self.pq.delete(self.path.rsplit("/", 1)[-1]))
+            # PQ comparison sets (cycle 20 W4)
+            elif re.fullmatch(r"/api/pq/batches/[0-9a-f-]+", self.path):
+                self._json(self.pq.delete_batch(self.path.rsplit("/", 1)[-1]))
             elif self.path == "/api/capture":
                 self._json(self.manager.delete_capture(self._request_json()["path"]))
             elif self.path == "/api/capture/trigger":
@@ -518,6 +521,16 @@ class ApiHandler(BaseHTTPRequestHandler):
             else:
                 self._json({"error": "not found"}, 404)
         except (KeyError, TypeError, ValueError, OSError) as exc:
+            self._json({"error": str(exc)}, 400)
+
+    def do_PUT(self) -> None:
+        try:
+            # PQ comparison sets (cycle 20 W4)
+            if re.fullmatch(r"/api/pq/batches/[0-9a-f-]+", self.path):
+                self._json(self.pq.rename_batch(self.path.rsplit("/", 1)[-1], self._request_json()))
+            else:
+                self._json({"error": "not found"}, 404)
+        except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError) as exc:
             self._json({"error": str(exc)}, 400)
 
     # ------------------------------------------------------------ alarms

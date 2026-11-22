@@ -137,6 +137,34 @@ class PgStore:
             row = conn.execute("DELETE FROM jobs WHERE id=%s RETURNING status", (job_id,)).fetchone()
         return row[0] if row else None
 
+    # ------------------------------------------------------------------ comparison sets (cycle 20 W4), in-use
+    def batch_name(self, batch: str) -> str | None:
+        """Name of an existing set, None when no job has this batch id."""
+        with self._conn() as conn:
+            row = conn.execute("SELECT coalesce(doc->>'batch_name','') FROM jobs WHERE doc->>'batch'=%s "
+                               "ORDER BY created LIMIT 1", (batch,)).fetchone()
+        return row[0] if row else None
+
+    def batch_ids(self, batch: str) -> list[str]:
+        with self._conn() as conn:
+            return [r[0] for r in conn.execute("SELECT id FROM jobs WHERE doc->>'batch'=%s ORDER BY id",
+                                               (batch,)).fetchall()]
+
+    def rename_batch(self, batch: str, name: str) -> list[str]:
+        """Sets doc.batch_name on every job of the set; returns their ids (empty: no such set)."""
+        with self._conn() as conn:
+            rows = conn.execute("UPDATE jobs SET doc = jsonb_set(doc, '{batch_name}', to_jsonb(%s::text)) "
+                                "WHERE doc->>'batch'=%s RETURNING id", (name, batch)).fetchall()
+        return sorted(r[0] for r in rows)
+
+    def active_using(self, paths: list[str]) -> list[str]:
+        """Queued or running jobs whose reference or output path is one of `paths`."""
+        with self._conn() as conn:
+            rows = conn.execute("SELECT id FROM jobs WHERE status IN ('queued','running') "
+                                "AND (doc->'reference'->>'path' = ANY(%s) OR doc->'output'->>'path' = ANY(%s)) "
+                                "ORDER BY id", (list(paths), list(paths))).fetchall()
+        return [r[0] for r in rows]
+
     def reap(self, stale_s: float, max_attempts: int) -> tuple[list[str], list[str]]:
         """Running jobs whose worker stopped heartbeating: re-queue, or fail once attempts are used up."""
         params = {"stale": float(stale_s), "max": int(max_attempts)}
@@ -157,12 +185,15 @@ class PgStore:
             return conn.execute(HEARTBEAT_SQL, {"id": job_id, "pod": pod, "p": float(progress)}).rowcount == 1
 
     def save_from_worker(self, job: dict[str, Any], pod: str) -> bool:
-        """Final state written by the run loop (complete / failed / re-queued on SIGTERM)."""
+        """Final state written by the run loop (complete / failed / re-queued on SIGTERM).
+        The set name is kept from the row: a rename while the job ran must survive the worker's final save."""
         doc = _clean(job)
         queued = doc["status"] == "queued"
         with self._conn() as conn:
             return conn.execute(
-                "UPDATE jobs SET status=%(s)s, doc=%(d)s, "
+                "UPDATE jobs SET status=%(s)s, "
+                "doc = CASE WHEN jobs.doc ? 'batch_name' "
+                "THEN %(d)s || jsonb_build_object('batch_name', jobs.doc->'batch_name') ELSE %(d)s END, "
                 "worker = CASE WHEN %(q)s THEN NULL ELSE worker END, "
                 "heartbeat_at = CASE WHEN %(q)s THEN NULL ELSE heartbeat_at END "
                 "WHERE id=%(id)s AND worker=%(pod)s",

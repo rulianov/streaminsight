@@ -189,8 +189,10 @@ class WorkerBase:
         with mock.patch.dict(os.environ, {"FAKE_PQ_MODE": "hang"}):
             thread, holder = self.run_bg()
             worker_pid, child_pid = self.wait_running()
-            self.store.age_heartbeat(jid, 1000)
-            self.store.reap(90, 3)                        # API reaper decides the worker is dead
+            # API reaper decides the worker is dead. A 0.1 s heartbeat can land between aging and reaping (seen
+            # with PostgreSQL), so age and reap until the row is re-queued.
+            self.assertTrue(wait_for(lambda: (self.store.age_heartbeat(jid, 1000), self.store.reap(90, 3))[1][0]
+                                     == [jid], timeout=5))
             thread.join(10)
         self.assertFalse(thread.is_alive())
         self.assertFalse(alive(worker_pid) or alive(child_pid))

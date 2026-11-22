@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from streamscope.pq_jobs import JOB_TIMEOUT_S, PqJobs  # noqa: F401  (JOB_TIMEOUT_S re-exported for tests)
+from streamscope.pq_jobs import IN_USE_REASON, JOB_ID_RE, JOB_TIMEOUT_S, PqJobs, clean_batch_name  # noqa: F401
 
 from .log import log
 from .store import ID_RE, QueueFull  # noqa: F401
@@ -42,8 +42,14 @@ class _Submission:
         self.jobs = active            # {id: {"status": ...}} of queued + running jobs (queue cap check)
         self.created: list[dict[str, Any]] = []
 
+        self.store = catalog.store
+
     def _save(self, job: dict[str, Any]) -> None:
         self.created.append(dict(job))
+
+    def _batch_name(self, batch: str) -> str | None:
+        """PqJobs.submit asks this for `batch` (append to a set): the set lives in the jobs table."""
+        return self.store.batch_name(batch)
 
 
 class Catalog:
@@ -92,6 +98,42 @@ class Catalog:
         log("job.deleted", id=job_id)
         return {"deleted": job_id}
 
+    # Comparison sets (cycle 20 W4): same shapes and error texts as PqJobs.rename_batch / delete_batch / in_use.
+    @staticmethod
+    def _check_batch(batch: Any) -> str:
+        if not isinstance(batch, str) or not JOB_ID_RE.fullmatch(batch):
+            raise ValueError("comparison set not found")
+        return batch
+
+    def rename_batch(self, batch: Any, data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data, dict) or "name" not in data:
+            raise ValueError("name is required")
+        name = clean_batch_name(data["name"])
+        ids = self.store.rename_batch(self._check_batch(batch), name)
+        if not ids:
+            raise ValueError("comparison set not found")
+        log("batch.renamed", batch=batch, jobs=len(ids))
+        return {"batch": batch, "batch_name": name, "jobs": ids}
+
+    def delete_batch(self, batch: Any) -> dict[str, Any]:
+        ids = self.store.batch_ids(self._check_batch(batch))
+        if not ids:
+            raise ValueError("comparison set not found")
+        deleted = []
+        for job_id in ids:
+            try:
+                deleted.append(self.delete(job_id)["deleted"])
+            except ValueError:     # deleted meanwhile
+                pass
+        return {"batch": batch, "deleted": deleted}
+
+    def in_use(self, value: Any) -> dict[str, Any]:
+        """`GET /v1/in-use?path=` for media-catalog's delete (InUseChecker contract)."""
+        if not isinstance(value, str) or not value:
+            raise ValueError("path is required")
+        ids = self.store.active_using(sorted({value, str(Path(value).expanduser().resolve())}))
+        return {"in_use": bool(ids), "reason": IN_USE_REASON if ids else "", "jobs": ids}
+
 
 class RunAdapter:
     """Worker side: the object PqJobs._run / _kill operate on. One per pod, one job."""
@@ -99,8 +141,11 @@ class RunAdapter:
     _kill = PqJobs._kill
 
     def __init__(self, job: dict[str, Any], work_root: str | Path, threads: int | None, store: Any,
-                 results_dir: str | Path, worker_id: str) -> None:
+                 results_dir: str | Path, worker_id: str, cache_dir: str | Path | None = None) -> None:
         self.root = Path(work_root)                 # _run writes root/<id>.result.json and root/work/ (FIFOs, logs)
+        # _run passes cache_dir to pq.run for the alignment signature cache (cycle 21). A read-only cache only
+        # loses the write (framealign ignores OSError); without one, signatures are cached in the pod's work dir.
+        self.cache_dir = Path(cache_dir) if cache_dir else self.root / "sig-cache"
         self.threads = threads
         self.lock = threading.Lock()
         self.stopping = threading.Event()
