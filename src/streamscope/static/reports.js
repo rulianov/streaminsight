@@ -44,6 +44,9 @@
     const hms = `${d ? String(h).padStart(2, '0') : h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
     return (neg ? '-' : '') + (d ? `${d} d ${hms}` : hms);
   }
+  /* When something happened on this page (a run was made) follows the display zone of Admin > This browser (app.js fmtTime and
+     zoneAbbr, cycle 18 B); the report content stays in the report zone, which the report always names. */
+  const fmtShown = (t) => (t ? `${fmtTime(t)} ${zoneAbbr(t)}` : '–');
   const dtfCache = {};
   function fmtDate(t, zone, seconds = true) {
     if (t == null || t === '') return '–';
@@ -126,7 +129,7 @@
       <div class="fleet-head">
         <div>
           <p class="eyebrow">SERVICE ASSURANCE</p>
-          <h1>Reports</h1>
+          <h2 class="view-title">Reports</h2>
           <p id="rp-status">Loading report settings…</p>
         </div>
         <div class="fleet-head-actions">
@@ -241,7 +244,7 @@
             const files = (r.files || []).map((f) => `<a href="/api/reports/runs/${e(r.id)}/file?format=${e(f.format)}" download>${e(FORMAT_LABEL[f.format] || f.format)}</a>`).join(' ');
             const who = { ui: 'on demand', schedule: 'scheduled', manual: 'sent now' }[r.trigger] || r.trigger;
             return `<li class="report-run"><button type="button" class="report-item${r.id === RP.runId ? ' active' : ''}" data-run="${e(r.id)}" ${r.view ? '' : 'disabled'}>
-              <strong>${e(r.name)}</strong><small>${e(r.label || '')} · ${e(who)} · <span class="report-st report-st-${pill}">${e(r.status)}</span>${r.error ? ' · ' + e(r.error) : ''}</small></button>
+              <strong>${e(r.name)}</strong><small>${e(r.label || '')} · ${e(who)}${r.created ? ` · ${e(fmtShown(r.created))}` : ''} · <span class="report-st report-st-${pill}">${e(r.status)}</span>${r.error ? ' · ' + e(r.error) : ''}</small></button>
               ${files ? `<span class="report-files">${files}</span>` : ''}</li>`;
           })
           .join('')
@@ -516,13 +519,18 @@
       toast(to ? `Test report sent to ${to}` : `Report sent to ${res.delivery.length} destination(s)`);
     });
   }
+  function runLine() {
+    const o = RP.opened;
+    if (o) $('#rp-progress').textContent = `Run of ${fmtShown(o.created)} (${o.trigger}) · report times in ${o.zone}`;
+  }
   async function openRun(id) {
     await guard('Opening the run…', async () => {
       const run = await api(`/api/reports/runs/${encodeURIComponent(id)}?report=1`);
       if (!run.report) throw new Error('this run has no stored report');
       RP.runId = id;
       render(run.report, run.view);
-      $('#rp-progress').textContent = `Run of ${fmtDate(run.created, run.report.meta.period.zone)} (${run.trigger})`;
+      RP.opened = { created: run.created, trigger: run.trigger, zone: run.report.meta.period.zone };
+      runLine();
       renderRuns();
     });
   }
@@ -774,6 +782,13 @@
     if (m && m[1] !== RP.runId) openRun(m[1]);
   }
   window.siViews = window.siViews || {};
-  window.siViews.reports = { show };
+  window.siViews.reports = {
+    show,
+    retime() {
+      if (!RP.built) return;
+      renderRuns();
+      if (/^Run of /.test($('#rp-progress')?.textContent || '')) runLine();
+    },
+  };
   if ($('#reports').classList.contains('active')) show(); // the page was opened on #reports before this script loaded
 })();

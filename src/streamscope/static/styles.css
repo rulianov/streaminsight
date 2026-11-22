@@ -253,8 +253,14 @@ header {
   align-items: baseline;
   gap: 12px;
 }
-.brand strong {
+.brand strong,
+.brand .brand-name {
   font-size: 21px;
+}
+.brand .brand-name {
+  margin: 0;
+  font-weight: 700;
+  line-height: inherit;
 }
 .brand > span:last-child {
   color: #c4c4c8;
@@ -329,7 +335,8 @@ main {
   justify-content: space-between;
   gap: 18px;
 }
-h1 {
+h1,
+.view-title {
   font-size: 24px;
   margin: 0 0 4px;
 }
@@ -2638,7 +2645,8 @@ button.link {
   padding: 4px 0 18px;
   border-bottom: 1px solid var(--line);
 }
-.fleet-head h1 {
+.fleet-head h1,
+.fleet-head .view-title {
   font-size: 28px;
 }
 .eyebrow {
@@ -3054,7 +3062,8 @@ button.link {
   .fleet-head-actions .mono {
     display: none;
   }
-  .fleet-head h1 {
+  .fleet-head h1,
+  .fleet-head .view-title {
     font-size: 22px;
   }
   .fleet-stat {
@@ -5060,4 +5069,63 @@ label.report-check {
   .pqv-toolbar select {
     max-width: 100%;
   }
+
+/* Display time zone and presentation polish (cycle 18 B, cycle 23 W5): variables only, both themes */
+.tablist {
+  display: contents;
+}
+.tz {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 0.9em;
+}
+th .tz {
+  text-transform: none;
+}
+.tz-field {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+}
+.tz-field label {
+  margin: 0;
+}
+.tz-other {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.tz-other input {
+  flex: 1;
+}
+.tz-other input[aria-invalid='true'] {
+  border-color: var(--red);
+}
+.warn-mark {
+  margin-left: 3px;
+  font-weight: 700;
+}
+.srt-chip.warn i,
+.srt-chip.bad i {
+  width: 12px;
+  height: 12px;
+  color: var(--panel);
+  font: 700 9px/12px var(--mono);
+  text-align: center;
+}
+/* SCTE-35 table (cycle 23 X5): Decode first, the segmentation column wraps so the row fits at 1440 px */
+.scte-table .scte-actions {
+  white-space: nowrap;
+}
+.scte-table .scte-actions button + button {
+  margin-left: 4px;
+}
+.scte-table .scte-seg {
+  width: 14em;
+  min-width: 12em;
+  white-space: normal;
+}
+.scte-table .scte-pos {
+  width: 7em;
+  white-space: normal;
 }
