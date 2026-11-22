@@ -2,6 +2,7 @@
 values (through the real validator), the stub owners (through the real clean-database orchestration), chart rendering."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import sys
 import unittest
@@ -106,6 +107,7 @@ class G9(unittest.TestCase):
         self.assertEqual(lib15.g9_compare(self.ev(1, "NIC_RX_DROPS:bond0"), self.ev(1, "NIC_RX_DROPS")), ([], 1))
 
 
+@unittest.skipUnless(importlib.util.find_spec("psycopg"), "health_service.maintenance needs psycopg (not installed)")
 class Stubs(unittest.TestCase):
     def test_the_clean_orchestration_against_the_stub_state(self):
         from health_service.config import Config

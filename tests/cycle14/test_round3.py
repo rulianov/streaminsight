@@ -214,7 +214,7 @@ class CleanupAndFinal(unittest.TestCase):
 class QuotaAndAdmission(unittest.TestCase):
     def test_setup_quota_counts_the_infra_pods(self):
         text = (CY / "05-setup.sh").read_text()
-        self.assertRegex(text, r'POD_Q=\$\(\(H \+ 6\)\)')
+        self.assertRegex(text, r'POD_Q=\$\(\(H \+ 7\)\)')   # 6 infra pods + 1 slot for the reaper CronJob (05-setup.sh comment)
         self.assertIn("quota_pods=$POD_Q", text)
 
 
