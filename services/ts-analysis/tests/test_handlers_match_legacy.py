@@ -29,11 +29,13 @@ class StubManager:
     """What the legacy handler reads from MonitorManager for the analysis routes."""
     resolve_media = MonitorManager.resolve_media
 
-    def __init__(self, roots, store):
+    def __init__(self, roots, store, database):
         self.media_roots = [Path(r).resolve() for r in roots]
         self.store = store
         self.progress = {}
-        self.settings = {}
+        # as in the monolith: pq_dir unset -> <dirname(database)>/pq; cache_dir = <dirname(database)>/cache
+        self.settings = {"database": str(database)}
+        self.cache_dir = Path(database).parent / "cache"
 
     def analyze_async(self, path):
         file_path = self.resolve_media(path)
@@ -52,19 +54,25 @@ class Matrix:
         (cls.tmp / "elsewhere").mkdir()
         cls.ts = write_ts(cls.tmp / "captures" / "a.ts", two_events=True)
         (cls.tmp / "elsewhere" / "x.ts").write_bytes(b"x")
+        for folder in ("references", "other"):
+            (cls.tmp / "pq" / folder).mkdir(parents=True)
+        write_ts(cls.tmp / "pq" / "references" / "ref.ts")
+        (cls.tmp / "pq" / "references" / "notes.txt").write_bytes(b"x")
+        (cls.tmp / "pq" / "other" / "x.ts").write_bytes(b"x")
         cls.report = json.dumps(analyze_file(cls.ts))
 
     def setUp(self):
         roots = [str(self.tmp / "captures")]
         # ---- legacy side
         self.legacy_store = Store(self.tmp / f"legacy-{id(self)}.db")
-        self.legacy_mgr = StubManager(roots, self.legacy_store)
+        self.legacy_mgr = StubManager(roots, self.legacy_store, self.tmp / "streamscope.db")
         handler = type("LegacyHandler", (ApiHandler,), {"manager": self.legacy_mgr})
         self.lhttpd, self.lport = serve(handler)
         # ---- service side
         self.store = make_store(self.kind, id_base=1)
         self.store.migrate()
-        cfg = Config.from_env({"TA_DB_URL": "x", "TA_LEGACY_URL": "", "TA_MEDIA_ROOTS": json.dumps(roots), "TA_ID_BASE": "1"})
+        cfg = Config.from_env({"TA_DB_URL": "x", "TA_LEGACY_URL": "", "TA_MEDIA_ROOTS": json.dumps(roots), "TA_ID_BASE": "1",
+                               "TA_PQ_DIR": str(self.tmp / "pq"), "TA_CACHE_DIR": str(self.tmp / "cache")})
         self.meta = MetaCache("x", fetch=self.legacy_store.capture_meta)
         self.ctx = make_context(cfg, self.store, self.meta)
         self.phttpd, self.pport = serve(make_handler(self.ctx))
@@ -154,12 +162,15 @@ class Matrix:
 
     def test_post_analyze(self):
         for body in ({}, {"path": "/etc/passwd"}, {"path": str(self.tmp / "captures" / "missing.ts")},
-                     {"path": str(self.tmp / "elsewhere" / "x.ts")}):
+                     {"path": str(self.tmp / "elsewhere" / "x.ts")}, {"path": str(self.tmp / "pq" / "other" / "x.ts")},
+                     {"path": str(self.tmp / "pq" / "references" / "notes.txt")}):
             self.same("POST", "/api/analyze", body)
         self.same("POST", "/api/analyze", raw="not json")
         self.same("POST", "/api/analyze", raw=b"{}", headers={"Content-Length": str((1 << 20) + 1)})
         s, b = self.same("POST", "/api/analyze", {"path": str(self.ts)})
         self.assertEqual((s, b), (202, b'{"analysis_id":6}'))
+        s, b = self.same("POST", "/api/analyze", {"path": str(self.tmp / "pq" / "references" / "ref.ts")})   # monolith 0.16: PQ media
+        self.assertEqual((s, b), (202, b'{"analysis_id":7}'))
 
     # ---- DELETE /api/database
     def test_delete_validation_and_analysis_scope(self):

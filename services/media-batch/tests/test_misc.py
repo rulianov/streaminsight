@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from media_batch import __main__ as entry
+from .sigprobe import needs_child_signals
 from media_batch.api import Reaper
 from media_batch.config import Config
 
@@ -70,6 +71,7 @@ class ReaperTest(unittest.TestCase):
         self.assertEqual(store.get_doc(key)["error"], "the media worker stopped unexpectedly 2 times")
 
 
+@needs_child_signals
 class ProcessGroupKillTest(unittest.TestCase):
     """The timeout of the unmodified run_job(isolate=True) must kill the whole process group (the tester repeats this
     in the cluster under the real AppArmor profile). The child command is swapped for a shell with a grandchild."""

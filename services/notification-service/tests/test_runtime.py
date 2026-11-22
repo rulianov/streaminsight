@@ -10,6 +10,7 @@ import unittest
 from notification_service.feeds import Feeds
 from notification_service.runtime import Runtime
 from notification_service.shutdown import Shutdown
+from .sigprobe import needs_self_signals
 
 from .fakes import FakeKube, FakeSource
 from .helpers import NS, Harness, make_cfg, needs_db, settings
@@ -153,6 +154,7 @@ class SignalTests(unittest.TestCase):
         self.saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
         self.addCleanup(lambda: [signal.signal(s, h) for s, h in self.saved.items()])
 
+    @needs_self_signals
     def test_sigterm_triggers_the_drain_once(self):
         stop, calls = threading.Event(), []
         sd = Shutdown(stop, lambda: calls.append(time.monotonic()))
@@ -163,6 +165,7 @@ class SignalTests(unittest.TestCase):
         self.assertTrue(stop.is_set())
         self.assertEqual(len(calls), 1)
 
+    @needs_self_signals
     def test_a_framework_replacing_the_handler_is_detected_and_repaired(self):
         stop, calls = threading.Event(), []
         sd = Shutdown(stop, lambda: calls.append(1))

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1 (chart 0.2.1)
+- Tests only: `KillDescendantsTest` skips when signals are refused (default AppArmor profile, `tests/sigprobe.py`).
+- Test race fixed: `test_reaped_job_cancels_the_build_and_leaves_the_row_alone` (PostgreSQL) ages and reaps until the row is re-queued.
+
 ## 1.1.0 (release 1.2, 2026-11-22)
 - Needs a streamscope baseline with cycle 21 (frame API v7, sessions) and cycle 23: move `BASELINE` in prepare-context.sh.
 - Frame API changes come with the baseline (`ApiHandler._frame` reused unchanged): `t=`, `field=`, `win=`, `w=` (JPEG

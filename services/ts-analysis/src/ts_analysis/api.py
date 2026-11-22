@@ -52,7 +52,7 @@ class Context:
 
 def make_context(cfg: Config, store: Any, meta: MetaCache | None = None) -> Context:
     meta = meta or MetaCache(cfg.files_url)
-    files = Files(cfg.media_roots, None)
+    files = Files(cfg.media_roots, None, cfg.pq_dir, cfg.cache_dir)
     adapter = StoreAdapter(store, meta)
     files.store = adapter
     owners = tuple((o["name"], o["table"], LegacyClient(o["url"])) for o in cfg.db_owners)
@@ -116,7 +116,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
         def _forward(self, body: bytes | None = None) -> None:
             if ctx.legacy is None:
                 raise LegacyUnavailable("forwarding is disabled")
-            self._relay(*ctx.legacy.forward(self.command, self.path, body))
+            self._relay(*ctx.legacy.forward(self.command, self.path, body, self.headers.get("Accept-Encoding")))
 
         # ------------------------------------------------------------------ GET
         def do_GET(self) -> None:
@@ -189,15 +189,14 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif own is None:
                 self._json({"error": "database unavailable"}, 503)
                 return
-            headers = {"Cache-Control": "no-store"}
+            # _send_json_bytes (monolith 0.16): gzip over GZIP_MIN_BYTES when the client accepts it, like the monolith's _json
             if own is None:
-                headers["X-SI-Partial"] = "ts-analysis"
-                self._send(legacy_body or b"[]", "application/json", 200, headers)
+                self._send_json_bytes(legacy_body or b"[]", 200, {"X-SI-Partial": "ts-analysis"})
             elif ctx.legacy is not None and legacy_body is None:
-                headers["X-SI-Partial"] = "legacy-core"
-                self._send(json.dumps(own, separators=(",", ":"), default=str).encode(), "application/json", 200, headers)
+                self._send_json_bytes(json.dumps(own, separators=(",", ":"), default=str).encode(), 200,
+                                      {"X-SI-Partial": "legacy-core"})
             elif not own and legacy_body is not None:
-                self._send(legacy_body, "application/json", 200, headers)     # parity: byte for byte
+                self._send_json_bytes(legacy_body)     # parity: byte for byte (before compression)
             else:
                 self._json(merge_rows(own, legacy_rows, limit))
 

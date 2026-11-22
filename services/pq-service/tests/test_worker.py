@@ -14,14 +14,21 @@ from pq_service.worker import run_worker
 
 from .fakes import install_fake_worker, result_json
 from .helpers import job_doc, make_store, store_kinds
+from .sigprobe import needs_child_signals
 
 
 def alive(pid: int) -> bool:
+    """Running, not merely present: with python as PID 1 (the in-image run, no init reaper) a killed, orphaned grandchild
+    stays a zombie (state Z) until the container ends, and os.kill(pid, 0) succeeds on a zombie."""
     try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):       # no /proc entry (gone, or not Linux): fall back to a signal-0 probe
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    return state not in ("Z", "X")
 
 
 def wait_for(cond, timeout=10.0, step=0.02):
@@ -56,7 +63,10 @@ class WorkerBase:
         if self.pidfile.exists():
             for pid in map(int, self.pidfile.read_text().split()):
                 if alive(pid):
-                    os.kill(pid, 9)
+                    try:
+                        os.kill(pid, 9)
+                    except PermissionError:      # signals refused (AppArmor): the fake sleeps end on their own
+                        pass
         if hasattr(self.store, "drop"):
             self.store.drop()
 
@@ -113,6 +123,7 @@ class WorkerBase:
         statuses = [self.store.get_doc(i)["status"] for i in ids]
         self.assertEqual(statuses, ["complete", "queued", "queued"])
 
+    @needs_child_signals
     def test_heartbeat_writes_progress(self):
         [jid] = self.add()
         with mock.patch.dict(os.environ, {"FAKE_PQ_MODE": "hang"}):
@@ -122,6 +133,7 @@ class WorkerBase:
             self.store.delete(jid)                       # end the test
             thread.join(10)
 
+    @needs_child_signals
     def test_cancel_kills_process_group_within_2s(self):
         [jid] = self.add()
         (self.tmp / "results" / f"{jid}.result.json").write_text("{}")
@@ -149,6 +161,7 @@ class WorkerBase:
             adapter._run(job)
         self.assertFalse(self.pidfile.exists())
 
+    @needs_child_signals
     def test_sigterm_requeues_without_counting_an_attempt(self):
         [jid] = self.add()
         with mock.patch.dict(os.environ, {"FAKE_PQ_MODE": "hang"}):
@@ -183,6 +196,7 @@ class WorkerBase:
         self.assertEqual((doc["status"], doc["error"]),
                          ("failed", "the comparison worker stopped unexpectedly 3 times"))
 
+    @needs_child_signals
     def test_worker_taken_over_by_reaper_does_not_overwrite(self):
         """A worker that lost its heartbeat (reaped, row re-queued) must stop and must not write its result."""
         [jid] = self.add()

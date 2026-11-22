@@ -1,4 +1,4 @@
-# ts-analysis: API + worker image. Installs the UNMODIFIED streamscope package from git baseline 1eab3b9
+# ts-analysis: API + worker image. Installs the UNMODIFIED streamscope package from the git BASELINE of prepare-context.sh
 # (prepare-context.sh puts it in baseline/) and the thin ts_analysis package on top.
 # Same base image digest as media-batch / media-inspector: ffprobe must be the same binary, because analyze_file embeds
 # the ffprobe output in the report.

@@ -28,6 +28,9 @@ legacy:
 mediaRoots:
   - /var/lib/streamscope/captures
   - /var/lib/streamscope/uploads
+# 1.3.1 (monolith 0.16 resolve_media): video files in <pqDir>/references, /outputs and /inbox can be analysed too. pq/ is on the
+# same volume (si-media mounted at /var/lib/streamscope), so no extra mount. "" keeps the default /var/lib/streamscope/pq.
+pqDir: /var/lib/streamscope/pq
 
 # --- Application settings (env TA_*) --------------------------------------------------------------------------
 config:

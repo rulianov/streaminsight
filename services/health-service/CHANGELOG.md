@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1 (chart 0.2.1)
+- Tests only: `test_misc.Signals` (raise_signal SIGTERM) skips when signals are refused (default AppArmor profile, `tests/sigprobe.py`).
+- Test fix: `test_store.NetworkLoss.test_a_dropped_path_fails_fast_and_recovers_in_the_same_process` (PostgreSQL) was flaky: the proxy closed
+  sockets another thread was blocked on without `shutdown()`, so the pooled connection sometimes survived the drop.
+
 ## 1.1.0 (release 1.2, 2026-11-22)
 - Containers C3: `/api/status` merges KV `SOURCE_DETAIL/<CR name>` back into an over-size state (`pid_names`, `metrics.pid_packets`,
   `metrics.pes_timing`) while its `published_at` equals the state's `detail.published_at`; `truncated` is no longer stripped: it stays visible

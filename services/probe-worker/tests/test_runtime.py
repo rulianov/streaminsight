@@ -20,6 +20,7 @@ from probe_worker.crmap import cr_name
 
 from .fake_nats import FakeNats
 from .helpers import HttpStub, datagram, wait_until
+from .sigprobe import needs_child_signals
 from .test_wire import Requester
 
 CANARY = "Canary-Passphrase-7f3a9c1e"
@@ -254,6 +255,7 @@ class EndToEndTests(unittest.TestCase):
 
 
 class CrashAndStopTests(unittest.TestCase):
+    @needs_child_signals
     def test_receiver_crash_raises_receiver_restart_and_recovers(self):
         h = Harness().start()
         try:
@@ -389,6 +391,7 @@ class RestartDetectionTests(unittest.TestCase):
 
 
 class InactiveAndOutageTests(unittest.TestCase):
+    @needs_child_signals
     def test_inactive_probe_does_not_subscribe_or_publish_alarms_but_publishes_telemetry(self):
         h = Harness(env={"PROBE_ACTIVE": "false"}).start()
         try:

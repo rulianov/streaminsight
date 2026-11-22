@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "media-batch"
-version = "1.1.0"
+version = "1.1.1"
 description = "StreamInsight media batch service (alignment, captions, audio levels): API + job workers over the unmodified streamscope code"
 requires-python = ">=3.11"
 # streamscope 0.14.0 (baseline 1eab3b9) is installed from the build context before this package.

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.1 (chart 0.3.1)
+- Tests only: `test_runtime.SignalTests` (self-SIGTERM) skip when signals are refused (default AppArmor profile, `tests/sigprobe.py`).
+
 ## 1.2.0 (release 1.2, 2026-11-22)
 - `POST /v1/notifications/deliver` (report-service only; 403 when it came through the Gateway): one report mail per email destination with
   attachments (base64, at most 4 MB decoded, body at most 6 MB), the monolith's `Notifier.send_report`: disabled / unknown destinations are

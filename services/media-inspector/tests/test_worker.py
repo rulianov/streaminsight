@@ -13,6 +13,7 @@ from pathlib import Path
 
 from media_inspector.config import Config
 from media_inspector.worker import kill_descendants, run_worker
+from .sigprobe import needs_child_signals
 
 from .helpers import HAVE_FFMPEG, Replica, fake_key, make_store, make_video, store_kinds
 
@@ -158,8 +159,9 @@ class WorkerBase:
         t = threading.Thread(target=self.go)
         t.start()
         self.assertTrue(wait_for(lambda: self.store.status_of(K1) == "running"))
-        self.store.age_heartbeat(K1, 500)
-        self.store.reap(90, 3)                                            # another API replica's reaper
+        # another API replica's reaper. The worker's 50 ms heartbeat can land between aging and reaping (the reaper then
+        # rightly sees a live worker; flaky with PostgreSQL), so age and reap until the row is re-queued.
+        self.assertTrue(wait_for(lambda: (self.store.age_heartbeat(K1, 500), self.store.reap(90, 3))[1][0] == [K1], timeout=5))
         self.assertTrue(wait_for(self.killed.is_set))
         t.join(10)
         self.assertEqual((self.store.status_of(K1), self.store.attempts(K1)), ("queued", 1))   # untouched by the dead worker
@@ -217,6 +219,7 @@ class WorkerRealBuildBase:
         self.assertEqual(self.store.status_of(bad_key), "queued")
 
 
+@needs_child_signals
 class KillDescendantsTest(unittest.TestCase):
     def test_kills_children_and_grandchildren(self):
         child = subprocess.Popen(["sh", "-c", "sleep 60 & wait"])

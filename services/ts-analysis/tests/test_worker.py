@@ -120,8 +120,14 @@ class WorkerBase:
         i = self.store.create("/c/a.ts")
 
         def runner(task, params, progress):
-            self.store.age_heartbeat(i, 500)
-            self.store.reap(90, 3)                              # another replica re-queues it
+            # another replica re-queues it. The 50 ms heartbeat can land between aging and reaping (the reaper then
+            # rightly sees a live worker), so age and reap until the row is re-queued.
+            end = time.time() + 5
+            while time.time() < end:
+                self.store.age_heartbeat(i, 500)
+                reaped = self.store.reap(90, 3)
+                if reaped and i in reaped[0]:
+                    break
             time.sleep(0.4)                                     # heartbeat notices (0 rows)
             return {"scte35": []}
         self.run_w(runner)
@@ -201,6 +207,10 @@ class LegacyEquality:
             run_worker(cfg, store, install_signals=False, runner=recording, kill=lambda: 0)
             [result] = captured
             self.assertEqual(result["scte35_count"], 2)
+            # cycle 23 W1 (TR 101 290 correctness) is what the child runs: the DVB 40 ms PCR limit and the video/audio-only PTS rule
+            described = {r["code"]: r["description"] for r in result["tr101290"]}
+            self.assertEqual(described["PCR_repetition_error"], "PCR interval above 40 ms")
+            self.assertEqual(described["PTS_error"], "PTS interval above 700 ms on a video or audio PID")
             # ---- legacy side: the same result through the baseline Store
             legacy = Store(tmp / "legacy.db")
             lid = legacy.create_analysis(str(ts))
