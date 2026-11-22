@@ -20,7 +20,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import media
+from . import framealign, media
 from .pq_jobs import MAX_SECONDS, MODELS, probe
 
 METRICS = {"vmaf": "vmaf", "vmaf_neg": "vmaf_neg", "psnr_y": "psnr_y", "psnr_cb": "psnr_cb",
@@ -93,271 +93,54 @@ def _filters(side: dict[str, Any], compare: dict[str, Any] | None) -> str:
 
 
 def _decoder(side: dict[str, Any], compare: dict[str, Any] | None, loglevel: str = "error") -> list[str]:
+    # Same picture sequence as the signatures (-copyts, no -t): the duration limit is applied there, and the
+    # decoders are stopped after the last pair.
     return media._low([media._tool("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", loglevel,
-                       "-threads", str(media.DECODE_THREADS), "-t", str(side["max_seconds"]), "-i", side["path"],
+                       "-threads", str(media.DECODE_THREADS), "-copyts", "-i", side["path"],
                        "-map", f"0:{side['index']}", "-an", "-sn", "-dn", "-vf", _filters(side, compare),
                        "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"])
 
 
-def fingerprints(side: dict[str, Any], progress: Callable[[float], None]) -> tuple[np.ndarray, np.ndarray]:
-    """Small grey thumbnails of every decoded (deinterlaced) picture, with presentation times."""
-    process = subprocess.Popen(_decoder(side, None, "info"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    times: list[float] = []
-    tail: list[str] = []
-
-    def read_log() -> None:
-        assert process.stderr is not None
-        for raw in process.stderr:
-            line = raw.decode(errors="replace")
-            if "showinfo" in line and "pts_time:" in line:
-                match = re.search(r"pts_time:\s*(-?[\d.]+)", line)
-                if match:
-                    times.append(float(match.group(1)))
-            elif line.strip():
-                tail[:] = (tail + [line.strip()])[-5:]
-
-    reader = threading.Thread(target=read_log, daemon=True)
-    reader.start()
-    assert process.stdout is not None
-    data = bytearray()
-    size = FP_W * FP_H
+def signatures(side: dict[str, Any], progress: Callable[[float], None],
+               cache_dir: Path | None = None) -> framealign.Signatures:
+    """Grey signatures of every decoded picture as scored (field rate for interlaced sources), cached per file."""
     expected = (side.get("duration") or 0) * (side.get("fps") or 25) * (2 if side["interlaced"] else 1)
-    while chunk := process.stdout.read(size * 256):
-        data += chunk
-        if expected:
-            progress(min(len(data) / size / expected, 1))
-    process.wait()
-    reader.join()
-    if process.returncode or not data:
-        raise ValueError(f"cannot decode {Path(side['path']).name}: {tail[-1] if tail else 'no pictures'}")
-    frames = np.frombuffer(bytes(data[: len(data) // size * size]), dtype=np.uint8).reshape(-1, size)
-    if len(times) != len(frames):
-        raise ValueError(f"{Path(side['path']).name}: {len(frames)} pictures but {len(times)} timestamps; "
-                         "the decode is not deterministic enough to pair frames")
-    return frames, np.asarray(times)
+    expected = min(expected, side["max_seconds"] * (side.get("fps") or 25) * (2 if side["interlaced"] else 1))
+    return framealign.signatures(Path(side["path"]), int(side["index"]), mode="pq", scan=side,
+                                 max_seconds=side["max_seconds"], cache_dir=cache_dir, progress=progress,
+                                 expected=expected or None)
+
+
+def fingerprints(side: dict[str, Any], progress: Callable[[float], None]) -> tuple[np.ndarray, np.ndarray]:
+    """Compatibility: (pictures, timestamps) of the shared signatures (pictures flattened per row)."""
+    sig = signatures(side, progress)
+    return sig.frames.reshape(len(sig), -1), sig.pts
 
 
 def picture_rate(times: np.ndarray) -> float:
-    steps = np.diff(times)
-    steps = steps[(steps > 1e-4) & (steps < 1)]
-    if len(steps) < 10:
-        raise ValueError("not enough pictures to measure the frame rate")
-    return float(1 / np.median(steps))
+    return framealign.picture_rate(times)
 
 
-def _unit(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    values = rows.astype(np.float32)
-    values -= values.mean(axis=1, keepdims=True)
-    norm = np.linalg.norm(values, axis=1, keepdims=True)
-    return values / np.maximum(norm, 1), norm[:, 0] > 80
+def _signature(side: dict[str, Any]) -> framealign.Signatures:
+    if isinstance(side.get("sig"), framealign.Signatures):
+        return side["sig"]
+    frames = np.asarray(side["fp"])
+    if frames.ndim == 3:
+        height, width = frames.shape[1:]
+    else:
+        width, height = FP_W, FP_H
+    return framealign.Signatures.from_frames(frames, width, height, side["times"])
 
 
-def _pooled(frames: np.ndarray) -> np.ndarray:
-    """2x2 average of the 48x27 thumbnails (26 rows used): a compact vector for the exhaustive offset search."""
-    grid = frames.reshape(-1, FP_H, FP_W)[:, :26].astype(np.float32)
-    return grid.reshape(-1, 13, 2, 24, 2).mean(axis=(2, 4)).reshape(len(frames), -1)
-
-
-def global_offset(ref: np.ndarray, dis: np.ndarray, fps: float, centre: int | None = None,
-                  radius: int | None = None) -> dict[str, Any]:
-    """Offset (reference index = output index + lag) that best matches the output inside the reference."""
-    a, valid_a = _unit(_pooled(ref))
-    b, valid_b = _unit(_pooled(dis))
-    anchors = np.arange(0, len(b), max(1, min(round(fps / 4), len(b) // 40)))
-    anchors = anchors[valid_b[anchors]]
-    if len(anchors) > 2400:
-        anchors = anchors[np.linspace(0, len(anchors) - 1, 2400).astype(int)]
-    if len(anchors) < 12:
-        raise ValueError("the output has too few non-black pictures to align")
-    low, high = -(len(b) - 1), len(a) - 1
-    total = np.zeros(high - low + 1)
-    count = np.zeros(high - low + 1)
-    mask = valid_a.astype(np.float32)
-    for chunk in np.array_split(anchors, max(1, len(anchors) // 64)):
-        similarity = (b[chunk] @ a.T) * mask
-        for row, position in zip(similarity, chunk):
-            start = -position - low
-            total[start:start + len(a)] += row
-            count[start:start + len(a)] += mask
-    need = max(12, len(anchors) // 2)
-    lags = np.arange(low, high + 1)
-    allowed = count >= need
-    if centre is not None:
-        allowed &= np.abs(lags - centre) <= (radius or 0)
-    score = np.where(allowed, total / np.maximum(count, 1), -1.0)
-    best = int(np.argmax(score))
-    if score[best] < 0:
-        raise ValueError("the output and the reference do not overlap enough to align")
-    far = np.abs(lags - lags[best]) > max(2, round(fps))
-    competing = float(score[far].max()) if far.any() else -1.0
-    return {"lag": int(lags[best]), "similarity": float(score[best]), "separation": float(score[best] - competing)}
-
-
-def first_offset(ref: np.ndarray, dis: np.ndarray, fps: float, centre: int | None = None,
-                 radius: int | None = None) -> dict[str, Any]:
-    """Offset from the first 10 s window that matches reliably: a capture with an outage has two offsets."""
-    size = max(round(10 * fps), 1)
-    best, error = None, "the output is too short to align"
-    for start in range(0, max(len(dis) - round(4 * fps), 1), size):
-        last = len(dis) - start < size * 1.5
-        part = dis[start:] if last else dis[start:start + size]
-        try:
-            found = global_offset(ref, part, fps, None if centre is None else centre + start, radius)
-        except ValueError as exc:
-            error = str(exc)
-            if last:
-                break
-            continue
-        found["lag"] -= start
-        if best is None or found["similarity"] > best["similarity"]:
-            best = found
-        if found["similarity"] >= .85 and found["separation"] >= .02:
-            return found
-        if last:
-            break
-    if best is None:
-        raise ValueError(error)
-    return best
-
-
-def _window_offsets(ref_unit: np.ndarray, ref_valid: np.ndarray, rows_unit: np.ndarray,
-                    rows: np.ndarray) -> np.ndarray:
-    """Mean similarity of a run of output pictures against every reference position (index = lag - low)."""
-    low = -int(rows[-1])
-    total = np.zeros(len(ref_unit) + int(rows[-1]) + 1)
-    count = np.zeros_like(total)
-    mask = ref_valid.astype(np.float32)
-    for row, position in zip(rows_unit @ ref_unit.T * mask, rows):
-        start = -int(position) - low
-        total[start:start + len(ref_unit)] += row
-        count[start:start + len(ref_unit)] += mask
-    return np.where(count >= len(rows) * .6, total / np.maximum(count, 1), -1.0), low
-
-
-def track(ref: np.ndarray, dis: np.ndarray, lag: int, fps: float) -> np.ndarray:
-    """Per-output-picture lag: follows frames lost or repeated in the output, decided on moving content only."""
-    width, step, reach = max(8, round(2 * fps)), max(1, round(fps / 2)), max(2, round(fps))
-    lags = np.full(len(dis), lag, dtype=np.int64)
-    current, switched_at = lag, 0
-    wide: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
-    for start in range(0, len(dis), step):
-        rows = np.arange(start, min(start + width, len(dis)))
-        b, valid = _unit(dis[rows])
-        if valid.sum() < len(rows) * .6 or float(np.mean(np.linalg.norm(np.diff(b, axis=0), axis=1))) < .02:
-            continue  # flat or static: every nearby lag looks the same, keep the current one
-        scores = {}
-        for candidate in range(current - reach, current + reach + 1):
-            positions = rows + candidate
-            keep = (positions >= 0) & (positions < len(ref)) & valid
-            if keep.sum() >= len(rows) * .6:
-                a, _ = _unit(ref[positions[keep]])
-                scores[candidate] = float(np.mean(np.sum(a * b[keep], axis=1)))
-        if max(scores.values(), default=-1.0) < .8 and len(rows) == width:
-            # Nothing nearby matches: the output jumped further (an outage in a live capture). Search everywhere.
-            if wide is None:
-                wide = (*_unit(_pooled(ref)), _unit(_pooled(dis))[0])
-            offsets, low = _window_offsets(wide[0], wide[1], wide[2][rows], rows)
-            found = int(np.argmax(offsets))
-            far = np.abs(np.arange(len(offsets)) - found) > reach
-            if offsets[found] >= .85 and offsets[found] - (offsets[far].max() if far.any() else -1) >= .02:
-                scores[found + low] = float(offsets[found])
-        if not scores:
-            continue
-        best = max(scores, key=scores.get)
-        here = scores.get(current, -1.0)
-        # Relative evidence: the current offset must mismatch at least 3x more than the best one.
-        if best == current or scores[best] < .8 or (1 - here) < 3 * (1 - scores[best]) + 1e-4:
-            continue
-        # The switch lies between the last confirmed position and the end of this window: pick the frame
-        # that maximises old-lag similarity before it and new-lag similarity after it.
-        span = np.arange(switched_at, rows[-1] + 1)
-        old = _pair_similarity(ref, dis, span, current)
-        new = _pair_similarity(ref, dis, span, best)
-        gain = np.concatenate([[0], np.cumsum(old)]) + np.concatenate([np.cumsum(new[::-1])[::-1], [0]])
-        cut = int(span[0] + np.argmax(gain))
-        lags[cut:] = best
-        current, switched_at = best, cut
-    return refine(ref, dis, lags)
-
-
-def refine(ref: np.ndarray, dis: np.ndarray, lags: np.ndarray) -> np.ndarray:
-    """Re-check each constant-offset segment over all its pictures: one-frame errors hide in coding noise per window."""
-    bounds = [0, *(np.flatnonzero(np.diff(lags)) + 1).tolist(), len(lags)]
-    for start, end in zip(bounds, bounds[1:]):
-        rows = np.arange(start, end)
-        if len(rows) > 900:
-            rows = rows[np.linspace(0, len(rows) - 1, 900).astype(int)]
-        lag = int(lags[start])
-        scores = {candidate: float(np.mean(values[values > -1]))
-                  for candidate in range(lag - 2, lag + 3)
-                  if ((values := _pair_similarity(ref, dis, rows, candidate)) > -1).sum() >= len(rows) * .6}
-        if scores:
-            lags[start:end] = max(scores, key=scores.get)
-    return lags
-
-
-def _pair_similarity(ref: np.ndarray, dis: np.ndarray, rows: np.ndarray, lag: int) -> np.ndarray:
-    positions = rows + lag
-    keep = (positions >= 0) & (positions < len(ref))
-    result = np.full(len(rows), -1.0)
-    if keep.any():
-        a, _ = _unit(ref[positions[keep]])
-        b, _ = _unit(dis[rows[keep]])
-        result[keep] = np.sum(a * b, axis=1)
+def align(ref: dict[str, Any], dis: dict[str, Any], manual_offset_s: float | None,
+          anchors: list[tuple[int, int]] | None = None, allow_rate_conversion: bool = False) -> dict[str, Any]:
+    """Comparison grid and frame pairs in native (post-deinterlace) picture indices (framealign v2)."""
+    found = framealign.align(_signature(ref), _signature(dis), manual_offset_s=manual_offset_s, anchors=anchors,
+                             allow_rate_conversion=allow_rate_conversion)
+    result = found.to_json()
+    result["pair_similarity"] = found.pair_similarity
+    result["pair_low"] = found.pair_low
     return result
-
-
-def align(ref: dict[str, Any], dis: dict[str, Any], manual_offset_s: float | None) -> dict[str, Any]:
-    """Comparison grid and frame pairs in native (post-deinterlace) picture indices."""
-    rate_ref, rate_dis = ref["rate"], dis["rate"]
-    rate = min(rate_ref, rate_dis)
-    steps = {}
-    for name, value in (("reference", rate_ref), ("output", rate_dis)):
-        ratio = value / rate
-        if abs(ratio - round(ratio)) > .005 * ratio or round(ratio) > 4:
-            raise ValueError(
-                f"frame rates {rate_ref:.3f} and {rate_dis:.3f} fps (after deinterlacing) are not integer multiples. "
-                "Frame-by-frame metrics cannot compare across a frame-rate conversion such as 25 to 29.97 fps or "
-                "telecine; compare against a source at the output's rate")
-        steps[name] = round(ratio)
-    k_ref, k_dis = steps["reference"], steps["output"]
-    best = None
-    for phase in range(max(k_ref, k_dis)):
-        a = ref["fp"][phase::k_ref] if k_ref > 1 else ref["fp"]
-        b = dis["fp"][phase::k_dis] if k_dis > 1 else dis["fp"]
-        if manual_offset_s is not None:
-            found = first_offset(a, b, rate, round(manual_offset_s * rate), max(2, round(rate)))
-        else:
-            found = first_offset(a, b, rate)
-        if best is None or found["similarity"] > best["similarity"]:
-            best = {**found, "phase": phase, "a": a, "b": b}
-    reliable = best["similarity"] >= .85 and (manual_offset_s is not None or best["separation"] >= .02)
-    if not reliable:
-        raise ValueError(
-            f"automatic alignment is not reliable (match {best['similarity']:.3f}, separation from the next "
-            f"candidate {best['separation']:.3f}): the content is static, repetitive or not the same programme. "
-            "Check that the output was encoded from this source, or enter the offset manually")
-    lags = track(best["a"], best["b"], best["lag"], rate)
-    phase = best["phase"]
-    out_index = np.arange(len(best["b"]))
-    ref_index = out_index + lags
-    keep = (ref_index >= 0) & (ref_index < len(best["a"]))
-    dis_native = (out_index * k_dis + (phase if k_dis > 1 else 0))[keep]
-    ref_native = (ref_index * k_ref + (phase if k_ref > 1 else 0))[keep]
-    events = []
-    for cut in np.flatnonzero(np.diff(lags)) + 1:
-        delta = int(lags[cut] - lags[cut - 1])
-        native = int(cut * k_dis + (phase if k_dis > 1 else 0))
-        events.append({"output_frame": native, "time": round(float(dis["times"][native] - dis["times"][0]), 3),
-                       "frames": abs(delta), "kind": "missing" if delta > 0 else "repeated",
-                       "text": f"{abs(delta)} picture(s) {'missing from' if delta > 0 else 'repeated in'} the output"})
-    offset = (float(ref["times"][ref_native[0]] - ref["times"][0] - (dis["times"][dis_native[0]] - dis["times"][0]))
-              if len(ref_native) else None)
-    return {"rate": rate, "ref_step": k_ref, "dis_step": k_dis, "phase": phase,
-            "lag": best["lag"], "similarity": round(best["similarity"], 4),
-            "separation": round(best["separation"], 4), "manual": manual_offset_s is not None,
-            "offset_s": round(offset, 4) if offset is not None else None, "events": events,
-            "outside_reference": int((~keep).sum()), "ref_frames": ref_native.tolist(), "dis_frames": dis_native.tolist()}
 
 
 def _escape(value: str) -> str:
@@ -545,12 +328,18 @@ def run(params: dict[str, Any], progress: Callable[[float], None]) -> dict[str, 
     ref = _side({**params["reference"], "max_seconds": MAX_SECONDS}, "reference")
     dis = _side({**params["output"], "max_seconds": params.get("max_duration_s", MAX_SECONDS)}, "output")
     compare, warnings = compare_settings(ref, dis, model)
-    ref["fp"], ref["times"] = fingerprints(ref, lambda v: progress(v * .25))
-    dis["fp"], dis["times"] = fingerprints(dis, lambda v: progress(.25 + v * .15))
-    ref["rate"], dis["rate"] = picture_rate(ref["times"]), picture_rate(dis["times"])
-    alignment = align(ref, dis, params.get("manual_offset_s"))
+    cache_dir = Path(params["cache_dir"]) if params.get("cache_dir") else None
+    ref["sig"] = signatures(ref, lambda v: progress(v * .25), cache_dir)
+    dis["sig"] = signatures(dis, lambda v: progress(.25 + v * .15), cache_dir)
+    ref["times"], dis["times"] = ref["sig"].times, dis["sig"].times
+    ref["rate"], dis["rate"] = ref["sig"].rate, dis["sig"].rate
+    anchors = [(int(a["output_frame"]), int(a["reference_frame"])) for a in params.get("anchors") or []]
+    alignment = align(ref, dis, params.get("manual_offset_s"), anchors or None,
+                      bool(params.get("allow_rate_conversion")))
     compare["rate"] = alignment["rate"]
     progress(.45)
+    similarity = dict(zip(alignment["dis_frames"], alignment.pop("pair_similarity")))
+    alignment.pop("pair_low")
     pairs = list(zip(alignment.pop("ref_frames"), alignment.pop("dis_frames")))
     if len(pairs) < 10:
         raise ValueError("fewer than 10 output pictures overlap the reference")
@@ -566,14 +355,37 @@ def run(params: dict[str, Any], progress: Callable[[float], None]) -> dict[str, 
         warnings.append(f"{dropped} output picture(s) repeat content too far back to pair and were not scored")
     if alignment["outside_reference"]:
         warnings.append(f"{alignment['outside_reference']} output picture(s) lie outside the reference and were not scored")
+    registration = alignment.get("registration") or {}
+    if registration.get("applied"):
+        warnings.append(f"the output looks like a {registration['scale'] * 100:.0f} % crop of the reference; "
+                        "pictures are compared uncropped, so scores include the crop")
+    if alignment.get("rate_conversion"):
+        warnings.append("frame-rate conversion: each output picture is paired with the nearest reference picture "
+                        "in time, so scores include the judder of the conversion")
+    if alignment.get("low_pairs"):
+        warnings.append(f"{alignment['low_pairs']} picture pair(s) match with low confidence (similarity < 0.8); "
+                        "they are scored and marked in the chart")
     with tempfile.TemporaryDirectory(dir=params.get("work_dir")) as work:
         scores = measure(ref, dis, kept, compare, model, threads, Path(work), lambda v: progress(.45 + v * .55),
                          extended)
+    # Monotonic timelines (PTS resets rebased), absolute pts_time and field numbers per pair.
     dis_times = dis["times"] - dis["times"][0]
     ref_times = ref["times"] - ref["times"][0]
+
+    def coded(sig: framealign.Signatures, picture: int) -> tuple[float, int | None]:
+        if sig.fields is None:
+            return round(float(sig.pts[picture]), 6), None
+        field = int(sig.fields[picture])
+        return round(float(sig.pts[picture - field]), 6), field  # the coded frame's own timestamp
+
+    ref_coded = [coded(ref["sig"], r) for r, _ in kept]
+    out_coded = [coded(dis["sig"], d) for _, d in kept]
     frames = {"t": [round(float(dis_times[d]), 4) for _, d in kept],
               "ref_t": [round(float(ref_times[r]), 4) for r, _ in kept],
-              "output_frame": [d for _, d in kept], "reference_frame": [r for r, _ in kept], **scores}
+              "output_frame": [d for _, d in kept], "reference_frame": [r for r, _ in kept],
+              "similarity": [similarity.get(d) for _, d in kept],
+              "ref_pts": [p for p, _ in ref_coded], "out_pts": [p for p, _ in out_coded],
+              "ref_field": [f for _, f in ref_coded], "out_field": [f for _, f in out_coded], **scores}
     describe = lambda side: {key: side.get(key) for key in (
         "name", "path", "index", "codec", "profile", "width", "height", "sar", "dar", "pix_fmt", "bit_depth",
         "field_order", "interlaced", "parity", "source", "color_range", "color_space", "color_transfer",

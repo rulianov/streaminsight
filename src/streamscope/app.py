@@ -348,9 +348,20 @@ class ApiHandler(BaseHTTPRequestHandler):
                 search = float(data.get("search_s", 60))
                 if not math.isfinite(search) or not 1 <= search <= 120:
                     raise ValueError("Alignment search must be between 1 and 120 seconds")
+                convert = data.get("allow_rate_conversion", False)
+                if type(convert) is not bool:
+                    raise ValueError("allow_rate_conversion must be true or false")
+                anchors = data.get("anchors") or []
+                if not isinstance(anchors, list) or len(anchors) > 50 or not all(
+                        isinstance(item, dict) and all(type(item.get(key)) is int and item[key] >= 0
+                                                       for key in ("a_frame", "b_frame")) for item in anchors):
+                    raise ValueError("anchors must be a list of up to 50 {a_frame, b_frame} picture numbers")
+                # "method" keys the job cache, so results of the old constant-offset matcher are not reused.
                 self._json(self.jobs.request("align", {"a": str(self._media(data.get("a"))), "b": str(self._media(data.get("b"))),
                            "as": int(data.get("as", 0)), "bs": int(data.get("bs", 0)), "search_s": search,
-                           "cache_dir": str(self.manager.cache_dir)}), 202)
+                           "allow_rate_conversion": convert,
+                           "anchors": [{"a_frame": a["a_frame"], "b_frame": a["b_frame"]} for a in anchors],
+                           "method": "framealign-v2", "cache_dir": str(self.manager.cache_dir)}), 202)
             elif path == "/api/media/captions":
                 data = self._request_json()
                 self._json(self.jobs.request("captions", {"path": str(self._media(data.get("path"))),
@@ -619,16 +630,46 @@ class ApiHandler(BaseHTTPRequestHandler):
         if query.get("index") is not None and int(query["index"]) != index.get("version"):
             raise ValueError("Frame index revision changed; reload this video source before decoding")
         fmt = "jpg" if query.get("fmt") == "jpg" else "png"
-        with DECODE_SLOTS:
-            data, info = media.extract_frame(
-                source,
-                index,
-                int(query["n"]),
-                fmt,
-                query.get("deint"),
-                query.get("parity"),
-                self.manager.cache_dir,
-            )
+        if query.get("n") in (None, "") and query.get("t") not in (None, ""):
+            # A picture by presentation time (pts_time, s), e.g. a pair of a picture-quality comparison.
+            t = float(query["t"])
+            near = float(query["tm"]) if query.get("tm") not in (None, "") else None
+            if not (math.isfinite(t) and (near is None or math.isfinite(near))):
+                raise ValueError("t must be a number of seconds")
+            n = media.frame_at_time(index, t, near)
+        else:
+            n = int(query["n"])
+        field = query.get("field")
+        if field not in (None, ""):
+            if field not in ("0", "1"):
+                raise ValueError("field must be 0 or 1")
+            field = int(field)
+        else:
+            field = None
+        width = query.get("w")
+        if width not in (None, ""):
+            width = int(width)
+            if not 32 <= width <= 1920:
+                raise ValueError("thumbnail width must be 32 to 1920 pixels")
+            fmt = "jpg"
+        else:
+            width = None
+        # Cache hits are served without a decode slot; new decodes take one inside the per-file lock.
+        data, info = media.extract_frame(
+            source,
+            index,
+            n,
+            fmt,
+            query.get("deint"),
+            query.get("parity"),
+            self.manager.cache_dir,
+            field=field,
+            window=1 if query.get("win") == "1" else None,
+            slots=DECODE_SLOTS,
+        )
+        if width:
+            data = media.thumbnail(data, width)
+            info = {**info, "thumbnail_width": width}
         self._send(
             data,
             "image/jpeg" if fmt == "jpg" else "image/png",

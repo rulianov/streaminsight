@@ -3948,25 +3948,275 @@ $('#upload-file').onchange = (e) => {
 
 /* ------------------------------------------------------------ video inspector */
 const GOP_START = new Set(['IDR', 'I', 'I(closed)', 'CRA', 'BLA']);
+/* ------------------------------------------------------------ shared frame viewer (cycle 21) */
+/* PlayGate:start */
+// When may <video> playback start or resume? A pure function of the elements' state, so it can be tested
+// without a browser (tests/cycle21/test_playgate.py). It is asked again on canplay, canplaythrough, progress,
+// loadeddata and every animation frame while playback waits: `canplay` alone is not enough, because it may
+// have fired before the handler existed (first-play freeze of 0.15).
+const PlayGate = {
+  AHEAD_S: 0.75,
+  WATCHDOG_MS: 3000,
+  create() {
+    return {readySince: null};
+  },
+  // sides: [{readyState, seeking, bufferedAhead (s), remaining (s)}]; now: ms
+  decide(gate, sides, now) {
+    if (!sides.length) return {play: false, reason: 'no source', have: 0, need: this.AHEAD_S};
+    const need = Math.min(this.AHEAD_S, ...sides.map((s) => Math.max(0, (s.remaining ?? Infinity) - 0.05)));
+    const have = Math.min(...sides.map((s) => s.bufferedAhead || 0));
+    if (sides.some((s) => s.seeking || s.readyState < 3)) {
+      gate.readySince = null;
+      return {play: false, reason: 'loading', have, need};
+    }
+    if (gate.readySince == null) gate.readySince = now;
+    if (sides.every((s) => s.readyState >= 4 || (s.bufferedAhead || 0) >= Math.min(this.AHEAD_S, Math.max(0, (s.remaining ?? Infinity) - 0.05))))
+      return {play: true, reason: 'buffered', have, need};
+    if (now - gate.readySince >= this.WATCHDOG_MS) return {play: true, reason: 'watchdog', have, need};
+    return {play: false, reason: 'buffering', have, need};
+  },
+};
+/* PlayGate:end */
+
+// Draws two pictures (ImageBitmap, canvas or <video>) in modes a, b, sbs, split, overlay, diff, butterfly with
+// zoom, split position, opacity and difference gain. Elements are found by class inside `root`
+// (canvas.frame-canvas, .stage-wrap, .stage-msg, .fbadge[data-side]), so several stages can coexist.
+class FrameStage {
+  constructor(root, {onSplit, redraw} = {}) {
+    this.root = root;
+    this.canvas = root.querySelector('canvas.frame-canvas');
+    this.ctx = this.canvas.getContext('2d', {willReadFrequently: true});
+    this.wrap = root.querySelector('.stage-wrap');
+    this.msg = root.querySelector('.stage-msg');
+    this.mode = 'split';
+    this.split = 0.5;
+    this.opacity = 0.5;
+    this.gain = 4;
+    this.zoom = 'fit';
+    this.onSplit = onSplit;
+    this.redraw = redraw;
+    let dragging = false;
+    const setSplit = (ev) => {
+      if (!['split', 'butterfly'].includes(this.mode)) return;
+      const r = this.canvas.getBoundingClientRect();
+      this.split = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+      this.onSplit?.(this.split);
+      this.redraw?.();
+    };
+    this.canvas.addEventListener('pointerdown', (ev) => {
+      dragging = true;
+      this.canvas.setPointerCapture(ev.pointerId);
+      setSplit(ev);
+    });
+    this.canvas.addEventListener('pointermove', (ev) => dragging && setSplit(ev));
+    this.canvas.addEventListener('pointerup', () => (dragging = false));
+  }
+  message(text) {
+    if (!this.msg) return;
+    this.msg.textContent = text || '';
+    this.msg.style.display = text ? 'block' : 'none';
+  }
+  badge(side) {
+    return this.root.querySelector(`.fbadge[data-side="${side}"]`);
+  }
+  static dims(img) {
+    return img ? [img.videoWidth || img.width, img.videoHeight || img.height] : [0, 0];
+  }
+  setMode(mode) {
+    this.mode = mode;
+    this.canvas.style.cursor = ['split', 'butterfly'].includes(mode) ? 'ew-resize' : 'default';
+  }
+  // The output picture B is drawn scaled to A's size; returns false when there is nothing to draw.
+  draw(a, b) {
+    const c = this.canvas,
+      x = this.ctx;
+    const [aw, ah] = FrameStage.dims(a),
+      [bw, bh] = FrameStage.dims(b);
+    const W = aw || bw,
+      H = ah || bh;
+    if (!W || !H) {
+      c.width = c.height = 0;
+      return false;
+    }
+    const mode = !b && this.mode !== 'a' ? 'a' : !a && this.mode !== 'b' ? 'b' : this.mode;
+    const cw = mode === 'sbs' ? W * 2 : W;
+    if (c.width !== cw || c.height !== H) {
+      c.width = cw;
+      c.height = H;
+    }
+    x.save();
+    x.globalCompositeOperation = 'source-over';
+    x.globalAlpha = 1;
+    x.fillStyle = '#000';
+    x.fillRect(0, 0, cw, H);
+    const drawB = (sx, sy, sw, sh, dx, dy, dw, dh) =>
+      x.drawImage(b, (sx * bw) / W, (sy * bh) / H, (sw * bw) / W, (sh * bh) / H, dx, dy, dw, dh);
+    if (mode === 'a') x.drawImage(a, 0, 0, W, H);
+    else if (mode === 'b') drawB(0, 0, W, H, 0, 0, W, H);
+    else if (mode === 'sbs') {
+      x.drawImage(a, 0, 0, W, H);
+      drawB(0, 0, W, H, W, 0, W, H);
+    } else if (mode === 'split') {
+      const s = Math.round(W * this.split);
+      x.drawImage(a, 0, 0, W, H);
+      if (s < W) drawB(s, 0, W - s, H, s, 0, W - s, H);
+      this.divider(s, H);
+    } else if (mode === 'overlay') {
+      x.drawImage(a, 0, 0, W, H);
+      x.globalAlpha = this.opacity;
+      drawB(0, 0, W, H, 0, 0, W, H);
+    } else if (mode === 'diff') {
+      x.drawImage(a, 0, 0, W, H);
+      x.globalCompositeOperation = 'difference';
+      drawB(0, 0, W, H, 0, 0, W, H);
+      x.globalCompositeOperation = 'source-over';
+      if (this.gain > 1) {
+        const d = x.getImageData(0, 0, W, H),
+          p = d.data,
+          g = this.gain;
+        for (let i = 0; i < p.length; i += 4) {
+          p[i] = p[i] * g;
+          p[i + 1] = p[i + 1] * g;
+          p[i + 2] = p[i + 2] * g;
+        }
+        x.putImageData(d, 0, 0);
+      }
+    } else if (mode === 'butterfly') {
+      const half = Math.floor(W / 2),
+        sx = Math.max(0, Math.min(Math.round(W * this.split - half / 2), W - half));
+      x.drawImage(a, sx, 0, half, H, 0, 0, half, H);
+      x.save();
+      x.translate(W, 0);
+      x.scale(-1, 1);
+      drawB(sx, 0, half, H, 0, 0, W - half, H);
+      x.restore();
+      this.divider(half, H);
+    }
+    x.restore();
+    this.fit();
+    return true;
+  }
+  divider(xpos, H) {
+    const x = this.ctx;
+    x.save();
+    x.globalAlpha = 0.85;
+    x.fillStyle = '#20a98a';
+    x.fillRect(xpos, 0, 1, H);
+    x.restore();
+  }
+  fit() {
+    const c = this.canvas,
+      wrap = this.wrap;
+    if (!c.width) return;
+    const scale =
+      this.zoom === 'fit'
+        ? Math.min((wrap.clientWidth - 4) / c.width, (wrap.clientHeight - 4) / c.height)
+        : +this.zoom;
+    c.style.width = Math.round(c.width * scale) + 'px';
+    c.style.height = Math.round(c.height * scale) + 'px';
+    c.classList.toggle('pixelated', scale >= 2);
+    wrap.classList.toggle('zoomed', this.zoom !== 'fit');
+  }
+}
+
+// Decoded pictures from /api/media/frame with an LRU bitmap cache (80 pictures / 96 MiB), request
+// de-duplication and abortable prefetch. A spec is {path, stream, version, n | t, field, fmt, deint, single}.
+const FrameSource = {
+  cache: new Map(),
+  pending: new Map(),
+  LIMIT: 80,
+  BYTES: 96 * 1024 * 1024,
+  inUse: () => [],
+  key(spec) {
+    return `${spec.path}|${spec.stream}|${spec.n != null ? spec.n : 't' + spec.t}|${spec.field ?? ''}|${spec.fmt}|${spec.deint}`;
+  },
+  url(spec) {
+    const where = spec.n != null ? `n=${spec.n}` : `t=${spec.t}`;
+    return (
+      `/api/media/frame?path=${encodeURIComponent(spec.path)}&stream=${spec.stream}&${where}&fmt=${spec.fmt}` +
+      `&index=${spec.version || 4}&${spec.deint}${spec.field != null ? '&field=' + spec.field : ''}${spec.single ? '&win=1' : ''}`
+    );
+  },
+  peek(spec) {
+    const key = this.key(spec);
+    if (!this.cache.has(key)) return null;
+    const value = this.cache.get(key);
+    this.cache.delete(key);
+    this.cache.set(key, value);
+    return value;
+  },
+  async fetch(spec, signal = null) {
+    const hit = this.peek(spec);
+    if (hit) return hit;
+    const key = this.key(spec);
+    if (!this.pending.has(key)) {
+      const request = (async () => {
+        const r = await fetch(this.url(spec), signal ? {signal} : {});
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+        const info = JSON.parse(r.headers.get('X-Frame-Info') || '{}');
+        info.format = spec.fmt === 'png' ? 'lossless' : 'JPEG';
+        const value = {bitmap: await createImageBitmap(await r.blob()), info};
+        this.store(key, value);
+        return value;
+      })();
+      this.pending.set(key, request);
+      request.catch(() => {}).finally(() => this.pending.get(key) === request && this.pending.delete(key));
+    }
+    try {
+      return await this.pending.get(key);
+    } catch (error) {
+      // A prefetch that was aborted must not fail a request that still wants the picture.
+      if (error.name === 'AbortError' && !signal) return this.fetch(spec);
+      throw error;
+    }
+  },
+  store(key, value) {
+    this.cache.set(key, value);
+    const keep = new Set(this.inUse());
+    let bytes = [...this.cache.values()].reduce((t, f) => t + f.bitmap.width * f.bitmap.height * 4, 0);
+    for (const [cachedKey, frame] of this.cache) {
+      if (this.cache.size <= this.LIMIT && bytes <= this.BYTES) break;
+      if (frame === value || keep.has(frame.bitmap)) continue;
+      bytes -= frame.bitmap.width * frame.bitmap.height * 4;
+      frame.bitmap.close?.();
+      this.cache.delete(cachedKey);
+    }
+  },
+  clear() {
+    this.cache.clear();
+  },
+};
+
 const Insp = {
   src: { a: null, b: null },
   n: 0,
   offsets: { a: 0, b: 0 },
-  mode: 'split',
-  split: 0.5,
-  opacity: 0.5,
-  gain: 4,
-  zoom: 'fit',
+  offsetMap: null, // {target: 'a'|'b', runs: [[b_from, b_to, b_minus_a], ...]} from auto-align v2
   token: 0,
   images: { a: null, b: null },
   info: { a: null, b: null },
-  cache: new Map(),
-  pendingFrames: new Map(),
   playing: false,
   playKind: null,
   proxies: { a: null, b: null },
-  canvas: $('#stage'),
-  ctx: $('#stage').getContext('2d', { willReadFrequently: true }),
+  prefetchState: {},
+  lastGo: 0,
+  stage: new FrameStage($('#inspector .stage-box'), {
+    onSplit: (value) => ($('#split').value = Math.round(value * 100)),
+    redraw: () => Insp.render(),
+  }),
+  get canvas() { return this.stage.canvas; },
+  get ctx() { return this.stage.ctx; },
+  get cache() { return FrameSource.cache; },
+  get mode() { return this.stage.mode; },
+  set mode(value) { this.stage.setMode(value); },
+  get split() { return this.stage.split; },
+  set split(value) { this.stage.split = value; },
+  get opacity() { return this.stage.opacity; },
+  set opacity(value) { this.stage.opacity = value; },
+  get gain() { return this.stage.gain; },
+  set gain(value) { this.stage.gain = value; },
+  get zoom() { return this.stage.zoom; },
+  set zoom(value) { this.stage.zoom = value; },
 
   async open(side, path, n = null) {
     show('inspector');
@@ -4005,6 +4255,7 @@ const Insp = {
     this.src[side] = null;
     this.images[side] = null;
     this.proxies[side] = null;
+    this.offsetMap = null;
     if (!path) {
       streamSel.innerHTML = '';
       box.querySelector('.src-meta').textContent = '';
@@ -4071,9 +4322,7 @@ const Insp = {
     this.ensureProxies().catch(error => toast(error.message));
   },
   message(text) {
-    const m = $('#stage-msg');
-    m.textContent = text || '';
-    m.style.display = text ? 'block' : 'none';
+    this.stage.message(text);
   },
   deintParams() {
     return `deint=${$('#deint').value}&parity=${$('#parity').value}`;
@@ -4084,11 +4333,34 @@ const Insp = {
   masterSide() {
     return this.src.a ? 'a' : 'b';
   },
-  frameFor(side) {
+  frameFor(side, at = this.n) {
     const s = this.src[side];
     if (!s) return null;
-    const n = this.n + this.offsets[side];
+    const n = this.offsetMap?.target === side ? this.mappedFrame(side, at) : at + this.offsets[side];
     return n >= 0 && n < s.index.count ? n : null;
+  },
+  // Follow the per-frame map of auto-align v2: the target side's picture comes from the other side's picture
+  // and the offset (B minus A) of the run that contains it; outside every run the nearest run's offset applies.
+  mapOffsetAt(bFrame, aFrame) {
+    const runs = this.offsetMap.runs;
+    let best = runs[0], distance = Infinity;
+    for (const run of runs) {
+      const [from, to, off] = run;
+      const lo = aFrame == null ? from : from - off, hi = aFrame == null ? to : to - off;
+      const at = aFrame == null ? bFrame : aFrame;
+      const d = at < lo ? lo - at : at > hi ? at - hi : 0;
+      if (d < distance) [best, distance] = [run, d];
+      if (!d) break;
+    }
+    return best[2];
+  },
+  mappedFrame(side, at) {
+    if (side === 'b') {
+      const a = at + this.offsets.a;
+      return a + this.mapOffsetAt(null, a);
+    }
+    const b = at + this.offsets.b;
+    return b - this.mapOffsetAt(b, null);
   },
   timelineMax() {
     const ends = ['a', 'b']
@@ -4102,6 +4374,7 @@ const Insp = {
     $('#frame-n').max = max;
   },
   setOffset(side, value) {
+    this.offsetMap = null;
     this.offsets[side] = Math.round(+value || 0);
     $(`#${side}-offset`).value = this.offsets[side];
     this.updateRange();
@@ -4109,67 +4382,112 @@ const Insp = {
     this.go(Math.min(this.n, this.timelineMax()));
   },
 
-  async fetchFrame(side, n) {
-    const s = this.src[side],
-      fmt = $('#fmt').value,
-      deint = this.deintParams();
-    const key = `${s.path}|${s.stream}|${n}|${fmt}|${deint}`;
-    if (this.cache.has(key)) {
-      const v = this.cache.get(key);
-      this.cache.delete(key);
-      this.cache.set(key, v);
-      return v;
-    }
-    if (this.pendingFrames.has(key)) return this.pendingFrames.get(key);
-    const request = this.loadFrame(key, s, n, fmt, deint);
-    this.pendingFrames.set(key, request);
-    try { return await request; } finally { this.pendingFrames.delete(key); }
+  spec(side, n, fmt = 'jpg') {
+    const s = this.src[side];
+    return {path: s.path, stream: s.stream, version: s.index.version, n, fmt, deint: this.deintParams()};
   },
-  async loadFrame(key, s, n, fmt, deint) {
-    const r = await fetch(
-      `/api/media/frame?path=${encodeURIComponent(s.path)}&stream=${s.stream}&n=${n}&fmt=${fmt}&index=${s.index.version || 4}&${deint}`,
-    );
-    if (!r.ok)
-      throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    const info = JSON.parse(r.headers.get('X-Frame-Info') || '{}');
-    const bitmap = await createImageBitmap(await r.blob());
-    const value = { bitmap, info };
-    this.cache.set(key, value);
-    const bytes = () => [...this.cache.values()].reduce((total, frame) => total + frame.bitmap.width * frame.bitmap.height * 4, 0);
-    for (const [cachedKey, frame] of this.cache) {
-      if (this.cache.size <= 80 && bytes() <= 96 * 1024 * 1024) break;
-      if (frame === value || Object.values(this.images).includes(frame.bitmap)) continue;
-      frame.bitmap.close?.();
-      this.cache.delete(cachedKey);
+  async fetchFrame(side, n, fmt = 'jpg') {
+    return FrameSource.fetch(this.spec(side, n, fmt));
+  },
+  // Pictures are fetched as JPEG while moving; once the view settles (350 ms), or in Difference mode, or at
+  // 200 % zoom and more, the visible pictures are swapped for lossless PNG (single-picture decode, win=1).
+  wantsLosslessNow() {
+    return this.mode === 'diff' || (this.zoom !== 'fit' && +this.zoom >= 2);
+  },
+  scheduleLossless() {
+    clearTimeout(this.losslessTimer);
+    this.losslessAbort?.abort();
+    if (!$('#lossless')?.checked || this.playing) return;
+    const token = this.token;
+    this.losslessTimer = setTimeout(async () => {
+      const controller = (this.losslessAbort = new AbortController());
+      const results = await Promise.all(['a', 'b'].map(async (side) => {
+        const n = this.frameFor(side);
+        if (!this.src[side] || n == null || this.info[side]?.format === 'lossless') return null;
+        try {
+          return {side, frame: await FrameSource.fetch({...this.spec(side, n, 'png'), single: true}, controller.signal)};
+        } catch {
+          return null;
+        }
+      }));
+      if (token !== this.token || controller.signal.aborted || this.playing) return;
+      let changed = false;
+      for (const result of results)
+        if (result) {
+          this.images[result.side] = result.frame.bitmap;
+          this.info[result.side] = result.frame.info;
+          changed = true;
+        }
+      if (changed) {
+        this.render();
+        this.renderInfo();
+      }
+    }, this.wantsLosslessNow() ? 0 : 350);
+  },
+  // Keep up to 4 requests per side in flight for the next 8 pictures in the direction of travel; a change of
+  // direction or a jump aborts them.
+  prefetch(current, direction) {
+    for (const side of ['a', 'b']) {
+      if (!this.src[side]) continue;
+      const state = (this.prefetchState[side] ||= {controller: null, direction: 0, anchor: current});
+      if (state.controller && (state.direction !== direction || Math.abs(current - state.anchor) > 8)) {
+        state.controller.abort();
+        state.controller = null;
+      }
+      if (!state.controller) state.controller = new AbortController();
+      state.direction = direction;
+      state.anchor = current;
+      const signal = state.controller.signal;
+      const queue = [];
+      for (let k = 1; k <= 8; k++) {
+        const n = this.frameFor(side, current + direction * k);
+        if (n != null && !FrameSource.peek(this.spec(side, n))) queue.push(n);
+      }
+      state.active ||= 0;
+      const next = () => {
+        while (state.active < 4 && queue.length && !signal.aborted) {
+          const n = queue.shift();
+          state.active++;
+          FrameSource.fetch(this.spec(side, n), signal)
+            .catch(() => {})
+            .finally(() => {
+              state.active--;
+              next();
+            });
+        }
+      };
+      next();
     }
-    return value;
   },
   async go(n) {
     const m = this.master();
     if (!m) return;
+    const previous = this.n;
     this.n = Math.max(0, Math.min(n, this.timelineMax()));
+    const direction = this.n < previous ? -1 : 1;
     this.renderGopMaps();
     $('#frame-n').value = this.n;
     $('#scrub').value = this.n;
     this.showTime();
     const token = ++this.token;
-    this.message('Decoding…');
+    clearTimeout(this.losslessTimer);
+    this.losslessAbort?.abort();
+    const lossless = $('#lossless')?.checked && !this.playing;
     const tasks = ['a', 'b'].map(async (side) => {
       const fn = this.frameFor(side);
-      if (!this.src[side]) {
-        return {side, bitmap: null, info: null};
-      }
-      if (fn == null) {
-        return {side, bitmap: null, info: {error: 'out of range'}};
-      }
+      if (!this.src[side]) return {side, bitmap: null, info: null};
+      if (fn == null) return {side, bitmap: null, info: {error: 'out of range'}};
       try {
-        const f = await this.fetchFrame(side, fn);
+        // A lossless picture already fetched for this frame is shown directly.
+        const f = (lossless && FrameSource.peek(this.spec(side, fn, 'png'))) || (await this.fetchFrame(side, fn));
         return {side, bitmap: f.bitmap, info: f.info};
       } catch (e) {
         return {side, bitmap: null, info: {n: fn, error: e.message}};
       }
     });
+    const slow = setTimeout(() => token === this.token && this.message('Decoding…'), 150);
     const pair = await Promise.all(tasks);
+    clearTimeout(slow);
     if (token !== this.token) return;
     for (const frame of pair) {
       this.images[frame.side] = frame.bitmap;
@@ -4178,17 +4496,8 @@ const Insp = {
     this.message('');
     this.render();
     this.renderInfo();
-    const generation = this.prefetchGeneration = (this.prefetchGeneration || 0) + 1;
-    const current = this.n;
-    (async () => {
-      for (let ahead = 1; ahead <= 3; ahead++) {
-        if (generation !== this.prefetchGeneration || this.n !== current) return;
-        await Promise.all(['a', 'b'].map(side => {
-          const source = this.src[side], frame = current + ahead + this.offsets[side];
-          return source && frame >= 0 && frame < source.index.count ? this.fetchFrame(side, frame).catch(() => {}) : null;
-        }));
-      }
-    })();
+    this.prefetch(this.n, direction);
+    this.scheduleLossless();
   },
   gopOf(side, f) {
     const g = this.src[side].gops,
@@ -4309,7 +4618,7 @@ const Insp = {
       if (i.error)
         return `<span class="${cls}">${side.toUpperCase()}</span> frame ${i.n ?? '—'}: <span style="color:#f08a7d">${esc(i.error)}</span>`;
       const seg = s.index.segment_starts.filter((x) => x <= i.n).length - 1;
-      return `<span class="${cls}"><b>${side.toUpperCase()}</b></span> <b>${esc(this.titleOf(side))}</b> · frame <b>${i.n}</b>/${s.index.count - 1} · picture type ${ptype(i, s)} · ${fmtSec(i.t)} · PTS ${i.pts} · ${fmtBytes(i.size)}<br>${esc(i.interlace || '')}${i.deinterlacer && i.deinterlacer !== 'off' ? ` · deinterlaced with ${esc(i.deinterlacer)}` : ''} · checksum ${esc(i.checksum || '')} · segment ${seg}${i.exact === false ? ' · <span style="color:#f08a7d">not exact</span>' : ''}${i.reference_warning ? '<br><span style="color:#f08a7d">Decoder reported reference/concealment warnings in the preceding decode history.</span>' : ''}${i.n < (s.index.key?.[0] ?? 0) ? `<br><span style="color:#f08a7d">Before the first keyframe (frame ${s.index.key[0]}): the capture starts mid-GOP, references are missing and the picture is incomplete.</span>` : ''}`;
+      return `<span class="${cls}"><b>${side.toUpperCase()}</b></span> <b>${esc(this.titleOf(side))}</b> · frame <b>${i.n}</b>/${s.index.count - 1}${i.format ? ` · <span class="img-format ${i.format === 'lossless' ? 'lossless' : ''}" title="${i.format === 'lossless' ? 'Lossless PNG of the decoded picture' : 'JPEG (quality 2, 4:4:4) while moving; lossless follows when the view settles'}">${i.format}</span>` : ''}${this.offsetMap?.target === side ? ' · <span title="The offset follows the per-frame alignment map">mapped</span>' : ''} · picture type ${ptype(i, s)} · ${fmtSec(i.t)} · PTS ${i.pts} · ${fmtBytes(i.size)}<br>${esc(i.interlace || '')}${i.deinterlacer && i.deinterlacer !== 'off' ? ` · deinterlaced with ${esc(i.deinterlacer)}` : ''} · checksum ${esc(i.checksum || '')} · segment ${seg}${i.exact === false ? ' · <span style="color:#f08a7d">not exact</span>' : ''}${i.reference_warning ? '<br><span style="color:#f08a7d">Decoder reported reference/concealment warnings in the preceding decode history.</span>' : ''}${i.n < (s.index.key?.[0] ?? 0) ? `<br><span style="color:#f08a7d">Before the first keyframe (frame ${s.index.key[0]}): the capture starts mid-GOP, references are missing and the picture is incomplete.</span>` : ''}`;
     };
     $('#info-a').innerHTML = line('a', 'a');
     $('#info-b').innerHTML = line('b', 'b');
@@ -4365,7 +4674,7 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
     const show = $('#badges').checked,
       mode = this.mode;
     for (const side of ['a', 'b']) {
-      const el = $('#badge-' + side),
+      const el = this.stage.badge(side),
         i = this.info[side],
         s = this.src[side];
       const visible =
@@ -4460,118 +4769,17 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
     return { a: this.images.a, b: this.images.b };
   },
   dims(img) {
-    return img
-      ? [img.videoWidth || img.width, img.videoHeight || img.height]
-      : [0, 0];
+    return FrameStage.dims(img);
   },
   render() {
-    const { a, b } = this.sources(),
-      c = this.canvas,
-      x = this.ctx;
-    const [aw, ah] = this.dims(a),
-      [bw, bh] = this.dims(b);
-    const W = aw || bw,
-      H = ah || bh;
-    if (!W || !H) {
-      c.width = c.height = 0;
-      if (!this.master())
-        this.message('Choose a video source for A and optionally B.');
-      return;
-    }
-    const mode =
-      !b && this.mode !== 'a' ? 'a' : !a && this.mode !== 'b' ? 'b' : this.mode;
-    const cw = mode === 'sbs' ? W * 2 : W;
-    if (c.width !== cw || c.height !== H) {
-      c.width = cw;
-      c.height = H;
-    }
-    x.save();
-    x.globalCompositeOperation = 'source-over';
-    x.globalAlpha = 1;
-    x.fillStyle = '#000';
-    x.fillRect(0, 0, cw, H);
-    const drawB = (sx, sy, sw, sh, dx, dy, dw, dh) =>
-      x.drawImage(
-        b,
-        (sx * bw) / W,
-        (sy * bh) / H,
-        (sw * bw) / W,
-        (sh * bh) / H,
-        dx,
-        dy,
-        dw,
-        dh,
-      );
-    if (mode === 'a') x.drawImage(a, 0, 0, W, H);
-    else if (mode === 'b') drawB(0, 0, W, H, 0, 0, W, H);
-    else if (mode === 'sbs') {
-      x.drawImage(a, 0, 0, W, H);
-      drawB(0, 0, W, H, W, 0, W, H);
-    } else if (mode === 'split') {
-      const s = Math.round(W * this.split);
-      x.drawImage(a, 0, 0, W, H);
-      if (s < W) drawB(s, 0, W - s, H, s, 0, W - s, H);
-      this.divider(s, H);
-    } else if (mode === 'overlay') {
-      x.drawImage(a, 0, 0, W, H);
-      x.globalAlpha = this.opacity;
-      drawB(0, 0, W, H, 0, 0, W, H);
-    } else if (mode === 'diff') {
-      x.drawImage(a, 0, 0, W, H);
-      x.globalCompositeOperation = 'difference';
-      drawB(0, 0, W, H, 0, 0, W, H);
-      x.globalCompositeOperation = 'source-over';
-      if (this.gain > 1) {
-        const d = x.getImageData(0, 0, W, H),
-          p = d.data,
-          g = this.gain;
-        for (let i = 0; i < p.length; i += 4) {
-          p[i] = p[i] * g;
-          p[i + 1] = p[i + 1] * g;
-          p[i + 2] = p[i + 2] * g;
-        }
-        x.putImageData(d, 0, 0);
-      }
-    } else if (mode === 'butterfly') {
-      const half = Math.floor(W / 2),
-        sx = Math.max(
-          0,
-          Math.min(Math.round(W * this.split - half / 2), W - half),
-        );
-      x.drawImage(a, sx, 0, half, H, 0, 0, half, H);
-      x.save();
-      x.translate(W, 0);
-      x.scale(-1, 1);
-      drawB(sx, 0, half, H, 0, 0, W - half, H);
-      x.restore();
-      this.divider(half, H);
-    }
-    x.restore();
-    this.fit();
+    const {a, b} = this.sources();
+    if (!this.stage.draw(a, b) && !this.master()) this.message('Choose a video source for A and optionally B.');
   },
   divider(xpos, H) {
-    const x = this.ctx;
-    x.save();
-    x.globalAlpha = 0.85;
-    x.fillStyle = '#20a98a';
-    x.fillRect(xpos, 0, 1, H);
-    x.restore();
+    this.stage.divider(xpos, H);
   },
   fit() {
-    const c = this.canvas,
-      wrap = $('#stage-wrap');
-    if (!c.width) return;
-    let scale;
-    if (this.zoom === 'fit')
-      scale = Math.min(
-        (wrap.clientWidth - 4) / c.width,
-        (wrap.clientHeight - 4) / c.height,
-      );
-    else scale = +this.zoom;
-    c.style.width = Math.round(c.width * scale) + 'px';
-    c.style.height = Math.round(c.height * scale) + 'px';
-    c.classList.toggle('pixelated', scale >= 2);
-    wrap.classList.toggle('zoomed', this.zoom !== 'fit');
+    this.stage.fit();
   },
 
   step(what) {
@@ -4605,14 +4813,44 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
     if (this.playing) return this.stop();
     const m = this.master();
     if (!m) return;
-    const request = this.playRequest = (this.playRequest || 0) + 1;
-    const ready = await this.ensureProxies();
-    if (request !== this.playRequest) return;
+    const request = (this.playRequest = (this.playRequest || 0) + 1);
     this.playing = true;
+    clearTimeout(this.losslessTimer);
+    this.losslessAbort?.abort();
     $('#play-btn').textContent = '❚❚';
+    const ready = await this.ensureProxies();
+    if (request !== this.playRequest || !this.playing) return;
     if (ready) return this.playVideo();
+    if (ready === null) {
+      // The proxy failed: frame-by-frame playback.
+      this.playKind = 'frames';
+      return this.playFrames();
+    }
+    // Proxies are being built: show progress and start real-time playback when they are complete.
+    this.playKind = 'preparing';
+    this.renderPreparing();
+  },
+  playFramesNow() {
+    if (!this.playing || this.playKind !== 'preparing') return;
     this.playKind = 'frames';
+    $('#play-btn').textContent = '❚❚';
     this.playFrames();
+  },
+  renderPreparing() {
+    const sides = ['a', 'b'].filter((s) => this.proxies[s]);
+    const progress = sides.length ? Math.min(...sides.map((s) => this.proxies[s].progress || 0)) : 0;
+    const percent = Math.round(progress * 100);
+    $('#play-btn').textContent = `${percent}%`;
+    $('#play-btn').title = 'Preparing playback; press to cancel';
+    this.message(`Preparing playback ${percent} %`);
+    $('#info-m').innerHTML = `Preparing playback ${percent} % · playback starts when it is ready. <a href="#" id="play-frames-now">Play frame by frame now</a>`;
+    $('#play-frames-now').onclick = (ev) => {
+      ev.preventDefault();
+      this.playFramesNow();
+    };
+  },
+  quality() {
+    return Number($('#proxy-width').value);
   },
   async ensureProxies() {
     const deint = $('#deint').value,
@@ -4628,7 +4866,7 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
             stream: this.src[s].stream,
             deint,
             parity,
-            width: Number($('#proxy-width').value),
+            width: this.quality(),
           }),
         }),
       ),
@@ -4636,13 +4874,11 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
     sides.forEach((s, i) => (this.proxies[s] = statuses[i]));
     if (statuses.every((x) => x.status === 'complete')) return true;
     const failed = statuses.find((x) => x.status === 'failed');
-    if (failed) toast('Proxy failed: ' + failed.error);
-    else {
-      toast(
-        'Building browser playback proxy in the background; frame-by-frame playback meanwhile.',
-      );
-      this.pollProxies();
+    if (failed) {
+      toast('Proxy failed: ' + failed.error + '; frame-by-frame playback');
+      return null;
     }
+    this.pollProxies();
     return false;
   },
   async pollProxies() {
@@ -4655,23 +4891,59 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
       this.proxies[s] = await api(
         '/api/media/proxy/' + this.proxies[s].key,
       ).catch(() => this.proxies[s]);
-    const p = pending
-      .map(
-        (s) =>
-          `${s.toUpperCase()} ${Math.round((this.proxies[s].progress || 0) * 100)}%`,
-      )
-      .join(' · ');
-    $('#info-m').innerHTML = `Playback proxy: ${esc(p)}`;
-    if (
-      ['a', 'b']
-        .filter((s) => this.proxies[s])
-        .every((s) => this.proxies[s].status === 'complete')
-    ) {
-      $('#info-m').innerHTML =
-        'Playback proxy ready — press ▶ for real-time synchronized playback.';
+    const sides = ['a', 'b'].filter((s) => this.proxies[s]);
+    if (sides.some((s) => this.proxies[s].status === 'failed')) {
+      toast('Proxy failed: ' + (sides.map((s) => this.proxies[s]).find((x) => x.status === 'failed').error || ''));
+      if (this.playKind === 'preparing') this.playFramesNow();
       return;
     }
+    if (sides.every((s) => this.proxies[s].status === 'complete')) {
+      if (this.playing && this.playKind === 'preparing') {
+        $('#info-m').innerHTML = '';
+        $('#play-btn').textContent = '❚❚';
+        $('#play-btn').title = 'Play / pause (Space)';
+        this.message('');
+        this.playVideo().catch((error) => {
+          this.stop();
+          toast(error.message);
+        });
+      } else
+        $('#info-m').innerHTML = 'Playback proxy ready — press ▶ for real-time synchronized playback.';
+      return;
+    }
+    if (this.playing && this.playKind === 'preparing') this.renderPreparing();
+    else
+      $('#info-m').innerHTML = `Playback proxy: ${esc(pending.map((s) => `${s.toUpperCase()} ${Math.round((this.proxies[s].progress || 0) * 100)}%`).join(' · '))}`;
     this.proxyTimer = setTimeout(() => this.pollProxies(), 1500);
+  },
+  // Two stalls within 30 s: suggest the next smaller playback size with the measured link rate.
+  async noteStall(sides, video) {
+    const now = performance.now();
+    this.stalls = (this.stalls || []).filter((t) => now - t < 30000);
+    this.stalls.push(now);
+    const options = [0, 1280, 960];
+    const current = options.indexOf(this.quality());
+    if (this.stalls.length < 2 || current < 0 || current === options.length - 1 || this.qualityHinted === this.quality()) return;
+    this.qualityHinted = this.quality();
+    let need = 0;
+    for (const side of sides) {
+      try {
+        const head = await fetch(video[side].currentSrc || video[side].src, {method: 'HEAD'});
+        const size = Number(head.headers.get('Content-Length') || 0);
+        if (size && video[side].duration) need += (size * 8) / video[side].duration;
+      } catch {}
+    }
+    const entries = performance.getEntriesByType('resource').filter((e) => e.name.includes('/media/proxy/') && e.transferSize && e.responseEnd > e.requestStart);
+    const bits = entries.reduce((t, e) => t + e.transferSize * 8, 0),
+      seconds = entries.reduce((t, e) => t + (e.responseEnd - e.requestStart) / 1000, 0);
+    const link = seconds ? bits / seconds : null;
+    const next = options[current + 1];
+    const label = next === 1280 ? '720p' : '540p';
+    $('#info-m').innerHTML = `Playback stalled twice in 30 s${link ? `: the link delivers ${fmtRate(link)}` : ''}${need ? `, ${sides.length > 1 ? 'A+B need' : 'this source needs'} ${fmtRate(need)}` : ''}. <button type="button" id="quality-down">Switch to ${label}</button>`;
+    $('#quality-down').onclick = () => {
+      $('#proxy-width').value = String(next);
+      $('#proxy-width').dispatchEvent(new Event('change'));
+    };
   },
   proxyTime(side, n) {
     const s = this.src[side],
@@ -4742,6 +5014,11 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
       sides = ['a', 'b'].filter((s) => this.src[s]);
     const video = { a: va, b: vb };
     const generation = this.videoGeneration = (this.videoGeneration || 0) + 1;
+    if (this.offsetMap) {
+      // Proxy playback keeps the constant offset of the current segment of the per-frame map.
+      const target = this.offsetMap.target, n = this.frameFor(target);
+      if (n != null) this.offsets[target] = n - this.n;
+    }
     this.pairedPlayback = sides.length === 2;
     if (this.pairedPlayback && sides.some(side => !video[side].requestVideoFrameCallback)) {
       this.pairedPlayback = false; this.playKind = 'frames'; return this.playFrames();
@@ -4782,17 +5059,36 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
       for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + .05 && v.buffered.end(i) >= v.currentTime) return v.buffered.end(i) - v.currentTime;
       return 0;
     };
+    const gate = PlayGate.create();
+    // Asked on every media event that can mean "enough data now" and on every animation frame while waiting:
+    // the first press of Play must start even when canplay already fired during the seek.
     const resume = async () => {
       if (resuming || sides.every(side => !video[side].paused)) return;
-      if (!this.playing || generation !== this.videoGeneration || sides.some(side => video[side].readyState < 3 || video[side].seeking)) return;
-      if (sides.some(side => bufferedAhead(video[side]) < Math.min(.75, Math.max(0, video[side].duration - video[side].currentTime - .05)))) return;
+      if (!this.playing || generation !== this.videoGeneration) return;
+      const decision = PlayGate.decide(gate, sides.map(side => ({
+        readyState: video[side].readyState, seeking: video[side].seeking, bufferedAhead: bufferedAhead(video[side]),
+        remaining: (video[side].duration || Infinity) - video[side].currentTime,
+      })), performance.now());
+      if (!decision.play) {
+        this.message(`Buffering… ${fmtNum(decision.have, 1)} s of ${fmtNum(decision.need, 2)} s`);
+        return;
+      }
       resuming = true;
-      try {await Promise.all(sides.map(side => video[side].play())); this.lastPairAt = performance.now();} catch (error) {this.stop(); toast(error.message);}
+      try {
+        await Promise.all(sides.map(side => video[side].play()));
+        this.lastPairAt = performance.now();
+        this.message('');
+      } catch (error) {this.stop(); toast(error.message);}
       finally {resuming = false;}
     };
+    this.resumePlayback = resume;
     for (const side of sides) {
-      video[side].onwaiting = () => {if (this.playing && generation === this.videoGeneration) sides.forEach(name => video[name].pause());};
-      video[side].oncanplay = resume;
+      video[side].onwaiting = () => {
+        if (!this.playing || generation !== this.videoGeneration) return;
+        if (this.pairedPlayback) sides.forEach(name => video[name].pause());
+        this.noteStall(sides, video);
+      };
+      video[side].oncanplay = video[side].oncanplaythrough = video[side].onprogress = video[side].onloadeddata = resume;
       if (this.pairedPlayback) {
         const present = (_, metadata) => {
           if (!this.playing || generation !== this.videoGeneration) return;
@@ -4815,7 +5111,8 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
       if (this.pairedPlayback) {
         if (sides.some(side => video[side].ended)) return this.stop();
         if (!this.resyncingPair) resume();
-        if (!this.resyncingPair && !va.paused && !vb.paused && !va.seeking && !vb.seeking && performance.now() - this.lastPairAt > 700 && va.readyState >= 3 && vb.readyState >= 3) {
+        // Re-synchronise only after 1.5 s without a matched pair while both play with data (not while buffering).
+        if (!this.resyncingPair && !va.paused && !vb.paused && !va.seeking && !vb.seeking && performance.now() - this.lastPairAt > 1500 && va.readyState >= 3 && vb.readyState >= 3) {
           this.resyncingPair = true;
           this.message('Buffering synchronized pair…');
           const frame = Math.max(this.n, Math.min(this.frameAt('a', va.currentTime) - this.offsets.a, this.frameAt('b', vb.currentTime) - this.offsets.b));
@@ -4831,6 +5128,7 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
         }
         requestAnimationFrame(loop); return;
       }
+      if (master.paused && !master.ended) resume();
       const side = this.masterSide();
       this.n = Math.max(
         0,
@@ -4850,24 +5148,22 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
     };
     requestAnimationFrame(loop);
   },
+  // Frame-by-frame playback: pictures come from the directional prefetch; the pace adapts to the delivery
+  // rate, which is shown.
   async playFrames() {
-    const m = this.master();
-    while (
-      this.playing &&
-      this.playKind === 'frames' &&
-      this.n < this.timelineMax()
-    ) {
+    let shown = 0,
+      since = performance.now();
+    while (this.playing && this.playKind === 'frames' && this.n < this.timelineMax()) {
       const started = performance.now();
       await this.go(this.n + 1);
-      await new Promise((r) =>
-        setTimeout(
-          r,
-          Math.max(
-            0,
-            1000 / this.pictureRate(this.masterSide()) - (performance.now() - started),
-          ),
-        ),
-      );
+      shown++;
+      const now = performance.now();
+      if (now - since >= 1000) {
+        $('#info-m').textContent = `Frame playback ${fmtNum((shown * 1000) / (now - since), 1)} fps (target ${fmtNum(this.pictureRate(this.masterSide()), 2)})`;
+        shown = 0;
+        since = now;
+      }
+      await new Promise((r) => setTimeout(r, Math.max(0, 1000 / this.pictureRate(this.masterSide()) - (performance.now() - started))));
     }
     if (this.playKind === 'frames') this.stop();
   },
@@ -4875,13 +5171,20 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
     this.playRequest = (this.playRequest || 0) + 1;
     this.videoGeneration = (this.videoGeneration || 0) + 1;
     const wasVideo = this.playKind === 'video';
+    const wasPreparing = this.playKind === 'preparing';
     this.playing = false;
     $('#play-btn').textContent = '▶';
+    $('#play-btn').title = 'Play / pause (Space)';
+    if (wasPreparing) {
+      this.message('');
+      $('#info-m').innerHTML = '';
+    }
     if (wasVideo) {
       $('#vid-a').pause();
       $('#vid-b').pause();
       const side = this.masterSide();
       this.playKind = null;
+      this.message('');
       if (this.src[side])
         this.go(
           this.frameAt(
@@ -4889,7 +5192,10 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
             (side === 'a' ? $('#vid-a') : $('#vid-b')).currentTime,
           ) - this.offsets[side],
         );
-    } else this.playKind = null;
+    } else {
+      this.playKind = null;
+      this.scheduleLossless();
+    }
   },
   async metrics() {
     if (!this.src.a || !this.src.b) return toast('Load both A and B');
@@ -4911,6 +5217,7 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
   },
   setMode(mode) {
     this.mode = mode;
+    if (mode === 'diff') this.scheduleLossless();
     $$('#mode-bar button').forEach((b) =>
       b.classList.toggle('active', b.dataset.mode === mode),
     );
@@ -4920,11 +5227,34 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
     );
     $('#opacity-ctl').classList.toggle('hidden', mode !== 'overlay');
     $('#gain-ctl').classList.toggle('hidden', mode !== 'diff');
-    this.canvas.style.cursor = ['split', 'butterfly'].includes(mode)
-      ? 'ew-resize'
-      : 'default';
     this.render();
     this.renderBadges();
+  },
+  // Auto-align v2 dialog: confidence, lag over time with events, constant offset or per-frame map.
+  renderAlignment(result) {
+    const confidence = result.confidence || (result.reliable ? 'high' : 'low');
+    const pill = `<span class="align-conf ${confidence}">${esc(confidence)} confidence</span>`;
+    const kpis = `<div class="kpis"><div class="kpi"><span>B minus A</span><strong>${result.offset_frames} frames</strong></div><div class="kpi"><span>Time offset</span><strong>${fmtNum(result.offset_seconds, 4)} s</strong></div><div class="kpi"><span>Similarity</span><strong>${result.similarity != null ? fmtNum(result.similarity * 100, 2) + '%' : '—'}</strong></div><div class="kpi"><span>Confidence</span><strong>${pill}</strong></div></div>`;
+    const runs = result.map || [];
+    let chart = '';
+    if (runs.length) {
+      const W = 560, H = 120, pad = 28;
+      const x0 = runs[0][0], x1 = Math.max(runs[runs.length - 1][1], x0 + 1);
+      const values = runs.map((r) => r[2]);
+      let lo = Math.min(...values), hi = Math.max(...values);
+      if (hi - lo < 4) {lo -= 2; hi += 2;}
+      const X = (v) => pad + ((v - x0) / (x1 - x0)) * (W - pad - 8), Y = (v) => H - 18 - ((v - lo) / (hi - lo)) * (H - 30);
+      const path = runs.map((r, i) => `${i ? 'L' : 'M'}${X(r[0]).toFixed(1)},${Y(r[2]).toFixed(1)}H${X(r[1] + 1).toFixed(1)}`).join('');
+      const marks = (result.events || []).map((e) => `<line x1="${X(e.output_frame).toFixed(1)}" x2="${X(e.output_frame).toFixed(1)}" y1="6" y2="${H - 18}" class="align-event ${esc(e.kind)}"><title>${esc(e.text)} (B frame ${e.output_frame})</title></line>`).join('');
+      chart = `<figure class="align-track"><figcaption>Offset (B minus A, frames) along B</figcaption><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Offset of B relative to A along the file">${marks}<path d="${path}" class="align-line"/><text x="2" y="${Y(hi) + 4}">${hi}</text><text x="2" y="${Y(lo) + 4}">${lo}</text><text x="${pad}" y="${H - 4}">B ${x0}</text><text x="${W - 8}" y="${H - 4}" text-anchor="end">${x1}</text></svg></figure>`;
+    }
+    const events = (result.events || []).length
+      ? `<div class="table-wrap"><table><thead><tr><th>B frame</th><th>Event</th></tr></thead><tbody>${result.events.map((e) => `<tr><td>${e.output_frame}</td><td>${esc(e.text)}</td></tr>`).join('')}</tbody></table></div>`
+      : '';
+    const segments = (result.segments || []).length > 1
+      ? `<p class="muted">${result.segments.length} segments; the constant offset uses the dominant one (${fmtNum((result.dominant_share || 0) * 100, 1)}% of the pictures).</p>`
+      : '';
+    $('#align-result').innerHTML = kpis + chart + segments + events;
   },
 };
 
@@ -4957,15 +5287,29 @@ $('#gain').onchange = (e) => {
 $('#zoom').onchange = (e) => {
   Insp.zoom = e.target.value;
   Insp.fit();
+  if (Insp.wantsLosslessNow()) Insp.scheduleLossless();
 };
 $('#deint').onchange = $('#parity').onchange = () => {
-  Insp.cache.clear();
+  FrameSource.clear();
   Insp.stop();
   Insp.proxies = { a: null, b: null };
   Insp.go(Insp.n);
 };
-$('#fmt').onchange = () => Insp.go(Insp.n);
-$('#proxy-width').onchange = () => {Insp.stop(); Insp.proxies = {a: null, b: null}; Insp.ensureProxies().catch(error=>toast(error.message));};
+$('#lossless').onchange = () => {
+  try { localStorage.setItem('si-insp-lossless', $('#lossless').checked ? '1' : '0'); } catch {}
+  Insp.scheduleLossless();
+};
+(() => {
+  // Playback quality: Original by default; the choice is remembered per browser.
+  let quality = null, lossless = null;
+  try { quality = localStorage.getItem('si-insp-quality'); lossless = localStorage.getItem('si-insp-lossless'); } catch {}
+  if (quality != null && [...$('#proxy-width').options].some((o) => o.value === quality)) $('#proxy-width').value = quality;
+  if (lossless != null) $('#lossless').checked = lossless === '1';
+})();
+$('#proxy-width').onchange = () => {
+  try { localStorage.setItem('si-insp-quality', $('#proxy-width').value); } catch {}
+  Insp.stop(); Insp.stalls = []; Insp.proxies = {a: null, b: null}; Insp.ensureProxies().catch(error=>toast(error.message));
+};
 $('#metrics-btn').onclick = () => Insp.metrics();
 $('#align-btn').onclick = () => {
   if (!Insp.src.a || !Insp.src.b) return toast('Load video A and B first');
@@ -4973,6 +5317,7 @@ $('#align-btn').onclick = () => {
   $('#align-status').textContent = '';
   $('#align-result').textContent = '';
   $('#align-apply').disabled = true;
+  $('#align-follow').disabled = true;
   $('#align-dialog').showModal();
 };
 $('#align-run').onclick = async () => {
@@ -4981,30 +5326,36 @@ $('#align-run').onclick = async () => {
   const expected = {a: a.path, b: b.path, as: a.stream, bs: b.stream, aCount: a.index.count, bCount: b.index.count};
   $('#align-run').disabled = true; $('#align-apply').disabled = true;
   try {
-    const job = await mediaJob('align', {...expected, search_s: Number($('#align-search').value)},
+    const job = await mediaJob('align', {...expected, search_s: Number($('#align-search').value), allow_rate_conversion: $('#align-convert').checked},
       state => {$('#align-status').textContent = `${state.status} · ${Math.round((state.progress || 0) * 100)}%`;},
       () => $('#align-dialog').open && generation === Insp.alignGeneration);
     if (!job) return;
     const result = job.result;
     Insp.alignment = {result, expected, sources: {a, b}};
     $('#align-status').textContent = result.reason;
-    $('#align-result').innerHTML = `<div class="kpis"><div class="kpi"><span>B minus A</span><strong>${result.offset_frames} frames</strong></div><div class="kpi"><span>Time offset</span><strong>${fmtNum(result.offset_seconds, 4)} s</strong></div><div class="kpi"><span>Similarity</span><strong>${fmtNum(result.similarity * 100, 2)}%</strong></div></div><div class="table-wrap"><table><thead><tr><th>A frame</th><th>Offset</th><th>Similarity</th></tr></thead><tbody>${result.confirmations.map(row => `<tr><td>${row.a_frame}</td><td>${row.offset_frames}</td><td>${fmtNum(row.similarity * 100, 2)}%</td></tr>`).join('')}</tbody></table></div>`;
-    $('#align-apply').disabled = !result.reliable;
+    Insp.renderAlignment(result);
+    const usable = result.reliable || result.confidence === 'medium';
+    $('#align-apply').disabled = !usable;
+    $('#align-follow').disabled = !usable || !(result.map || []).length || (result.map || []).length < 2;
   } catch (error) {$('#align-status').textContent = error.message;}
   finally {$('#align-run').disabled = false;}
 };
-$('#align-apply').onclick = async () => {
+const applyAlignment = async (follow) => {
   const match = Insp.alignment, a = Insp.src.a, b = Insp.src.b;
-  if (!match?.result.reliable || a !== match.sources.a || b !== match.sources.b || a?.path !== match.expected.a || b?.path !== match.expected.b || a.stream !== match.expected.as || b.stream !== match.expected.bs || a.index.count !== match.expected.aCount || b.index.count !== match.expected.bCount) return toast('Sources changed; run alignment again');
+  if (!(match?.result.reliable || match?.result.confidence === 'medium') || a !== match.sources.a || b !== match.sources.b || a?.path !== match.expected.a || b?.path !== match.expected.b || a.stream !== match.expected.as || b.stream !== match.expected.bs || a.index.count !== match.expected.aCount || b.index.count !== match.expected.bCount) return toast('Sources changed; run alignment again');
   const side = $('#align-target').value, lag = match.result.offset_frames;
   Insp.offsets[side] = side === 'b' ? Insp.offsets.a + lag : Insp.offsets.b - lag;
   $('#' + side + '-offset').value = Insp.offsets[side];
   Insp.stop(); Insp.updateRange();
+  Insp.offsetMap = follow ? {target: side, runs: match.result.map} : null;
   const first = Math.max(0, -Insp.offsets.a, -Insp.offsets.b);
   const last = Math.min(a.index.count - 1 - Insp.offsets.a, b.index.count - 1 - Insp.offsets.b);
   await Insp.go(Math.max(first, Math.min(Insp.n, last)));
-  $('#align-dialog').close(); toast(`Aligned: ${side.toUpperCase()} offset ${Insp.offsets[side]} frames`);
+  $('#align-dialog').close();
+  toast(follow ? `Aligned: ${side.toUpperCase()} follows the per-frame map (${match.result.map.length} segments)` : `Aligned: ${side.toUpperCase()} offset ${Insp.offsets[side]} frames`);
 };
+$('#align-apply').onclick = () => applyAlignment(false);
+$('#align-follow').onclick = () => applyAlignment(true);
 $$('[data-save]').forEach((b) => (b.onclick = () => Insp.save(b.dataset.save)));
 $('#badges').onchange = () => Insp.renderBadges();
 $('#play-btn').onclick = () => Insp.play().catch(error => {Insp.stop(); toast(error.message);});
@@ -5054,23 +5405,6 @@ window.addEventListener('resize', () => {
   drawAlarmChart();
   Insp.fit();
 });
-(() => {
-  let dragging = false;
-  const setSplit = (ev) => {
-    if (!['split', 'butterfly'].includes(Insp.mode)) return;
-    const r = Insp.canvas.getBoundingClientRect();
-    Insp.split = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
-    $('#split').value = Math.round(Insp.split * 100);
-    Insp.render();
-  };
-  Insp.canvas.addEventListener('pointerdown', (ev) => {
-    dragging = true;
-    Insp.canvas.setPointerCapture(ev.pointerId);
-    setSplit(ev);
-  });
-  Insp.canvas.addEventListener('pointermove', (ev) => dragging && setSplit(ev));
-  Insp.canvas.addEventListener('pointerup', () => (dragging = false));
-})();
 document.addEventListener('keydown', (ev) => {
   if (
     !$('#inspector').classList.contains('active') ||

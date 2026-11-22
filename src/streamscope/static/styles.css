@@ -1761,8 +1761,13 @@ label {
   cursor: ew-resize;
   image-rendering: auto;
 }
-#stage.pixelated {
+#stage.pixelated,
+.frame-canvas.pixelated {
   image-rendering: pixelated;
+}
+.frame-canvas {
+  display: block;
+  margin: auto;
 }
 .stage-msg {
   position: absolute;
@@ -2021,6 +2026,66 @@ tr.clickable:hover td {
 }
 .fbadge.b {
   border-left-color: #b5542a;
+}
+/* cycle 21: image format in the frame info, alignment v2 dialog */
+.img-format {
+  font: 600 11px/1.4 var(--mono);
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--chip-bg);
+  color: var(--muted);
+}
+.img-format.lossless {
+  background: var(--good-bg);
+  color: var(--green);
+}
+.align-conf {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.align-conf.high {
+  background: var(--good-bg);
+  color: var(--green);
+}
+.align-conf.medium {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+.align-conf.low {
+  background: var(--bad-bg);
+  color: var(--red);
+}
+.align-track {
+  margin: 10px 0;
+}
+.align-track figcaption {
+  font-size: 12px;
+  color: var(--muted);
+}
+.align-track svg {
+  width: 100%;
+  max-width: 560px;
+  height: auto;
+  display: block;
+}
+.align-track text {
+  font: 10px var(--mono);
+  fill: var(--chart-axis);
+}
+.align-line {
+  fill: none;
+  stroke: var(--blue);
+  stroke-width: 2;
+}
+.align-event {
+  stroke: var(--amber);
+  stroke-dasharray: 3 3;
+}
+.align-event.jump,
+.align-event.unmatched {
+  stroke: var(--red);
 }
 .legend {
   display: flex;

@@ -36,7 +36,9 @@ MAX_QUEUED = 40
 JOB_TIMEOUT_S = 12 * 3600
 CSV_COLUMNS = {"t": "output_time_s", "ref_t": "reference_time_s", "output_frame": "output_picture",
                "reference_frame": "reference_picture", "vmaf": "vmaf", "vmaf_neg": "vmaf_neg", "psnr_y": "psnr_y_db",
-               "psnr_cb": "psnr_cb_db", "psnr_cr": "psnr_cr_db", "ssim": "ssim", "ms_ssim": "ms_ssim"}
+               "psnr_cb": "psnr_cb_db", "psnr_cr": "psnr_cr_db", "ssim": "ssim", "ms_ssim": "ms_ssim",
+               "similarity": "alignment_similarity"}
+MAX_ANCHORS = 50
 
 
 def _ratio(value: Any) -> float | None:
@@ -84,6 +86,23 @@ def probe(path: Path) -> dict[str, Any]:
     duration = (data.get("format") or {}).get("duration")
     return {"path": str(path), "name": path.name, "format": (data.get("format") or {}).get("format_name"),
             "duration": float(duration) if duration not in (None, "N/A") else None, "streams": streams}
+
+
+def _anchors(value: Any) -> list[dict[str, int]]:
+    """Manual alignment anchors: [{output_frame, reference_frame}] in native (as scored) picture numbers."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_ANCHORS:
+        raise ValueError(f"anchors must be a list of up to {MAX_ANCHORS} picture pairs")
+    result = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("each anchor needs output_frame and reference_frame")
+        pair = {key: item.get(key) for key in ("output_frame", "reference_frame")}
+        if any(type(v) is not int or v < 0 for v in pair.values()):
+            raise ValueError("anchor picture numbers must be whole numbers >= 0")
+        result.append(pair)
+    return sorted(result, key=lambda a: a["output_frame"])
 
 
 def _summary_line(result: dict[str, Any]) -> dict[str, Any]:
@@ -216,6 +235,10 @@ class PqJobs:
         extended = data.get("extended", False)
         if type(extended) is not bool:
             raise ValueError("extended must be true or false")
+        convert = data.get("allow_rate_conversion", False)
+        if type(convert) is not bool:
+            raise ValueError("allow_rate_conversion must be true or false")
+        anchors = _anchors(data.get("anchors"))
         created = []
         with self.lock:
             if sum(job["status"] in ("queued", "running") for job in self.jobs.values()) + len(outputs) > MAX_QUEUED:
@@ -223,7 +246,8 @@ class PqJobs:
             for output in outputs:
                 job = {"id": f"{int(time.time())}-{uuid.uuid4().hex[:8]}", "status": "queued", "progress": 0.0,
                        "created": time.time(), "reference": reference, "output": output, "model": model,
-                       "max_duration_s": duration, "manual_offset_s": offset, "extended": extended}
+                       "max_duration_s": duration, "manual_offset_s": offset, "extended": extended,
+                       "allow_rate_conversion": convert, "anchors": anchors}
                 self.jobs[job["id"]] = job
                 self._save(job)
                 created.append(job)
@@ -303,6 +327,8 @@ class PqJobs:
         params = {"reference": job["reference"], "output": job["output"], "model": job["model"],
                   "max_duration_s": job["max_duration_s"], "manual_offset_s": job["manual_offset_s"],
                   "extended": job.get("extended", False),
+                  "allow_rate_conversion": job.get("allow_rate_conversion", False),
+                  "anchors": job.get("anchors") or [], "cache_dir": str(self.cache_dir),
                   "threads": self.threads, "work_dir": str(work)}
         tail: deque[str] = deque(maxlen=12)
         try:
