@@ -2,11 +2,11 @@
 # Assemble the web-ui Kaniko build context from the git baseline commit (never from the working tree;
 # ./src is only read via `git archive`). app.js and the other static files are copied unchanged.
 # Usage: [BASELINE=<commit>] services/web-ui/prepare-context.sh [OUT_DIR]   (default OUT: build-context/web-ui)
-# BASELINE is the git commit whose src/streamscope/static is shipped. It defaults to eabaa42 (monolith 0.17.2); run this on a commit
+# BASELINE is the git commit whose src/streamscope/static is shipped. It defaults to 8c5349c (monolith 0.17.2); run this on a commit
 # that contains the UI you want to release (1.1.0 needs the theme/icon commit, 1.2.0 the email form commit d4a0425; the old 1eab3b9 baseline has none of it).
 # The resolved short sha is written into the build copy of the Dockerfile (ARG BASELINE) and the image label.
 set -euo pipefail
-BASELINE="${BASELINE:-eabaa42}"
+BASELINE="${BASELINE:-8c5349c}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 OUT="${1:-$ROOT/build-context/web-ui}"
 git -C "$ROOT" cat-file -e "${BASELINE}^{commit}" || { echo "baseline $BASELINE not found" >&2; exit 1; }
