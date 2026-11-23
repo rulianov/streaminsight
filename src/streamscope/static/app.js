@@ -5062,10 +5062,11 @@ class FrameStage {
     this.canvas.addEventListener('pointermove', (ev) => dragging && setSplit(ev));
     this.canvas.addEventListener('pointerup', () => (dragging = false));
   }
-  message(text) {
+  message(text, busy = false) {
     if (!this.msg) return;
     this.msg.textContent = text || '';
     this.msg.style.display = text ? 'block' : 'none';
+    this.msg.classList.toggle('busy', !!text && busy); // centred and larger: visible on a tall empty stage
   }
   badge(side) {
     return this.root.querySelector(`.fbadge[data-side="${side}"]`);
@@ -5333,11 +5334,34 @@ const Insp = {
       toast(e.message);
     }
   },
+  // Sides whose frame index is being fetched: the first opening of a file (or after a cache-key change or a cache
+  // clean) reads the whole file, about 10 s per 100 MiB; the stage says so instead of staying blank.
+  loading: {},
+  loadingText() {
+    const now = Date.now();
+    const parts = Object.entries(this.loading)
+      .filter(([, at]) => at)
+      .map(([side, at]) => `${side.toUpperCase()} ${Math.round((now - at) / 1000)} s`);
+    return parts.length
+      ? `Indexing frames (${parts.join(', ')})… The first opening of a file reads it completely; later openings are instant.`
+      : '';
+  },
   async loadStream(side, path, stream) {
-    this.message('Indexing frames…');
-    const index = await api(
-      `/api/media/index?path=${encodeURIComponent(path)}&stream=${stream}`,
-    );
+    this.loading[side] = Date.now();
+    const tick = () => this.message(this.loadingText(), true);
+    tick();
+    clearInterval(this.loadingTimer);
+    this.loadingTimer = setInterval(tick, 1000);
+    let index;
+    try {
+      index = await api(
+        `/api/media/index?path=${encodeURIComponent(path)}&stream=${stream}`,
+      );
+    } finally {
+      this.loading[side] = null;
+      if (!this.loadingText()) clearInterval(this.loadingTimer);
+      this.message(this.loadingText(), true);
+    }
     this.src[side] = {
       path,
       stream,
@@ -6263,7 +6287,12 @@ ${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ?
       this.scheduleLossless();
     }
   },
+  stillLoading() {
+    const sides = ['a', 'b'].filter((s) => this.loading[s]).map((s) => s.toUpperCase());
+    return sides.length ? `${sides.join(' and ')} still indexing (first opening of the file); try again when the picture appears` : '';
+  },
   async metrics() {
+    if (this.stillLoading()) return toast(this.stillLoading());
     if (!this.src.a || !this.src.b) return toast('Load both A and B');
     const an = this.frameFor('a'),
       bn = this.frameFor('b');
@@ -6378,6 +6407,7 @@ $('#proxy-width').onchange = () => {
 };
 $('#metrics-btn').onclick = () => Insp.metrics();
 $('#align-btn').onclick = () => {
+  if (Insp.stillLoading()) return toast(Insp.stillLoading());
   if (!Insp.src.a || !Insp.src.b) return toast('Load video A and B first');
   Insp.stop(); Insp.alignment = null;
   $('#align-status').textContent = '';

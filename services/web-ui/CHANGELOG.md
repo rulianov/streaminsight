@@ -1,7 +1,8 @@
 # Changelog
 
 ## 1.4.1
-- Static UI of monolith 0.17.1: an input card recording a triggered capture shows "■ Stop & disarm" (the Disarm button was hidden while recording, so a re-arming trigger could not be stopped). Chart 0.2.3.
+- Static UI of monolith 0.17.2. Video Inspector: while a file's frame index is built (first opening, about 10 s per 100 MiB) the stage shows "Indexing frames (A 12 s)…" centred (it sat at the bottom edge of a tall empty stage and looked like nothing happened); Auto-align and PSNR/SSIM say the side is still indexing instead of "load A and B".
+- Capture: an input card recording a triggered capture shows "■ Stop & disarm" (the Disarm button was hidden while recording, so a re-arming trigger could not be stopped). Chart 0.2.3.
 
 ## 1.4.0
 - Static UI of monolith 0.17.0: Admin > Maintenance "Media cache" card, Health cache row "Manage" link (cycle 24). Chart 0.2.2.
