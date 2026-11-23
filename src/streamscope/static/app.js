@@ -1294,6 +1294,7 @@ async function cardAction(id, act) {
       });
       toast('Trigger disarmed');
       await refresh();
+      setTimeout(refresh, 1000); // a status request already in flight during the click returned the armed state
     }
     if (act === 'edit')
       await openStreamDialog(state.streams.find((x) => x.id === id));
@@ -6853,7 +6854,9 @@ setInterval(() => {
   renderStale();
 }, 1000);
 setInterval(() => {
-  if (!document.hidden && !Insp.playing) refresh();
+  // playback in the Video Inspector pauses the poll only while the Inspector is shown: a video left playing there
+  // used to freeze every other view (an input card kept showing ARMED after Disarm)
+  if (!document.hidden && !(Insp.playing && $('#inspector').classList.contains('active'))) refresh();
 }, 5000);
 setInterval(refreshThumbnails, 1000);
 Insp.setMode('split');

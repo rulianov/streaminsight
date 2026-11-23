@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.3 (chart 0.2.3)
+- Baseline monolith 0.17.3: the unmodified `ProcessWorker` updates its snapshot when a trigger is disarmed or a recording stopped, and ignores a receiver state taken before that command (the source state kept showing the trigger armed after a successful disarm). No probe-worker code change; 153 tests pass.
+
 ## 1.3.2 (chart 0.2.2)
 - Baseline moved to monolith 0.17.2 (0.17.1 + a UI-only inspector change): a re-arming capture trigger waits its "wait between captures" after the END of the previous capture (it counted from the start, so a capture longer than the wait re-fired at once on a recurring alarm and the input never stopped recording). No probe-worker code change; 153 tests pass against the new baseline.
 

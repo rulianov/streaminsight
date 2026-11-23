@@ -223,6 +223,9 @@ class ProcessWorker(threading.Thread):
         self.described_path: str | None = None
         self.telemetry_error = ""
         self.rpc_active = False
+        # time.time() of the last recording/trigger command answered by the receiver: a state snapshot taken before it
+        # (in flight on the telemetry pipe) must not bring back the armed trigger or the recording it replaced
+        self.control_at = 0.0
         self.snapshot = {
             **_public(config),
             "status": "starting",
@@ -383,7 +386,12 @@ class ProcessWorker(threading.Thread):
     def _event(self, kind, args, kwargs, acknowledge=True):
         if kind == "state":
             with self.lock:
-                self.snapshot = args[0]
+                state = args[0]
+                taken = state.get("snapshot_at")
+                if taken is not None and taken < self.control_at:
+                    state = {**state, "recording": self.snapshot.get("recording"),
+                             "trigger": self.snapshot.get("trigger")}
+                self.snapshot = state
             self._describe_trigger_recording(args[0].get("recording"))
         elif kind == "analyze":
             analysis_id = self.on_recording_done(Path(args[0]))
@@ -437,23 +445,30 @@ class ProcessWorker(threading.Thread):
     def capture(self):
         return self._call("capture")
 
+    def _controlled(self, **fields) -> None:
+        with self.lock:
+            self.snapshot = {**self.snapshot, **fields}
+            self.control_at = time.time()
+
     def start_recording(self, *args, **kwargs):
         result = self._call("start_recording", *args, **kwargs)
-        with self.lock:
-            self.snapshot = {**self.snapshot, "recording": result}
+        self._controlled(recording=result)
         return result
 
     def stop_recording(self):
-        return self._call("stop_recording")
+        result = self._call("stop_recording")
+        self._controlled(recording=None)
+        return result
 
     def arm_trigger(self, spec):
         result = self._call("arm_trigger", spec)
-        with self.lock:
-            self.snapshot = {**self.snapshot, "trigger": result}
+        self._controlled(trigger=result)
         return result
 
     def disarm_trigger(self):
-        return self._call("disarm_trigger")
+        result = self._call("disarm_trigger")
+        self._controlled(trigger=result)  # None: the card shows the input disarmed on the very next status request
+        return result
 
     def bitrate_history(self, seconds):
         return self._call("bitrate_history", seconds)
