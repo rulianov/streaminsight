@@ -5397,8 +5397,8 @@ const Insp = {
     this.ensureProxies().catch(error => toast(error.message));
     CachePin.refresh();
   },
-  message(text) {
-    this.stage.message(text);
+  message(text, busy = false) {
+    this.stage.message(text, busy);
   },
   deintParams() {
     return `deint=${$('#deint').value}&parity=${$('#parity').value}`;
