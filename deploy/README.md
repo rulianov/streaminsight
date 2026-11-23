@@ -194,9 +194,9 @@ Needs legacy-core and the Gateway from cycle 0 (the new route sits beside the le
 ```bash
 aws ecr create-repository --repository-name streaminsight/web-ui --image-tag-mutability IMMUTABLE --region us-east-1
 BASELINE=7a24218 services/web-ui/prepare-context.sh   # static/* from that commit, byte-identical (1.0.0 used 1eab3b9, 1.1.0 b9bad56, 1.2.0 d4a0425)
-deploy/kaniko/build.sh web-ui build-context/web-ui 1.4.1-e12a41f
+deploy/kaniko/build.sh web-ui build-context/web-ui 1.4.2-c7a9cbc
 helm upgrade --install web-ui deploy/web-ui -n streaminsight-staging \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/web-ui --set image.tag=1.4.1-e12a41f --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/web-ui --set image.tag=1.4.2-c7a9cbc --wait   # pass the chart's exactPaths (UI icon files); do not use --reuse-values from 1.0.0
 tests/cycle1/run-all.sh
 ```
 
@@ -670,11 +670,11 @@ deploy/platform/install.sh                     # namespaces, PriorityClass, CRDs
 deploy/kaniko/create-aws-secret.sh             # Secret kaniko-aws from the local aws profile
 deploy/kaniko/build.sh si-media-base services/si-media-base 1.0.0
 BASELINE=7a24218 services/legacy-core/prepare-context.sh   # monolith 0.16.2; 0.15.0 was d4a0425, 0.14.1 b9bad56, 0.14.0 1eab3b9
-deploy/kaniko/build.sh legacy-core build-context/legacy-core 0.17.2-e12a41f \
+deploy/kaniko/build.sh legacy-core build-context/legacy-core 0.17.3-c7a9cbc \
   --build-arg BASE_IMAGE=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base:1.0.0
 kubectl -n streaminsight-ingest create secret generic legacy-core-config --from-file=config.json=<copy of production config>
 helm upgrade --install legacy-core deploy/legacy-core -n streaminsight-ingest \
-  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-core --set image.tag=0.17.2-e12a41f \
+  --set image.repository=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-core --set image.tag=0.17.3-c7a9cbc \
   --set config.existingSecret=legacy-core-config
 LEGACY_IMAGE=<legacy-core ref> tests/cycle0/run-all.sh
 ```
