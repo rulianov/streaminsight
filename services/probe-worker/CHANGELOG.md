@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.2 (chart 0.2.2)
+- Baseline moved to monolith 0.17.1: a re-arming capture trigger waits its "wait between captures" after the END of the previous capture (it counted from the start, so a capture longer than the wait re-fired at once on a recurring alarm and the input never stopped recording). No probe-worker code change; 153 tests pass against the new baseline.
+
 ## 1.3.1 (chart 0.2.1)
 - Tests only: the three tests that signal the receiver or the probe process (`ProcessTests`, `CrashAndStopTests.test_receiver_crash_...`,
   `InactiveAndOutageTests.test_inactive_probe_...`) skip when signals are refused (default AppArmor profile, `tests/sigprobe.py`)

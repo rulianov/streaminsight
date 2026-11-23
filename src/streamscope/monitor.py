@@ -1627,6 +1627,9 @@ class StreamWorker(threading.Thread):
             "pre_roll_bytes": recording.get("buffered_bytes", 0),
         }
         self.last_recording, self.last_recorder = info, recorder
+        trigger = self.trigger
+        if trigger and info["kind"] == "trigger":
+            trigger["last_end"] = info["ended"]
 
         def analyze() -> None:  # runs on the writer thread once the file is complete
             if recording["analyze"] and self.on_recording_done and recording["bytes"]:
@@ -1847,6 +1850,7 @@ class StreamWorker(threading.Thread):
             "armed_at": time.time(),
             "fired": 0,
             "last_fire": 0.0,
+            "last_end": 0.0,
         }
         return self.trigger_state()
 
@@ -1862,7 +1866,9 @@ class StreamWorker(threading.Thread):
         if not trigger or self.recording:
             return
         now = time.time()
-        if now - trigger["last_fire"] < trigger["cooldown_s"]:
+        # the wait between captures counts from the end of the previous capture (it used to count from its start, so
+        # any capture longer than the wait re-fired at once on a recurring alarm and the input never left recording)
+        if now - max(trigger["last_fire"], trigger.get("last_end", 0.0)) < trigger["cooldown_s"]:
             return
         reason = None
         if kind == "scte35":

@@ -510,12 +510,39 @@ class TriggerTests(unittest.TestCase):
         self.worker._maybe_trigger("alarm", "PACKET_LOSS", 1)  # inside the cooldown
         self.assertIsNone(self.worker.recording)
         self.worker.trigger["last_fire"] -= 31
+        self.worker.trigger["last_end"] -= 31
         self.worker._maybe_trigger("alarm", "PACKET_LOSS", 1)
         self.assertIsNotNone(self.worker.recording)
         self.assertEqual(self.worker.trigger["fired"], 2)
         self.assertIsNotNone(self.worker.trigger)  # stays armed
         self.finish()
         self.assertIsNone(self.worker.disarm_trigger())
+
+    def test_rearm_waits_after_the_end_of_a_long_capture(self) -> None:
+        # a capture longer than the wait used to re-fire at once on a recurring alarm (the wait counted from its start)
+        self.worker.arm_trigger({"packet_loss": True, "rearm": True, "cooldown_s": 60, "pre_s": 5, "post_s": 60,
+                                 "analyze": False})
+        self.worker._maybe_trigger("alarm", "PACKET_LOSS", 1)
+        self.worker.trigger["last_fire"] -= 90  # the capture ran 90 s, longer than the 60 s wait
+        self.finish()
+        self.assertGreater(self.worker.trigger["last_end"], 0)
+        self.worker._maybe_trigger("alarm", "PACKET_LOSS", 1)
+        self.assertIsNone(self.worker.recording)  # waits 60 s after the end
+        self.worker.trigger["last_end"] -= 61
+        self.worker._maybe_trigger("alarm", "PACKET_LOSS", 1)
+        self.assertIsNotNone(self.worker.recording)
+        self.assertEqual(self.worker.trigger["fired"], 2)
+
+    def test_stop_and_disarm_ends_a_rearming_trigger(self) -> None:
+        # the card's "Stop & disarm": disarm while the triggered capture records, then stop; no further capture
+        self.worker.arm_trigger({"packet_loss": True, "rearm": True, "cooldown_s": 0, "pre_s": 5, "analyze": False})
+        self.worker._maybe_trigger("alarm", "PACKET_LOSS", 1)
+        self.assertIsNotNone(self.worker.recording)
+        self.assertIsNone(self.worker.disarm_trigger())
+        self.finish()
+        self.worker._maybe_trigger("alarm", "PACKET_LOSS", 1)
+        self.assertIsNone(self.worker.recording)
+        self.assertIsNone(self.worker.trigger)
 
     def test_loss_alarm_names_monitor_side_drops(self) -> None:
         previous = self.worker.analyzer.snapshot()

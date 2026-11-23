@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.1
+- Static UI of monolith 0.17.1: an input card recording a triggered capture shows "■ Stop & disarm" (the Disarm button was hidden while recording, so a re-arming trigger could not be stopped). Chart 0.2.3.
+
 ## 1.4.0
 - Static UI of monolith 0.17.0: Admin > Maintenance "Media cache" card, Health cache row "Manage" link (cycle 24). Chart 0.2.2.
 

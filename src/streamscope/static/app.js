@@ -688,7 +688,7 @@ function streamCard(s) {
       ? `<div class="stream-thumb live-thumb"><img data-thumb="${esc(s.id)}" alt="Live frame from ${esc(s.name)}"${previewUrl ? ` src="${esc(previewUrl)}" class="ready"` : ''}></div>`
       : `<div class="stream-thumb no-thumb"><span class="thumb-glyph">TS</span><span>${esc(service.reason || 'Preview available for single-program feeds')}</span></div>`;
   const recLine = rec
-    ? `<div class="rec-line"><span class="rec-dot"></span>REC ${fmtSec(rec.elapsed_s).slice(0, 8)}${rec.duration_s ? ' / ' + fmtSec(rec.duration_s).slice(0, 8) : ' (until stopped)'} · ${fmtBytes(rec.bytes)}${rec.kind === 'trigger' ? ` · triggered by ${esc(rec.trigger_reason)}` : ''}
+    ? `<div class="rec-line"><span class="rec-dot"></span>REC ${fmtSec(rec.elapsed_s).slice(0, 8)}${rec.duration_s ? ' / ' + fmtSec(rec.duration_s).slice(0, 8) : ' (until stopped)'} · ${fmtBytes(rec.bytes)}${rec.kind === 'trigger' ? ` · triggered by ${esc(rec.trigger_reason)}` : ''}${trg?.rearm ? ` · trigger stays armed (fired ${trg.fired}×, waits ${fmtNum(trg.cooldown_s, 0)} s after each capture)` : ''}
 ${rec.duration_s ? `<progress max="${rec.duration_s}" value="${rec.elapsed_s}"></progress>` : ''}</div>`
     : trg
       ? `<div class="rec-line armed"><span class="arm-dot"></span>ARMED: ${esc(triggerText(trg))}${trg.fired ? ` · fired ${trg.fired}×` : ''}${trg.last_error ? `<span class="err"> · ${esc(trg.last_error)}</span>` : ''}</div>`
@@ -705,7 +705,7 @@ ${thumb}<div class="stream-card-main"><div class="stream-title"><div><button cla
 ${s.error && s.status !== 'running' ? `<div class="rec-line"><span class="err">${esc(s.error)}</span></div>` : ''}${problemLines(s)}${activeAlarmChips(s)}
 <div class="metrics">${cell('TS bitrate', fmtRate(m.bitrate_bps || 0))}${cell('Lost pkts/s', fmtNum(m.mlr_pps ?? 0, 1), m.mlr_pps > 0)}${cell(cc.label, cc.value, cc.warn, cc.title)}</div>
 <div class="metrics" style="margin-top:-14px">${ipCell('MDI DF', n.df_ms != null ? fmtNum(n.df_ms, 1) + ' ms' : null, n.df_ms > netLimit('df_ms', s))}${ipCell('PCR jitter', n.pcr_oj_ms != null ? fmtNum(n.pcr_oj_ms, 2) + ' ms' : null, n.pcr_oj_ms > netLimit('pcr_oj_ms', s))}${ipCell('IAT jitter', n.iat_jitter_ms != null ? fmtNum(n.iat_jitter_ms, 2) + ' ms' : null, false)}</div>
-${srtChip(s)}${recLine}<div class="card-actions"><button data-act="details">Details</button><button data-act="graph">Graph</button>${rec ? '<button data-act="stop" class="danger">■ Stop recording</button>' : '<button data-act="capture">Capture…</button>'}${trg && !rec ? '<button data-act="disarm">Disarm</button>' : ''}<button data-act="edit">Edit</button><button data-act="disable" title="Stop monitoring this input but keep its settings">Disable</button><button data-act="delete" title="Delete input">×</button></div></div></article>`;
+${srtChip(s)}${recLine}<div class="card-actions"><button data-act="details">Details</button><button data-act="graph">Graph</button>${rec ? '<button data-act="stop" class="danger">■ Stop recording</button>' : '<button data-act="capture">Capture…</button>'}${trg ? (rec ? '<button data-act="stop-disarm" class="danger" title="Stop this recording and disarm the trigger: no further captures">■ Stop &amp; disarm</button>' : '<button data-act="disarm">Disarm</button>') : ''}<button data-act="edit">Edit</button><button data-act="disable" title="Stop monitoring this input but keep its settings">Disable</button><button data-act="delete" title="Delete input">×</button></div></div></article>`;
 }
 const fmtDur = (s) =>
   s >= 120 ? `${+(s / 60).toFixed(1)} min` : `${+(+s).toFixed(1)} s`;
@@ -1315,14 +1315,22 @@ async function cardAction(id, act) {
       toast(`${s?.name || id} ${act === 'enable' ? 'enabled' : 'disabled'}`);
       await refresh();
     }
-    if (act === 'stop') {
+    if (act === 'stop-disarm') {
+      // disarm first: an armed re-arming trigger would otherwise start the next capture on the next alarm
+      await api('/api/capture/trigger', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stream_id: id }),
+      });
+    }
+    if (act === 'stop' || act === 'stop-disarm') {
       const r = await api('/api/capture/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stream_id: id }),
       });
       toast(
-        `Recording saved: ${r.name} (${fmtBytes(r.bytes)})${r.analysis_id ? `; analysis #${r.analysis_id} started` : ''}`,
+        `Recording saved: ${r.name} (${fmtBytes(r.bytes)})${r.analysis_id ? `; analysis #${r.analysis_id} started` : ''}${act === 'stop-disarm' ? '; trigger disarmed' : ''}`,
       );
       await refresh();
       await loadFiles();
