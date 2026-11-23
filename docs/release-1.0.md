@@ -180,3 +180,28 @@ Built by Kaniko from commit `7d187c7` (tags `<version>-7d187c7`), BASELINE `d8d1
 | media-ingest-smb | (media-ingest 0.1.0) | 1.0.0 | media-ingest-smb: 1.0.0-7d187c7 | sha256:090c009f18689d39cb39f6fc1475af2e26e0c5d3fb1ca2d025a637690daaf340 |
 
 Known issue in notification-service 1.2.1-7d187c7 (not fixed here, code/Dockerfile): `api/openapi.yaml` still says `info.version: 1.2.0` (test_contracts fails against VERSION 1.2.1), and the Dockerfile does not copy `tools/`, so `tests/test_vendored.py::test_the_generator_reproduces_the_file` errors in the image (health-service copies `tools`). Neither affects runtime.
+
+## Release 1.3 (2026-11-23): media-cache cleaning (cycle 24), capture-trigger stop fix, inspector indexing status
+
+Lab monolith: 0.17.0 (2026-11-22 21:12 UTC), 0.17.1 (05:15 UTC), 0.17.2 (05:30 UTC); backups in `/tsanalyser/backups/streamscope-before-0.17.{0,1,2}-*`.
+Kaniko builds, base `si-media-base@sha256:653a128d...` (pass `--build-arg BASE_IMAGE=...si-media-base@sha256:653a128d...` for legacy-core:
+its default `si-media-base:latest` is pulled from Docker Hub and fails). Nothing deployed to the cluster.
+
+| Component | Chart | App | Image tag | Digest | In-image tests |
+|---|---|---|---|---|---|
+| legacy-core | 0.1.4 | 0.17.2 | legacy-core: 0.17.2-e12a41f | sha256:294561609f1f68d7d4f0d8d3c250b8035a910db56ae5b83bcdbd70e2079d5ffc | see note |
+| web-ui | 0.2.3 | 1.4.1 | web-ui: 1.4.1-e12a41f | sha256:1d09e4a57ca1a9fcd15e69ef0b4b6d1222312b8ed31663fc0046dfac537d1bfc | nginx -t OK |
+| probe-worker | 0.2.2 | 1.3.2 | probe-worker: 1.3.2-e12a41f | sha256:bd52ed53c6c9f62f914294052f21aeaa51d0b04b4b2b75833fff561300d1d03d | 151 pass, 2 skip |
+| media-inspector | 0.3.0 | 1.2.0 | media-inspector: 1.2.0-bf11292 | sha256:6a958000de175460675a59ee83e0fc8fd72df92dec484bd943597e9e66416b72 | 84 pass, 10 skip |
+| media-batch | 0.3.0 | 1.2.0 | media-batch: 1.2.0-bf11292 | sha256:5eb028bad8f0bb8edb0a74a65a0a8b6ae167aaaf6e5c5134eb6b95b2e2cf1d1a | 61 pass, 6 skip |
+| pq-service | 0.3.0 | 1.2.0 | pq-service: 1.2.0-bf11292 | sha256:1531bdac4b5c36a3ef3df899427f83555c3174fe0dfbf1b070f37a3d7d5c1c35 | 60 pass, 29 skip |
+| health-service | 0.3.0 | 1.2.0 | health-service: 1.2.0-bf11292 | sha256:d30b7fb7e2e3faa7e2b9a49d6f1b0e33c994ae8712295c8176f8dabbf1a61660 | 111 pass, 63 skip |
+| notification-service | 0.3.2 | 1.2.2 | notification-service: 1.2.2-bf11292 | sha256:6bda9e1c84bf36a4f009797cb64c6dcc1f899592689560936f333d061c6eb6c4 | 53 pass, 154 skip |
+
+Superseded, kept in ECR: legacy-core 0.17.0-bf11292 (sha256:5dd658d0...), web-ui 1.4.0-bf11292 (sha256:78648674...).
+Skips are PostgreSQL-scratch tests (no `*_TEST_DB_URL` in the pod) and signal tests under AppArmor.
+
+legacy-core note: the image runs the whole monolith test tree, which includes tests that need repo files not in the image
+(`services/`, `docs/`, `packaging/`), signals (AppArmor), or `mount`; identical failure set in 0.17.0 and 0.17.2. Real items:
+`test_inputs` brand assertion was stale (fixed in the tree after e12a41f, test only); `cycle22.test_rollup.test_lock_held_briefly`
+is timing-sensitive on a busy node (0.34 s vs 0.05 s).

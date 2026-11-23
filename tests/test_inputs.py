@@ -726,7 +726,7 @@ class InputEditTests(unittest.TestCase):
             status, body = request("GET", "/")
             self.assertEqual(status, 200)
             self.assertIn(b"<title>StreamInsight</title>", body)
-            self.assertIn(b"<strong>StreamInsight</strong", body)
+            self.assertIn(b"<h1 class=\"brand-name\">StreamInsight</h1", body)
             self.assertNotIn(b"StreamScope", body)
             status, body = request("GET", "/app.js")
             self.assertEqual(status, 200)
