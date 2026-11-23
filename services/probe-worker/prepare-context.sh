@@ -8,7 +8,7 @@
 set -euo pipefail
 BENCH=0
 if [ "${1:-}" = "--bench" ]; then BENCH=1; shift; fi
-BASELINE="${BASELINE:-5991e0f}"
+BASELINE="${BASELINE:-eabaa42}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SVC="$ROOT/services/probe-worker"
 if [ "$BENCH" = 1 ]; then OUT="${1:-$ROOT/build-context/probe-worker-bench}"; else OUT="${1:-$ROOT/build-context/probe-worker}"; fi
