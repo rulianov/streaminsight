@@ -17,6 +17,7 @@ from typing import Any, Callable, Iterable, Sequence
 
 import numpy as np
 
+from . import mpts
 from .reporting import render as r
 from .reporting.render.model import clean_text, local_dt
 
@@ -255,7 +256,24 @@ def _format(side: dict[str, Any]) -> str:
     fps = f" {rate / (2 if interlaced else 1):.3f} fps" if isinstance(rate, (int, float)) and rate else ""
     parts = [f"{side.get('width')}x{side.get('height')}{'i' if interlaced else 'p'}{fps}", side.get("codec") or "",
              side.get("pix_fmt") or ""]
-    return " ".join(p for p in parts if p)
+    text = " ".join(p for p in parts if p)
+    selection = side.get("selection")
+    if selection:  # MPTS side (cycle 26)
+        extra = [mpts.label(selection)]
+        if selection.get("video_pid") is not None:
+            extra.append(f"video PID {selection['video_pid']} (0x{selection['video_pid']:04X})")
+        if selection.get("audio_pid") is not None:
+            extra.append(f"audio PID {selection['audio_pid']}")
+        if side.get("video_bitrate_kbps") is not None:
+            extra.append(f"video {side['video_bitrate_kbps']:.0f} kbps")
+        text = " · ".join(p for p in [text, *extra] if p)
+    return text
+
+
+def _named(name: str, side: dict[str, Any], doc_side: dict[str, Any]) -> str:
+    """Side name with the service of an MPTS side appended (`encode · service 202 "Enc"`)."""
+    tag = mpts.label(side.get("selection") or doc_side.get("selection"))
+    return f"{name} · {tag}" if tag else name
 
 
 def _merge_meta(live: dict[str, Any] | None, snapshot: dict[str, Any] | None) -> dict[str, Any]:
@@ -299,13 +317,17 @@ def build_model(entries: Sequence[tuple[dict[str, Any], dict[str, Any]]],
                 size = None
         duration = out_side.get("duration")
         bitrate = size * 8 / duration / 1000 if size and duration else None
+        if out_side.get("program_bitrate_kbps") is not None:  # MPTS: the file holds every service (cycle 26)
+            bitrate = out_side["program_bitrate_kbps"]
         frames = result.get("frames") or {}
         job = {
             "index": index, "id": doc["id"], "batch": doc.get("batch") or doc["id"],
             "batch_name": doc.get("batch_name") or "",
-            "name": out_meta.get("title") or _stem(doc["output"]["name"]), "file": doc["output"]["name"],
+            "name": _named(out_meta.get("title") or _stem(doc["output"]["name"]), out_side, doc["output"]),
+            "file": doc["output"]["name"],
             "path": out_path, "meta": out_meta, "side": out_side,
-            "reference": {"name": ref_meta.get("title") or _stem(doc["reference"]["name"]),
+            "reference": {"name": _named(ref_meta.get("title") or _stem(doc["reference"]["name"]), ref_side,
+                                         doc["reference"]),
                           "file": doc["reference"]["name"], "path": ref_path, "meta": ref_meta, "side": ref_side},
             "model": result.get("model") or doc.get("model"), "model_label": result.get("model_label") or "",
             "summary": result.get("summary") or {}, "frames": frames, "alignment": result.get("alignment") or {},
@@ -314,7 +336,8 @@ def build_model(entries: Sequence[tuple[dict[str, Any], dict[str, Any]]],
             "pictures": len(frames.get("output_frame") or []), "doc": doc, "result": result,
         }
         jobs.append(job)
-        groups.setdefault(ref_path, []).append(index - 1)
+        ref_stream = ref_side.get("index", doc["reference"].get("stream"))
+        groups.setdefault((ref_path, ref_stream), []).append(index - 1)
     if not jobs:
         raise ValueError("choose at least one comparison")
     names = [j["name"] for j in jobs]
@@ -490,7 +513,7 @@ def metadata_table(model: dict[str, Any], fields: Sequence[str], jobs: Sequence[
     for i in (jobs if jobs is not None else range(len(model["jobs"]))):
         job = model["jobs"][i]
         for side, item in (("Reference", job["reference"]), (f"Encode {job['index']}", job)):
-            key = (side == "Reference", item["path"])
+            key = (side == "Reference", item["path"], (item["side"] or {}).get("index"))
             if key in seen:
                 continue
             seen.add(key)
@@ -776,6 +799,14 @@ def _method(model, template, section, ctx) -> list[Any]:
             ("Bitrate", "Output file size divided by output duration (all streams)."),
             ("Alignment", "Output pictures are paired with reference pictures by content (framealign v2); "
                           "missing or repeated pictures are re-synchronised and listed as events.")]
+    services = list(dict.fromkeys(f"{side} {mpts.label(sel)} of {file}" for j in model["jobs"]
+                                  for side, sel, file in (("reference", j["reference"]["side"].get("selection"),
+                                                           j["reference"]["file"]),
+                                                          ("output", j["side"].get("selection"), j["file"])) if sel))
+    if services:
+        pairs.append(("Services compared", "; ".join(services)))
+        defs = [(term, text + (" For a service of a multi-program stream: the bytes of that service's PIDs divided by "
+                               "the file duration." if term == "Bitrate" else "")) for term, text in defs]
     return [r.table(r.kv_table("Method", pairs, value_label="Setting"), ctx["tz"]), r.definitions(defs)]
 
 

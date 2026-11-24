@@ -1429,12 +1429,19 @@
               <label
                 >File<select name="reference" id="pq-reference"></select
               ></label>
+              <label id="pq-ref-service-wrap" class="hidden"
+                >Service<select name="ref_service" id="pq-ref-service"></select
+              ></label>
               <p class="muted-text pq-ref-info" id="pq-ref-info"></p>
               <details class="pq-adv">
-                <summary>Stream and scan</summary>
+                <summary id="pq-ref-adv-sum">Stream and scan</summary>
                 <div class="field-row">
                   <label
-                    >Video stream<select name="ref_stream" id="pq-ref-stream"></select
+                    ><span id="pq-ref-stream-label">Video stream</span
+                    ><select name="ref_stream" id="pq-ref-stream"></select
+                  ></label>
+                  <label id="pq-ref-audio-wrap" class="hidden"
+                    >Audio PID (label only)<select name="ref_audio" id="pq-ref-audio"></select
                   ></label>
                   <label
                     >Scan<select name="ref_scan" id="pq-ref-scan">

@@ -36,6 +36,16 @@ worst-segment thumbnails), `PQ_REPORTS_MAX_BYTES` (5 GiB), `PQ_MAX_REPORTS` (200
 Comparison sets (cycle 20 W4): `PUT /api/pq/batches/{batch}` `{name}`, `DELETE /api/pq/batches/{batch}`, and the
 internal in-use check `GET /v1/in-use?path=` -> `{in_use, reason, jobs}` (media-catalog `CAT_INUSE_URLS`).
 
+MPTS (cycle 26, [`docs/cycle26-pq-mpts.md`](../../docs/cycle26-pq-mpts.md)): all logic is in the baseline (`streamscope.mpts`, `pq_jobs`), so the
+routes are unchanged and only gain optional fields (additive; an unknown request key is ignored, as before):
+
+| Route | Change |
+|---|---|
+| `GET /api/pq/probe?path=` | adds `streams[].pid/program`, `mpts`, `probe` (`default`/`deep`), `programs[]` (service_id, name, provider, pmt_pid, pcr_pid, video, audio), `audio[]` |
+| `POST /api/pq/jobs` | each side (`reference`, `outputs[]`) accepts `program` (service_id), `video_pid`, `audio_pid` (label only) and an echoed `selection`; precedence video_pid > program > stream. An MPTS with several video services and no choice is refused (400, the message lists the services). SPTS and non-TS bodies behave as before |
+| `GET /api/pq/jobs`, `/{id}` | a side carries `selection` (stored in the `doc` jsonb; no migration) only for MPTS files or when the client chose a service/PID; results add `selection`, `program_bitrate_kbps`, `video_bitrate_kbps`; `summary.service` |
+| `GET /api/pq/jobs/{id}/csv` | file name gets `-s<service_id>` / `-pid<pid>` for MPTS sides |
+
 ## Tests (offline)
 
 ```bash
