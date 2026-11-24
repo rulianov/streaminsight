@@ -205,3 +205,24 @@ legacy-core note: the image runs the whole monolith test tree, which includes te
 (`services/`, `docs/`, `packaging/`), signals (AppArmor), or `mount`; identical failure set in 0.17.0 and 0.17.2. Real items:
 `test_inputs` brand assertion was stale (fixed in the tree after e12a41f, test only); `cycle22.test_rollup.test_lock_held_briefly`
 is timing-sensitive on a busy node (0.34 s vs 0.05 s).
+
+## Release 1.4 (2026-11-24): PES timing table (cycle 25), PQ MPTS service/PID selection (cycle 26)
+
+Lab monolith: 0.18.0 (2026-11-24 ~06:40 UTC); backup `/tsanalyser/backups/streamscope-before-0.18.0-*` (config.json, pip freeze); release dir `/tsanalyser/streaminsight-0180-release/` (wheel sha256 79c5b897...). Rollback: reinstall `/tsanalyser/streaminsight-0173-release/streamscope-0.17.3-py3-none-any.whl`.
+Designs: `docs/cycle25-pts-dts-analysis.md`, `docs/cycle26-pq-mpts.md`; implementation notes `docs/cycle25-implementation.md`, `docs/cycle26-implementation.md`. BASELINE 59a07b5 for all seven services below
+(ts-analysis moved from d8d1c6d, so cluster analyses now use analyzer_version 6). Kaniko builds as in Release 1.3 (legacy-core needs the `BASE_IMAGE` build arg). Nothing deployed to the cluster; cluster test T12 of cycle 26 not run.
+
+| Component | Chart | App | Image tag | Digest | In-image tests |
+|---|---|---|---|---|---|
+| legacy-core | 0.1.6 | 0.18.0 | legacy-core: 0.18.0-59a07b5 | sha256:58847669edf188b59a4b4adfca6c06bbe43d404a37c26de893f7de4155df9591 | 746 pass, 31 env-only failures (see Release 1.3 note) |
+| web-ui | 0.2.5 | 1.5.0 | web-ui: 1.5.0-59a07b5 | sha256:708efce78c457a409cfa9dd4b5b670da5573579201e62cd13dd5acae10bb4a73 | nginx -t OK |
+| ts-analysis | 0.4.0 | 1.4.0 | ts-analysis: 1.4.0-59a07b5 | sha256:f97ddfedba4f3e1491f9fd2d05ae42fdb24be9c3b4696fca8ed6fff11453a0bc | 107 pass, 7 skip |
+| probe-worker | 0.2.4 | 1.3.4 | probe-worker: 1.3.4-59a07b5 | sha256:5a9a8fa6ac3b38573157bc75de493fc10f8f848b8ede40aa08144bb89dbf80fb | 151 pass, 2 skip |
+| pq-service | 0.4.0 | 1.3.0 | pq-service: 1.3.0-59a07b5 | sha256:671a3fc18a062657de54f9f0f2353a12e840da0fabff0995c65cc5ba57e2ba22 | 68 pass, 25 skip |
+| media-inspector | 0.4.0 | 1.3.0 | media-inspector: 1.3.0-59a07b5 | sha256:db937319bff8f2365c921578c80bdf5cff3496891e1e12651f792946fd7befbf | 88 pass, 9 skip |
+| media-batch | 0.3.1 | 1.2.1 | media-batch: 1.2.1-59a07b5 | sha256:a0af38455287170cac13182e5c0fda3e98ee8009535e319216941fa43be00e35 | 66 pass, 3 skip |
+
+Not rebuilt (unchanged baseline code): health-service 1.2.0-bf11292, notification-service 1.2.2-bf11292. Previous images stay in ECR for rollback (tags are immutable).
+Notes: the TS frame cache key gains `map-pid` (frames re-decode once after the upgrade); offline analyses report `analyzer_version` 6 (decode-lead checks use the interpolated STC);
+new endpoint `GET /api/analysis/{id}/pes-table?pid=`; `/api/pq/probe` gains `programs`/`mpts`/`pid`; `POST /api/pq/jobs` sides accept `program`, `video_pid`, `audio_pid`.
+Lab test file `uploads/test-mpts-2svc.ts` (2 services, made with ffmpeg from existing uploads) is for MPTS checks.
