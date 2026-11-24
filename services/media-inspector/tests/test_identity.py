@@ -38,7 +38,8 @@ BASELINE_DIGESTS = {
     "ApiHandler._request_json": ("e1bbfdbb4d6864f414793c999792fe26a508ead785b8a92ec476fc1c4409a762", A._request_json),
     "ApiHandler._query": ("353ab1b1719ac60f7bdede9e2dad75f028a1542c78c8f470ff6b8ddf0dea0dbc", A._query),
     "IndexCache.get": ("29f193341064459b44294477e094d03ef49f5b785c19ed4cbb0a4f159f766d69", app.IndexCache.get),
-    "media.probe": ("66d846cbbac52f264f0861109cf05385cf8383b8ee2e01a9a8ea9c5f6f0ab957", media.probe),
+    # cycle 26: probe_raw (deeper probe for dense MPTS), pid/program on streams
+    "media.probe": ("7d4c7f8b03aef3d931535afd3f91efdb58904e814b6b4cf4083ab8d517ab8338", media.probe),
     "media._file_key": ("66ba9bd66b0fb03914bedd9241d0b201b4c81c4b9e81abc8838d4be18a978e15", media._file_key),
     # cycle 21 W2: version parameter (index v7; keys keep KEY_INDEX_VERSION 6)
     "media._index_key": ("8cf70f694052b82a8cfec22bd83bb26ec94b19a0c98b86816d12314abd134aaf", media._index_key),
@@ -48,7 +49,7 @@ BASELINE_DIGESTS = {
     "ProxyManager.request": ("a150c2091d4d6f71348fa0f7acbad2f16006348a1537a939bd78a7ba2aeb09f9", media.ProxyManager.request),
     "ProxyManager.status": ("1bee20033a84ce341b355b6f4db8d56f3b82679911276d57aa3da32ea2dc2f9b", media.ProxyManager.status),
     "ProxyManager.path_for": ("264dce49df3de6b056e99529b1c719dc50c33cf7a64a716b31efc3f9b708f24e", media.ProxyManager.path_for),
-    "ProxyManager._build": ("7511e3bbd36f02b3a920254466aba7882338c9022d88ff26a5c1e8eb93b3c3fa", media.ProxyManager._build),
+    "ProxyManager._build": ("86c9fb424243f8a6d644b9208ddb33a9e67a8abb7d19cba423fe4a2ee2bb6630", media.ProxyManager._build),
     # cycle 21 W2 + W9: PQ references/outputs/inbox (Files supplies settings["pq_dir"] from MI_PQ_DIR)
     "MonitorManager.resolve_media": ("09af9404fb529de69173a9a4ca5620c5194da4e49f99e704a8068026e42bad43", MonitorManager.resolve_media),
 }
