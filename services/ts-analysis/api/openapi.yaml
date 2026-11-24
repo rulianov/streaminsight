@@ -29,7 +29,25 @@ paths:
     get:
       summary: One analysis ({id, ts, path, status, result, error, capture}); ids below 1,000,000 are forwarded to legacy-core
       parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      description: >
+        Since 1.4.0 (analyzer_version 6) result.pes_table carries a per-PID summary; the compressed row data of each PID
+        (pes_table.pids[pid].data.blob) is NOT part of this answer (only data.encoding and data.raw_bytes): fetch the rows
+        with /api/analysis/{id}/pes-table.
       responses: {"200": {description: ok}, "404": {description: '{"error":"not found"}'}, "502": {description: legacy-core unavailable}}
+  /api/analysis/{id}/pes-table:
+    get:
+      summary: PES timing table (PTS, DTS, STC, picture type or audio frames per PES) of one PID of a finished analysis (1.4.0)
+      description: >
+        Columns as JSON arrays of equal length (n, packet, pkts, bytes, pts, dts, stc, t, f, and type/st/aus/dec/disp for video or
+        frames/samples for audio) plus codes {row position: [timing code]} and meta (the pes_table.pids[pid] summary without data).
+        Gzipped when the client accepts it; Cache-Control no-store. Ids below 1,000,000 are forwarded to legacy-core.
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}},
+                   {name: pid, in: query, required: true, description: "decimal or 0x hex", schema: {type: string}}]
+      responses:
+        "200": {description: "{pid, kind, meta, columns, codes}"}
+        "400": {description: '{"error": "pid must be an integer"}'}
+        "404": {description: '{"error": "not found"} or {"error": "no PES table for this analysis; re-analyze the file"} (older analysis, or the PID has no table)'}
+        "502": {description: legacy-core unavailable}
   /api/analysis/{id}/psi.xml:
     get:
       parameters: [{name: id, in: path, required: true, schema: {type: integer}}, {name: mode, in: query, schema: {type: string}},

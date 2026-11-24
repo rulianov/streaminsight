@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.0 (draft, cycle 25; the main session sets the version, chart appVersion and BASELINE)
+- New `GET /api/analysis/{id}/pes-table?pid=N`: the PES timing table (PTS, DTS, STC, picture type or audio frames per PES) of one PID.
+  Own ids run the inherited monolith method `_pes_table`; ids below the base are forwarded to legacy-core. The branch sits before the
+  generic detail branch (otherwise `int("pes-table")` answers 400). Errors: 400 pid not an integer, 404 no table (older analysis), no
+  such PID or no such analysis.
+- `GET /api/analysis/{id}` strips the compressed row blobs (`pestable.public_result`); everything else is unchanged.
+- The BASELINE moves from d8d1c6d (monolith 0.16.0) to the cycle 25 commit (monolith 0.18.0): analyses run by this service now use
+  analyzer_version 6 (offline DTS-PCR lead checks on the interpolated STC, the new PES checks, the table), plus the 0.17.x fixes.
+  Identity pins re-reviewed (`do_GET` and `do_POST` digests changed outside the analysis branches; new pins `_pes_table`,
+  `pestable.public_result`, `pestable.table`). Counts of BUFFER_* issues in new analyses can differ slightly from old ones.
+- OpenAPI: the new path, and the note on the stripped blobs. Tests: routes (own, legacy forwarded, errors), blob stripping, parity of the
+  child-process analysis with the monolith's `analyze_file` (tables and timing issues equal).
+
 ## 1.3.1 (chart 0.3.1)
 - Fix: `POST /api/analyze` (and `POST /v1/analyses`) answered 400 `{"error": "'database'"}` for every path outside the media roots. The
   monolith 0.16 `resolve_media` checks PQ folders for such paths and reads `settings["pq_dir"]`, falling back to `settings["database"]`,

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import media, psi_export, spreadsheets
+from . import media, pestable, psi_export, spreadsheets
 from .monitor import MonitorManager, clean_capture_meta, network_interfaces
 from .media_jobs import MediaJobs
 from .mediacache import MediaCache
@@ -296,8 +296,12 @@ class ApiHandler(BaseHTTPRequestHandler):
                 ("/psi.xml", "/psi.bin")
             ):
                 self._psi_export(path, query)
+            elif path.startswith("/api/analysis/") and path.endswith("/pes-table"):
+                self._pes_table(path, query)
             elif path.startswith("/api/analysis/"):
                 item = self.manager.store.analysis(int(path.rsplit("/", 1)[-1]))
+                if item and item.get("result"):
+                    item = {**item, "result": pestable.public_result(item["result"])}
                 self._json(item or {"error": "not found"}, 200 if item else 404)
             elif path.startswith("/api/streams/") and path.endswith("/pidstats"):
                 seconds = max(10, min(int(query.get("seconds", 900)), 3600))
@@ -930,6 +934,24 @@ class ApiHandler(BaseHTTPRequestHandler):
         }
 
     # ------------------------------------------------------------ media
+    def _pes_table(self, path: str, query: dict[str, str]) -> None:
+        """Cycle 25: the decoded PES timing table (PTS/DTS/STC per PES) of one PID of a stored analysis."""
+        try:
+            pid = int(query["pid"], 0)
+        except (KeyError, ValueError):
+            self._json({"error": "pid must be an integer"}, 400)
+            return
+        item = self.manager.store.analysis(int(path.split("/")[3]))
+        if not item:
+            self._json({"error": "not found"}, 404)
+            return
+        try:
+            self._json(pestable.table(item.get("result"), pid))
+        except KeyError as exc:
+            self._json({"error": exc.args[0]}, 404)
+        except ValueError as exc:
+            self._json({"error": str(exc)}, 400)
+
     def _psi_export(self, path: str, query: dict[str, str]) -> None:
         item = self.manager.store.analysis(int(path.split("/")[3]))
         sections = ((item or {}).get("result") or {}).get("sections")

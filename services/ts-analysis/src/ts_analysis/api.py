@@ -16,6 +16,7 @@ from http.server import ThreadingHTTPServer
 from typing import Any
 
 import psycopg
+from streamscope import pestable
 from streamscope.app import ApiHandler
 
 from . import events
@@ -142,10 +143,17 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                     self._psi_export(path, query)
                 else:
                     self._forward()
+            elif path.startswith("/api/analysis/") and path.endswith("/pes-table"):
+                if int(path.split("/")[3]) >= ctx.id_base or ctx.legacy is None:
+                    self._pes_table(path, query)
+                else:
+                    self._forward()
             elif path.startswith("/api/analysis/"):
                 analysis_id = int(path.rsplit("/", 1)[-1])
                 if analysis_id >= ctx.id_base or ctx.legacy is None:
                     item = ctx.adapter.analysis(analysis_id)
+                    if item and item.get("result"):
+                        item = {**item, "result": pestable.public_result(item["result"])}
                     self._json(item or {"error": "not found"}, 200 if item else 404)
                 else:
                     self._forward()

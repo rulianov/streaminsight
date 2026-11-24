@@ -12,9 +12,11 @@ from typing import Any, Callable, Iterable
 
 from .psi import (PTS_MASK, decode_scte35, mpeg_crc32, parse_pat, parse_pmt, parse_sdt, pts_seconds,
                   scte35_summary)
-from .bitstreams import Ac3Scanner, Ac4Scanner, Av1Scanner, JpegXsScanner, MpeghScanner, PesAssembler
+from .bitstreams import Ac3Scanner, Ac4Scanner, Av1Scanner, JpegXsScanner, MpeghScanner, PesAssembler, audio_frames
 from .netstats import NetworkStats
-from .timing import PCR_DISCONTINUITY_MS, PCR_DVB_INTERVAL_MS, PCR_REPETITION_LIMITS_MS, TimingDiagnostics
+from .pesbuild import join_access_units
+from .timing import (DTS_TIMEBASE_LIMIT_S, PCR_DISCONTINUITY_MS, PCR_DVB_INTERVAL_MS, PCR_MISSING_MIN_SPAN_S,
+                     PCR_REPETITION_LIMITS_MS, PES_ROW_CODES, TimingDiagnostics)
 
 __all__ = ["Alarm", "TsAnalyzer", "H264Scanner", "Mpeg2Scanner", "analyze_file", "decode_scte35",
            "iter_ts_packets", "mpeg_crc32", "strip_rtp"]
@@ -262,6 +264,8 @@ class TsAnalyzer:
         self.pcr_repetition_limit_ms = float(pcr_repetition_limit_ms)
         self.psi_profile = psi_profile
         self.timing = TimingDiagnostics({"PCR_REPETITION": self.pcr_repetition_limit_ms})
+        if keep_history:
+            self.timing.on_record = self._row_code
         # Analysis clock (s): follows the main PCR but is re-based across PCR jumps (flagged or not), so PSI and PTS
         # repetition checks never see a playout loop or splice as a missing table. stream_time() keeps raw positions.
         self.clock_s: float | None = None
@@ -308,6 +312,9 @@ class TsAnalyzer:
         self.pcr_over_40ms = 0
         self.recent_pcr_intervals: deque[float] = deque(maxlen=200)
         self.pcr_samples: list[tuple[int, int]] = []
+        self.pcr_samples_by_pid: dict[int, list[tuple[int, int]]] = defaultdict(list)   # offline: every PCR PID
+        self.row_codes: dict[tuple[int, int], list[str]] = defaultdict(list)           # offline: (pid, PUSI packet) -> codes
+        self._clocks: dict[int | None, StcClock | None] = {}
         self.pes_records: dict[int, list[list[Any]]] = defaultdict(list)
         self.pes_open: dict[int, list[Any]] = {}
         self._pcr_error_cache: list[tuple[int, int, float]] | None = None
@@ -439,7 +446,7 @@ class TsAnalyzer:
         payload_start = bool(packet[1] & 0x40)
         if pid in self.streams:
             if self.keep_history and self.streams[pid]["kind"] != "scte35":
-                self._pes_bytes(pid, index, len(payload), payload_start)
+                self._pes_bytes(pid, index, len(payload), payload_start, packet[5] if has_af else 0)
             if payload_start and payload[:3] == b"\x00\x00\x01" and len(payload) >= 14:
                 self._pes(pid, payload)
             if self.streams[pid]["kind"] != "scte35":
@@ -472,6 +479,8 @@ class TsAnalyzer:
         raw = packet[6:12]
         pcr = ((raw[0] << 25) | (raw[1] << 17) | (raw[2] << 9) | (raw[3] << 1) | (raw[4] >> 7)) * 300 + ((raw[4] & 1) << 8) + raw[5]
         main = self.pcr_pid is None or pid == self.pcr_pid
+        if self.keep_history:
+            self.pcr_samples_by_pid[pid].append((index, pcr))
         step = estimate = None  # 27 MHz ticks: PCR value step, and the elapsed time expected from the packet position
         gap_like = False
         if main and self.last_main_pcr and index > self.last_main_pcr[0]:
@@ -652,26 +661,51 @@ class TsAnalyzer:
         self.scte35.append(event)
 
     # ------------------------------------------------------------ PES
-    def _pes_bytes(self, pid: int, index: int, size: int, start: bool) -> None:
-        # [first packet, last packet, TS payload bytes, PTS, DTS]; one record per PES packet.
+    def _row_code(self, code: str, pid: int | None, packet: int) -> None:
+        if code in PES_ROW_CODES and pid is not None:
+            self.row_codes[(pid, packet)].append(code)
+
+    def _pes_bytes(self, pid: int, index: int, size: int, start: bool, af_flags: int = 0) -> None:
+        # [first packet, last packet, TS payload bytes, PTS, coded DTS or None, flags, PES header bytes, TS packets];
+        # one record per PES packet. flags: 1 random_access_indicator, 2 discontinuity_indicator, 4 data_alignment_indicator,
+        # 16 PES_packet_length = 0 (the first two come from the adaptation field of the PUSI packet).
         record = self.pes_open.get(pid)
         if start:
-            record = self.pes_open[pid] = [index, index, size, None, None]
+            record = self.pes_open[pid] = [index, index, size, None, None,
+                                           (1 if af_flags & 0x40 else 0) | (2 if af_flags & 0x80 else 0), 0, 1]
             self.pes_records[pid].append(record)
         elif record:
             record[1] = index
             record[2] += size
+            record[7] += 1
 
     def _pes(self, pid: int, payload: bytes) -> None:
+        # Streams without the optional PES header (padding, private_stream_2, ECM/EMM, ...) carry no timestamps.
+        if payload[3] in NO_PES_HEADER_IDS or payload[6] >> 6 != 2:
+            return
         flags = payload[7] >> 6
+        index, now = self.packets - 1, self.stream_time()
+        record = self.pes_open.get(pid) if self.keep_history else None
+        if record is not None:
+            record[6] = 9 + payload[8]
+            if payload[6] & 0x04:
+                record[5] |= 4
+            if not (payload[4] or payload[5]):
+                record[5] |= 16
+        header_length = payload[8]
+        if flags >= 2 and header_length >= 5 * (flags - 1) and len(payload) < 9 + 5 * (flags - 1):
+            return  # the timestamps are cut off by the end of the first packet: cannot judge
+        if flags == 1 or (flags >= 2 and not _timestamps_valid(payload, flags, header_length)):
+            self.timing.record("PES_HEADER_ERROR", pid, index, now, 0)
+            return
         if not flags & 2:
             return
         pts = _timestamp90(payload[9:14])
-        dts = _timestamp90(payload[14:19]) if flags == 3 and len(payload) >= 19 else pts
-        if self.keep_history and pid in self.pes_open:
-            self.pes_open[pid][3], self.pes_open[pid][4] = pts, dts
+        dts_coded = _timestamp90(payload[14:19]) if flags == 3 else None
+        dts = pts if dts_coded is None else dts_coded
+        if record is not None:
+            record[3], record[4] = pts, dts_coded
         stats = self.pes[pid]
-        index, now = self.packets - 1, self.stream_time()
         kind = self.streams[pid]["kind"]
         if stats["first_pts"] is None:
             stats["first_pts"] = pts
@@ -684,7 +718,13 @@ class TsAnalyzer:
                 self.timing.record("TIMESTAMP_DISCONTINUITY", pid, index, now, dstep / 90)
             elif dstep <= 0:
                 stats["dts_non_increasing"] += 1
-                self.timing.record("DTS_NOT_MONOTONIC", pid, index, now, dstep / 90, higher_is_worse=False)
+                implied_before = stats.get("last_implied")
+                if kind == "video" and (implied_before or dts_coded is None):
+                    # A picture with only a PTS has its DTS implied equal to the PTS: report it at the picture that lacks it.
+                    where = (stats["last_index"], stats["last_now"]) if implied_before else (index, now)
+                    self.timing.record("DTS_MISSING", pid, where[0], where[1], dstep / 90, higher_is_worse=False)
+                else:
+                    self.timing.record("DTS_NOT_MONOTONIC", pid, index, now, dstep / 90, higher_is_worse=False)
             elif kind == "video" and self.keep_history:
                 self.video_steps[pid].append((index, now, dstep))
         if flags == 3 and _signed33(pts - dts) < 0:
@@ -701,6 +741,7 @@ class TsAnalyzer:
             stats["last_pts_at"] = clock
         stats["count"] += 1
         stats["last_pts"], stats["last_dts"] = pts, dts
+        stats["last_implied"], stats["last_index"], stats["last_now"] = dts_coded is None, index, now
         clock = self.current_pcr()
         program = self.pmts.get(self.streams[pid].get("program_number"))
         if clock is not None and (program is None or program["pcr_pid"] == self.pcr_pid):
@@ -708,21 +749,28 @@ class TsAnalyzer:
             if delta > PCR_WRAP // 2:
                 delta -= PCR_WRAP
             delay = delta / 27_000_000
-            if abs(delay) > 10:
+            if abs(delay) > DTS_TIMEBASE_LIMIT_S:
+                if not self.keep_history:   # offline analyses judge every PES against the interpolated STC (build_pes_table)
+                    self.timing.record("PTS_PCR_TIMEBASE", pid, index, now, delay * 1000)
                 return
             stats["dts_pcr_min_s"] = delay if stats["dts_pcr_min_s"] is None else min(stats["dts_pcr_min_s"], delay)
             stats["dts_pcr_max_s"] = delay if stats["dts_pcr_max_s"] is None else max(stats["dts_pcr_max_s"], delay)
-            if delay < 0:
-                self.timing.record("BUFFER_UNDERFLOW", pid, index, now, delay * 1000, higher_is_worse=False)
-            elif delay < 0.010:
-                self.timing.record("LOW_BUFFER_MARGIN", pid, index, now, delay * 1000, higher_is_worse=False)
-            elif self.streams[pid]["stream_type"] in (0x1B, 0x24, 0x33):
-                if delay > 10.0:
-                    self.timing.record("BUFFER_OVERFLOW_RISK", pid, index, now, delay * 1000)
-                elif delay > 1.0:
-                    self.timing.record("BUFFER_DELAY_HIGH", pid, index, now, delay * 1000)
-            elif delay > 1.0:
+            if not self.keep_history:
+                self._lead_check(pid, delay, index, now)
+
+    def _lead_check(self, pid: int, delay: float, index: int, now: float | None) -> None:
+        """DTS - clock lead (s) of one PES against the TR 101 290 / ISO buffer residence limits."""
+        if delay < 0:
+            self.timing.record("BUFFER_UNDERFLOW", pid, index, now, delay * 1000, higher_is_worse=False)
+        elif delay < 0.010:
+            self.timing.record("LOW_BUFFER_MARGIN", pid, index, now, delay * 1000, higher_is_worse=False)
+        elif self.streams[pid]["stream_type"] in (0x1B, 0x24, 0x33):
+            if delay > 10.0:
                 self.timing.record("BUFFER_OVERFLOW_RISK", pid, index, now, delay * 1000)
+            elif delay > 1.0:
+                self.timing.record("BUFFER_DELAY_HIGH", pid, index, now, delay * 1000)
+        elif delay > 1.0:
+            self.timing.record("BUFFER_OVERFLOW_RISK", pid, index, now, delay * 1000)
 
     # ------------------------------------------------------------ errors / output
     def _error(self, code: str, pid: int | None = None) -> None:
@@ -748,6 +796,19 @@ class TsAnalyzer:
                 if not any(abs(step - f) <= 2 for f in frequent):
                     self.timing.record("TIMESTAMP_IRREGULAR", pid, index, now, step / 90,
                                        expected=nominal / 90 if nominal else None)
+        # PCR_MISSING: a program whose PCR_PID never carried a PCR while its video/audio PIDs carry timestamps.
+        for number, pmt in self.pmts.items():
+            pcr_pid = pmt.get("pcr_pid")
+            if pcr_pid is None or pcr_pid == NULL_PID or pcr_pid in self.last_pcr:
+                continue
+            spans = []
+            for pid, stream in self.streams.items():
+                stats = self.pes.get(pid)
+                if (stream.get("program_number") == number and stream["kind"] in TIMED_KINDS and stats
+                        and stats["first_pts"] is not None and stats["last_pts"] is not None):
+                    spans.append(abs(_signed33(stats["last_pts"] - stats["first_pts"])) / 90)
+            if spans and max(spans) >= PCR_MISSING_MIN_SPAN_S * 1000:
+                self.timing.record("PCR_MISSING", pcr_pid, 0, None, max(spans))
 
     def _pid_silence(self, start: float, end: float) -> float:
         """Seconds a PID was silent in [start, end] while the TS itself was not (a whole-TS silence is NO_SIGNAL)."""
@@ -794,15 +855,31 @@ class TsAnalyzer:
                     unreferenced.append(pid)
         return {"missing": missing, "unreferenced": sorted(unreferenced)}
 
-    def _pcr_segments(self) -> list[list[tuple[int, int]]]:
+    def _pcr_segments(self, samples: list[tuple[int, int]] | None = None) -> list[list[tuple[int, int]]]:
         segments: list[list[tuple[int, int]]] = [[]]
-        for sample in self.pcr_samples:
+        for sample in (self.pcr_samples if samples is None else samples):
             if segments[-1]:
                 step = (sample[1] - segments[-1][-1][1]) % PCR_WRAP
                 if step == 0 or step > 27_000_000:
                     segments.append([])
             segments[-1].append(sample)
         return [s for s in segments if len(s) >= 3]
+
+    def _stream_clock(self, pid: int) -> StcClock | None:
+        """STC of the program a PID belongs to (offline analyses): interpolated from the PCRs of the program's PCR PID."""
+        program = self.pmts.get(self.streams[pid].get("program_number"))
+        pcr_pid = program["pcr_pid"] if program else self.pcr_pid
+        if pcr_pid not in self._clocks:
+            samples = self.pcr_samples if pcr_pid == self.pcr_pid else self.pcr_samples_by_pid.get(pcr_pid, [])
+            segments = self._pcr_segments(samples)
+            self._clocks[pcr_pid] = StcClock(segments) if segments else None
+        return self._clocks[pcr_pid]
+
+    def build_pes_table(self, au_info: dict[int, dict[int, list[Any]]], audio_rows: dict[int, dict[int, Any]],
+                        video_scan: dict[int, dict[str, Any]], reorder: dict[int, int | None]) -> dict[str, Any]:
+        """Offline PES timing checks (interpolated STC) and the PES timing table; see pesbuild.py."""
+        from .pesbuild import build_pes_table
+        return build_pes_table(self, au_info, audio_rows, video_scan, reorder)
 
     def duration_s(self) -> float | None:
         if not self.first_pcr or not self.last_main_pcr or self.last_main_pcr[0] == self.first_pcr[0]:
@@ -932,16 +1009,7 @@ class TsAnalyzer:
     # ------------------------------------------------------------ graphs (offline analysis)
     def _segment_clock(self) -> list[dict[str, Any]]:
         """Piecewise PCR time base: packet index <-> 27 MHz time inside each continuous PCR segment."""
-        clock, offset = [], 0.0
-        for segment in self._pcr_segments():
-            elapsed, previous, times = 0, segment[0][1], []
-            for _, pcr in segment:
-                elapsed += (pcr - previous) % PCR_WRAP
-                previous = pcr
-                times.append(elapsed)
-            clock.append({"base": segment[0][1], "idx": [i for i, _ in segment], "t27": times, "offset": offset})
-            offset += times[-1] / 27_000_000
-        return clock
+        return build_clock(self._pcr_segments())
 
     def graphs(self, hints: dict[int, dict[str, Any]] | None = None, max_points: int = 1200) -> dict[str, Any]:
         """Time series for PCR accuracy/interval and per-PID decoder buffer occupancy, decimated for plotting."""
@@ -1006,12 +1074,13 @@ class TsAnalyzer:
 
         xs, before, after, delay, underflows = [], [], [], [], []
         for number, record in enumerate(records):
-            if record[4] is None:
+            dts = record[3] if record[4] is None else record[4]   # a PTS-only PES has its DTS implied equal to the PTS
+            if dts is None:
                 continue
             seg = locate(record[0])
             if seg is None:
                 continue
-            offset = (record[4] * 300 - seg["base"]) % PCR_WRAP
+            offset = (dts * 300 - seg["base"]) % PCR_WRAP
             decode_time = offset - PCR_WRAP if offset > PCR_WRAP // 2 else offset
             if decode_time > seg["t27"][-1]:
                 continue  # decode time lies after the captured PCR range
@@ -1039,6 +1108,68 @@ class TsAnalyzer:
             "occupancy": _decimate(xs, before, max_points), "after_removal": _decimate(xs, after, max_points),
             "delay_ms": _decimate(xs, delay, max_points),
         }
+
+
+def build_clock(segments: list[list[tuple[int, int]]]) -> list[dict[str, Any]]:
+    clock, offset = [], 0.0
+    for segment in segments:
+        elapsed, previous, times = 0, segment[0][1], []
+        for _, pcr in segment:
+            elapsed += (pcr - previous) % PCR_WRAP
+            previous = pcr
+            times.append(elapsed)
+        clock.append({"base": segment[0][1], "idx": [i for i, _ in segment], "t27": times, "offset": offset})
+        offset += times[-1] / 27_000_000
+    return clock
+
+
+class StcClock:
+    """Piecewise PCR clock of one PCR PID: TS packet index -> (STC in 27 MHz ticks mod 2^33*300, stream time s, segment).
+
+    Inside a segment the arrival time of a packet is interpolated linearly between the surrounding PCRs. After the last PCR of
+    a segment the clock is extrapolated at the segment's mean rate for at most 100 ms; before the first PCR it is unknown."""
+
+    EXTRAPOLATE_TICKS = 2_700_000
+
+    def __init__(self, segments: list[list[tuple[int, int]]]) -> None:
+        self.clock = build_clock(segments)
+        self.starts = [seg["idx"][0] for seg in self.clock]
+
+    def __bool__(self) -> bool:
+        return bool(self.clock)
+
+    def at(self, index: int) -> tuple[int, float, int] | None:
+        k = bisect_right(self.starts, index) - 1
+        if k < 0:
+            return None
+        seg = self.clock[k]
+        idx, t27 = seg["idx"], seg["t27"]
+        if index <= idx[-1]:
+            t = _interp(idx, t27, index)
+        else:
+            span = idx[-1] - idx[0]
+            if span <= 0:
+                return None
+            t = t27[-1] + (index - idx[-1]) * (t27[-1] - t27[0]) / span
+            if t - t27[-1] > self.EXTRAPOLATE_TICKS:
+                return None
+        return (seg["base"] + int(t)) % PCR_WRAP, seg["offset"] + t / 27_000_000, k
+
+
+NO_PES_HEADER_IDS = {0xBC, 0xBE, 0xBF, 0xF0, 0xF1, 0xF2, 0xF8, 0xFF}
+
+
+def _timestamps_valid(payload: bytes, flags: int, header_length: int) -> bool:
+    """PES header sanity of the timestamps (ISO/IEC 13818-1 2.4.3.7): header length, prefix nibbles and marker bits."""
+    need = 5 if flags == 2 else 10
+    if header_length < need:
+        return False
+    prefix = 0x20 if flags == 2 else 0x30
+    if payload[9] & 0xF0 != prefix or payload[9] & 1 == 0 or payload[11] & 1 == 0 or payload[13] & 1 == 0:
+        return False
+    if flags == 3:
+        return payload[14] & 0xF0 == 0x10 and payload[14] & 1 and payload[16] & 1 and payload[18] & 1
+    return True
 
 
 def _signed33(value: int) -> int:
@@ -1269,6 +1400,9 @@ def parse_sps(nal: bytes) -> dict[str, Any] | None:
                 bits.u(1)
             info.update(hrd)
             info["pic_struct_present"] = bool(bits.u(1))
+            if bits.u(1):  # bitstream_restriction_flag
+                bits.u(1), bits.ue(), bits.ue(), bits.ue(), bits.ue()
+                info["max_num_reorder_frames"] = bits.ue()
     except (IndexError, ValueError):
         pass
     return info
@@ -1302,6 +1436,17 @@ class H264Scanner:
         self.frame_pictures = 0
         self.mbaff_pictures = 0
         self.current_structure: str | None = None
+        self.current_bottom: bool | None = None
+        # Optional per-access-unit log [(ES byte offset of the opening NAL, picture type, structure)] (cycle 25).
+        self.au_log: list[tuple[int, str, str | None]] | None = None
+        self.base = 0           # bytes removed from the front of self.buffer so far
+        self._off = 0
+        self._open: int | None = None
+
+    @property
+    def reorder_declared(self) -> int | None:
+        sps = next(iter(self.sps.values()), None)
+        return sps.get("max_num_reorder_frames") if sps else None
 
     def feed(self, data: bytes | bytearray) -> None:
         markers = self.marker_tail + bytes(data)
@@ -1311,19 +1456,23 @@ class H264Scanner:
         starts = _annexb_starts(self.buffer)
         if len(starts) < 2:
             if len(self.buffer) > 2_000_000:
+                self.base += len(self.buffer) - 4
                 del self.buffer[:-4]
             return
         for index in range(len(starts) - 1):
             start, prefix = starts[index]
             # Parameter sets are parsed in full; slices only need their first bytes.
             limit = 160 if self.buffer[start + prefix] & 0x1F in (7, 8) else 32
+            self._off = self.base + start
             self._nal(bytes(self.buffer[start + prefix:min(starts[index + 1][0], start + prefix + limit)]))
+        self.base += starts[-1][0]
         del self.buffer[:starts[-1][0]]
 
     def finish(self) -> dict[str, Any]:
         starts = _annexb_starts(self.buffer)
         if starts:
             start, prefix = starts[0]
+            self._off = self.base + start
             self._nal(bytes(self.buffer[start + prefix:start + prefix + 32]))
         self._finish_access_unit()
         return {
@@ -1364,10 +1513,13 @@ class H264Scanner:
         if nal_type == 9:
             self.aud_nals += 1
             self._finish_access_unit()
+            self._open = self._off
         elif nal_type in (1, 5):
             first_mb, slice_type = _slice_header(nal[1:])
             if not self.aud_nals and first_mb == 0 and self.current_slices:
                 self._finish_access_unit()
+            if self._open is None and not self.current_slices:
+                self._open = self._off
             self.current_slices += 1
             if self.current_slices == 1:
                 self.current_structure = self._structure(nal)
@@ -1410,6 +1562,10 @@ class H264Scanner:
             if sps["frame_mbs_only"]:
                 return "frame"
             if bits.u(1):
+                try:
+                    self.current_bottom = bool(bits.u(1))
+                except IndexError:
+                    self.current_bottom = None
                 return "field"
             return "mbaff" if sps["mbaff"] else "frame"
         except IndexError:
@@ -1421,6 +1577,12 @@ class H264Scanner:
         self.access_units += 1
         self.slice_histogram[self.current_slices] += 1
         self.picture_types["IDR" if self.current_idr else (self.current_type or "?")] += 1
+        if self.au_log is not None:
+            code = {"frame": "F", "mbaff": "M", "field": "B" if self.current_bottom else "T" if self.current_bottom is False else "F"}
+            self.au_log.append((self._open if self._open is not None else self._off,
+                                "IDR" if self.current_idr else (self.current_type or "?"), code.get(self.current_structure or "")))
+        self._open = None
+        self.current_bottom = None
         if self.current_structure == "field":
             self.field_pictures += 1
         elif self.current_structure in ("frame", "mbaff"):
@@ -1462,6 +1624,14 @@ class HevcScanner:
         self.picture_types: Counter[str] = Counter()
         self.temporal_ids: Counter[int] = Counter()
         self.last_irap_au: int | None = None
+        self.au_log: list[tuple[int, str, str | None]] | None = None
+        self.base = 0
+        self._off = 0
+        self._open: int | None = None
+
+    @property
+    def reorder_declared(self) -> int | None:
+        return self.sps_info.get("max_num_reorder_pics")
 
     def feed(self, data: bytes | bytearray) -> None:
         markers = self.marker_tail + bytes(data)
@@ -1471,13 +1641,16 @@ class HevcScanner:
         starts = _annexb_starts(self.buffer)
         if len(starts) < 2:
             if len(self.buffer) > 2_000_000:
+                self.base += len(self.buffer) - 4
                 del self.buffer[:-4]
             return
         for index in range(len(starts) - 1):
             start, prefix = starts[index]
             body = start + prefix
             limit = 256 if (self.buffer[body] >> 1) & 0x3F in (32, 33, 34) else 48
+            self._off = self.base + start
             self._nal(bytes(self.buffer[body:min(starts[index + 1][0], body + limit)]))
+        self.base += starts[-1][0]
         del self.buffer[:starts[-1][0]]
 
     def _nal(self, nal: bytes) -> None:
@@ -1504,6 +1677,7 @@ class HevcScanner:
         elif kind == 35:
             self.aud_nals += 1
             self._finish_access_unit()
+            self._open = self._off
         elif kind in (36, 37):
             self.eos_nals += 1
         elif kind == 38:
@@ -1517,6 +1691,8 @@ class HevcScanner:
             first = bits.u(1)
             if first:
                 self._finish_access_unit()
+                if self._open is None:
+                    self._open = self._off
             self.current_slices += 1
             if not first:
                 return
@@ -1574,6 +1750,14 @@ class HevcScanner:
                 left, right, top, bottom = bits.ue(), bits.ue(), bits.ue(), bits.ue()
                 self.sps_info["resolution"] = f"{width - sub_w * (left + right)}x{height - sub_h * (top + bottom)}"
             self.sps_info["bit_depth"] = bits.ue() + 8
+            bits.ue(), bits.ue()
+            ordering = bits.u(1)  # sps_sub_layer_ordering_info_present_flag
+            reorder = 0
+            for _ in range(sub_layers + 1 if ordering else 1):
+                bits.ue()
+                reorder = bits.ue()
+                bits.ue()
+            self.sps_info["max_num_reorder_pics"] = reorder  # of the highest temporal sub-layer
         except IndexError:
             pass
 
@@ -1584,6 +1768,9 @@ class HevcScanner:
         self.slice_histogram[self.current_slices] += 1
         kind = self.current_kind or "?"
         self.picture_types[kind] += 1
+        if self.au_log is not None:
+            self.au_log.append((self._open if self._open is not None else self._off, kind, None))
+        self._open = None
         if kind in ("IDR", "CRA", "BLA"):
             self.idr_pictures += kind == "IDR"
             self.cra_pictures += kind == "CRA"
@@ -1598,6 +1785,7 @@ class HevcScanner:
         starts = _annexb_starts(self.buffer)
         if starts:
             start, prefix = starts[0]
+            self._off = self.base + start
             self._nal(bytes(self.buffer[start + prefix:start + prefix + 256]))
         self._finish_access_unit()
         info: dict[str, Any] = {"source": "bitstream", "scan_type": "unknown"}
@@ -1654,19 +1842,28 @@ class VvcScanner:
         self.non_reference = 0
         self.leading_pictures = 0
         self.last_irap_au: int | None = None
+        self.au_log: list[tuple[int, str, str | None]] | None = None
+        self.base = 0
+        self._off = 0
+        self._open: int | None = None
+
+    reorder_declared = None  # sps_max_num_reorder_pics is not parsed for VVC
 
     def feed(self, data: bytes | bytearray) -> None:
         self.buffer.extend(data)
         starts = _annexb_starts(self.buffer)
         if len(starts) < 2:
             if len(self.buffer) > 2_000_000:
+                self.base += len(self.buffer) - 4
                 del self.buffer[:-4]
             return
         for index in range(len(starts) - 1):
             start, prefix = starts[index]
             body = start + prefix
             limit = 256 if len(self.buffer) > body + 1 and (self.buffer[body + 1] >> 3) == 15 else 48
+            self._off = self.base + start
             self._nal(bytes(self.buffer[body:min(starts[index + 1][0], body + limit)]))
+        self.base += starts[-1][0]
         del self.buffer[:starts[-1][0]]
 
     def _nal(self, nal: bytes) -> None:
@@ -1683,15 +1880,20 @@ class VvcScanner:
                 in_slice = 0
             if in_slice:
                 self._finish_access_unit()
+                if self._open is None:
+                    self._open = self._off
                 self._picture_header(rbsp, 1, kind)
             self._slice(kind, temporal_id)
         elif kind == 19:
             self.counts["picture_header"] += 1
             self._finish_access_unit()
+            if self._open is None:
+                self._open = self._off
             self._picture_header(rbsp, 0, None)
         elif kind == 20:
             self.counts["aud"] += 1
             self._finish_access_unit()
+            self._open = self._off
         else:
             name = {12: "opi", 13: "dci", 14: "vps", 15: "sps", 16: "pps", 17: "aps", 18: "aps", 21: "eos",
                     22: "eob", 23: "sei", 24: "sei", 25: "filler"}.get(kind)
@@ -1769,6 +1971,9 @@ class VvcScanner:
         self.slice_histogram[self.current_slices] += 1
         kind = self.current_kind or "?"
         self.picture_types[kind] += 1
+        if self.au_log is not None:
+            self.au_log.append((self._open if self._open is not None else self._off, kind, None))
+        self._open = None
         self.non_reference += self.current_non_ref
         if kind in ("IDR", "CRA", "GDR"):
             if self.last_irap_au is not None:
@@ -1780,6 +1985,7 @@ class VvcScanner:
         starts = _annexb_starts(self.buffer)
         if starts:
             start, prefix = starts[0]
+            self._off = self.base + start
             self._nal(bytes(self.buffer[start + prefix:start + prefix + 256]))
         self._finish_access_unit()
         scan: dict[str, Any] = {"source": "bitstream", "scan_type": "unknown",
@@ -1829,15 +2035,36 @@ class Mpeg2Scanner:
         self.ga94_markers = 0
         self.gop_histogram: Counter[int] = Counter()
         self.last_i: int | None = None
+        self.au_log: list[tuple[int, str, str | None]] | None = None
+        self.fed = 0                # bytes fed so far
+        self.low_delay: bool | None = None
+        self._open: int | None = None
+        self._last_abs = -1
+
+    @property
+    def reorder_declared(self) -> int | None:
+        if self.low_delay:
+            return 0
+        return 1 if self.picture_types.get("B") else (0 if self.pictures else None)
 
     FRAME_RATES = {1: 24000 / 1001, 2: 24.0, 3: 25.0, 4: 30000 / 1001, 5: 30.0, 6: 50.0, 7: 60000 / 1001, 8: 60.0}
 
     def feed(self, data: bytes | bytearray) -> None:
         buf = self.tail + bytes(data)
         self.ga94_markers += buf.count(b"GA94") - self.tail.count(b"GA94")
+        origin = self.fed - len(self.tail)      # absolute ES offset of buf[0]
+        self.fed += len(data)
         pos = buf.find(b"\x00\x00\x01")
         while pos >= 0 and pos + 12 <= len(buf):
             code = buf[pos + 3]
+            absolute = origin + pos
+            if code in (0xB3, 0xB8, 0x00):
+                if absolute <= self._last_abs:  # the 12-byte tail is scanned twice: log a header once
+                    pos = buf.find(b"\x00\x00\x01", pos + 3)
+                    continue
+                self._last_abs = absolute
+            if code in (0xB3, 0xB8) and self._open is None:
+                self._open = absolute
             if code == 0xB3:
                 self.sequence_headers += 1
                 self.resolution = f"{(buf[pos + 4] << 4) | (buf[pos + 5] >> 4)}x{((buf[pos + 5] & 0x0F) << 8) | buf[pos + 6]}"
@@ -1852,6 +2079,9 @@ class Mpeg2Scanner:
                 kind = self.PICTURE_TYPES.get((buf[pos + 5] >> 3) & 7, "?")
                 self.pictures += 1
                 self.picture_types[kind] += 1
+                if self.au_log is not None:
+                    self.au_log.append((self._open if self._open is not None else absolute, kind, None))
+                self._open = None
                 if kind == "I":
                     if self.last_i is not None:
                         self.gop_histogram[self.pictures - self.last_i] += 1
@@ -1860,8 +2090,14 @@ class Mpeg2Scanner:
                 extension = buf[pos + 4] >> 4
                 if extension == 1:
                     self.progressive_sequence = bool(buf[pos + 5] & 0x08)
+                    self.low_delay = bool(buf[pos + 9] & 0x80)
                 elif extension == 8:
                     self.structures[self.STRUCTURES.get(buf[pos + 6] & 3, "?")] += 1
+                    if self.au_log:
+                        structure = buf[pos + 6] & 3
+                        code_st = "R" if structure == 3 and buf[pos + 7] & 0x02 else {1: "T", 2: "B", 3: "F"}.get(structure)
+                        last = self.au_log[-1]
+                        self.au_log[-1] = (last[0], last[1], code_st)
                     self.top_field_first += bool(buf[pos + 7] & 0x80)
                     self.repeat_first_field += bool(buf[pos + 7] & 0x02)
                     self.progressive_frames += bool(buf[pos + 8] & 0x80)
@@ -1934,6 +2170,27 @@ PES_SCANNERS = {"av1": Av1Scanner, "jpegxs": JpegXsScanner, "ac4": Ac4Scanner, "
                 "ac3": Ac3Scanner, "eac3": Ac3Scanner}
 
 
+AUDIO_FRAME_CODECS = ("aac", "aac-latm", "mpeg-audio", "ac3", "eac3")
+
+
+class _NoScanner:
+    """PES consumer that only lets a PesAssembler hand payloads to its tap."""
+
+    def pes(self, payload: bytes) -> None:
+        pass
+
+    def finish(self) -> dict[str, Any]:
+        return {}
+
+
+def _audio_tap(codec: str, rows: dict[int, tuple[int, int, int | None]]) -> Callable[[int, bytes], None]:
+    def tap(index: int, payload: bytes) -> None:
+        found = audio_frames(codec, payload)
+        if found is not None:
+            rows[index] = found
+    return tap
+
+
 def analyze_file(path: str | Path, progress: Callable[[float], None] | None = None) -> dict[str, Any]:
     file_path = Path(path).resolve()
     size = file_path.stat().st_size
@@ -1941,6 +2198,10 @@ def analyze_file(path: str | Path, progress: Callable[[float], None] | None = No
     scanners: dict[int, Any] = {}
     pes_scanners: dict[int, Any] = {}
     pending: dict[int, bytearray] = defaultdict(bytearray)
+    fed: dict[int, int] = defaultdict(int)                       # video PID -> ES bytes fed so far
+    es_offsets: dict[int, list[tuple[int, int]]] = defaultdict(list)   # video PID -> (ES offset at PES start, PUSI packet)
+    audio_rows: dict[int, dict[int, tuple[int, int, int | None]]] = {}
+    audio_only: dict[int, PesAssembler] = {}
     for packet in iter_ts_packets(file_path):
         analyzer.feed_packet(packet)
         pid = ((packet[1] & 0x1F) << 8) | packet[2]
@@ -1949,23 +2210,36 @@ def analyze_file(path: str | Path, progress: Callable[[float], None] | None = No
             pass
         elif stream.get("codec") in PES_SCANNERS:
             if pid not in pes_scanners:
-                pes_scanners[pid] = PesAssembler(PES_SCANNERS[stream["codec"]]())
-            pes_scanners[pid].packet(packet)
+                tap = None
+                if stream.get("codec") in AUDIO_FRAME_CODECS and stream["kind"] == "audio":
+                    tap = _audio_tap(stream["codec"], audio_rows.setdefault(pid, {}))
+                pes_scanners[pid] = PesAssembler(PES_SCANNERS[stream["codec"]](), tap)
+            pes_scanners[pid].packet(packet, analyzer.packets - 1)
         elif stream["stream_type"] in (0x1B, 0x24, 0x33, 0x02, 0x01):
             if pid not in scanners:
                 scanners[pid] = {0x1B: H264Scanner, 0x24: HevcScanner, 0x33: VvcScanner}.get(stream["stream_type"], Mpeg2Scanner)()
+                scanners[pid].au_log = []
             offset = 4 + (packet[4] + 1 if (packet[3] >> 4) & 2 else 0)
             if offset < 188:
+                if packet[1] & 0x40:
+                    es_offsets[pid].append((fed[pid], analyzer.packets - 1))
+                fed[pid] += 188 - offset
                 buf = pending[pid]
                 buf.extend(packet[offset:])
                 if len(buf) >= 1 << 20:
                     scanners[pid].feed(buf)
                     buf.clear()
+        elif stream.get("codec") in AUDIO_FRAME_CODECS and stream["kind"] == "audio":
+            if pid not in audio_only:
+                audio_only[pid] = PesAssembler(_NoScanner(), _audio_tap(stream["codec"], audio_rows.setdefault(pid, {})))
+            audio_only[pid].packet(packet, analyzer.packets - 1)
         if progress and analyzer.packets % 200_000 == 0:
             progress(min(analyzer.packets * 188 / max(size, 1), 0.99))
     for pid, buf in pending.items():
         if buf:
             scanners[pid].feed(buf)
+    for assembler in audio_only.values():
+        assembler.flush()
     analyzer.finish()
     structure = {pid: scanner.finish() for pid, scanner in scanners.items()}
     audio_structure = {}
@@ -1977,6 +2251,10 @@ def analyze_file(path: str | Path, progress: Callable[[float], None] | None = No
             audio_structure[pid] = summary
     probe = ffprobe_info(file_path)
     graphs = analyzer.graphs(_buffer_hints(analyzer, structure))
+    video_scan = _video_scan(analyzer, structure, probe)
+    pes_table = analyzer.build_pes_table(
+        {pid: join_access_units(scanner.au_log, es_offsets[pid]) for pid, scanner in scanners.items()},
+        audio_rows, video_scan, {pid: scanner.reorder_declared for pid, scanner in scanners.items()})
     result = analyzer.snapshot()
     result.pop("bitrate_bps")
     result.update({
@@ -2000,10 +2278,11 @@ def analyze_file(path: str | Path, progress: Callable[[float], None] | None = No
         "alarms": [asdict(alarm) for alarm in analyzer.alarms],
         "video_structure": structure,
         "audio_structure": audio_structure,
-        "video_scan": _video_scan(analyzer, structure, probe),
+        "video_scan": video_scan,
         "graphs": graphs,
         "ffprobe": probe,
-        "analyzer_version": 5,
+        "pes_table": pes_table,
+        "analyzer_version": 6,
     })
     if progress:
         progress(1.0)
