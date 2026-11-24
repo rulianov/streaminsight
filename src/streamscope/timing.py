@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 MAX_LOCATIONS = 25
 
@@ -67,16 +67,91 @@ CHECKS: dict[str, tuple[int, str, str, float | None, str]] = {
         "minus the bytes of earlier access units already removed was smaller than the access unit itself. A real "
         "decoder would have to wait, so you see a frozen or dropped frame or an audio gap. Caused by too little mux "
         "delay, bursty delivery, or a bitrate peak above the mux rate."),
+
+    "PES_HEADER_ERROR": (2, "PES header", "count", 0,
+        "A PES header is malformed: PTS_DTS_flags is '01' (forbidden), PES_header_data_length is too short for the "
+        "timestamps announced by the flags, a timestamp prefix is wrong (0010 for PTS only, 0011 then 0001 for PTS and "
+        "DTS) or a marker bit of a PTS/DTS field is 0 (ISO/IEC 13818-1 2.4.3.7). The timestamp is not used. Decoders "
+        "may ignore the PES, mis-time it or lose sync. Usually a muxer or re-stamper bug."),
+    "DTS_MISSING": (2, "DTS missing (DTS = PTS implied)", "ms", 0,
+        "The DTS steps back or stays equal where one of the two video PES has only a PTS (PTS_DTS_flags='10', so the "
+        "DTS is taken equal to the PTS). Pictures that are decoded before they are presented (I/P pictures of a stream "
+        "with B pictures) need an explicit DTS. Decoders then schedule them at the wrong time: freezes, dropped "
+        "frames or A/V desynchronisation. Fix: make the encoder or mux write PTS and DTS on every reordered picture."),
+    "PTS_PCR_TIMEBASE": (1, "DTS - PCR (time base)", "ms", 10000,
+        "DTS differs from the PCR by more than 10 s, so the timestamps and the PCR are not on the same clock (or a "
+        "splice moved one of them). Typical causes: PCR carried on the wrong PID, PCR re-stamped without re-stamping "
+        "PTS/DTS, or a splice without a PCR discontinuity. The decoder cannot schedule the stream: nothing is "
+        "presented, or the buffer overflows or underflows."),
+    "PCR_MISSING": (2, "PTS span without PCR", "ms", 500,
+        "The program's PCR_PID carries no PCR at all although video or audio PIDs carry PTS over at least 0.5 s. No "
+        "system time clock can be rebuilt, so decoders cannot lock and every STC column of the PES timing table is "
+        "empty. Check the PCR_PID field of the PMT and the mux PCR settings."),
+    "PTS_DUPLICATE": (2, "Equal PTS on consecutive pictures", "count", 0,
+        "Two consecutive video PES that both start a picture carry the same PTS: two pictures with one presentation "
+        "time. The decoder drops or replaces one of them (a visible skip or a glitch)."),
+    "PTS_WITHOUT_AU": (3, "PTS on a PES without a picture start", "count", 0,
+        "A video PES carries a PTS although no picture starts in it (for example slices of one picture split over "
+        "several PES that all repeat the PTS). ISO/IEC 13818-1 ties the PTS to the first access unit that starts in "
+        "the PES. Most decoders tolerate it; splicers and re-muxers may count frames wrongly."),
+    "PES_NO_PTS": (3, "Picture start without PTS", "count", 0,
+        "A video access unit starts in a PES that has no PTS. ISO/IEC 13818-1 allows it (the decoder interpolates), "
+        "but broadcast profiles such as ATSC A/53 expect a PTS in every picture's PES header. Retiming, splicing and "
+        "PES-level tools cannot place such a picture."),
+    "MULTIPLE_AU_PER_PES": (3, "Pictures per PES", "pictures", 1,
+        "More than one video frame starts in a single PES. ATSC A/53 allows at most one coded frame per PES. The PTS "
+        "only describes the first one, so the others are timed by interpolation, which is fragile at splices."),
+    "AUDIO_PTS_GAP": (2, "Audio PTS step minus the audio duration", "ms", 0,
+        "The next audio PES starts later than the end of the previous one (a gap of at least half a frame, under 1 s). "
+        "The decoder inserts silence or mutes: audible dropouts. Causes: lost audio, an encoder restart or "
+        "re-stamping on arrival time."),
+    "AUDIO_PTS_OVERLAP": (2, "Audio PTS step minus the audio duration", "ms", 0,
+        "The next audio PES starts earlier than the end of the previous one (an overlap of at least half a frame, "
+        "this includes equal PTS). The decoder drops samples: audible clicks or repeated audio."),
+    "AUDIO_PTS_JITTER": (3, "Audio PTS step minus the audio duration", "ms", 0,
+        "Audio PTS deviates from the position given by the sample count by more than 2 ticks (22 us) but less than "
+        "half a frame. Typical cause: audio stamped on arrival instead of from the sample count. Can accumulate into "
+        "drift in decoders that follow the PTS."),
+    "TIMESTAMP_STC_DRIFT": (2, "Audio PTS drift against the STC", "ppm", 10,
+        "Audio PTS (PTS minus STC) drifts steadily against the PCR clock: the audio and the PCR are not locked "
+        "(different clocks in the encoder). Over hours the audio goes out of sync with the video or the buffers "
+        "overflow or underflow. Measured over at least 60 s inside one PCR segment."),
+    "FRAME_RATE_MISMATCH": (3, "Common DTS step", "ms", None,
+        "None of the frequent video DTS steps matches the frame period, the field period or the 3:2 pulldown cadence "
+        "that the stream declares (VUI timing or sequence header). The timestamps run at another rate than the "
+        "bitstream announces: wrong frame-rate metadata or a re-timed stream."),
+    "REORDER_DEPTH": (3, "Largest PTS - DTS (frames)", "frames", None,
+        "The largest PTS - DTS exceeds the picture reordering the stream declares (max_num_reorder_frames, "
+        "sps_max_num_reorder_pics, or one B-picture delay for MPEG-2). Either the declaration is wrong or the "
+        "stream is stamped with extra latency."),
 }
+
+# Codes that belong to one PES row of the PES timing table (everything except stream-level PCR codes).
+PES_ROW_CODES = frozenset({
+    "PTS_REPETITION", "TIMESTAMP_DISCONTINUITY", "TIMESTAMP_IRREGULAR", "DTS_NOT_MONOTONIC", "PTS_BEFORE_DTS",
+    "BUFFER_UNDERFLOW", "BUFFER_OVERFLOW_RISK", "BUFFER_DELAY_HIGH", "LOW_BUFFER_MARGIN", "EB_UNDERFLOW",
+    "PES_HEADER_ERROR", "DTS_MISSING", "PTS_PCR_TIMEBASE", "PTS_DUPLICATE", "PTS_WITHOUT_AU", "PES_NO_PTS",
+    "MULTIPLE_AU_PER_PES", "AUDIO_PTS_GAP", "AUDIO_PTS_OVERLAP", "AUDIO_PTS_JITTER", "TIMESTAMP_STC_DRIFT",
+    "FRAME_RATE_MISMATCH", "REORDER_DEPTH"})
+
+# Thresholds of the new PES checks.
+DTS_TIMEBASE_LIMIT_S = 10.0
+AUDIO_JITTER_MIN_TICKS = 2.0        # 90 kHz ticks
+DRIFT_MIN_SPAN_S = 60.0
+DRIFT_LIMIT_PPM = 10.0
+PCR_MISSING_MIN_SPAN_S = 0.5
 
 
 class TimingDiagnostics:
     def __init__(self, limits: dict[str, float] | None = None) -> None:
         self.items: dict[tuple[str, int | None], dict[str, Any]] = {}
         self.limits = dict(limits or {})  # per-input limits that replace CHECKS' default in the report
+        self.on_record: Callable[[str, int | None, int], None] | None = None  # (code, pid, packet) of every occurrence
 
     def record(self, code: str, pid: int | None, packet: int, stream_time: float | None, value: float,
                expected: float | None = None, higher_is_worse: bool = True) -> None:
+        if self.on_record is not None:
+            self.on_record(code, pid, packet)
         key = (code, pid)
         item = self.items.get(key)
         if item is None:

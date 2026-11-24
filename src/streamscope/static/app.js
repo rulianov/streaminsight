@@ -3638,6 +3638,7 @@ const REPORT_TABS = [
   ['psi', 'PSI / SI tables'],
   ['pids', 'PIDs'],
   ['timing', 'PCR & timing'],
+  ['pes', 'PES timing'],
   ['graphs', 'Graphs'],
   ['video', 'Video & codecs'],
   ['audio', 'Audio levels'],
@@ -3739,6 +3740,12 @@ ${legacy ? '<p style="color:var(--amber);margin-top:8px">This analysis was produ
   );
   $$('#report-body [data-goto]').forEach(
     (b) => (b.onclick = () => Insp.openAtByte(a.path, +b.dataset.goto)),
+  );
+  $$('#report-body [data-pesrow]').forEach(
+    (b) => (b.onclick = () => PesTiming.open(a, ...b.dataset.pesrow.split('|').map(Number))),
+  );
+  $$('#report-body [data-pestab]').forEach(
+    (b) => (b.onclick = () => PesTiming.open(a, +b.dataset.pestab, null)),
   );
   $$('#report-body [data-hex]').forEach(
     (b) =>
@@ -3913,8 +3920,8 @@ ${rows.map((p) => `<tr><td class="num">${p.pid}</td><td class="mono">${esc(p.pid
       vbr = acc.applicable === false;
     const ns = (v) => (v != null ? fmtNum(v, 1) + ' ns' : '—');
     const issues = r.timing_issues || [];
-    const loc = (l, unit) =>
-      `<span class="timing-loc">${fmtSec(l.stream_time_s)} · pkt ${l.packet} · byte ${l.byte_offset} · <b>${fmtNum(l.value, 3)} ${unit}</b>${l.expected != null ? ` (expected ${fmtNum(l.expected, 3)})` : ''}<button data-goto="${l.byte_offset}">Inspect</button></span>`;
+    const loc = (l, unit, t) =>
+      `<span class="timing-loc">${fmtSec(l.stream_time_s)} · pkt ${l.packet} · byte ${l.byte_offset} · <b>${fmtNum(l.value, 3)} ${unit}</b>${l.expected != null ? ` (expected ${fmtNum(l.expected, 3)})` : ''}<button data-goto="${l.byte_offset}">Inspect</button>${t && window.PesTiming ? PesTiming.rowButton(r, t, l) : ''}</span>`;
     const diag = issues.length
       ? issues
           .map(
@@ -3922,8 +3929,8 @@ ${rows.map((p) => `<tr><td class="num">${p.pid}</td><td class="mono">${esc(p.pid
               t,
               i,
             ) => `<div class="psi-card"><header><span class="priority p${t.priority}">P${t.priority}</span><strong>${esc(t.parameter)}</strong><span>PID ${t.pid ?? '—'} ${esc(name(t.pid))}</span><span class="mono">${esc(t.code)}</span><span>${t.count} occurrence(s)</span>${t.limit != null ? `<span>limit ${t.limit} ${esc(t.unit)}</span>` : ''}</header>
-<dl class="kv"><dt>Worst</dt><dd>${t.worst ? loc(t.worst, t.unit) : '—'}</dd><dt>Why it matters</dt><dd style="font-family:inherit;font-size:13px">${esc(t.explanation)}</dd>
-<dt>Where</dt><dd><details ${i < 2 ? 'open' : ''}><summary>${Math.min(t.locations.length, t.count)} of ${t.count} location(s)</summary>${t.locations.map((l) => `<div>${loc(l, t.unit)}</div>`).join('')}</details></dd></dl></div>`,
+<dl class="kv"><dt>Worst</dt><dd>${t.worst ? loc(t.worst, t.unit, t) : '—'}</dd><dt>Why it matters</dt><dd style="font-family:inherit;font-size:13px">${esc(t.explanation)}</dd>
+<dt>Where</dt><dd><details ${i < 2 ? 'open' : ''}><summary>${Math.min(t.locations.length, t.count)} of ${t.count} location(s)</summary>${t.locations.map((l) => `<div>${loc(l, t.unit, t)}</div>`).join('')}</details></dd></dl></div>`,
           )
           .join('')
       : '<p style="margin-top:10px">No timing problems found: PCR repetition and accuracy, PTS/DTS order and cadence, and decoder buffer delay are all within limits.</p>';
@@ -3961,11 +3968,11 @@ ${rows.map((p) => `<tr><td class="num">${p.pid}</td><td class="mono">${esc(p.pid
       )
       .join('')}</div>
 <h3>Timing diagnosis</h3>${diag}
-<h3>PES timing per PID</h3><div class="table-wrap"><table><thead><tr><th class="num">PID</th><th>Content</th><th class="num">PES</th><th class="num">Common PTS step</th><th class="num">Max PTS gap</th><th class="num">DTS non-increasing</th><th class="num">DTS−PCR min (buffer)</th><th class="num">DTS−PCR max</th></tr></thead><tbody>
+<h3>PES timing per PID</h3><div class="table-wrap"><table><thead><tr><th class="num">PID</th><th>Content</th><th class="num">PES</th><th class="num">Common PTS step</th><th class="num">Max PTS gap</th><th class="num">DTS non-increasing</th><th class="num">DTS−PCR min (buffer)</th><th class="num">DTS−PCR max</th><th></th></tr></thead><tbody>
 ${Object.entries(r.pes_timing || {})
   .map(
     ([pid, t]) =>
-      `<tr><td class="num">${pid}</td><td>${esc(name(pid))}</td><td class="num">${t.pes_count}</td><td class="num">${t.common_pts_step_ms != null ? fmtNum(t.common_pts_step_ms) + ' ms' : '—'}</td><td class="num">${t.max_pts_gap_s != null ? fmtNum(t.max_pts_gap_s) + ' s' : '—'}</td><td class="num">${t.dts_non_increasing}</td><td class="num">${t.dts_pcr_min_s != null ? fmtNum(t.dts_pcr_min_s) + ' s' : '—'}</td><td class="num">${t.dts_pcr_max_s != null ? fmtNum(t.dts_pcr_max_s) + ' s' : '—'}</td></tr>`,
+      `<tr><td class="num">${pid}</td><td>${esc(name(pid))}</td><td class="num">${t.pes_count}</td><td class="num">${t.common_pts_step_ms != null ? fmtNum(t.common_pts_step_ms) + ' ms' : '—'}</td><td class="num">${t.max_pts_gap_s != null ? fmtNum(t.max_pts_gap_s) + ' s' : '—'}</td><td class="num">${t.dts_non_increasing}</td><td class="num">${t.dts_pcr_min_s != null ? fmtNum(t.dts_pcr_min_s) + ' s' : '—'}</td><td class="num">${t.dts_pcr_max_s != null ? fmtNum(t.dts_pcr_max_s) + ' s' : '—'}</td><td>${window.PesTiming ? PesTiming.pesLink(r, pid) : ''}</td></tr>`,
   )
   .join('')}</tbody></table></div>`;
   },
@@ -4357,6 +4364,347 @@ const REPORT_AFTER = {
     loadAudio(false);
   },
 };
+
+/* PES timing tab of the TS Analyzer report (cycle 25, docs/cycle25-pts-dts-analysis.md section 5). Part of app.js; uses
+   its helpers ($, $$, api, esc, fmtNum, state, renderReport, Insp). The analysis result carries only the per-PID summary
+   (result.pes_table.pids); the rows come from GET /api/analysis/{id}/pes-table?pid=N as columns and are paged, filtered and
+   exported to CSV here. Every derived value (deltas, ms, missing frames, audio error) is computed by derive() so the screen and
+   the CSV show the same numbers. Timestamps are 90 kHz ticks; differences are taken modulo 2^33, so a wrap is not an error. */
+(() => {
+  const PAGE = 500;
+  const WRAP = 2 ** 33;
+  const ROW_CODES = new Set([
+    'PTS_REPETITION', 'TIMESTAMP_DISCONTINUITY', 'TIMESTAMP_IRREGULAR', 'DTS_NOT_MONOTONIC', 'PTS_BEFORE_DTS',
+    'BUFFER_UNDERFLOW', 'BUFFER_OVERFLOW_RISK', 'BUFFER_DELAY_HIGH', 'LOW_BUFFER_MARGIN', 'EB_UNDERFLOW',
+    'PES_HEADER_ERROR', 'DTS_MISSING', 'PTS_PCR_TIMEBASE', 'PTS_DUPLICATE', 'PTS_WITHOUT_AU', 'PES_NO_PTS',
+    'MULTIPLE_AU_PER_PES', 'AUDIO_PTS_GAP', 'AUDIO_PTS_OVERLAP', 'AUDIO_PTS_JITTER', 'TIMESTAMP_STC_DRIFT',
+    'FRAME_RATE_MISMATCH', 'REORDER_DEPTH',
+  ]);
+  const cache = new Map(); // 'analysis id|pid' -> {pending} | {error} | {data, d}
+  const views = new Map(); // analysis id -> view state
+
+  const s33 = (v) => {
+    v = ((v % WRAP) + WRAP) % WRAP;
+    return v > WRAP / 2 ? v - WRAP : v;
+  };
+  const view = (a) => {
+    if (!views.has(a.id))
+      views.set(a.id, { pid: null, page: 0, only: false, code: '', type: '', from: '', to: '', unit: 'ticks', flash: null, jump: null, cursor: {} });
+    return views.get(a.id);
+  };
+  const clock = (ticks) => {
+    if (ticks == null) return '';
+    const t = Math.round(ticks / 90), p = (n, w) => String(n).padStart(w, '0');
+    return `${p(Math.floor(t / 3600000), 2)}:${p(Math.floor(t / 60000) % 60, 2)}:${p(Math.floor(t / 1000) % 60, 2)}.${p(t % 1000, 3)}`;
+  };
+  const num = (v, d = 0) => (v == null ? '—' : Number(v).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d }));
+  const codeInfo = (r) => {
+    const info = {};
+    for (const t of r.timing_issues || []) info[t.code] ||= { priority: t.priority, parameter: t.parameter, explanation: t.explanation, unit: t.unit, limit: t.limit };
+    return info;
+  };
+
+  // ---- derived columns (client side only: the stored blob keeps the raw values)
+  function derive(data) {
+    const c = data.columns, meta = data.meta, n = c.n.length, video = data.kind === 'video';
+    const d = { ptsDelta: Array(n).fill(null), ptsDispDelta: Array(n).fill(null), dtsEff: Array(n), dtsDelta: Array(n).fill(null),
+      ptsDts: Array(n).fill(null), dtsStc: Array(n).fill(null), ptsStc: Array(n).fill(null), missing: Array(n).fill(null),
+      durationMs: Array(n).fill(null), expectedDelta: Array(n).fill(null), audioErr: Array(n).fill(null) };
+    const ft = meta.frame_ticks, rate = meta.sample_rate;
+    const byDisp = new Map();
+    if (video && c.disp) c.disp.forEach((x, i) => x != null && byDisp.set(x, i));
+    for (let i = 0; i < n; i++) {
+      const pts = c.pts[i], dts = c.dts[i], stc = c.stc[i];
+      d.dtsEff[i] = dts ?? pts;
+      if (pts != null && d.dtsEff[i] != null) d.ptsDts[i] = s33(pts - d.dtsEff[i]);
+      if (stc != null && d.dtsEff[i] != null) d.dtsStc[i] = s33(d.dtsEff[i] - stc) / 90;
+      if (stc != null && pts != null) d.ptsStc[i] = s33(pts - stc) / 90;
+      const prev = i > 0 && c.n[i] - c.n[i - 1] === 1 ? i - 1 : null; // a gap in the ordinal means rows were not stored
+      if (prev != null) {
+        if (pts != null && c.pts[prev] != null) d.ptsDelta[i] = s33(pts - c.pts[prev]);
+        if (d.dtsEff[i] != null && d.dtsEff[prev] != null) {
+          d.dtsDelta[i] = s33(d.dtsEff[i] - d.dtsEff[prev]);
+          if (video && ft) {
+            const gap = Math.round(d.dtsDelta[i] / ft) - 1;
+            if (gap >= 1 && d.dtsDelta[i] < 90000) d.missing[i] = gap;
+          }
+        }
+      }
+      if (video && c.disp && c.disp[i] != null) {
+        const before = byDisp.get(c.disp[i] - 1);
+        if (before != null && pts != null && c.pts[before] != null) d.ptsDispDelta[i] = s33(pts - c.pts[before]);
+      }
+      if (!video && c.samples && c.samples[i] && rate) {
+        d.durationMs[i] = (c.samples[i] * 1000) / rate;
+        d.expectedDelta[i] = (c.samples[i] * 90000) / rate;
+        if (prev != null && pts != null && c.pts[prev] != null && c.samples[prev] && c.frames[prev]) {
+          d.audioErr[i] = s33(pts - c.pts[prev]) - (c.samples[prev] * 90000) / rate;
+        }
+      }
+    }
+    return d;
+  }
+
+  // ---- column definitions: raw(i) is the CSV value, html(i) the cell
+  function columns(data, d, v) {
+    const c = data.columns, meta = data.meta, ms = v.unit === 'ms';
+    const tick = (x, digits = 2) => (x == null ? '—' : ms ? num(x / 90, digits) : num(x));
+    const tickCsv = (x) => (x == null ? '' : x);
+    const col = (label, raw, html, cls = 'num') => ({ label, raw, html: html || ((i) => { const x = raw(i); return x == null || x === '' ? '—' : esc(x); }), cls });
+    const common = [
+      col('#', (i) => c.n[i]),
+      col('Packet', (i) => c.packet[i]),
+      col('Time s', (i) => c.t[i], (i) => (c.t[i] == null ? '—' : fmtNum(c.t[i], 3))),
+    ];
+    const tail = [
+      col('STC', (i) => c.stc[i], (i) => num(c.stc[i])),
+      col('DTS−STC ms', (i) => d.dtsStc[i], (i) => (d.dtsStc[i] == null ? '—' : fmtNum(d.dtsStc[i], 1))),
+      col('PTS−STC ms', (i) => d.ptsStc[i], (i) => (d.ptsStc[i] == null ? '—' : fmtNum(d.ptsStc[i], 1))),
+    ];
+    if (data.kind === 'video') {
+      const hasAu = !!c.type;
+      return [
+        ...common,
+        ...(hasAu ? [col('Type', (i) => c.type[i], (i) => (c.type[i] ? `<b>${esc(c.type[i])}</b>` : '<span class="muted-text">cont.</span>'), ''),
+          col('Struct', (i) => c.st[i], null, ''), col('AUs', (i) => c.aus[i]), col('Dec#', (i) => c.dec[i])] : []),
+        col('Disp#', (i) => c.disp[i]),
+        col('Bytes', (i) => c.bytes[i], (i) => num(c.bytes[i])),
+        col('Pkts', (i) => c.pkts[i]),
+        col('RAI', (i) => (c.f[i] & 1 ? 1 : 0), (i) => (c.f[i] & 1 ? '●' : ''), ''),
+        col('PTS', (i) => c.pts[i], (i) => (c.pts[i] == null ? '<span class="pes-bad">none</span>' : `<span title="${clock(c.pts[i])}">${num(c.pts[i])}</span>`)),
+        col(ms ? 'ΔPTS dec ms' : 'ΔPTS dec', (i) => tickCsv(d.ptsDelta[i]), (i) => tick(d.ptsDelta[i])),
+        col(ms ? 'ΔPTS disp ms' : 'ΔPTS disp', (i) => tickCsv(d.ptsDispDelta[i]), (i) => tick(d.ptsDispDelta[i])),
+        col('DTS', (i) => c.dts[i] ?? d.dtsEff[i], (i) => (d.dtsEff[i] == null ? '—' : c.dts[i] == null ? `<i title="not coded: equal to the PTS">${num(d.dtsEff[i])}</i>` : num(c.dts[i]))),
+        col(ms ? 'ΔDTS ms' : 'ΔDTS', (i) => tickCsv(d.dtsDelta[i]), (i) => tick(d.dtsDelta[i])),
+        col('Missing fr.', (i) => d.missing[i] ?? '', (i) => (d.missing[i] ? `<span class="pes-bad">${d.missing[i]}</span>` : '')),
+        col(ms ? 'PTS−DTS ms' : 'PTS−DTS', (i) => tickCsv(d.ptsDts[i]),
+          (i) => (d.ptsDts[i] == null ? '—' : tick(d.ptsDts[i], 1) + (meta.frame_ticks && d.ptsDts[i] ? ` <span class="muted-text">(${fmtNum(d.ptsDts[i] / meta.frame_ticks, 1)} fr)</span>` : ''))),
+        ...tail,
+      ];
+    }
+    return [
+      ...common,
+      ...(c.frames ? [col('Frames', (i) => c.frames[i]), col('Dur ms', (i) => d.durationMs[i], (i) => (d.durationMs[i] == null ? '—' : fmtNum(d.durationMs[i], 2)))] : []),
+      col('Bytes', (i) => c.bytes[i], (i) => num(c.bytes[i])),
+      col('Pkts', (i) => c.pkts[i]),
+      col('PTS', (i) => c.pts[i], (i) => (c.pts[i] == null ? '<span class="pes-bad">none</span>' : `<span title="${clock(c.pts[i])}">${num(c.pts[i])}</span>`)),
+      col(ms ? 'ΔPTS ms' : 'ΔPTS', (i) => tickCsv(d.ptsDelta[i]), (i) => tick(d.ptsDelta[i])),
+      ...(c.samples ? [col('Expected ΔPTS', (i) => (d.expectedDelta[i] == null ? '' : Math.round(d.expectedDelta[i] * 100) / 100), (i) => (d.expectedDelta[i] == null ? '—' : ms ? num(d.expectedDelta[i] / 90, 2) : num(d.expectedDelta[i], 1))),
+        col('Error ticks', (i) => (d.audioErr[i] == null ? '' : Math.round(d.audioErr[i] * 100) / 100), (i) => (d.audioErr[i] == null ? '—' : num(d.audioErr[i], 1)))] : []),
+      ...tail.filter((x) => x.label !== 'DTS−STC ms'),
+    ];
+  }
+
+  // ---- row filters and jumps
+  const rowCodes = (data, i) => data.codes[i] || [];
+  function filtered(data, v) {
+    const c = data.columns, n = c.n.length, out = [];
+    const from = v.from === '' ? null : +v.from, to = v.to === '' ? null : +v.to;
+    for (let i = 0; i < n; i++) {
+      const codes = data.codes[i];
+      if (v.only && !codes) continue;
+      if (v.code && !(codes && codes.includes(v.code))) continue;
+      if (v.type && (c.type ? c.type[i] : '') !== v.type) continue;
+      if (from != null && (c.t[i] == null || c.t[i] < from)) continue;
+      if (to != null && (c.t[i] == null || c.t[i] > to)) continue;
+      out.push(i);
+    }
+    return out;
+  }
+  function jumpTo(data, v, pos) {
+    let list = filtered(data, v);
+    let k = list.indexOf(pos);
+    if (k < 0) {
+      Object.assign(v, { only: false, code: '', type: '', from: '', to: '' });
+      list = filtered(data, v);
+      k = list.indexOf(pos);
+    }
+    v.page = Math.max(0, Math.floor(k / PAGE));
+    v.flash = pos;
+  }
+
+  // ---- drawing
+  function kpis(r, a, pid, data, v) {
+    const m = pid, items = [];
+    items.push(['Rows', m.truncated ? `${num(m.rows_stored)} of ${num(m.rows_total)}` : num(m.rows_total)]);
+    if (m.kind === 'video') {
+      items.push(['Frame rate', m.frame_rate ? `${fmtNum(m.frame_rate, 3)} fps (${num(m.frame_ticks)} ticks)${m.field_coded ? ', field coded' : ''}` : '—']);
+      items.push(['PTS−DTS max', m.reorder_max_frames != null ? `${fmtNum(m.reorder_max_frames, 1)} frames (declared reorder ${m.reorder_declared ?? '—'})` : '—']);
+      items.push(['Pictures', m.types && Object.keys(m.types).length ? Object.entries(m.types).map(([k, x]) => `${k} ${num(x)}`).join(' · ') : '—']);
+    } else {
+      items.push(['Sample rate', m.sample_rate ? `${num(m.sample_rate)} Hz` : 'not parsed for this codec']);
+      items.push(['Samples / frame', m.samples_per_frame ?? '—']);
+      items.push(['Frames per PES', m.frames_per_pes && Object.keys(m.frames_per_pes).length ? Object.entries(m.frames_per_pes).map(([k, x]) => `${k}: ${num(x)}`).join(' · ') : '—']);
+    }
+    const range = (s) => (s ? `${fmtNum(s.min, 1)} / ${fmtNum(s.median, 1)} / ${fmtNum(s.max, 1)} ms` : '—');
+    items.push(['DTS−STC min / median / max', range(m.dts_stc_ms)]);
+    items.push(['PTS−STC min / median / max', range(m.pts_stc_ms)]);
+    items.push(['PTS coded / DTS coded', `${num(m.pts_coded)} / ${num(m.dts_coded)}`]);
+    items.push(['PTS−STC drift', m.drift_ppm != null ? `${fmtNum(m.drift_ppm, 2)} ppm` : 'needs 60 s of continuous PCR']);
+    const av = (r.pes_table.av || []).find((x) => x.program_number === m.program_number && (x.video_pid === m.pid || x.audio_pid === m.pid));
+    let html = `<div class="kpis">${items.map(([k, x]) => `<div class="kpi"><span>${esc(k)}</span><strong>${esc(x)}</strong></div>`).join('')}</div>`;
+    if (m.truncated) html += `<p class="pes-note">Truncated: the first ${num(r.pes_table.max_rows_per_pid)} rows in decode order are stored, then only rows with a problem and their neighbours. Statistics and problem counts cover all ${num(m.rows_total)} rows.</p>`;
+    if (m.stc_source === 'none') html += `<p class="pes-note pes-warn">No usable PCR on PCR PID ${m.pcr_pid ?? '—'}: the STC columns are empty and the decoder lead cannot be judged.</p>`;
+    if (m.lead_median_out_of_range) html += '<p class="pes-note pes-warn">The median DTS−STC is outside 0 to 10 s: timestamps and PCR are probably not on the same clock (see PTS_PCR_TIMEBASE).</p>';
+    if (av) html += `<p class="pes-note">Program ${av.program_number}: audio PTS starts ${av.start_offset_ms != null ? fmtNum(av.start_offset_ms, 1) : '—'} ms after the video PTS; median audio lead minus video lead ${av.lead_skew_ms != null ? fmtNum(av.lead_skew_ms, 1) : '—'} ms; audio drift ${av.audio_drift_ppm != null ? fmtNum(av.audio_drift_ppm, 2) : '—'} ppm. These are timestamp relations only: lip sync (content offset) cannot be measured from PTS.</p>`;
+    return html;
+  }
+
+  function problemSummary(meta, info) {
+    const entries = Object.entries(meta.problems || {}).sort((x, y) => (info[x[0]]?.priority ?? 9) - (info[y[0]]?.priority ?? 9) || y[1] - x[1]);
+    if (!entries.length) return '<p class="pes-note">No problems found in this PID.</p>';
+    return `<div class="pes-problems">${entries.map(([code, count]) => {
+      const i = info[code] || {};
+      return `<div class="pes-problem"><span class="priority p${i.priority ?? 3}">P${i.priority ?? 3}</span><b class="mono">${esc(code)}</b><span>${esc(i.parameter || '')}</span><span class="muted-text">${num(count)}×</span>
+<button data-first="${esc(code)}">First ▸</button><button data-next="${esc(code)}">Next ▸</button><details><summary>why</summary><div class="pes-why">${esc(i.explanation || '')}</div></details></div>`;
+    }).join('')}</div>`;
+  }
+
+  function draw(a) {
+    const root = $('#pes-root');
+    if (!root || state.reportTab !== 'pes' || !state.report || state.report.id !== a.id) return;
+    const r = a.result || {}, v = view(a), table = r.pes_table;
+    if (!table || !Object.keys(table.pids || {}).length) {
+      root.innerHTML = `<p style="margin-top:12px">${(r.analyzer_version || 0) < 6 ? 'This analysis predates the PES timing table. Press Re-analyze to build it.' : 'No video or audio PES with timestamps were found in this capture.'}</p>`;
+      return;
+    }
+    const pids = Object.values(table.pids);
+    if (!v.pid || !table.pids[v.pid]) v.pid = String((pids.find((p) => p.kind === 'video') || pids[0]).pid);
+    const meta = table.pids[v.pid], info = codeInfo(r);
+    const selector = `<div class="pes-pids">${pids.map((p) => {
+      const bad = Object.entries(p.problems || {}).reduce((s, [c, n]) => s + ((info[c]?.priority ?? 3) <= 2 ? n : 0), 0);
+      return `<button data-pid="${p.pid}" class="${String(p.pid) === v.pid ? 'active' : ''}">PID ${p.pid} ${esc(p.codec)}${bad ? ` <span class="pill bad">${num(bad)}</span>` : ''}</button>`;
+    }).join('')}</div>`;
+    const key = a.id + '|' + v.pid;
+    let entry = cache.get(key);
+    if (!entry) {
+      cache.set(key, { pending: true });
+      api('/api/analysis/' + a.id + '/pes-table?pid=' + v.pid)
+        .then((data) => cache.set(key, { data, d: derive(data) }))
+        .catch((error) => cache.set(key, { error: error.message }))
+        .finally(() => draw(a));
+      entry = cache.get(key);
+    }
+    if (entry.pending || entry.error) {
+      root.innerHTML = selector + (entry.pending ? '<p style="margin-top:12px">Loading rows…</p>' : `<p style="margin-top:12px;color:var(--amber)">${esc(entry.error)}</p>`);
+      bindSelector(a, root);
+      return;
+    }
+    const { data, d } = entry;
+    if (v.jump != null) {
+      const at = data.columns.packet.findIndex((p) => p >= v.jump);
+      v.jump = null;
+      if (at >= 0) jumpTo(data, v, at);
+    }
+    const cols = columns(data, d, v), list = filtered(data, v);
+    const pages = Math.max(1, Math.ceil(list.length / PAGE));
+    v.page = Math.min(v.page, pages - 1);
+    const shown = list.slice(v.page * PAGE, (v.page + 1) * PAGE);
+    const types = data.columns.type ? [...new Set(data.columns.type.filter(Boolean))].sort() : [];
+    const codeOptions = Object.keys(meta.problems || {});
+    const filters = `<div class="pes-filters">
+<label><input type="checkbox" data-f="only" ${v.only ? 'checked' : ''}> Problems only</label>
+<label>Code <select data-f="code"><option value="">any</option>${codeOptions.map((c) => `<option ${v.code === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+${types.length ? `<label>Type <select data-f="type"><option value="">any</option>${types.map((c) => `<option ${v.type === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>` : ''}
+<label>From s <input data-f="from" size="7" value="${esc(v.from)}"></label><label>to s <input data-f="to" size="7" value="${esc(v.to)}"></label>
+<label>Go to packet <input data-f="goto" size="9" placeholder="packet"></label><button data-act="goto">Go</button>
+<label>Deltas <select data-f="unit"><option value="ticks" ${v.unit === 'ticks' ? 'selected' : ''}>90 kHz ticks</option><option value="ms" ${v.unit === 'ms' ? 'selected' : ''}>ms</option></select></label>
+<span class="pes-spacer"></span><button data-act="csv-filtered">CSV (filtered)</button><button data-act="csv-all">CSV (all stored rows)</button></div>`;
+    const pager = `<div class="pes-pager"><button data-act="prev" ${v.page ? '' : 'disabled'}>◂ Prev</button><span>${num(list.length)} row(s) · page ${v.page + 1} of ${pages}</span><button data-act="next" ${v.page < pages - 1 ? '' : 'disabled'}>Next ▸</button></div>`;
+    const width = cols.length + 2;
+    let body = '';
+    for (const i of shown) {
+      const codes = rowCodes(data, i);
+      const worst = codes.reduce((m, c) => Math.min(m, info[c]?.priority ?? 3), 9);
+      const cls = [codes.length ? `row-p${worst}` : '', data.columns.type && !data.columns.type[i] ? 'pes-cont' : '', v.flash === i ? 'pes-flash' : ''].join(' ');
+      if (data.columns.f[i] & 8) body += `<tr class="pes-splice"><td colspan="${width}">PCR discontinuity / new PCR segment before this row</td></tr>`;
+      body += `<tr class="${cls}" data-pos="${i}">${cols.map((c) => `<td class="${c.cls}">${c.html(i)}</td>`).join('')}<td>${codes.map((c) => `<span class="priority p${info[c]?.priority ?? 3}" title="${esc(info[c]?.explanation || '')}">${esc(c)}</span>`).join(' ')}</td><td><button data-ptgoto="${data.columns.packet[i] * 188}">Inspect</button></td></tr>`;
+    }
+    root.innerHTML = `${selector}${kpis(r, a, meta, data, v)}<h3>Problems</h3>${problemSummary(meta, info)}${filters}${pager}
+<div class="table-wrap pes-wrap"><table class="pes-table"><thead><tr>${cols.map((c) => `<th class="${c.cls}">${esc(c.label)}</th>`).join('')}<th>Problems</th><th></th></tr></thead><tbody>${body || `<tr><td colspan="${width}">No rows match the filters.</td></tr>`}</tbody></table></div>${pager}`;
+    bindSelector(a, root);
+    bindControls(a, root, data, d, list, cols);
+    if (v.flash != null) {
+      const row = root.querySelector(`tr[data-pos="${v.flash}"]`);
+      if (row) row.scrollIntoView({ block: 'center' });
+    }
+  }
+
+  function bindSelector(a, root) {
+    $$('#pes-root [data-pid]').forEach((b) => (b.onclick = () => { const v = view(a); v.pid = b.dataset.pid; v.page = 0; Object.assign(v, { only: false, code: '', type: '', from: '', to: '', flash: null }); draw(a); }));
+  }
+
+  function bindControls(a, root, data, d, list, cols) {
+    const v = view(a);
+    $$('#pes-root [data-ptgoto]').forEach((b) => (b.onclick = () => Insp.openAtByte(a.path, +b.dataset.ptgoto)));
+    $$('#pes-root [data-f]').forEach((el) => {
+      const apply = () => {
+        const k = el.dataset.f;
+        if (k === 'goto') return;
+        v[k] = el.type === 'checkbox' ? el.checked : el.value.trim();
+        v.page = 0;
+        v.flash = null;
+        draw(a);
+      };
+      el.onchange = apply;
+    });
+    const go = () => {
+      const target = +$('#pes-root [data-f="goto"]').value;
+      if (!target) return;
+      v.jump = target;
+      draw(a);
+    };
+    $('#pes-root [data-f="goto"]').onkeydown = (ev) => ev.key === 'Enter' && go();
+    $$('#pes-root [data-act]').forEach((b) => (b.onclick = () => {
+      const act = b.dataset.act;
+      if (act === 'prev') v.page--, (v.flash = null), draw(a);
+      else if (act === 'next') v.page++, (v.flash = null), draw(a);
+      else if (act === 'goto') go();
+      else csv(a, data, d, act === 'csv-all' ? data.columns.n.map((_, i) => i) : list);
+    }));
+    const positions = (code) => Object.keys(data.codes).map(Number).filter((i) => data.codes[i].includes(code)).sort((x, y) => x - y);
+    $$('#pes-root [data-first]').forEach((b) => (b.onclick = () => { const p = positions(b.dataset.first); if (p.length) { v.cursor[b.dataset.first] = 0; jumpTo(data, v, p[0]); draw(a); } }));
+    $$('#pes-root [data-next]').forEach((b) => (b.onclick = () => {
+      const code = b.dataset.next, p = positions(code);
+      if (!p.length) return;
+      const after = p.findIndex((i) => i > (v.flash ?? -1));
+      jumpTo(data, v, p[after < 0 ? 0 : after]);
+      draw(a);
+    }));
+  }
+
+  function csv(a, data, d, rows) {
+    const q = (x) => (x == null ? '' : /[",\n]/.test(String(x)) ? '"' + String(x).replace(/"/g, '""') + '"' : String(x));
+    // always ticks, plus an ms column for every tick difference, whatever unit the table shows
+    const ticks = columns(data, d, { unit: 'ticks' });
+    const cols = [...ticks, ...ticks.filter((c) => /^(ΔPTS|ΔDTS|PTS−DTS)/.test(c.label)).map((c) => ({
+      label: c.label + ' ms', raw: (i) => { const x = c.raw(i); return x === '' || x == null ? '' : x / 90; } }))];
+    const lines = [[...cols.map((c) => c.label), 'Problems'].map(q).join(',')];
+    for (const i of rows) lines.push([...cols.map((c) => c.raw(i)), (data.codes[i] || []).join(' ')].map(q).join(','));
+    const base = (a.result?.name || a.path.split('/').pop() || 'analysis').replace(/\.[^.]+$/, '');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/csv' }));
+    link.download = `${base}_pid${data.pid}_pes.csv`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }
+
+  // ---- hooks used by app.js
+  const pesLink = (r, pid) => (r.pes_table?.pids?.[pid] ? `<button data-pestab="${pid}">Table →</button>` : '');
+  const rowButton = (r, t, l) =>
+    ROW_CODES.has(t.code) && t.pid != null && r.pes_table?.pids?.[t.pid] ? `<button data-pesrow="${t.pid}|${l.packet}">Row</button>` : '';
+  function open(a, pid, packet) {
+    const v = view(a);
+    v.pid = String(pid);
+    v.jump = packet ?? null;
+    v.page = 0;
+    state.reportTab = 'pes';
+    renderReport();
+  }
+  window.PesTiming = { pesLink, rowButton, open, ROW_CODES };
+  REPORT_RENDER.pes = () => '<div id="pes-root"></div>';
+  REPORT_AFTER.pes = () => draw(state.report);
+})();
 
 /* ------------------------------------------------------------ audio levels */
 const AUDIO = { timer: null };

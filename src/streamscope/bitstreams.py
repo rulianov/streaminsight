@@ -34,18 +34,21 @@ class Bits:
 class PesAssembler:
     """Collects one PES payload per PUSI and hands it (without the PES header) to a scanner."""
 
-    def __init__(self, scanner: Any) -> None:
+    def __init__(self, scanner: Any, tap: Any = None) -> None:
         self.scanner = scanner
+        self.tap = tap                  # optional callback(pusi_packet_index, payload_without_pes_header)
         self.buffer = bytearray()
         self.started = False
+        self.start_index: int | None = None
 
-    def packet(self, packet: bytes) -> None:
+    def packet(self, packet: bytes, index: int | None = None) -> None:
         offset = 4 + (packet[4] + 1 if packet[3] & 0x20 else 0)
         if offset >= 188:
             return
         if packet[1] & 0x40:
             self.flush()
             self.started = True
+            self.start_index = index
         if self.started:
             self.buffer += packet[offset:]
             if len(self.buffer) > 8 << 20:  # a broken stream must not grow without bound
@@ -56,7 +59,10 @@ class PesAssembler:
         data = bytes(self.buffer)
         self.buffer.clear()
         if len(data) >= 9 and data[:3] == b"\x00\x00\x01":
-            self.scanner.pes(data[9 + data[8]:])
+            payload = data[9 + data[8]:]
+            self.scanner.pes(payload)
+            if self.tap is not None and self.start_index is not None:
+                self.tap(self.start_index, payload)
 
     def finish(self) -> dict[str, Any]:
         self.flush()
@@ -448,6 +454,143 @@ AC3_KBPS = [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 
 EAC3_BLOCKS = {0: 1, 1: 2, 2: 3, 3: 6}
 
 
+def ac3_frame_info(frame: bytes) -> tuple[int, int, int, str, int]:
+    """(size in bytes, samples, sample rate, kind, substream) of the AC-3 / E-AC-3 sync frame at frame[0:].
+
+    kind is "ac3", "independent", "dependent", "converted" or "reserved". Raises IndexError/KeyError on a bad header."""
+    bsid = frame[5] >> 3
+    b = Bits(frame, 2)
+    if bsid <= 10:
+        b.u(16)
+        fscod, size_code = b.u(2), b.u(6)
+        rate = AC3_RATES[fscod]
+        kbps = AC3_KBPS[size_code >> 1]
+        size = (kbps * 1000 * 1536 // rate // 8) if fscod != 1 else 2 * (kbps * 1000 * 1536 // 44100 // 16 + (size_code & 1))
+        return size, 1536, rate, "ac3", 0
+    kind, substream, frame_words = b.u(2), b.u(3), b.u(11)
+    fscod = b.u(2)
+    blocks = 6 if fscod == 3 else EAC3_BLOCKS[b.u(2)]
+    rate = {0: 48000, 1: 44100, 2: 32000}.get(fscod, 24000)
+    if fscod == 3:
+        rate = {0: 24000, 1: 22050, 2: 16000}.get(b.u(2), 0)
+    name = {0: "independent", 1: "dependent", 2: "converted"}.get(kind, "reserved")
+    return (frame_words + 1) * 2, blocks * 256, rate, name, substream
+
+
+ADTS_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000]
+MPEG_AUDIO_RATES = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
+MPEG_AUDIO_KBPS = {
+    (3, 3): (0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448),
+    (3, 2): (0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384),
+    (3, 1): (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
+    (2, 3): (0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256),
+    (2, 2): (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160),
+    (2, 1): (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160),
+}
+
+
+def _adts_at(data: bytes, pos: int) -> tuple[int, int, int] | None:
+    """(frame length, samples, sample rate) of an ADTS header at pos, or None."""
+    if pos + 7 > len(data) or data[pos] != 0xFF or data[pos + 1] & 0xF6 != 0xF0:
+        return None
+    length = ((data[pos + 3] & 3) << 11) | (data[pos + 4] << 3) | (data[pos + 5] >> 5)
+    index = (data[pos + 2] >> 2) & 15
+    if length < 7 or index >= len(ADTS_RATES):
+        return None
+    return length, 1024 * ((data[pos + 6] & 3) + 1), ADTS_RATES[index]
+
+
+def _mpeg_audio_at(data: bytes, pos: int) -> tuple[int, int, int] | None:
+    if pos + 4 > len(data) or data[pos] != 0xFF or data[pos + 1] & 0xE0 != 0xE0:
+        return None
+    version, layer = (data[pos + 1] >> 3) & 3, (data[pos + 1] >> 1) & 3
+    bitrate_index, rate_index, padding = data[pos + 2] >> 4, (data[pos + 2] >> 2) & 3, (data[pos + 2] >> 1) & 1
+    if version == 1 or layer == 0 or bitrate_index in (0, 15) or rate_index == 3:
+        return None
+    table = MPEG_AUDIO_KBPS.get((3 if version == 3 else 2, layer))
+    if table is None:
+        return None
+    kbps, rate = table[bitrate_index], MPEG_AUDIO_RATES[version][rate_index]
+    if layer == 3:
+        return (12 * kbps * 1000 // rate + padding) * 4, 384, rate
+    if layer == 2:
+        return 144 * kbps * 1000 // rate + padding, 1152, rate
+    mpeg1 = version == 3
+    return (144 if mpeg1 else 72) * kbps * 1000 // rate + padding, 1152 if mpeg1 else 576, rate
+
+
+def _latm_rate(data: bytes, pos: int) -> int | None:
+    """Sampling rate from an in-band StreamMuxConfig of the LOAS frame at pos (audioMuxVersion 0 only)."""
+    try:
+        b = Bits(data, pos + 3)
+        if b.u(1):          # useSameStreamMux: the config is not in this frame
+            return None
+        if b.u(1):          # audioMuxVersion 1 is not parsed
+            return None
+        b.u(1), b.u(6), b.u(4), b.u(3)
+        object_type = b.u(5)
+        if object_type == 31:
+            b.u(6)
+        index = b.u(4)
+        return b.u(24) if index == 15 else ADTS_RATES[index] if index < len(ADTS_RATES) else None
+    except IndexError:
+        return None
+
+
+def audio_frames(codec: str, payload: bytes) -> tuple[int, int, int | None] | None:
+    """(frames starting in the payload, their samples, sample rate) of an audio PES payload, or None when the codec is
+    not parsed. Frames are walked by length from the first valid sync word, so a frame continued from the previous PES
+    is skipped; a frame that starts here but ends in the next PES is counted here."""
+    n = len(payload)
+    frames = samples = 0
+    rate: int | None = None
+    if codec in ("aac", "mpeg-audio"):
+        probe = _adts_at if codec == "aac" else _mpeg_audio_at
+        pos = 0
+        while pos < n - 3:
+            found = probe(payload, pos)
+            if found is not None:
+                length = found[0]
+                end = pos + length
+                # a start inside a frame that continues from the previous PES must chain to the next sync (or run to the end)
+                if frames or end + 2 > n or probe(payload, end) is not None:
+                    frames += 1
+                    samples += found[1]
+                    rate = rate or found[2]
+                    pos = end
+                    continue
+            pos += 1
+        return frames, samples, rate
+    if codec == "aac-latm":
+        pos = 0
+        while pos < n - 3:
+            if payload[pos] == 0x56 and payload[pos + 1] & 0xE0 == 0xE0:
+                end = pos + 3 + (((payload[pos + 1] & 0x1F) << 8) | payload[pos + 2])
+                if frames or end + 2 > n or (end + 1 < n and payload[end] == 0x56 and payload[end + 1] & 0xE0 == 0xE0):
+                    frames += 1
+                    samples += 1024
+                    rate = rate or _latm_rate(payload, pos)
+                    pos = end
+                    continue
+            pos += 1
+        return frames, samples, rate
+    if codec in ("ac3", "eac3"):
+        pos = payload.find(b"\x0b\x77")
+        while 0 <= pos and pos + 8 <= n:
+            try:
+                size, spf, frame_rate, kind, substream = ac3_frame_info(payload[pos:pos + 16])
+            except (IndexError, KeyError):
+                pos = payload.find(b"\x0b\x77", pos + 2)
+                continue
+            if kind in ("ac3", "independent") and substream == 0:
+                frames += 1
+                samples += spf
+                rate = rate or frame_rate
+            pos = payload.find(b"\x0b\x77", pos + max(size, 2))
+        return frames, samples, rate
+    return None
+
+
 class Ac3Scanner:
     """AC-3 / E-AC-3 sync frames (ATSC A/52): independent and dependent substreams, channel mode, rate."""
 
@@ -469,6 +612,7 @@ class Ac3Scanner:
             pos = payload.find(b"\x0b\x77", pos + max(size, 2))
 
     def _frame(self, frame: bytes) -> int:
+        size = ac3_frame_info(frame)[0]
         bsid = frame[5] >> 3
         b = Bits(frame, 2)
         if bsid <= 10:
@@ -485,7 +629,6 @@ class Ac3Scanner:
             lfe = b.u(1)
             rate = AC3_RATES[fscod]
             kbps = AC3_KBPS[size_code >> 1]
-            size = (kbps * 1000 * 1536 // rate // 8) if fscod != 1 else 2 * (kbps * 1000 * 1536 // 44100 // 16 + (size_code & 1))
             self.frames["AC-3"] += 1
             self.info.setdefault("ac3", {"sample_rate": rate, "bitrate_kbps": kbps, "channels": AC3_MODES[mode] + (" + LFE" if lfe else ""),
                                          "bsid": bsid})
@@ -497,7 +640,6 @@ class Ac3Scanner:
         if fscod == 3:
             rate = {0: 24000, 1: 22050, 2: 16000}.get(b.u(2), 0)
         mode, lfe = b.u(3), b.u(1)
-        size = (frame_words + 1) * 2
         name = {0: "independent", 1: "dependent", 2: "AC-3 converted"}.get(kind, "reserved")
         self.frames[f"E-AC-3 {name}"] += 1
         (self.dependent if kind == 1 else self.independent).add(substream)

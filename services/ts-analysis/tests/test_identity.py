@@ -4,7 +4,12 @@ If a digest changes, the installed streamscope differs from the baseline these p
 names it is BASELINE in prepare-context.sh): review the reuse (and the copied branches of do_GET/do_POST/do_DELETE in api.py)
 before updating the digest.
 
-Last review (ts-analysis 1.3.1, monolith 0.16): _json now sends through _send_json_bytes (gzip over GZIP_MIN_BYTES when the
+Review for ts-analysis 1.4.0 (monolith 0.18, baseline moved from d8d1c6d / 0.16 to the cycle 25 commit): the do_GET and do_POST digests changed (do_DELETE did not). Compared
+with 0.16 the analysis branches of both are unchanged except the two cycle 25 additions this service reproduces (the `/pes-table` branch before the generic
+detail branch, and `pestable.public_result` on the detail); the 0.17 changes are cache routes (/api/cache*, /api/health) and the proxy request/file serving,
+none of which the service implements. New pins: `_pes_table` (reused unchanged through the inherited method), `pestable.public_result`, `pestable.table`.
+
+Earlier review (ts-analysis 1.3.1, monolith 0.16): _json now sends through _send_json_bytes (gzip over GZIP_MIN_BYTES when the
 request accepts it; the list relays use it too); resolve_media accepts video files in settings["pq_dir"] references/outputs/inbox
 (adapters.Files provides pq_dir and cache_dir); _media gained the moved-inbox fallback (not used: /api/analyze resolves with
 resolve_media, as analyze_async does); do_GET/do_POST/do_DELETE changed only outside the analysis branches."""
@@ -15,7 +20,7 @@ import inspect
 import re
 import unittest
 
-from streamscope import psi_export
+from streamscope import pestable, psi_export
 from streamscope.app import ApiHandler
 from streamscope.monitor import MonitorManager
 from streamscope.store import Store
@@ -27,6 +32,9 @@ from ts_analysis.store import REAPED_TEXT
 BASELINE_DIGESTS = {
     # reused, called unbound or inherited
     ApiHandler._psi_export: "022538c6859bf7f205504236e72bad186c7b61f3ef88b3269a5adc22756fe6d9",
+    ApiHandler._pes_table: "73ad75dbfed24d898fa191314dd7557f572b247467a93d90165741099be3d85f",       # 1.4.0, monolith 0.18
+    pestable.public_result: "2cc5c65ced11bbb3db82341f03f0c0160e880ffb5ce7e4f13784eb7e4df1bb1f",
+    pestable.table: "93250ec915d6cd2be3d648a99c3d0e78b334ec57da8231c512f612871888e406",
     ApiHandler._send: "ce62ec10683a5edfe468cc56e4a005a8e58d9c279155976ec0b180a6c9875873",
     ApiHandler._json: "26779b35d13ce3482d393d63df595c1c90f99de6e320759e75218ea02ef4ce58",
     ApiHandler._send_json_bytes: "4486c6e221473002244505fa1c8f24d2a4aef6822c3f8e7b9c5fdb0388eff1c4",
@@ -41,8 +49,8 @@ BASELINE_DIGESTS = {
     psi_export.to_generic_xml: "67208b281412895ce8ab5505688235d648d251986b4b67b329cb9d3de0e6bc27",
     psi_export.to_decoded_xml: "f631856cdb32e817a171235924ea700d908c1bbb294f39423fe7b18640be6ed1",
     # copied (branches of these are reproduced in api.py: a change here means the copies must be reviewed)
-    ApiHandler.do_GET: "44bfd259e7c818d38f58fa65ca9e5ef228775780b81ec0ee645ca4e4e9bf1db6",
-    ApiHandler.do_POST: "da2e0ef480e5ac133671c636d5abc02cac15a4261d7a6e4ffd33325a89d99fd6",
+    ApiHandler.do_GET: "c99ab3e8beb7dc202e4371e9f064e8b6e317de06cde1e002cf075c9df7741ab7",
+    ApiHandler.do_POST: "9e4967e901edccffa4a6895b2401aba3dde1dceb56bf1d07ef2dcd570ef1470f",
     ApiHandler.do_DELETE: "ec343ce22cdfde02bc26b5a40a238655964fa224a20251bd637759aa5ff5c345",
 }
 
@@ -57,7 +65,7 @@ class IdentityTest(unittest.TestCase):
         h = api.make_handler(api.make_context(
             api.Config.from_env({"TA_DB_URL": "x", "TA_LEGACY_URL": ""}), None, adapters.MetaCache("")))
         self.assertTrue(issubclass(h, ApiHandler))
-        for name in ("_psi_export", "_send", "_json", "_send_json_bytes", "_accepts_gzip", "_query", "_media"):
+        for name in ("_psi_export", "_pes_table", "_send", "_json", "_send_json_bytes", "_accepts_gzip", "_query", "_media"):
             self.assertIs(getattr(h, name), getattr(ApiHandler, name), name)
         self.assertIs(adapters.Files.resolve_media, MonitorManager.resolve_media)
         self.assertIs(worker.run_job, run_job)                       # the analysis goes through the child process

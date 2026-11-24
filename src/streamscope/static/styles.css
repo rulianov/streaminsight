@@ -925,6 +925,71 @@ button.danger-text {
 .p3 {
   background: var(--blue-fill);
 }
+/* PES timing tab (cycle 25) */
+.pes-pids,
+.pes-filters,
+.pes-pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+}
+.pes-pids button.active {
+  background: var(--brand);
+  color: var(--on-brand);
+}
+.pes-spacer {
+  flex: 1;
+}
+.pes-note {
+  margin-top: 8px;
+  color: var(--muted);
+}
+.pes-note.pes-warn,
+.pes-bad {
+  color: var(--amber);
+}
+.pes-problem {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--row-line);
+}
+.pes-why {
+  max-width: 70ch;
+  font-size: 13px;
+  white-space: normal;
+}
+.pes-wrap {
+  max-height: 70vh;
+}
+.pes-table td {
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.pes-table tr.row-p1 td {
+  background: var(--bad-bg);
+}
+.pes-table tr.row-p2 td {
+  background: var(--warn-bg);
+}
+.pes-table tr.row-p3 td:first-child {
+  box-shadow: inset 3px 0 0 var(--amber);
+}
+.pes-table tr.pes-cont td {
+  color: var(--muted);
+}
+.pes-table tr.pes-splice td {
+  background: var(--info-bg);
+  font-size: 11px;
+  text-align: center;
+}
+.pes-table tr.pes-flash td {
+  outline: 1px solid var(--blue);
+}
 .ok {
   background: var(--green);
 }
