@@ -1,6 +1,6 @@
 apiVersion: v2
 name: legacy-core
-description: "Unmodified streamscope monolith (v0.17.3, capture trigger/disarm fixes and inspector loading status, cycle 24 media-cache cleaning on top of cycles 18-23) for the strangler migration"
+description: "Unmodified streamscope monolith (v0.18.0, PQ MPTS service/PID selection, PES timing table, capture trigger/disarm fixes and inspector loading status, cycle 24 media-cache cleaning on top of cycles 18-23) for the strangler migration"
 type: application
-version: 0.1.5
-appVersion: "0.17.3"
+version: 0.1.6
+appVersion: "0.18.0"

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.1
+- Baseline monolith 0.18.0 (cycle 26 probe changes). No service code change. Chart 0.3.1.
+
 ## 1.2.0
 - Cycle 24: media-cache cleaning (monolith 0.17.0 baseline). Chart 0.3.0.
 - Needs the cycle 24 baseline: move `BASELINE`. Older baselines: `/v1/cache/*` answers 501.

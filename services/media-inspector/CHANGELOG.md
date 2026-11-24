@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.0
+- Cycle 26: MPTS support (monolith 0.18.0 baseline). Probe lists programs/PIDs; TS frames are decoded by PID. Chart 0.4.0.
+
 ## 1.2.0
 - Cycle 24: media-cache cleaning (monolith 0.17.0 baseline). Chart 0.3.0.
 - Needs the cycle 24 baseline (`streamscope.cachectl`, miss-safe readers): move `BASELINE`. Older baselines: `/v1/cache/*` answers 501.

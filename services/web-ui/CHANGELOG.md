@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.5.0
+- Static UI of monolith 0.18.0: PQ service/PID selectors for MPTS files (cycle 26) and the PES timing tab of the TS Analyzer report (cycle 25). Chart 0.2.5.
+
 ## 1.4.2
 - Static UI of monolith 0.17.3: the status poll is paused by Video Inspector playback only while the Inspector is shown (a video left playing froze every other view, so an input card kept showing ARMED after Disarm); a second refresh 1 s after Disarm. Chart 0.2.4.
 

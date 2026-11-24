@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.4 (chart 0.2.4)
+- Baseline monolith 0.18.0 (live PES timing checks, cycle 25). No probe-worker code change. Chart 0.2.4.
+
 ## 1.3.3 (chart 0.2.3)
 - Baseline monolith 0.17.3: the unmodified `ProcessWorker` updates its snapshot when a trigger is disarmed or a recording stopped, and ignores a receiver state taken before that command (the source state kept showing the trigger armed after a successful disarm). No probe-worker code change; 153 tests pass.
 

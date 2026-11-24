@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.0
+- Cycle 26: MPTS support (monolith 0.18.0 baseline). Each side of a job can select a service or video PID; SPTS results unchanged. Chart 0.4.0.
+
 ## 1.2.0
 - Cycle 24: media-cache cleaning (monolith 0.17.0 baseline). Chart 0.3.0.
 - Needs the cycle 24 baseline for signature leases and pins (`PqJobs._run` passes `cache_job`).

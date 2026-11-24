@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.4.0 (draft, cycle 25; the main session sets the version, chart appVersion and BASELINE)
+## 1.4.0 (chart 0.4.0; BASELINE moves from d8d1c6d to monolith 0.18.0, so cluster analyses use analyzer_version 6)
 - New `GET /api/analysis/{id}/pes-table?pid=N`: the PES timing table (PTS, DTS, STC, picture type or audio frames per PES) of one PID.
   Own ids run the inherited monolith method `_pes_table`; ids below the base are forwarded to legacy-core. The branch sits before the
   generic detail branch (otherwise `int("pes-table")` answers 400). Errors: 400 pid not an integer, 404 no table (older analysis), no
