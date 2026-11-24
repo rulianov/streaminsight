@@ -20,7 +20,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from . import framealign, media
+from . import framealign, media, mpts
 from .pq_jobs import MAX_SECONDS, MODELS, probe
 
 METRICS = {"vmaf": "vmaf", "vmaf_neg": "vmaf_neg", "psnr_y": "psnr_y", "psnr_cb": "psnr_cb",
@@ -35,7 +35,7 @@ MATRIX_FILTER = {"bt709": "bt709", "601": "smpte170m", "bt2020": "bt2020"}
 INTRA_CODECS = {"prores", "dnxhd", "v210", "v410", "r210", "rawvideo", "ffv1", "jpeg2000", "mjpeg", "cfhd", "dvvideo"}
 
 
-def scan_type(path: Path, stream: dict[str, Any], override: str) -> dict[str, Any]:
+def scan_type(path: Path, stream: dict[str, Any], override: str, map_spec: str | None = None) -> dict[str, Any]:
     """Scan and field order from the decoded pictures' flags, cross-checked with picture analysis (idet).
 
     Container field-order tags are often wrong (MOV/MXF), and idet can mistake aliasing for combing, so the
@@ -48,7 +48,7 @@ def scan_type(path: Path, stream: dict[str, Any], override: str) -> dict[str, An
         return {"interlaced": True, "parity": override, "source": "set by user"}
     # showinfo before idet: idet rewrites the frame flags with its own verdict.
     result = subprocess.run(media._low([media._tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(path),
-                                        "-map", f"0:{stream['index']}", "-an", "-sn", "-dn", "-vf", "showinfo,idet",
+                                        "-map", map_spec or f"0:{stream['index']}", "-an", "-sn", "-dn", "-vf", "showinfo,idet",
                                         "-frames:v", "500", "-f", "null", "-"]),
                             capture_output=True, text=True, timeout=600)
     match = re.findall(r"Multi frame detection: TFF:\s*(\d+) BFF:\s*(\d+) Progressive:\s*(\d+)", result.stderr)
@@ -97,7 +97,7 @@ def _decoder(side: dict[str, Any], compare: dict[str, Any] | None, loglevel: str
     # decoders are stopped after the last pair.
     return media._low([media._tool("ffmpeg"), "-hide_banner", "-nostdin", "-loglevel", loglevel,
                        "-threads", str(media.DECODE_THREADS), "-copyts", "-i", side["path"],
-                       "-map", f"0:{side['index']}", "-an", "-sn", "-dn", "-vf", _filters(side, compare),
+                       "-map", side.get("map") or f"0:{side['index']}", "-an", "-sn", "-dn", "-vf", _filters(side, compare),
                        "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"])
 
 
@@ -108,7 +108,7 @@ def signatures(side: dict[str, Any], progress: Callable[[float], None],
     expected = min(expected, side["max_seconds"] * (side.get("fps") or 25) * (2 if side["interlaced"] else 1))
     return framealign.signatures(Path(side["path"]), int(side["index"]), mode="pq", scan=side,
                                  max_seconds=side["max_seconds"], cache_dir=cache_dir, progress=progress,
-                                 expected=expected or None)
+                                 expected=expected or None, map_spec=side.get("map"))
 
 
 def fingerprints(side: dict[str, Any], progress: Callable[[float], None]) -> tuple[np.ndarray, np.ndarray]:
@@ -282,10 +282,20 @@ def _side(spec: dict[str, Any], label: str) -> dict[str, Any]:
     stream = next((s for s in info["streams"] if s["index"] == int(spec["stream"])), None)
     if stream is None:
         raise ValueError(f"{label} {path.name} has no video stream #{spec['stream']}")
-    scan = scan_type(path, stream, spec.get("scan", "auto"))
-    return {**stream, **scan, "path": str(path), "name": path.name, "duration": info["duration"],
+    selection = spec.get("selection") if isinstance(spec.get("selection"), dict) else None
+    ts = mpts.is_ts(info["format"])
+    side_map = mpts.map_spec({**stream, "selection": selection}, ts) if selection else None
+    scan = scan_type(path, stream, spec.get("scan", "auto"), map_spec=side_map)
+    side = {**stream, **scan, "path": str(path), "name": path.name, "duration": info["duration"],
             "format": info["format"], "label": label, "matrix": _matrix(stream),
             "max_seconds": float(spec.get("max_seconds", MAX_SECONDS))}
+    if selection:
+        side["selection"] = selection
+        side["map"] = side_map
+        side["mpts"] = bool(info.get("mpts"))
+        side["program_pids"] = next((p["pids"] for p in info.get("programs", [])
+                                     if p["service_id"] == selection.get("service_id")), None)
+    return side
 
 
 def compare_settings(ref: dict[str, Any], dis: dict[str, Any], model: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -319,6 +329,26 @@ def compare_settings(ref: dict[str, Any], dis: dict[str, Any], model: dict[str, 
         warnings.append("the output has more pixels than the reference: it is an upscale, scores cannot exceed "
                         "the reference's own detail")
     return compare, warnings
+
+
+def side_bitrates(side: dict[str, Any]) -> dict[str, Any]:
+    """Selected program's bitrate (all its PIDs) and its video PID alone, in kbit/s over the file's duration."""
+    selection = side["selection"]
+    pids = set(side.get("program_pids") or ())
+    for key in ("pmt_pid", "pcr_pid"):
+        if type(selection.get(key)) is int:
+            pids.add(selection[key])
+    if type(selection.get("video_pid")) is int:
+        pids.add(selection["video_pid"])
+    duration = side.get("duration")
+    if not duration or not pids:
+        return {}
+    sizes = mpts.pid_bytes(Path(side["path"]), pids)
+    rate = lambda total: round(total * 8 / duration / 1000, 3)
+    result = {"program_bitrate_kbps": rate(sum(sizes.values()))}
+    if type(selection.get("video_pid")) is int:
+        result["video_bitrate_kbps"] = rate(sizes[selection["video_pid"]])
+    return result
 
 
 def run(params: dict[str, Any], progress: Callable[[float], None]) -> dict[str, Any]:
@@ -386,12 +416,25 @@ def run(params: dict[str, Any], progress: Callable[[float], None]) -> dict[str, 
               "similarity": [similarity.get(d) for _, d in kept],
               "ref_pts": [p for p, _ in ref_coded], "out_pts": [p for p, _ in out_coded],
               "ref_field": [f for _, f in ref_coded], "out_field": [f for _, f in out_coded], **scores}
-    describe = lambda side: {key: side.get(key) for key in (
+    def describe(side: dict[str, Any]) -> dict[str, Any]:
+        described = describe_base(side)
+        if side.get("selection"):
+            described["selection"] = side["selection"]
+            if side.get("mpts"):
+                described.update(side_bitrates(side))
+        return described
+
+    describe_base = lambda side: {key: side.get(key) for key in (
         "name", "path", "index", "codec", "profile", "width", "height", "sar", "dar", "pix_fmt", "bit_depth",
         "field_order", "interlaced", "parity", "source", "color_range", "color_space", "color_transfer",
         "color_primaries", "matrix", "duration", "format")} | {"rate": round(side["rate"], 4),
                                                                 "pictures": int(len(side["times"])),
                                                                 "filters": _filters(side, compare)}
+    for side in (ref, dis):
+        choice = (side.get("selection") or {}).get("video_choice")
+        if choice:
+            warnings.append(f"the {side['label']} service {side['selection']['service_id']} has several video "
+                            f"streams ({choice}); video PID {side['selection']['video_pid']} was used")
     progress(1)
     return {
         "version": 1, "model": params["model"], "model_label": model["label"],

@@ -17,7 +17,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
-from . import media
+from . import media, mpts
 
 VIDEO_EXTENSIONS = (".mov", ".mxf", ".mp4", ".m4v", ".mkv", ".avi", ".y4m", ".webm", ".ts", ".m2ts", ".mts",
                     ".mpg", ".mpeg", ".trp", ".264", ".h264", ".265", ".hevc", ".266", ".vvc", ".ivf", ".obu")
@@ -61,15 +61,15 @@ def _depth(stream: dict[str, Any]) -> int:
 
 
 def probe(path: Path) -> dict[str, Any]:
-    result = subprocess.run(
-        [media._tool("ffprobe"), "-v", "error", "-show_entries",
-         "format=format_name,duration:stream=index,codec_type,codec_name,profile,width,height,sample_aspect_ratio,"
-         "pix_fmt,field_order,r_frame_rate,avg_frame_rate,color_range,color_space,color_transfer,color_primaries,"
-         "bits_per_raw_sample:stream_disposition=attached_pic", "-of", "json", str(path)],
-        capture_output=True, text=True, timeout=120)
-    if result.returncode:
-        raise ValueError(f"cannot read {path.name}: {result.stderr.strip()[-300:] or 'ffprobe failed'}")
-    data = json.loads(result.stdout or "{}")
+    try:
+        data, deep = mpts.probe_raw(path)
+    except ValueError as exc:
+        raise ValueError(f"cannot read {path.name}: {str(exc)[-300:] or 'ffprobe failed'}") from None
+    is_ts = mpts.is_ts((data.get("format") or {}).get("format_name"))
+    first_program: dict[int, Any] = {}
+    for program in data.get("programs", []):
+        for item in program.get("streams", []):
+            first_program.setdefault(item.get("index"), program.get("program_id"))
     streams = []
     for item in data.get("streams", []):
         if item.get("codec_type") != "video" or (item.get("disposition") or {}).get("attached_pic"):
@@ -86,10 +86,15 @@ def probe(path: Path) -> dict[str, Any]:
             "fps": media._rate(item.get("avg_frame_rate")) or media._rate(item.get("r_frame_rate")),
             "color_range": item.get("color_range"), "color_space": item.get("color_space"),
             "color_transfer": item.get("color_transfer"), "color_primaries": item.get("color_primaries"),
+            "pid": mpts.parse_pid(item.get("id")) if is_ts else None,
+            "program": first_program.get(item["index"]) if is_ts else None,
         })
     duration = (data.get("format") or {}).get("duration")
+    programs = mpts.programs(data) if is_ts else []
     return {"path": str(path), "name": path.name, "format": (data.get("format") or {}).get("format_name"),
-            "duration": float(duration) if duration not in (None, "N/A") else None, "streams": streams}
+            "duration": float(duration) if duration not in (None, "N/A") else None, "streams": streams,
+            "mpts": is_ts and len(programs) > 1, "probe": "deep" if deep else "default", "programs": programs,
+            "audio": mpts.audio_streams(data, first_program) if is_ts else []}
 
 
 def _anchors(value: Any) -> list[dict[str, int]]:
@@ -139,14 +144,20 @@ def csv_name(job: dict[str, Any]) -> str:
     """vmaf-<output>-vs-<reference>.csv: snapshot title (slugified) when present, else the file stem as before."""
     def label(side: dict[str, Any]) -> str:
         title = _slug((side.get("meta") or {}).get("title") or "")
-        return title or Path(side["name"]).stem
+        text = title or Path(side["name"]).stem
+        selection = side.get("selection") or {}
+        if selection.get("service_id") is not None:
+            return f"{text}-s{selection['service_id']}"
+        if selection.get("video_pid") is not None:
+            return f"{text}-pid{selection['video_pid']}"
+        return text
     return f"vmaf-{label(job['output'])}-vs-{label(job['reference'])}.csv"
 
 
 def _summary_line(result: dict[str, Any]) -> dict[str, Any]:
     summary, alignment = result["summary"], result["alignment"]
     output = result["output"]
-    return {
+    line = {
         "vmaf": summary["vmaf"].get("mean"), "vmaf_harmonic": summary["vmaf"].get("harmonic_mean"),
         "vmaf_min": summary["vmaf"].get("min"), "vmaf_p5": summary["vmaf"].get("p5"),
         "vmaf_neg": summary.get("vmaf_neg", {}).get("mean"), "psnr_y": summary["psnr_y"].get("mean"),
@@ -156,6 +167,9 @@ def _summary_line(result: dict[str, Any]) -> dict[str, Any]:
         "output_format": f"{output['width']}x{output['height']}{'i' if output['interlaced'] else 'p'} "
                          f"{output['rate'] / (2 if output['interlaced'] else 1):.3f} fps {output['codec']}",
     }
+    if output.get("selection"):
+        line["service"] = mpts.label(output["selection"])
+    return line
 
 
 MAX_SNAPSHOT_BYTES = 4096
@@ -263,18 +277,16 @@ class PqJobs:
         if not isinstance(data, dict):
             raise ValueError(f"choose the {label}")
         path = self.resolve(data.get("path"))
-        stream = data.get("stream", None)
         info = self.probe(str(path))
         if not info["streams"]:
             raise ValueError(f"{path.name} has no video stream")
-        if stream is None:
-            stream = info["streams"][0]["index"]
-        if type(stream) is not int or not any(s["index"] == stream for s in info["streams"]):
-            raise ValueError(f"{path.name} has no video stream #{stream}")
+        stream, selection = mpts.resolve(info, data, label)
         scan = data.get("scan", "auto")
         if scan not in SCANS:
             raise ValueError(f"scan type must be one of: {', '.join(SCANS)}")
         side = {"path": str(path), "name": path.name, "stream": stream, "scan": scan}
+        if selection is not None:
+            side["selection"] = selection
         if data.get("meta") is not None:
             side["meta"] = clean_meta_snapshot(data["meta"])
         return side

@@ -117,7 +117,7 @@ def _decoder_revision() -> str:
 def signatures(path: Path, stream: int, *, mode: str, scan: dict[str, Any] | None = None,
                max_seconds: float | None = None, cache_dir: Path | None = None,
                progress: Callable[[float], None] = lambda value: None, expected: float | None = None,
-               max_frames: int | None = None) -> Signatures:
+               max_frames: int | None = None, map_spec: str | None = None) -> Signatures:
     """Decode grey SIG_WxSIG_H pictures with showinfo timestamps (one decode per file, cached).
 
     mode "pq": bwdif send_field at field rate when `scan` says interlaced (pictures as PQ scores them);
@@ -154,7 +154,7 @@ def signatures(path: Path, stream: int, *, mode: str, scan: dict[str, Any] | Non
                "-threads", str(media.DECODE_THREADS)]
     # -copyts: pts_time stays the file's own presentation time, so pairs can be fetched from the frame API by t=.
     # The duration limit is applied on the monotonic timeline (input -t would read past a PTS reset).
-    command += ["-copyts", "-i", str(path), "-map", f"0:{stream}", "-an", "-sn", "-dn", "-vf", ",".join(chain)]
+    command += ["-copyts", "-i", str(path), "-map", map_spec or f"0:{stream}", "-an", "-sn", "-dn", "-vf", ",".join(chain)]
     if max_frames:
         command += ["-frames:v", str(max_frames)]
     command += ["-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]

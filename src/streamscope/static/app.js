@@ -8070,7 +8070,36 @@ function mediaName(file) {
 }
 const pqFile = (side) => Lib.byPath.get(side?.path);
 /* Live metadata wins; the job's snapshot (cycle 20 D9) keeps history readable after a rename or delete. */
-const pqSideName = (side) => (pqFile(side) ? mediaName(pqFile(side)) : String(side?.meta?.title || '').trim() || mediaStem(side?.name));
+/* MPTS side (cycle 26): the chosen service or video PID, shown after the file name everywhere. */
+const pqPidHex = (pid) => `0x${Number(pid).toString(16).toUpperCase().padStart(4, '0')}`;
+const pqSelLabel = (side) => {
+  const sel = side?.selection;
+  if (!sel) return '';
+  if (sel.service_id != null) return `service ${sel.service_id}${sel.service_name ? ' · ' + sel.service_name : ''}`;
+  return sel.video_pid != null ? `video PID ${pqPidHex(sel.video_pid)}` : '';
+};
+const pqSideName = (side) => {
+  const name = pqFile(side) ? mediaName(pqFile(side)) : String(side?.meta?.title || '').trim() || mediaStem(side?.name);
+  return pqSelLabel(side) ? `${name} · ${pqSelLabel(side)}` : name;
+};
+const pqSvcName = (p) => `${p.service_id}${p.name ? ' · ' + p.name : ''}`;
+const pqPidLabel = (s) => `PID ${s.pid} (${pqPidHex(s.pid)})${s.program != null ? ' · service ' + s.program : ''} · ${pqStreamShort(s)}`;
+function pqServiceOptions(info, selected) {
+  return (
+    '<option value="">Choose the service…</option>' +
+    info.programs
+      .map((p) => {
+        const v = p.video[0];
+        return v
+          ? `<option value="${p.service_id}" ${p.service_id === selected ? 'selected' : ''}>${esc(pqSvcName(p))} · ${esc(pqStreamShort(v))}</option>`
+          : `<option value="${p.service_id}" disabled>${esc(pqSvcName(p))} · audio only</option>`;
+      })
+      .join('')
+  );
+}
+function pqAudioOptions(info, service, selected) {
+  return '<option value="">None</option>' + (info.audio || []).filter((a) => service == null || a.program === service).map((a) => `<option value="${a.pid}" ${a.pid === selected ? 'selected' : ''}>PID ${a.pid} (${pqPidHex(a.pid)}) · ${esc(a.codec || '?')}${a.language ? ' ' + esc(a.language) : ''}${a.channels ? ' · ' + a.channels + ' ch' : ''}</option>`).join('');
+}
 const pqSideMeta = (side) => pqFile(side)?.meta || side?.meta || {};
 const pqRoleChip = (role) => `<span class="chip-role chip-role-${PQ_ROLES[role] ? role : 'none'}">${PQ_ROLES[role] || 'No role'}</span>`;
 const pqTags = (tags) => (tags || []).map((t) => `<span class="lib-tag">${esc(t)}</span>`).join('');
@@ -8238,7 +8267,7 @@ function renderPqLibrary() {
         const m = f.meta || {},
           name = mediaName(f),
           isRef = refPath === f.path,
-          isEnc = PQ.selected.has(f.path),
+          isEnc = pqPicked(f.path),
           folder = f.relative && f.relative.includes('/') ? ' · ' + f.relative.slice(0, f.relative.lastIndexOf('/')) : '';
         const action = isRef
           ? `<button type="button" data-act="unref" aria-pressed="true" title="Chosen as the reference of the new comparison">Reference ✓</button>`
@@ -8328,7 +8357,7 @@ async function pqDeleteFile(path) {
   if (!f || !confirm(`Delete ${mediaName(f)} (${fmtBytes(f.size)})?\n\n${f.path}\n\nThe file is removed from the server. This cannot be undone. Comparisons already made keep their results.`)) return;
   try {
     await api('/api/library/file', {method: 'DELETE', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({path})});
-    PQ.selected.delete(path);
+    pqDropPath(path);
     PQ.libPicked.delete(path);
     if ($('#pq-reference').value === path) $('#pq-reference').value = '';
     toast(`Deleted ${f.name}`);
@@ -8529,45 +8558,99 @@ function renderPqOutputs() {
     refTags = new Set((ref?.meta?.tags || []).map((t) => t.toLowerCase()));
   $('#pq-same-tags').disabled = !refTags.size;
   $('#pq-same-tags').parentElement.title = refTags.size ? '' : 'The reference has no tags';
-  const candidates = Lib.files.filter((f) => f.path !== refPath);
+  const sameFile = !!PQ.refInfo?.mpts && PQ.refInfo.path === refPath; // an MPTS reference may also be an encode (other service)
+  const candidates = Lib.files.filter((f) => f.path !== refPath || sameFile);
   const shown = candidates.filter((f) => {
     const m = f.meta || {};
-    if (!all && !PQ.selected.has(f.path) && !['encode', 'capture', ''].includes(m.effective_role || '')) return false;
+    if (!all && !pqPicked(f.path) && f.path !== refPath && !['encode', 'capture', ''].includes(m.effective_role || '')) return false;
     if (sameTags && refTags.size && !(m.tags || []).some((t) => refTags.has(t.toLowerCase()))) return false;
     return !filter || [mediaName(f), f.name, ...(m.tags || [])].join(' ').toLowerCase().includes(filter);
   });
   $('#pq-outputs').innerHTML = shown.length
     ? shown
-        .map((f) => `<label class="check pq-pick"><input type="checkbox" value="${esc(f.path)}" ${PQ.selected.has(f.path) ? 'checked' : ''}/><span><b>${esc(mediaName(f))}</b> ${pqRoleChip(f.meta?.effective_role)}${pqTags(f.meta?.tags)}<small class="mono">${esc(f.name)} · ${fmtBytes(f.size)} · ${fmtTime(f.mtime)}</small></span></label>`)
+        .map((f) => `<label class="check pq-pick"><input type="checkbox" value="${esc(f.path)}" ${pqPicked(f.path) ? 'checked' : ''}/><span><b>${esc(mediaName(f))}</b>${f.path === refPath ? ' <span class="lib-tag">same file as the reference</span>' : ''} ${pqRoleChip(f.meta?.effective_role)}${pqTags(f.meta?.tags)}<small class="mono">${esc(f.name)} · ${fmtBytes(f.size)} · ${fmtTime(f.mtime)}</small></span></label>`)
         .join('')
     : `<p class="muted-text pq-empty-line">${candidates.length ? `No ${all ? '' : 'encode or capture '}file matches.${all ? '' : ' Tick “Show all files” to pick any file.'}` : 'Add encodes to the library first (Add files ▸ Upload encodes).'}</p>`;
 }
 $('#pq-outputs').addEventListener('change', (event) => {
   if (event.target.matches('input[type="checkbox"]')) togglePqOutput(event.target.value, event.target.checked);
 });
+/* PQ.selected: entry key -> item. The first entry of a file is keyed by its path; more services of one MPTS file add
+   path#svc<n> entries (cycle 26). */
+const pqEntries = (path) => [...PQ.selected].filter(([, item]) => item.path === path);
+const pqPicked = (path) => pqEntries(path).length > 0;
+function pqDropPath(path) {
+  const entries = pqEntries(path);
+  entries.forEach(([key]) => PQ.selected.delete(key));
+  return entries.length > 0;
+}
+const pqRefStream = () => ($('#pq-ref-stream').value === '' ? null : +$('#pq-ref-stream').value);
+const pqRefService = () => ($('#pq-ref-service').value === '' ? null : +$('#pq-ref-service').value);
+/* First service with video that is not `avoid` (the reference's, or one already chosen) or null. */
+const pqFreeService = (info, avoid) => info.programs.find((p) => p.video.length && !avoid.has(p.service_id)) || null;
+function pqUseService(item, service) {
+  const p = item.info.programs.find((x) => x.service_id === service);
+  Object.assign(item, {program: p ? p.service_id : null, stream: p?.video[0] ? p.video[0].index : null, pidManual: false, audio_pid: null});
+}
+function pqInitItem(item) {
+  const info = item.info;
+  if (!info.mpts) return Object.assign(item, {stream: info.streams[0].index});
+  const withVideo = info.programs.filter((p) => p.video.length);
+  const sameFile = PQ.refInfo?.mpts && PQ.refInfo.path === item.path;
+  if (withVideo.length === 1) pqUseService(item, withVideo[0].service_id);
+  else if (sameFile) {
+    const free = pqFreeService(info, new Set([pqRefService()]));
+    if (free) {
+      pqUseService(item, free.service_id);
+      item.auto = true; // follows the reference's service until the user chooses
+    }
+  }
+}
+function pqRepreselect() {
+  for (const item of PQ.selected.values()) {
+    if (!item.auto || !item.info?.mpts) continue;
+    const free = pqFreeService(item.info, new Set([pqRefService()]));
+    if (free) pqUseService(item, free.service_id);
+  }
+}
 async function togglePqOutput(path, on) {
   if (!path) return;
   if (!on) {
-    PQ.selected.delete(path);
+    pqDropPath(path);
     return pqFormChanged();
   }
-  if (PQ.selected.has(path)) return;
-  if (path === $('#pq-reference').value) return toast('This file is the reference; choose another reference first');
+  if (pqPicked(path)) return;
+  if (path === $('#pq-reference').value && !(PQ.refInfo?.mpts && PQ.refInfo.path === path)) return toast('This file is the reference; choose another reference first');
   if (PQ.selected.size >= PQ.maxOutputs) {
     pqFormChanged();
     return toast(`At most ${PQ.maxOutputs} encodes per comparison set`);
   }
-  PQ.selected.set(path, {stream: null, scan: 'auto', info: null, adv: false});
+  PQ.selected.set(path, {path, stream: null, program: null, audio_pid: null, scan: 'auto', info: null, adv: false});
   pqFormChanged();
   try {
     const info = await pqProbe(path),
       item = PQ.selected.get(path);
     if (!info.streams.length) throw new Error(`${path.split('/').pop()} has no video stream`);
-    if (item) Object.assign(item, {info, stream: info.streams[0].index});
+    if (item) {
+      item.info = info;
+      pqInitItem(item);
+    }
   } catch (e) {
     toast(e.message);
-    PQ.selected.delete(path);
+    pqDropPath(path);
   }
+  pqFormChanged();
+}
+function pqAnotherService(key) {
+  const item = PQ.selected.get(key);
+  if (!item?.info?.mpts) return;
+  if (PQ.selected.size >= PQ.maxOutputs) return toast(`At most ${PQ.maxOutputs} encodes per comparison set`);
+  const used = new Set(pqEntries(item.path).map(([, i]) => i.program));
+  if (PQ.refInfo?.path === item.path) used.add(pqRefService());
+  const copy = {path: item.path, stream: null, program: null, audio_pid: null, scan: item.scan, info: item.info, adv: false};
+  const free = pqFreeService(item.info, used);
+  if (free) pqUseService(copy, free.service_id);
+  PQ.selected.set(`${item.path}#svc${Date.now().toString(36)}${PQ.selected.size}`, copy);
   pqFormChanged();
 }
 function pqFormChanged() {
@@ -8581,28 +8664,49 @@ function pqFormChanged() {
   }
 }
 function renderPqSelected() {
+  const refStream = PQ.refInfo?.streams.find((x) => x.index === pqRefStream());
   $('#pq-selected').innerHTML = PQ.selected.size
     ? [...PQ.selected]
-        .map(([path, item]) => {
-          const f = Lib.byPath.get(path) || {path, name: path.split('/').pop()},
-            s = item.info?.streams.find((x) => x.index === item.stream);
-          return `<div class="pq-enc" data-path="${esc(path)}"><div class="pq-enc-main"><b title="${esc(f.name)}">${esc(mediaName(f))}</b><small class="mono">${item.info ? esc(s ? pqStreamShort(s) : 'no video stream') : 'reading…'}${item.info?.streams.length > 1 ? ` · stream #${item.stream} of ${item.info.streams.length}` : ''}</small></div>
-<details class="pq-adv pq-enc-adv" ${item.adv ? 'open' : ''}><summary>Advanced</summary><div class="field-row"><label>Video stream<select data-k="stream">${(item.info?.streams || []).map((x) => `<option value="${x.index}" ${x.index === item.stream ? 'selected' : ''}>${esc(pqStream(x))}</option>`).join('')}</select></label><label>Scan<select data-k="scan">${Object.entries(PQ_SCANS).map(([value, text]) => `<option value="${value}" ${value === item.scan ? 'selected' : ''}>${text}</option>`).join('')}</select></label></div></details>
+        .map(([key, item]) => {
+          const path = item.path,
+            f = Lib.byPath.get(path) || {path, name: path.split('/').pop()},
+            streams = item.info?.streams || [],
+            s = streams.find((x) => x.index === item.stream),
+            mp = !!item.info?.mpts,
+            ts = streams.some((x) => x.pid != null),
+            sameFile = PQ.refInfo?.mpts && PQ.refInfo.path === path,
+            sameStream = sameFile && s && refStream && s.pid === refStream.pid;
+          const detail = item.info ? (s ? pqStreamShort(s) : mp ? 'choose the service' : 'no video stream') : 'reading…';
+          const service = mp ? `<label class="pq-svc-pick">Service<select data-k="service" aria-label="Service of ${esc(f.name)}">${pqServiceOptions(item.info, item.program)}</select></label>` : '';
+          const audio = mp ? `<label>Audio PID (label only)<select data-k="audio_pid">${pqAudioOptions(item.info, item.program, item.audio_pid)}</select></label>` : '';
+          return `<div class="pq-enc" data-key="${esc(key)}" data-path="${esc(path)}"><div class="pq-enc-main"><b title="${esc(f.name)}">${esc(mediaName(f))}</b>${sameFile ? ' <span class="lib-tag">same file as reference</span>' : ''}<small class="mono">${esc(detail)}${streams.length > 1 && !mp ? ` · stream #${item.stream} of ${streams.length}` : ''}${item.info?.probe === 'deep' ? ' · probed deeply: the file starts mid-GOP' : ''}</small>${service}${sameStream ? '<small class="pq-warn">Same stream as the reference: scores will be near-perfect</small>' : ''}${mp ? '<button type="button" class="link" data-another>+ another service of this file</button>' : ''}</div>
+<details class="pq-adv pq-enc-adv" ${item.adv ? 'open' : ''}><summary>${mp ? 'Advanced: PIDs and scan' : 'Advanced'}</summary><div class="field-row"><label>${ts ? 'Video PID' : 'Video stream'}<select data-k="stream">${item.stream == null ? '<option value="" selected>Choose…</option>' : ''}${streams.map((x) => `<option value="${x.index}" ${x.index === item.stream ? 'selected' : ''}>${esc(ts ? pqPidLabel(x) : pqStream(x))}</option>`).join('')}</select></label>${audio}<label>Scan<select data-k="scan">${Object.entries(PQ_SCANS).map(([value, text]) => `<option value="${value}" ${value === item.scan ? 'selected' : ''}>${text}</option>`).join('')}</select></label></div></details>
 <button type="button" class="icon pq-enc-remove" data-remove aria-label="Remove ${esc(mediaName(f))} from the comparison" title="Remove">×</button></div>`;
         })
         .join('')
     : '<p class="muted-text pq-empty-line">No encode chosen yet. Tick files below, or press “Add as encode” in the library.</p>';
   $$('#pq-selected .pq-enc').forEach((row) => {
-    const item = PQ.selected.get(row.dataset.path);
+    const item = PQ.selected.get(row.dataset.key);
     row.querySelector('details').ontoggle = (e) => (item.adv = e.target.open);
     row.querySelectorAll('select').forEach((select) => (select.onchange = () => {
-      item[select.dataset.k] = select.dataset.k === 'stream' ? +select.value : select.value;
-      if (select.dataset.k === 'stream') renderPqSelected();
+      const k = select.dataset.k;
+      if (k === 'service') {
+        item.auto = false;
+        pqUseService(item, select.value === '' ? null : +select.value);
+      } else if (k === 'stream') {
+        item.stream = select.value === '' ? null : +select.value;
+        const x = item.info.streams.find((y) => y.index === item.stream);
+        if (item.info.mpts && x) Object.assign(item, {program: x.program, pidManual: true, auto: false, audio_pid: null});
+      } else if (k === 'audio_pid') item.audio_pid = select.value === '' ? null : +select.value;
+      else item[k] = select.value;
+      if (k !== 'scan') renderPqSelected();
     }));
+    row.querySelector('[data-another]')?.addEventListener('click', () => pqAnotherService(row.dataset.key));
     row.querySelector('[data-remove]').onclick = () => {
       const next = row.nextElementSibling || row.previousElementSibling;
-      togglePqOutput(row.dataset.path, false);
-      (next && $(`#pq-selected .pq-enc[data-path="${CSS.escape(next.dataset.path || '')}"] [data-remove]`) || $('#pq-output-filter')).focus();
+      PQ.selected.delete(row.dataset.key);
+      pqFormChanged();
+      (next && $(`#pq-selected .pq-enc[data-key="${CSS.escape(next.dataset.key || '')}"] [data-remove]`) || $('#pq-output-filter')).focus();
     };
   });
   pqUpdateSteps();
@@ -8616,14 +8720,17 @@ function pqUpdateSteps() {
     refReady = !!refPath && $('#pq-ref-stream').value !== '',
     items = [...PQ.selected.values()],
     ready = items.filter((i) => i.stream != null).length,
+    chooseSvc = items.filter((i) => i.info && i.stream == null).length,
     n = items.length;
   $('#pq-step-1').classList.toggle('done', refReady);
   $('#pq-step-2').classList.toggle('done', n > 0 && ready === n);
   $('#pq-step-3').classList.toggle('done', refReady && n > 0 && ready === n);
   let text = '';
   if (!refPath) text = 'Step 1: choose the master to compare against.';
+  else if (!refReady && PQ.refInfo?.mpts) text = `Step 1: choose which service of ${PQ.refInfo.name} is the reference.`;
   else if (!refReady) text = 'Reading the reference…';
   else if (!n) text = 'Step 2: add at least one encode.';
+  else if (chooseSvc) text = `Choose the service for ${chooseSvc} encode${chooseSvc === 1 ? '' : 's'}.`;
   else if (ready < n) text = `Reading ${n - ready} encode${n - ready === 1 ? '' : 's'}…`;
   else {
     const avg = pqAvgRun(),
@@ -8653,22 +8760,64 @@ async function pqSetReference(path, scroll) {
   await pqReferenceChanged();
   if (scroll) pqScrollToForm();
 }
+function pqRefDetail() {
+  const info = PQ.refInfo,
+    path = $('#pq-reference').value,
+    f = Lib.byPath.get(path),
+    s = info.streams.find((x) => x.index === pqRefStream()) || (info.mpts ? null : info.streams[0]),
+    tail = `${esc(info.format || '')} · ${info.duration ? fmtSec(info.duration) : 'unknown duration'}${info.probe === 'deep' ? ' · probed deeply: the file starts mid-GOP' : ''}`;
+  if (info.mpts) {
+    const sel = info.programs.find((p) => p.service_id === pqRefService());
+    return `MPTS · ${info.programs.length} services · ${s ? `service ${esc(sel ? pqSvcName(sel) : s.program)} · video PID ${s.pid} (${pqPidHex(s.pid)}) · ${esc(pqStreamShort(s))}` : 'choose the reference service'} · ${tail}${f?.meta?.tags?.length ? ' · ' + pqTags(f.meta.tags) : ''}`;
+  }
+  return `${s ? esc(pqStreamShort(s)) : '<span class="pq-warn">no video stream</span>'} · ${tail}${info.streams.length > 1 ? ` · ${info.streams.length} video streams (see Stream and scan)` : ''}${f?.meta?.tags?.length ? ' · ' + pqTags(f.meta.tags) : ''}`;
+}
+function pqRefAudio() {
+  const info = PQ.refInfo;
+  $('#pq-ref-audio').innerHTML = info?.mpts ? pqAudioOptions(info, pqRefService(), null) : '';
+}
+function pqRefChosen() {
+  pqRefAudio();
+  if (PQ.refInfo) $('#pq-ref-info').innerHTML = pqRefDetail();
+  pqRepreselect();
+  renderPqSelected();
+}
 async function pqReferenceChanged() {
   const path = $('#pq-reference').value;
-  if (PQ.selected.delete(path)) toast('The new reference was removed from the encodes');
+  PQ.refInfo = null;
   pqFormChanged();
   $('#pq-ref-stream').innerHTML = '';
+  $('#pq-ref-service').innerHTML = '';
+  $('#pq-ref-service-wrap').classList.add('hidden');
+  $('#pq-ref-audio-wrap').classList.add('hidden');
   $('#pq-ref-info').textContent = path ? 'Reading…' : '';
   pqUpdateSteps();
   if (!path) return;
   try {
     const info = await pqProbe(path);
     if ($('#pq-reference').value !== path) return;
-    $('#pq-ref-stream').innerHTML = info.streams.map((s) => `<option value="${s.index}">${esc(pqStream(s))}</option>`).join('');
-    const s = info.streams[0],
-      f = Lib.byPath.get(path);
-    $('#pq-ref-info').innerHTML = `${s ? esc(pqStreamShort(s)) : '<span class="pq-warn">no video stream</span>'} · ${esc(info.format || '')} · ${info.duration ? fmtSec(info.duration) : 'unknown duration'}${info.streams.length > 1 ? ` · ${info.streams.length} video streams (see Stream and scan)` : ''}${f?.meta?.tags?.length ? ' · ' + pqTags(f.meta.tags) : ''}`;
+    const ts = info.streams.some((s) => s.pid != null),
+      onlyOne = info.mpts && info.programs.filter((p) => p.video.length).length === 1;
+    PQ.refInfo = info;
+    if (!info.mpts && pqDropPath(path)) toast('The new reference was removed from the encodes');
+    $('#pq-ref-stream').innerHTML = (info.mpts ? '<option value="">Choose…</option>' : '') + info.streams.map((s) => `<option value="${s.index}">${esc(ts ? pqPidLabel(s) : pqStream(s))}</option>`).join('');
+    $('#pq-ref-stream-label').textContent = ts ? 'Video PID' : 'Video stream';
+    $('#pq-ref-adv-sum').textContent = info.mpts ? 'Advanced: PIDs and scan' : 'Stream and scan';
+    $('#pq-ref-service-wrap').classList.toggle('hidden', !info.mpts);
+    $('#pq-ref-audio-wrap').classList.toggle('hidden', !info.mpts);
+    if (info.mpts) {
+      $('#pq-ref-service').innerHTML = pqServiceOptions(info, null);
+      if (onlyOne) {
+        $('#pq-ref-service').value = String(info.programs.find((p) => p.video.length).service_id);
+        $('#pq-ref-stream').value = String(info.programs.find((p) => p.video.length).video[0].index);
+      }
+    }
+    pqRefAudio();
+    $('#pq-ref-info').innerHTML = pqRefDetail();
+    pqRepreselect();
+    pqFormChanged();
   } catch (e) {
+    if (pqDropPath(path)) pqFormChanged();
     $('#pq-ref-info').innerHTML = `<span class="pq-warn">${esc(e.message)}</span>`;
   }
   pqUpdateSteps();
@@ -8688,7 +8837,20 @@ $('#pq-new-btn').onclick = () => {
   $('#pq-reference').focus({preventScroll: true});
 };
 $('#pq-reference').onchange = pqReferenceChanged;
-$('#pq-ref-stream').onchange = pqUpdateSteps;
+$('#pq-ref-service').onchange = () => {
+  const info = PQ.refInfo,
+    service = pqRefService(),
+    p = info?.programs.find((x) => x.service_id === service);
+  $('#pq-ref-stream').value = p?.video[0] ? String(p.video[0].index) : '';
+  pqRefChosen();
+};
+$('#pq-ref-stream').onchange = () => {
+  const info = PQ.refInfo,
+    s = info?.streams.find((x) => x.index === pqRefStream());
+  if (info?.mpts) $('#pq-ref-service').value = s?.program != null ? String(s.program) : '';
+  pqRefChosen();
+  pqUpdateSteps();
+};
 $('#pq-output-filter').oninput = renderPqOutputs;
 $('#pq-same-tags').onchange = $('#pq-all-roles').onchange = renderPqOutputs;
 $('#pq-refresh').onclick = () => {
@@ -8704,6 +8866,17 @@ function pqResetForm() {
   pqReferenceChanged();
 }
 $('#pq-reset').onclick = pqResetForm;
+/* Request body of one side: stream index as before, plus the service / PID choice of an MPTS file (cycle 26). */
+function pqSideBody(item) {
+  const side = {path: item.path, stream: item.stream, scan: item.scan, meta: pqSnapshot(item.path)};
+  if (item.info?.mpts) {
+    const s = item.info.streams.find((x) => x.index === item.stream);
+    if (item.program != null) side.program = item.program;
+    if (item.pidManual && s?.pid != null) side.video_pid = s.pid;
+    if (item.audio_pid != null) side.audio_pid = item.audio_pid;
+  }
+  return side;
+}
 function pqSnapshot(path) {
   const m = Lib.byPath.get(path)?.meta;
   return m && Lib.available ? {title: m.title || '', role: m.effective_role || '', tags: m.tags || [], settings: m.settings || []} : undefined;
@@ -8711,8 +8884,8 @@ function pqSnapshot(path) {
 $('#pq-form').onsubmit = async (e) => {
   e.preventDefault();
   const f = e.target.elements,
-    outputs = [...PQ.selected].map(([path, item]) => ({path, stream: item.stream, scan: item.scan, meta: pqSnapshot(path)}));
-  if (!f.reference.value || f.ref_stream.value === '') return toast('Choose the reference and wait until it has been read');
+    outputs = [...PQ.selected.values()].map((item) => pqSideBody(item));
+  if (!f.reference.value || f.ref_stream.value === '') return toast(PQ.refInfo?.mpts ? `Choose which service of ${PQ.refInfo.name} is the reference` : 'Choose the reference and wait until it has been read');
   if (!outputs.length) return toast('Add at least one encode');
   if (outputs.some((o) => o.stream == null)) return toast('Wait until every encode has been read');
   const duration = +f.max_duration_s.value;
@@ -8720,7 +8893,13 @@ $('#pq-form').onsubmit = async (e) => {
     f.max_duration_s.focus();
     return toast(`Compare between 5 and ${PQ.maxSeconds} seconds`);
   }
-  const body = {reference: {path: f.reference.value, stream: +f.ref_stream.value, scan: f.ref_scan.value, meta: pqSnapshot(f.reference.value)},
+  const refItem = {path: f.reference.value, stream: +f.ref_stream.value, program: pqRefService(), scan: f.ref_scan.value, info: PQ.refInfo,
+      audio_pid: f.ref_audio.value === '' ? null : +f.ref_audio.value, pidManual: PQ.refInfo?.mpts && pqRefService() == null};
+  if (PQ.refInfo?.mpts) {
+    const p = PQ.refInfo.programs.find((x) => x.service_id === refItem.program);
+    refItem.pidManual = !p || p.video[0]?.index !== refItem.stream;
+  }
+  const body = {reference: pqSideBody(refItem),
     outputs, model: f.model.value, max_duration_s: duration, extended: f.extended.checked};
   if (PQ.appendTo) body.batch = PQ.appendTo.batch;
   else body.batch_name = f.batch_name.value.trim();
@@ -8942,7 +9121,9 @@ function pqSetOf(key) {
   return pqSets().find((s) => s.key === key);
 }
 async function pqRerun(job) {
-  const side = (x) => ({path: x.path, stream: x.stream, scan: x.scan, ...(x.meta ? {meta: x.meta} : {})});
+  const side = (x) => ({path: x.path, stream: x.stream, scan: x.scan, ...(x.meta ? {meta: x.meta} : {}),
+    ...(x.selection ? {selection: x.selection, ...(x.selection.service_id != null ? {program: x.selection.service_id} : {}),
+      ...(x.selection.video_pid != null ? {video_pid: x.selection.video_pid} : {}), ...(x.selection.audio_pid != null ? {audio_pid: x.selection.audio_pid} : {})} : {})});
   const body = {reference: side(job.reference), outputs: [side(job.output)], model: job.model, max_duration_s: job.max_duration_s, extended: !!job.extended};
   if (job.manual_offset_s != null) body.manual_offset_s = job.manual_offset_s;
   if (job.allow_rate_conversion) body.allow_rate_conversion = true;
@@ -8962,7 +9143,16 @@ function pqAppend(s) {
   f.extended.checked = !!j.extended;
   f.manual_offset_s.value = j.manual_offset_s ?? '';
   pqSetReference(j.reference.path, true).then(() => {
+    const sel = j.reference.selection;
+    if (PQ.refInfo?.mpts && sel?.service_id != null && $('#pq-ref-service').querySelector(`option[value="${sel.service_id}"]`)) {
+      $('#pq-ref-service').value = String(sel.service_id);
+      $('#pq-ref-service').onchange();
+    }
     if ($('#pq-ref-stream').querySelector(`option[value="${j.reference.stream}"]`)) $('#pq-ref-stream').value = j.reference.stream;
+    if (PQ.refInfo?.mpts) {
+      $('#pq-ref-stream').onchange();
+      if (sel?.audio_pid != null && $('#pq-ref-audio').querySelector(`option[value="${sel.audio_pid}"]`)) $('#pq-ref-audio').value = String(sel.audio_pid);
+    }
     $('#pq-ref-scan').value = j.reference.scan || 'auto';
     pqUpdateSteps();
     $('#pq-output-filter').focus({preventScroll: true});

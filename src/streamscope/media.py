@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import cachectl
+from . import cachectl, mpts
 from .worker import run_job
 
 FRAME_EPSILON_S = 0.002
@@ -212,7 +212,7 @@ def _mastering(side: dict[str, Any]) -> dict[str, Any] | None:
     return result if any(v is not None for v in result.values()) else None
 
 
-def _hdr_frames(path: Path, stream: int, cache_dir: Path | None) -> dict[str, Any]:
+def _hdr_frames(path: Path, stream: int, cache_dir: Path | None, select: str | None = None) -> dict[str, Any]:
     """Sample decoded key frames for SEI/OBU-derived HDR side data."""
     cached = None
     if cache_dir is not None:
@@ -232,7 +232,7 @@ def _hdr_frames(path: Path, stream: int, cache_dir: Path | None) -> dict[str, An
                     "-v",
                     "error",
                     "-select_streams",
-                    str(stream),
+                    select or str(stream),
                     "-skip_frame",
                     "nokey",
                     "-read_intervals",
@@ -421,26 +421,9 @@ def color_info(
 
 
 def probe(path: Path, cache_dir: Path | None = None) -> dict[str, Any]:
-    process = subprocess.run(
-        [
-            _tool("ffprobe"),
-            "-v",
-            "error",
-            "-show_programs",
-            "-show_streams",
-            "-show_format",
-            "-of",
-            "json",
-            str(path),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    if process.returncode:
-        raise ValueError(process.stderr.strip() or "ffprobe failed")
-    data = json.loads(process.stdout)
+    # Default window first; a dense MPEG-TS whose pictures start mid-GOP needs the deep one (cycle 26).
+    data, _deep = mpts.probe_raw(path)
+    ts = mpts.is_ts(data.get("format", {}).get("format_name"))
     start = float(data.get("format", {}).get("start_time") or 0)
     programs = {
         s["index"]: p.get("program_id")
@@ -511,7 +494,8 @@ def probe(path: Path, cache_dir: Path | None = None) -> dict[str, Any]:
                 }
             )
             item["color"] = color_info(
-                s, _hdr_frames(path, s["index"], cache_dir), item["bit_depth"]
+                s, _hdr_frames(path, s["index"], cache_dir, mpts.select_spec(item, ts) if ts else None),
+                item["bit_depth"]
             )
         elif s.get("codec_type") == "audio":
             item.update(
@@ -764,7 +748,7 @@ def build_frame_index(path: Path, stream: int, cache_dir: Path) -> dict[str, Any
                 "-v",
                 "error",
                 "-select_streams",
-                str(stream),
+                mpts.select_spec(video, container == "ts"),
                 "-show_frames",
                 "-show_entries",
                 "frame=pts,best_effort_timestamp,pkt_pos,pkt_size,key_frame,pict_type",
@@ -1098,13 +1082,25 @@ def _frame_cache_dir(
     # TS indexes v7 equal v6: keep the 1.0.x folder names, so caches survive the upgrade.
     version = KEY_INDEX_VERSION if index.get("container", "ts") == "ts" and index.get("version") == INDEX_VERSION \
         else index.get("version")
+    # TS frames are decoded by PID since cycle 26 (slices of an MPTS were mapped by a number that could differ).
+    extra = ("map-pid",) if index.get("container", "ts") == "ts" else ()
     return (
         cache_dir
         / "frames"
         / _file_key(
-            path, index["stream"]["index"], version, _decoder_revision(), fmt, deint, parity
+            path, index["stream"]["index"], version, _decoder_revision(), fmt, deint, parity, *extra
         )
     )
+
+
+def _map(index: dict[str, Any]) -> str:
+    """-map argument for the stream of a frame index: by PID for MPEG-TS (a slice numbers streams by its own PMT
+    order), by index otherwise."""
+    return mpts.map_spec(index["stream"], index.get("container", "ts") == "ts", always=True)
+
+
+def _pad(position: int, index: dict[str, Any]) -> str:
+    return mpts.filter_pad(position, index["stream"], index.get("container", "ts") == "ts")
 
 
 def _frames_root(folder: Path) -> tuple[Path, str]:
@@ -1272,7 +1268,7 @@ class _Decoder:
             if seek_t is not None and k > 0:
                 command += ["-noaccurate_seek", "-seek_timestamp", "1", "-ss", f"{seek_t + 0.0005:.6f}"]
             command += ["-copyts", "-i", str(path)]
-        command += ["-map", f"0:{index['stream']['index']}", "-an", "-sn", "-dn"]
+        command += ["-map", _map(index), "-an", "-sn", "-dn"]
         if not open_session:
             command += ["-frames:v", str(len(numbers) * (2 if field_mode else 1))]
         command += ["-fps_mode", "passthrough", "-vf", ",".join(filters), *codec, "-f", "image2pipe", "pipe:1"]
@@ -1661,7 +1657,7 @@ def _extract_frame(
                 return frames[key][0], {**frames[key][1], "cached": False}
     if field is not None:
         raise ValueError(f"field {field} of frame {n} could not be decoded")
-    stream = index["stream"]["index"]
+    stream = _map(index)
     # showinfo@src sees the decoder's own interlace flags before any deinterlacing.
     pixel, codec = _encode_args(fmt)
     filters = (["showinfo@src"] if deint != "off" else []) + [
@@ -1689,7 +1685,7 @@ def _extract_frame(
                     str(DECODE_THREADS),
                     *_input(source),
                     "-map",
-                    f"0:{stream}",
+                    stream,
                     "-an",
                     "-sn",
                     "-dn",
@@ -1814,8 +1810,8 @@ def compare_metrics(
     width, height = a_index["stream"]["width"], a_index["stream"]["height"]
     # Slices start at a keyframe, so frames are matched by PTS rather than by count.
     graph = (
-        f"[0:{a_index['stream']['index']}]{_select(a_index, a_n, deint, parity, by_pts=True)},setpts=PTS-STARTPTS,format=yuv420p,split[a1][a2];"
-        f"[1:{b_index['stream']['index']}]{_select(b_index, b_n, deint, parity, by_pts=True)},setpts=PTS-STARTPTS,"
+        f"[{_pad(0, a_index)}]{_select(a_index, a_n, deint, parity, by_pts=True)},setpts=PTS-STARTPTS,format=yuv420p,split[a1][a2];"
+        f"[{_pad(1, b_index)}]{_select(b_index, b_n, deint, parity, by_pts=True)},setpts=PTS-STARTPTS,"
         f"scale={width}:{height}:flags=bicubic,format=yuv420p,split[b1][b2];"
         "[a1][b1]psnr[p];[a2][b2]ssim[s]"
     )
@@ -1877,6 +1873,11 @@ def compare_metrics(
 
 class NoSpace(ValueError):
     """A cache write refused because the disk is almost full (cycle 24 emergency floor): HTTP 503."""
+
+
+def _proxy_map(item: dict[str, Any], by_pid: bool) -> str:
+    """Whole-file map of a proxy: by PID when the file has several programs, else by index (unchanged)."""
+    return f"0:i:{item['pid']}" if by_pid and type(item.get("pid")) is int else f"0:{item['index']}"
 
 
 class ProxyManager:
@@ -1957,6 +1958,7 @@ class ProxyManager:
                 ),
                 None,
             )
+            many = len({s["program"] for s in info["streams"] if s["program"] is not None}) > 1
             interlaced = video.get("field_order") not in (
                 None,
                 "progressive",
@@ -2007,13 +2009,13 @@ class ProxyManager:
                     "-i",
                     str(path),
                     "-map",
-                    f"0:{stream}",
+                    _proxy_map(video, many),
                 ]
             )
             if program_audio:
                 command += [
                     "-map",
-                    f"0:{program_audio['index']}",
+                    _proxy_map(program_audio, many),
                     "-c:a",
                     "aac",
                     "-b:a",
