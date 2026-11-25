@@ -117,7 +117,7 @@ class Regions(unittest.TestCase):
         for text in ("Drop to upload and analyze", "Drop the file on an upload area", "Drop one .xls or .xlsx file",
                      "Add ${n} file${n === 1 ? '' : 's'} as:", "Inbox: decide later", "Faster ways to copy large files",
                      "Choose file to resume", "Add details", "Compare against this master", "Show in library",
-                     "Upload to Picture quality instead", "Hide uploads", "Show uploads", "Checking ${file.name}…"):
+                     "Add to Picture quality library", "Not an MPEG-TS file.", "Master = the original; encode = the version you want to score.", "Hide uploads", "Show uploads", "Checking ${file.name}…"):
             self.assertIn(text, INDEX + JS, text)
 
 

@@ -62,7 +62,7 @@ async function run(width, height, mobile) {
   // 3. wrong content: MP4 named like a movie into TS Analyzer -> confirm line with the PQ alternative
   await page.ev(`TsUpload.add([mk('clip.mp4', 1, 'mp4')])`);
   check(`${tag} MP4 to TS Analyzer asks`, await page.waitFor(`document.querySelector('.upload-item[data-state="confirm"]')`, 4000));
-  check(`${tag} confirm line takes focus on its first button`, await page.ev(`return document.activeElement?.dataset?.act === 'confirm-alt'`));
+  check(`${tag} confirm line takes focus on its first button`, await page.ev(`return document.activeElement?.dataset?.act === 'confirm-no'`));
   await page.shot(path.join(SHOTS, `confirm-${tag}.png`));
   await page.key('Escape', 'Escape', 27);
   check(`${tag} Escape picks Skip`, await page.waitFor(`!document.querySelector('.upload-item[data-state="confirm"]')`, 3000));
@@ -86,7 +86,7 @@ async function run(width, height, mobile) {
   check(`${tag} Cancel above 1 GiB asks inline`, await page.ev(`return /Stop and delete/.test(document.querySelector('.upload-item-msg')?.textContent || '')`));
   await page.ev(`document.querySelector('[data-act=cancel-yes]')?.click()`);
   await sleep(300);
-  check(`${tag} no horizontal scroll`, await page.ev(`return document.documentElement.scrollWidth <= window.innerWidth + 1`), await page.ev(`return document.documentElement.scrollWidth + ' vs ' + window.innerWidth`));
+  check(`${tag} no horizontal scroll`, await page.ev(`return document.documentElement.scrollWidth <= ${width} + 1`), await page.ev(`return document.documentElement.scrollWidth + ' vs ${width}'`));
   // 7. PQ header and drop role line
   await page.ev(`document.querySelector('[data-view="quality"]').click()`);
   await sleep(500);

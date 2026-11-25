@@ -5208,8 +5208,9 @@ const UploadKit = {
         ...none,
         confirm: {
           kind: 'not-ts',
-          text: `${q} is not an MPEG transport stream, so TS Analyzer cannot read it.`,
-          actions: rules.alternative ? [{ act: 'confirm-alt', label: 'Upload to Picture quality instead' }, skip] : [skip],
+          text: 'Not an MPEG-TS file.',
+          // the Picture quality library has no content check, so offer it only for names that look like video
+          actions: rules.alternative && K.LEGACY_NAMES.pq.includes(ext) ? [skip, { act: 'confirm-alt', label: 'Add to Picture quality library' }] : [skip],
         },
       };
     }
@@ -5284,12 +5285,12 @@ const UploadKit = {
         v.buttons = [...(item.large ? [{ act: 'hint', label: 'Faster ways to copy large files' }] : []), { act: 'dismiss', label: 'Dismiss' }];
         break;
       case 'queued':
-        v.label = 'Waiting';
+        v.label = item.resumeBase != null ? 'Resuming…' : 'Waiting';
         v.progress = K.fmt(size);
         v.buttons = [...pause, cancel];
         break;
       case 'uploading': {
-        v.label = 'Uploading';
+        v.label = item.resumeBase != null && sent <= item.resumeBase ? 'Resuming…' : 'Uploading';
         const r = K.rate(item.samples, now);
         v.progress += r ? ` · ${K.fmt(r)}/s · ${K.eta((size - sent) / r)} left` : ' · —';
         v.buttons = [...pause, cancel];
@@ -5757,6 +5758,7 @@ function uploadAction(item, act, arg) {
       item.pausedBy = null;
       item.state = 'queued';
       item.error = '';
+      item.resumeBase = item.sent || 0; // D4: row says "Resuming…" until a byte beyond this arrives
       pumpUploads();
     } else {
       item.paused = true;

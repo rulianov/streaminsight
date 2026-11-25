@@ -111,10 +111,15 @@ class CheckMatrix(unittest.TestCase):
     def test_mp4_to_ts_analyzer_offers_picture_quality(self):
         r = self.check("clip.mp4", 10 ** 8, b"\x00\x00\x00\x18ftypisom" + bytes(2040))
         self.assertIsNone(r["block"])
-        self.assertIn("not an MPEG transport stream", r["confirm"]["text"])
-        self.assertEqual([a["act"] for a in r["confirm"]["actions"]], ["confirm-alt", "confirm-no"])
-        self.assertEqual(r["confirm"]["actions"][0]["label"], "Upload to Picture quality instead")
-        self.assertTrue(r["confirm"]["actions"][1]["safe"])
+        self.assertEqual(r["confirm"]["text"], "Not an MPEG-TS file.")
+        self.assertEqual([a["act"] for a in r["confirm"]["actions"]], ["confirm-no", "confirm-alt"])
+        self.assertEqual(r["confirm"]["actions"][1]["label"], "Add to Picture quality library")
+        self.assertTrue(r["confirm"]["actions"][0]["safe"])
+
+    def test_non_video_name_to_ts_analyzer_offers_only_skip(self):
+        r = self.check("dump.bin", 10 ** 8, bytes(2048))
+        self.assertEqual(r["confirm"]["text"], "Not an MPEG-TS file.")
+        self.assertEqual([a["act"] for a in r["confirm"]["actions"]], ["confirm-no"])
 
     def test_non_media_blocked(self):
         r = self.check("notes.txt", 100, None)
@@ -196,6 +201,15 @@ class ViewModel(unittest.TestCase):
         self.assertEqual((user["label"], user["buttons"][0]["label"], user["buttons"][0]["act"]), ("Paused", "Resume", "toggle"))
         server = self.view(item(state="paused", pausedBy="server", error="not enough free space"))
         self.assertEqual(server["label"], "Paused: not enough free space")
+
+    def test_resuming_label_until_first_new_byte(self):
+        # item() default sent; resumeBase equal to it means no new byte yet
+        v = self.view(dict(item(state="uploading"), resumeBase=item()["sent"]))
+        self.assertEqual(v["label"], "Resuming\u2026")
+        v = self.view(dict(item(state="queued"), resumeBase=item()["sent"]))
+        self.assertEqual(v["label"], "Resuming\u2026")
+        v = self.view(dict(item(state="uploading"), resumeBase=item()["sent"] - 1))
+        self.assertEqual(v["label"], "Uploading")
 
     def test_each_state_has_label_and_buttons(self):
         expect = {

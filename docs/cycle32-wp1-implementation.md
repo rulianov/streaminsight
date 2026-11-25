@@ -66,3 +66,11 @@ heading format), `tests/cycle21/test_framealign.py` crop subtest.
 * WP2 (server content check) and WP3 server tests are another coder's; without WP2 a non-TS body named `.ts` is only caught by the client sniff.
 * Cancel-confirm threshold (1 GiB) is tested in the browser by setting `item.sent`; it was not run against a real 1 GiB transfer.
 * Real touch devices and real file windows were not exercised (CDP cannot open the OS dialog; files were handed to `UploadButton.add`).
+
+## Follow-up: browser pass fixes D1-D4
+
+- D1: at 600 px and below `.analysis-toolbar` and `.toolbar-actions` get `min-width:0; max-width:100%` and `.file-select` is `width:100%` (styles.css, next to the cycle 30 rule). `check_browser.mjs` and cycle 30 `overflow375.mjs` now compare `scrollWidth` with the emulated width (375), not `innerWidth`.
+- D2: a non-TS file in TS Analyzer shows "Not an MPEG-TS file." with `[Skip]` first and `[Add to Picture quality library]` second; the PQ button appears only when the extension is in the video list (`LEGACY_NAMES.pq`), otherwise only Skip. Focus lands on Skip (the safe choice); Escape still picks Skip.
+- D3: the PQ help line next to Upload masters/encodes adds "Master = the original; encode = the version you want to score."
+- D4: after Resume the row says "Resuming…" (queued and uploading) until a byte beyond the paused offset arrives (`item.resumeBase`).
+- Tests: tests/cycle32/ui updated (kit, static, browser check) with new cases for Skip-only and Resuming.
