@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.7.0 (cycle 28)
+- Cycle 28. PQ job cards show a time-left range estimated from the scoring speed (no estimate before Scoring, attempt number, history hint); replaces the linear estimate that was about 6x too short on 4k extended jobs. Ships the monolith 0.20.0 static UI.
+
 ## 1.6.0 (cycle 27)
 - Cycle 27. The TS Analyzer lists MPEG-TS files by content from every TS-capable root including PQ references and outputs; Inspector and Alignment list all video; the PQ TS button follows the library (any file extension); PQ report lookup matches by exact path. Ships the monolith 0.19.0 static UI.
 
