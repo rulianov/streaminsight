@@ -161,7 +161,7 @@ class Wiring(unittest.TestCase):
 class Helpers(unittest.TestCase):
     def run_js(self, body):
         grab = lambda name: re.search(r"(function %s\(.*?\n\})" % name, PQ_JS, re.S).group(1)
-        src = "\n".join(grab(n) for n in ("mediaStem", "mediaName", "pqParseTags", "pqPhase", "pqEta", "pqDur")) + "\n" + body
+        src = "\n".join(grab(n) for n in ("mediaStem", "mediaName", "pqParseTags", "pqDur")) + "\n" + body
         out = subprocess.run(["node", "-e", src], capture_output=True, text=True, check=True).stdout
         return json.loads(out)
 
@@ -169,17 +169,12 @@ class Helpers(unittest.TestCase):
         r = self.run_js("""console.log(JSON.stringify({
           a: mediaName({name: 'x/enc-720p.mp4', meta: {title: '  '}}), b: mediaName({name: 'enc.mp4', meta: {title: 'Ladder 720p'}}),
           c: mediaName({path: '/a/b/master.mov'}), d: pqParseTags(' ladder, x264,LADDER,, master '),
-          e: [0, .2, .25, .39, .4, .44, .45, .99].map(pqPhase),
-          f: pqEta({started: Date.now() / 1000 - 60, progress: .5}), g: Math.round(pqEta({started: Date.now() / 1000 - 600, progress: .25})),
-          h: pqEta({started: Date.now() / 1000 - 600, progress: .04}), i: [30, 600, 5400].map(pqDur)}))""")
+          i: [30, 600, 5400].map(pqDur)}))""")
         self.assertEqual(r["a"], "enc-720p")
         self.assertEqual(r["b"], "Ladder 720p")
         self.assertEqual(r["c"], "master")
         self.assertEqual(r["d"], ["ladder", "x264", "master"])
-        self.assertEqual(r["e"], ["Reading reference"] * 2 + ["Reading encode"] * 2 + ["Aligning"] * 2 + ["Scoring"] * 2)
-        self.assertIsNone(r["f"])  # no ETA in the first 2 minutes
-        self.assertAlmostEqual(r["g"], 1800, delta=3)
-        self.assertIsNone(r["h"])  # nor below 5 %
+        # phases and the time-left estimate moved to PqEta in cycle 28 (tests/cycle28)
         self.assertEqual(r["i"], ["less than a minute", "10 min", "1 h 30 min"])
 
 
