@@ -1,0 +1,24 @@
+// G8 phase C: arm a group trigger from the dialog (packet loss on la, followers euronews), read toast and armed strip, Disarm all.
+import { launch, Page, sleep } from './cdp.mjs';
+const S = process.argv[2];
+const { proc, ws } = await launch(9380, `${S}/profileC`);
+const pg = new Page(ws); await pg.init(1280, 900, false);
+await pg.goto('http://streaminsight.example.org/', 800);
+await pg.waitFor(`document.querySelector('.stream-card[data-id="la"] [data-act=capture]')`);
+await pg.ev(`document.querySelector('.stream-card[data-id="la"] [data-act=capture]').click()`);
+await pg.waitFor(`document.querySelector('#capture-dialog').open`); await sleep(1200);
+await pg.ev(`document.querySelector('#cs-add').click()`); await sleep(300);
+await pg.type('euronews'); await sleep(300); await pg.key('ArrowDown', 'ArrowDown', 40); await pg.key('Enter', 'Enter', 13); await sleep(400);
+await pg.ev(`document.querySelector('input[name=mode][value=trigger]').click();await new Promise(r=>setTimeout(r,300));const f=document.querySelector('#capture-form');f.querySelector('[name=t_loss]').checked=true;const t=f.querySelector('[name=m_title]');t.value='c30t g8trig';t.dispatchEvent(new Event('input',{bubbles:true}));`);
+console.log('submit text', await pg.ev(`return document.querySelector('#capture-submit').innerText+' | watch visible '+!document.querySelector('#cs-watch').classList.contains('hidden')`));
+await pg.ev(`document.querySelector('#capture-submit').click()`);
+await pg.waitFor(`/Trigger armed/.test(document.querySelector('#toast').innerText)`, 10000);
+console.log('toast', await pg.ev(`return document.querySelector('#toast').innerText`));
+await sleep(2500);
+console.log('strip', await pg.ev(`return document.querySelector('#group-captures').innerText.replace(/\\s+/g,' ')`));
+console.log('card', await pg.ev(`return document.querySelector('.stream-card[data-id=euronews]').innerText.replace(/\\s+/g,' ').slice(-200)`));
+await pg.shot(`${S}/ui-C-armed.png`);
+await pg.ev(`const b=[...document.querySelectorAll('#group-captures button')].find(b=>/Disarm/.test(b.innerText));b.click()`);
+await sleep(3000);
+console.log('after disarm toast', await pg.ev(`return document.querySelector('#toast').innerText+' | strip visible '+(getComputedStyle(document.querySelector('#group-captures')).display!=='none')`));
+pg.close(); proc.kill();
