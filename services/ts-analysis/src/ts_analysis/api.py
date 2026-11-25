@@ -18,6 +18,7 @@ from typing import Any
 import psycopg
 from streamscope import pestable
 from streamscope.app import ApiHandler
+from streamscope.tsdetect import is_mpegts
 
 from . import events
 from .adapters import Files, MetaCache, StoreAdapter, list_item, merge_rows
@@ -30,6 +31,8 @@ SERVED_BY = "ts-analysis"
 IN_USE_REASON = "wait for the running analysis to finish before deleting this capture"
 PRUNE_EVERY_S = 3600
 OWNER_TIMEOUT_S = 10.0
+# Cycle 27: same refusal (status and text) as the monolith's analyze_async; TS is recognised by content (baseline streamscope.tsdetect).
+NOT_TS_REASON = "Transport analysis needs an MPEG-TS file (a transport stream with 188- or 192-byte packets, whatever the file extension)"
 
 
 class OwnerUnavailable(Exception):
@@ -241,6 +244,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
 
         def _submit(self, value: Any) -> int:
             file_path = ctx.files.resolve_media(value)       # unchanged legacy resolve (analyze_async)
+            if not is_mpegts(file_path):
+                raise ValueError(NOT_TS_REASON)             # cycle 27: 400, as analyze_async
             return ctx.store.create(str(file_path))
 
         # ------------------------------------------------------------------ DELETE
