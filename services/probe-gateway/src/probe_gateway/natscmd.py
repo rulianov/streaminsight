@@ -12,13 +12,26 @@ import json
 import threading
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 SUBJECT_PREFIX = "si.v1.probe.cmd"
 VERBS = {  # verb -> timeout seconds (design 5.2 table)
     "thumbnail": 5.0, "pidstats": 10.0, "capture": 70.0, "record_start": 70.0, "record_stop": 70.0, "trigger_arm": 10.0,
     "trigger_disarm": 10.0, "bitrate_history": 10.0, "srt_report": 10.0, "clear_history": 10.0, "in_use": 2.0, "state": 2.0,
 }
+# Cycle 30 (design section 5): the group verbs and subjects the gateway speaks. ONE table, so the contract with probe-worker (WP3) is
+# reconciled in one place. Per-source verbs go through `call` on si.v1.probe.cmd.<source_id>.<verb> (same envelope as VERBS); the
+# scatter-gather subjects are core NATS requests answered by every member that joined the group (never JetStream).
+GROUP_VERBS = {  # verb -> timeout seconds
+    "group_start": 70.0, "group_stop": 70.0, "group_buffer": 70.0, "group_arm": 10.0, "group_disarm": 10.0,
+}
+GROUP_SUBJECT_PREFIX = "si.v1.capture.group"
+GROUP_SCATTER = {  # op -> subject suffix after <gid>.
+    "stop": "stop", "disarm": "disarm",
+}
+GROUP_GATHER_TIMEOUT_S = 3.0            # design 5.4: wait for `size` replies or 3 s
+OLD_PROBE_STATUS, OLD_PROBE_ERROR = 404, "unknown probe command"   # an old probe answers this to a group verb
+OLD_PROBE_TEXT = "{name} runs an older probe that cannot record in a group; update probe-worker"
 NO_RESPONDERS_TEXT = "receiver is starting or restarting; retry shortly"
 TIMEOUT_TEXT = "receiver command timed out"
 BUS_DOWN_TEXT = "probe command bus is unavailable; try again"
@@ -46,6 +59,9 @@ class Reply:
 class Bus(Protocol):
     def request(self, subject: str, payload: bytes, headers: dict[str, str], timeout: float) -> Reply: ...
 
+    def gather(self, subject: str, payload: bytes, headers: dict[str, str], timeout: float,
+               done: Callable[[list[Reply]], bool]) -> list[Reply]: ...
+
 
 def valid_subject_token(source_id: str) -> bool:
     return bool(source_id) and not any(c in source_id for c in ".*> \t\r\n\0")
@@ -53,6 +69,10 @@ def valid_subject_token(source_id: str) -> bool:
 
 def subject(source_id: str, verb: str) -> str:
     return f"{SUBJECT_PREFIX}.{source_id}.{verb}"
+
+
+def group_subject(group_id: str, op: str) -> str:
+    return f"{GROUP_SUBJECT_PREFIX}.{group_id}.{GROUP_SCATTER[op]}"
 
 
 def encode(args: dict[str, Any] | None) -> bytes:
@@ -93,9 +113,22 @@ def decode(reply: Reply) -> Result:
 
 def call(bus: Bus, source_id: str, verb: str, args: dict[str, Any] | None = None, timeout: float | None = None) -> Result:
     """One command. Raises NoResponders / BusTimeout / BusUnavailable; the HTTP layer maps them to the legacy texts."""
-    seconds = timeout if timeout is not None else VERBS[verb]
+    seconds = timeout if timeout is not None else {**VERBS, **GROUP_VERBS}[verb]
     headers = {"Si-Request-Id": uuid.uuid4().hex, "Si-Timeout-Ms": str(int(seconds * 1000))}
     return decode(bus.request(subject(source_id, verb), encode(args), headers, seconds))
+
+
+def scatter(bus: Bus, group_id: str, op: str, args: dict[str, Any] | None = None, timeout: float = GROUP_GATHER_TIMEOUT_S) -> list[Result]:
+    """Scatter-gather request on si.v1.capture.group.<gid>.<op>: every member of the group replies; waits until a reply says how many
+    members there are (`size` in its result) and that many have answered, or `timeout`. No reply at all -> []; the caller decides."""
+    headers = {"Si-Request-Id": uuid.uuid4().hex, "Si-Timeout-Ms": str(int(timeout * 1000))}
+
+    def done(replies: list[Reply]) -> bool:
+        results = [decode(r) for r in replies]
+        sizes = [int(r.result["size"]) for r in results if r.ok and isinstance(r.result, dict) and str(r.result.get("size", "")).isdigit()]
+        return bool(sizes) and len(results) >= max(sizes)
+
+    return [decode(r) for r in bus.gather(group_subject(group_id, op), encode(args), headers, timeout, done)]
 
 
 class NatsBus:
@@ -179,6 +212,43 @@ class NatsBus:
         except (errors.Error, OSError) as exc:                                   # connection closed, no servers, auth ...
             raise BusUnavailable() from exc
         return Reply(dict(msg.headers or {}), bytes(msg.data))
+
+    async def _gather(self, subj: str, payload: bytes, headers: dict[str, str], timeout: float, done: Callable[[list[Reply]], bool]) -> list[Reply]:
+        import nats.errors as errors
+        nc = await self._client()
+        inbox = nc.new_inbox()
+        sub = await nc.subscribe(inbox)
+        replies: list[Reply] = []
+        try:
+            await nc.publish(subj, payload, reply=inbox, headers=headers)
+            deadline = self._loop.time() + timeout
+            while not done(replies):
+                left = deadline - self._loop.time()
+                if left <= 0:
+                    break
+                try:
+                    msg = await sub.next_msg(timeout=left)
+                except (errors.TimeoutError, asyncio.TimeoutError):
+                    break
+                if (msg.headers or {}).get("Status") == "503" and not msg.data:      # no responders: nobody joined this group
+                    break
+                replies.append(Reply(dict(msg.headers or {}), bytes(msg.data)))
+        except (errors.Error, OSError) as exc:
+            raise BusUnavailable() from exc
+        finally:
+            try:
+                await sub.unsubscribe()
+            except Exception:                                                    # noqa: BLE001
+                pass
+        return replies
+
+    def gather(self, subj: str, payload: bytes, headers: dict[str, str], timeout: float, done: Callable[[list[Reply]], bool]) -> list[Reply]:
+        future = asyncio.run_coroutine_threadsafe(self._gather(subj, payload, headers, timeout, done), self._loop)
+        try:
+            return future.result(timeout + 3)
+        except TimeoutError as exc:
+            future.cancel()
+            raise BusTimeout() from exc
 
     async def _alive(self, nc: Any) -> bool:
         """One PING/PONG round trip after a timeout: a dead (blackholed) connection cannot answer it."""

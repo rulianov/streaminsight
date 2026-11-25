@@ -54,6 +54,10 @@ class SourceCache:
             return [str((o.get("spec") or {}).get("sourceId")) for o in self._objects.values()
                     if engine_of(o) == engine and (o.get("spec") or {}).get("sourceId")]
 
+    def spec_of(self, source_id: str) -> dict[str, Any] | None:
+        obj = self.by_source_id(source_id)
+        return (obj.get("spec") or {}) if obj is not None else None
+
     def __len__(self) -> int:
         with self._lock:
             return len(self._objects)

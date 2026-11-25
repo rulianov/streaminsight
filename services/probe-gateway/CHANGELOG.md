@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0 (cycle 30, multi-stream capture)
+- Group capture on the three Exact capture paths, using the shared planner `streamscope.capturegroup` (baseline 1ba9971 = monolith 0.21.0):
+  `POST /api/capture` and `/api/capture/trigger` with `companions` fan out one command per member in parallel (`group_start`, `group_buffer`,
+  `group_arm` on `si.v1.probe.cmd.<id>`), all or nothing with rollback; `POST /api/capture/stop` and `DELETE /api/capture/trigger` with
+  `group_id` are scatter-gather requests on core NATS `si.v1.capture.group.<gid>.stop|disarm` (3 s, missing members listed `unreachable`).
+  Requests without `companions` / `group_id` take the unchanged code paths.
+- An old probe (404 `unknown probe command` to a group verb) is refused with `<input> runs an older probe that cannot record in a group; update probe-worker`.
+- New `GET /api/capture/capabilities` (chart: Exact GET route). Settings `PG_CAPTURE_GROUP_MAX_MEMBERS` (4), `PG_CAPTURE_GROUP_STOP_MARGIN_S` (0.5), `PG_MAX_CAPTURE_WRITE_BPS` (0).
+- Verbs and subjects live in one table (`natscmd.GROUP_VERBS`, `GROUP_SCATTER`); the group verbs are not exposed by `/v1/probe/<id>/<verb>`.
+- Limits: no free-space estimate (the gateway cannot see the capture volume); the write budget counts only the group's own members.
+
 ## 1.3.0 (release 1.5)
 - Cycle 16a. Legacy-free mode: `config.legacyUrl: ""` never proxies. Missing CR or `engine=legacy` -> 400 `{"error":"unknown input"}`, other unknown paths -> 404, history from `config.historyUrl`. With a legacy URL the behaviour is unchanged. Rebuilt on baseline 59a07b5 (monolith 0.18.0).
 

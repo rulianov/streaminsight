@@ -19,11 +19,13 @@ from types import SimpleNamespace
 from typing import Any
 
 from streamscope.app import ApiHandler
+from streamscope.capturegroup import NoSuchGroup
 
 from . import natscmd
 from .cache import SingleFlight
 from .config import Config
 from .crmap import engine_of
+from .groups import GroupOps
 from .informer import Informer, SourceCache
 from .log import log
 from .metrics import Metrics
@@ -69,6 +71,7 @@ class Context:
         self.history = Upstream(self.cfg.history, "history") if self.cfg.history else None
         self.registry = Upstream(self.cfg.registry_url, "source-registry") if self.cfg.registry_url else None
         self.flights = SingleFlight(self.cfg.thumb_ttl_s)
+        self.groups = GroupOps(lambda: self.bus, self.cache, self.cfg, self.metrics)
 
     def ready(self) -> bool:
         return self.informer is None or self.informer.synced
@@ -101,6 +104,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             started, self._status, self._upstream = time.time(), 0, "gateway"
             try:
                 fn()
+            except NoSuchGroup as exc:
+                self._json({"error": str(exc)}, 404)
             except caught as exc:
                 self._json({"error": str(exc)}, 400)
             except NoResponders:
@@ -214,6 +219,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._send(metrics.render().encode(), "text/plain; version=0.0.4", 200, {"Cache-Control": "no-store"})
             elif path == "/v1/in-use":
                 self._in_use(query)
+            elif path == "/api/capture/capabilities":
+                self._json(ctx.groups.capabilities())
             elif path.startswith("/api/streams/") and path.endswith("/thumbnail"):
                 self._thumbnail(path.split("/")[3])
             elif path.startswith("/api/streams/") and path.endswith("/pidstats"):
@@ -303,11 +310,17 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
 
         def _capture(self, path: str) -> None:
             raw = self._body()
+            if path == "/api/capture/stop" and self._group_id(raw):              # cycle 30: stop every member of a group, by id
+                self._json(ctx.groups.stop(self._group_id(raw)))
+                return
             target = self._capture_target(raw)
             if target is None:
                 self._to_legacy(cfg.proxy_timeout_s, raw)
                 return
             data, obj = target
+            if data.get("companions"):                                           # cycle 30: group capture; the planner checks every member
+                self._group_capture(path, data)
+                return
             source_id = data["stream_id"]
             if not (obj.get("spec") or {}).get("enabled", True):
                 raise ValueError(STREAM_NOT_RUNNING)
@@ -323,6 +336,23 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._answer(self._bus(source_id, "record_stop"))
             else:
                 self._answer(self._bus(source_id, "trigger_arm", {"spec": data}), 201)
+
+        @staticmethod
+        def _group_id(raw: bytes) -> Any:
+            data = json.loads(raw or b"{}")
+            return data.get("group_id") if isinstance(data, dict) else None
+
+        def _group_capture(self, path: str, data: dict[str, Any]) -> None:
+            """The GroupApiHandler's branches (monolith app.py): POST /api/capture (record 202 / buffer 201) and /trigger (201) with companions."""
+            if path == "/api/capture":
+                if data.get("mode", "buffer") == "record":
+                    self._json(ctx.groups.start(data), 202)
+                else:
+                    self._json(ctx.groups.buffer(data), 201)
+            elif path == "/api/capture/trigger":
+                self._json(ctx.groups.arm(data), 201)
+            else:                                                                # /stop with companions but no group_id: the single stop
+                self._answer(self._bus(data["stream_id"], "record_stop"))
 
         def _v1_probe(self, path: str) -> None:
             parts = path.split("/")
@@ -357,6 +387,9 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
         def _delete(self) -> None:
             if self.path.split("?", 1)[0] == "/api/capture/trigger":
                 raw = self._body()
+                if self._group_id(raw):                                          # cycle 30: disarm every member of a group, by id
+                    self._json(ctx.groups.disarm(self._group_id(raw)))
+                    return
                 target = self._capture_target(raw)
                 if target is not None:
                     data, obj = target

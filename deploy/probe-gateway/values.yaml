@@ -28,6 +28,8 @@ config:
   fastTimeoutSeconds: 10      # thumbnail, pidstats
   historyTimeoutSeconds: 60
   thumbnailTtlSeconds: 1      # single-flight cache of engine=probe thumbnails (= THUMBNAIL_INTERVAL_S)
+  # Cycle 30 group capture runs on built-in defaults (4 members, 0.5 s stop margin, no write budget). Overrides are the env vars
+  # PG_CAPTURE_GROUP_MAX_MEMBERS, PG_CAPTURE_GROUP_STOP_MARGIN_S, PG_MAX_CAPTURE_WRITE_BPS (not templated into the Deployment yet).
 
 # --- Deployment ----------------------------------------------------------------------------------------------------
 replicaCount: 2               # only used when autoscaling.enabled=false (otherwise the HPA owns replicas)

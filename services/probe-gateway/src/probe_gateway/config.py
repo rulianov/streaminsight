@@ -34,12 +34,19 @@ class Config:
     fast_timeout_s: float = 10.0                  # thumbnail, pidstats
     history_timeout_s: float = 60.0
     thumb_ttl_s: float = 1.0                      # THUMBNAIL_INTERVAL_S
+    capture_group_max_members: int = 4            # cycle 30: same setting names and clamps as the monolith's config.json
+    capture_group_stop_margin_s: float = 0.5
+    max_capture_write_bps: float = 0.0            # 0 = off; compared with the members' own bitrates only (the gateway sees no other recordings)
     version: str = field(default_factory=_version)
     pod_name: str = field(default_factory=socket.gethostname)
 
     @property
     def history(self) -> str:
         return self.history_url or self.legacy_url
+
+    def group_settings(self) -> dict[str, float]:
+        return {"capture_group_max_members": self.capture_group_max_members, "capture_group_stop_margin_s": self.capture_group_stop_margin_s,
+                "max_capture_write_bps": self.max_capture_write_bps}
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -55,6 +62,9 @@ class Config:
             fast_timeout_s=_float(env, "PG_FAST_TIMEOUT_S", 10.0),
             history_timeout_s=_float(env, "PG_HISTORY_TIMEOUT_S", 60.0),
             thumb_ttl_s=_float(env, "PG_THUMB_TTL_S", 1.0),
+            capture_group_max_members=int(_float(env, "PG_CAPTURE_GROUP_MAX_MEMBERS", 4)),
+            capture_group_stop_margin_s=_float(env, "PG_CAPTURE_GROUP_STOP_MARGIN_S", 0.5),
+            max_capture_write_bps=_float(env, "PG_MAX_CAPTURE_WRITE_BPS", 0.0),
             pod_name=env.get("POD_NAME") or socket.gethostname(),
             version=env.get("PG_VERSION") or _version(),
         )
