@@ -123,6 +123,11 @@
           >
           <span id="fleet-sync" class="mono">Live · 1 s thumbnails</span>
         </div>
+        <section id="group-captures" class="group-captures hidden" aria-labelledby="gc-title">
+          <h2 id="gc-title" class="gc-title">Group captures</h2>
+          <div id="group-captures-body"></div>
+          <div id="group-live" class="sr-only" aria-live="polite"></div>
+        </section>
         <div id="streams" class="stream-grid"></div>
         <div class="graph-band" id="graph-band">
           <div class="graph-head">
@@ -1272,6 +1277,7 @@
             /></label>
           </div>
         </div>
+        <div id="analyze-group" class="analyze-group hidden" role="group" aria-label="Group of the selected file"></div>
         <div class="upload-progress" id="upload-progress"></div>
         <div class="analyzer">
           <aside>
@@ -2655,6 +2661,19 @@
           </div>
           <button type="button" id="close-capture" class="icon">×</button>
         </div>
+        <div id="capture-streams" class="capture-streams hidden">
+          <div id="cs-group" class="hidden">
+            <p class="cs-title" id="cs-title">Streams</p>
+            <ul id="cs-chips" class="cs-chips" aria-labelledby="cs-title"></ul>
+          </div>
+          <button type="button" id="cs-add" class="cs-add" aria-expanded="false" aria-controls="cs-picker">+ Add companion stream</button>
+          <div id="cs-picker" class="cs-picker hidden">
+            <input id="cs-search" type="search" role="combobox" aria-expanded="false" aria-controls="cs-list" aria-autocomplete="list" aria-haspopup="listbox" aria-label="Search inputs by name or address" placeholder="Search inputs by name or address..." autocomplete="off" />
+            <ul id="cs-list" class="cs-list" role="listbox" aria-label="Inputs that can join this capture"></ul>
+          </div>
+          <datalist id="cs-label-list"></datalist>
+          <p id="cs-summary" class="cs-summary hidden" aria-live="polite"></p>
+        </div>
         <label class="check"
           ><input type="radio" name="mode" value="record" checked /> Record for
           a fixed duration</label
@@ -2769,6 +2788,16 @@
           >
           <p class="muted" id="trigger-note"></p>
         </fieldset>
+        <fieldset id="cs-watch" class="cs-radios hidden">
+          <legend>Watch for the trigger on</legend>
+          <label class="check"><input type="radio" name="cs_watch" value="main" checked /> <span><span id="cs-watch-main-name"></span> (main stream)</span></label>
+          <label class="check"><input type="radio" name="cs_watch" value="any" /> any stream in the group</label>
+        </fieldset>
+        <fieldset id="cs-onstop" class="cs-radios hidden">
+          <legend>If one stream stops early</legend>
+          <label class="check"><input type="radio" name="cs_onstop" value="stop_all" checked /> Stop all streams</label>
+          <label class="check"><input type="radio" name="cs_onstop" value="continue" /> Keep recording the others</label>
+        </fieldset>
         <hr />
         <fieldset class="capture-details">
           <legend>Recording details (optional, shown in TS Analyzer and Video Inspector)</legend>
@@ -2798,9 +2827,22 @@
           armed trigger lasts until it fires, you disarm it, or the service
           restarts.
         </p>
+        <p id="cs-note" class="muted hidden">All streams start at the same instant and stop together.</p>
         <div class="dialog-actions">
           <button type="button" id="cancel-capture">Cancel</button
           ><button class="primary" id="capture-submit">Start</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="group-delete-dialog" aria-labelledby="gd-title">
+      <form method="dialog" id="group-delete-form">
+        <div class="dialog-head"><h2 id="gd-title">Delete group</h2></div>
+        <p id="gd-text"></p>
+        <p id="gd-note" class="muted"></p>
+        <div class="dialog-actions">
+          <button type="button" id="gd-cancel">Cancel</button>
+          <button type="button" id="gd-one">Delete this file</button>
+          <button type="button" id="gd-all" class="danger">Delete all files</button>
         </div>
       </form>
     </dialog>

@@ -688,10 +688,10 @@ function streamCard(s) {
       ? `<div class="stream-thumb live-thumb"><img data-thumb="${esc(s.id)}" alt="Live frame from ${esc(s.name)}"${previewUrl ? ` src="${esc(previewUrl)}" class="ready"` : ''}></div>`
       : `<div class="stream-thumb no-thumb"><span class="thumb-glyph">TS</span><span>${esc(service.reason || 'Preview available for single-program feeds')}</span></div>`;
   const recLine = rec
-    ? `<div class="rec-line"><span class="rec-dot"></span>REC ${fmtSec(rec.elapsed_s).slice(0, 8)}${rec.duration_s ? ' / ' + fmtSec(rec.duration_s).slice(0, 8) : ' (until stopped)'} · ${fmtBytes(rec.bytes)}${rec.kind === 'trigger' ? ` · triggered by ${esc(rec.trigger_reason)}` : ''}${trg?.rearm ? ` · trigger stays armed (fired ${trg.fired}×, waits ${fmtNum(trg.cooldown_s, 0)} s after each capture)` : ''}
+    ? `<div class="rec-line"><span class="rec-dot"></span>REC ${fmtSec(rec.elapsed_s).slice(0, 8)}${rec.duration_s ? ' / ' + fmtSec(rec.duration_s).slice(0, 8) : ' (until stopped)'} · ${fmtBytes(rec.bytes)}${rec.kind === 'trigger' ? ` · triggered by ${esc(rec.trigger_reason)}` : ''}${trg?.rearm ? ` · trigger stays armed (fired ${trg.fired}×, waits ${fmtNum(trg.cooldown_s, 0)} s after each capture)` : ''}${groupNote(rec.group)}
 ${rec.duration_s ? `<progress max="${rec.duration_s}" value="${rec.elapsed_s}"></progress>` : ''}</div>`
     : trg
-      ? `<div class="rec-line armed"><span class="arm-dot"></span>ARMED: ${esc(triggerText(trg))}${trg.fired ? ` · fired ${trg.fired}×` : ''}${trg.last_error ? `<span class="err"> · ${esc(trg.last_error)}</span>` : ''}</div>`
+      ? `<div class="rec-line armed"><span class="arm-dot"></span>ARMED: ${esc(triggerText(trg))}${trg.fired ? ` · fired ${trg.fired}×` : ''}${trg.last_error ? `<span class="err"> · ${esc(trg.last_error)}</span>` : ''}${groupNote(trg.group)}</div>`
       : last
         ? `<div class="rec-line muted">Last recording: ${esc(last.name)} · ${fmtBytes(last.bytes)} · ${esc(last.reason)}${last.trigger_reason ? ` · triggered by ${esc(last.trigger_reason)}` : ''}${last.analysis_id ? ` · <a href="#" data-analysis="${last.analysis_id}">analysis #${last.analysis_id}</a>` : ''}</div>`
         : '';
@@ -705,7 +705,7 @@ ${thumb}<div class="stream-card-main"><div class="stream-title"><div><button cla
 ${s.error && s.status !== 'running' ? `<div class="rec-line"><span class="err">${esc(s.error)}</span></div>` : ''}${problemLines(s)}${activeAlarmChips(s)}
 <div class="metrics">${cell('TS bitrate', fmtRate(m.bitrate_bps || 0))}${cell('Lost pkts/s', fmtNum(m.mlr_pps ?? 0, 1), m.mlr_pps > 0)}${cell(cc.label, cc.value, cc.warn, cc.title)}</div>
 <div class="metrics" style="margin-top:-14px">${ipCell('MDI DF', n.df_ms != null ? fmtNum(n.df_ms, 1) + ' ms' : null, n.df_ms > netLimit('df_ms', s))}${ipCell('PCR jitter', n.pcr_oj_ms != null ? fmtNum(n.pcr_oj_ms, 2) + ' ms' : null, n.pcr_oj_ms > netLimit('pcr_oj_ms', s))}${ipCell('IAT jitter', n.iat_jitter_ms != null ? fmtNum(n.iat_jitter_ms, 2) + ' ms' : null, false)}</div>
-${srtChip(s)}${recLine}<div class="card-actions"><button data-act="details">Details</button><button data-act="graph">Graph</button>${rec ? '<button data-act="stop" class="danger">■ Stop recording</button>' : '<button data-act="capture">Capture…</button>'}${trg ? (rec ? '<button data-act="stop-disarm" class="danger" title="Stop this recording and disarm the trigger: no further captures">■ Stop &amp; disarm</button>' : '<button data-act="disarm">Disarm</button>') : ''}<button data-act="edit">Edit</button><button data-act="disable" title="Stop monitoring this input but keep its settings">Disable</button><button data-act="delete" title="Delete input">×</button></div></div></article>`;
+${srtChip(s)}${recLine}<div class="card-actions"><button data-act="details">Details</button><button data-act="graph">Graph</button>${rec ? (rec.group ? `<button data-act="stop-group" class="danger" title="Stop every stream of the group &quot;${esc(rec.group.name || rec.group.id)}&quot;">■ Stop group (${rec.group.size})</button>` : '<button data-act="stop" class="danger">■ Stop recording</button>') : '<button data-act="capture">Capture…</button>'}${trg ? (rec ? `<button data-act="${trg.group ? 'stop-disarm-group' : 'stop-disarm'}" class="danger" title="Stop this recording and disarm the trigger: no further captures">■ Stop &amp; disarm${trg.group ? ' group' : ''}</button>` : trg.group ? `<button data-act="disarm-group" title="Disarm the trigger on every stream of the group">Disarm group (${trg.group.size})</button>` : '<button data-act="disarm">Disarm</button>') : ''}<button data-act="edit">Edit</button><button data-act="disable" title="Stop monitoring this input but keep its settings">Disable</button><button data-act="delete" title="Delete input">×</button></div></div></article>`;
 }
 const fmtDur = (s) =>
   s >= 120 ? `${+(s / 60).toFixed(1)} min` : `${+(+s).toFixed(1)} s`;
@@ -788,6 +788,7 @@ function renderStatus() {
   $('#streams').innerHTML =
     visible.map(streamCard).join('') ||
     `<div class="fleet-empty"><span>∅</span><strong>${state.streams.length ? 'No feeds match these filters' : 'No inputs configured'}</strong><p>${state.streams.length ? 'Change the search or status filter.' : 'Use + Add input to start monitoring.'}</p></div>`;
+  renderGroupStrip();
   $$('#streams .stream-card').forEach(
     (card) =>
       (card.onclick = (event) => {
@@ -940,7 +941,7 @@ ${[...scte]
         .join('') ||
       '<p class="muted-text">No alarms in the last 15 minutes.</p>'
     }</div>
-<div class="detail-actions"><button data-detail-action="graph">Open bitrate graph</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit input</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button><button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
+<div class="detail-actions"><button data-detail-action="graph">Open bitrate graph</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit input</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `${s.recording?.group ? `<button data-detail-action="stop-group">■ Stop group (${s.recording.group.size})</button><button data-detail-action="stop">Stop only this stream</button>` : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button>`}<button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
   $('#stream-detail').showModal();
   $('#detail-close').onclick = () => $('#stream-detail').close();
   $$('#stream-detail [data-detail-action]').forEach(
@@ -1254,6 +1255,7 @@ async function cardAction(id, act) {
       form.dataset.id = id;
       for (const name of ['m_title', 'm_reference', 'm_description'])
         form.elements[name].value = '';
+      captureGroupOpen(id);
       $('#capture-input').textContent = `${s?.name || id} · ${s?.url || ''}`;
       $('#capture-buffer').textContent = s?.capture_seconds ?? 60;
       const rolling = s?.capture_seconds ?? 60,
@@ -1285,6 +1287,11 @@ async function cardAction(id, act) {
         .join('');
       updateCaptureMode();
       $('#capture-dialog').showModal();
+    }
+    if (act === 'stop-group' || act === 'disarm-group' || act === 'stop-disarm-group') {
+      const gid = streamGroupId(state.streams.find((x) => x.id === id));
+      if (!gid) throw new Error('This stream is no longer part of a running group');
+      await groupAction(act, gid);
     }
     if (act === 'disarm') {
       await api('/api/capture/trigger', {
@@ -2871,10 +2878,70 @@ $('#close-event').onclick = () => $('#event-dialog').close();
 /* ------------------------------------------------------------ files */
 /* Cycle 27: one listing for every function. GET /api/library?kind=all feeds the TS Analyzer select (rows with kinds.ts,
    grouped by root) and the Inspector selects (every video row). A server without /api/library (404) keeps /api/files. */
-const fileOptionLabel = (f) =>
-  `${f.meta?.title ? esc(mediaName(f)) + (f.meta.reference ? ` [${esc(f.meta.reference)}]` : '') + ' · ' : ''}${PQ_ROLES[f.meta?.role] ? `[${PQ_ROLES[f.meta.role].toLowerCase()}] ` : ''}${esc(f.name)} · ${fmtBytes(f.size)}`;
-const fileOptions = (files, grouped) => {
-  if (!grouped) return files.map((f) => `<option value="${esc(f.path)}">${fileOptionLabel(f)}</option>`).join('');
+const fileOptionLabel = (f) => {
+  const g = fileGroup(f);
+  return `${f.meta?.title ? esc(mediaName(f)) + (f.meta.reference ? ` [${esc(f.meta.reference)}]` : '') + ' · ' : ''}${PQ_ROLES[f.meta?.role] ? `[${PQ_ROLES[f.meta.role].toLowerCase()}] ` : ''}${esc(f.name)} · ${fmtBytes(f.size)}${g ? ` · ${g.label && !String(f.meta?.title || '').endsWith(g.label) ? esc(g.label) + ' · ' : ''}group ${esc(groupTitle(g))}` : ''}`;
+};
+/* Cycle 30: members of a multi-stream capture group (docs/cycle30-multi-capture.md section 4). The group comes from
+   meta.origin.group (written by the server); a file with no origin whose name ends in -g<6 hex> is still recognised as a
+   member (no label, no name). Pure helpers, unit-tested with node in tests/cycle30/ui. */
+const GROUP_NAME_SUFFIX = /-g([0-9a-f]{6})\.ts$/;
+function fileGroup(f) {
+  const o = f?.meta?.origin,
+    g = o && o.kind === 'capture' && o.group && o.group.id ? o.group : null;
+  if (g)
+    return {
+      id: String(g.id), name: g.name || '', label: g.label || '', size: g.size || (g.members || []).length || null,
+      index: Number.isInteger(g.index) ? g.index : null, mode: g.mode || '', t0: g.t0 || null,
+      members: g.members || [], derived: false,
+    };
+  const m = GROUP_NAME_SUFFIX.exec(f?.name || '');
+  return m ? { id: 'g' + m[1], name: '', label: '', size: null, index: null, mode: '', t0: null, members: [], derived: true } : null;
+}
+const groupTitle = (g) => g.name || `group ${g.id}`;
+function groupSiblings(files, group) {
+  if (!group) return [];
+  return files
+    .map((f) => ({ f, g: fileGroup(f) }))
+    .filter((x) => x.g && x.g.id === group.id)
+    .sort((a, b) => (a.g.index ?? 99) - (b.g.index ?? 99) || String(a.f.name).localeCompare(String(b.f.name)))
+    .map((x) => x.f);
+}
+// Files of one group stay together (at the position of the group's first file); a single file keeps its place.
+function orderForGroups(files) {
+  const out = [], done = new Set();
+  for (const f of files) {
+    const g = fileGroup(f);
+    if (!g) out.push(f);
+    else if (!done.has(g.id)) {
+      done.add(g.id);
+      out.push(...groupSiblings(files, g));
+    }
+  }
+  return out;
+}
+function groupHeaderText(files, g) {
+  const sib = groupSiblings(files, g), n = g.size || sib.length;
+  const bytes = sib.reduce((sum, f) => sum + (f.size || 0), 0);
+  return `Group · ${g.name || g.id}${g.t0 ? ' · ' + fmtTime(g.t0) : ''} · ${n} file${n === 1 ? '' : 's'}${bytes ? ' · ' + fmtBytes(bytes) : ''}`;
+}
+// headers: the TS Analyzer select shows a disabled "Group · name · time · 2 files" row above the members.
+const fileOptions = (files, grouped, headers = false) => {
+  const build = (rows) => {
+    const seen = new Set();
+    return orderForGroups(rows)
+      .map((f) => {
+        const g = headers ? fileGroup(f) : null;
+        let head = '';
+        if (g && !seen.has(g.id)) {
+          seen.add(g.id);
+          head = `<option value="" disabled>${esc(groupHeaderText(rows, g))}</option>`;
+        }
+        return `${head}<option value="${esc(f.path)}">${g ? '   ' : ''}${fileOptionLabel(f)}</option>`;
+      })
+      .join('');
+  };
+  if (!grouped) return build(files);
   const groups = new Map();
   files.forEach((f) => {
     const key = f.root_label || f.root || '';
@@ -2883,7 +2950,7 @@ const fileOptions = (files, grouped) => {
   });
   return [...groups]
     .map(([label, rows]) => {
-      const options = rows.map((f) => `<option value="${esc(f.path)}">${fileOptionLabel(f)}</option>`).join('');
+      const options = build(rows);
       return groups.size > 1 && label ? `<optgroup label="${esc(label)}">${options}</optgroup>` : options;
     })
     .join('');
@@ -2905,7 +2972,7 @@ async function loadFiles() {
       const src = sel.classList.contains('src-file');
       sel.innerHTML =
         `<option value="">${src ? '— choose file —' : '— choose a capture —'}</option>` +
-        (src ? fileOptions(all, false) : fileOptions(tsFiles, !legacy));
+        (src ? fileOptions(all, false) : fileOptions(tsFiles, !legacy, true));
       if (current) sel.value = current;
     });
     updateCaptureDelete();
@@ -2925,6 +2992,7 @@ function updateCaptureDelete() {
   $('#download-pcap').title = file?.pcap_available
     ? 'Download the original PCAP'
     : 'No original PCAP was recorded; network headers and timestamps cannot be reconstructed from TS.';
+  renderAnalyzeGroupBar(file);
 }
 function captureDownload(path, format) {
   const link = document.createElement('a');
@@ -2945,6 +3013,8 @@ $('#delete-capture').onclick = async () => {
   const file = state.files.find(
     (item) => item.path === $('#analyze-file').value,
   );
+  if (file && fileGroup(file) && groupSiblings(state.files, fileGroup(file)).length > 1)
+    return deleteGroupFlow(file, false);
   if (
     !(file?.delete_api || file?.deletable) ||
     !confirm(
@@ -3699,7 +3769,7 @@ function renderReport() {
     file = state.files.find((f) => f.path === a.path),
     url = '/api/capture/download?path=' + encodeURIComponent(a.path);
   $('#report-head').innerHTML =
-    `<div class="section-head"><div><h2>${esc(cap.title || r.name || a.path.split('/').pop())}${cap.reference ? ` <span class="badge">ID ${esc(cap.reference)}</span>` : ''}</h2><p class="mono">${esc(a.path)}</p>${cap.source ? `<p class="muted-text">${esc(cap.source)}</p>` : ''}${cap.description ? `<p class="capture-desc">${esc(cap.description)}</p>` : ''}
+    `<div class="section-head"><div><h2>${esc(cap.title || r.name || a.path.split('/').pop())}${cap.reference ? ` <span class="badge">ID ${esc(cap.reference)}</span>` : ''}</h2><p class="mono">${esc(a.path)}</p>${cap.source ? `<p class="muted-text">${esc(cap.source)}</p>` : ''}${cap.description ? `<p class="capture-desc">${esc(cap.description)}</p>` : ''}${reportGroupLine(file, state.files)}
 <div class="capture-links"><a href="${url}&format=ts" download>↓ TS / original</a>${file?.pcap_available ? `<a href="${url}&format=pcap" download>↓ PCAP</a>` : '<span class="muted-text" title="No original packet capture exists for this TS recording">PCAP not recorded</span>'}<button id="edit-meta" type="button">${cap.title || cap.description ? 'Edit name / description' : 'Add name / description'}</button></div></div>
 <div class="toolbar-actions"><button data-open="a">Inspect video as A</button><button data-open="b">as B</button><button id="reanalyze">Re-analyze</button><button id="report-compare-pq" type="button" title="Open Picture quality with this file preselected">Compare picture quality</button><button id="dl-json">Download JSON</button></div></div>
 ${legacy ? '<p style="color:var(--amber);margin-top:8px">This analysis was produced by an older analyzer version. Re-analyze to add scan type (progressive/interlaced), PCR and buffer graphs, and byte-accurate decoder buffer checks.</p>' : ''}
@@ -3731,6 +3801,7 @@ ${legacy ? '<p style="color:var(--amber);margin-top:8px">This analysis was produ
     (b) => (b.onclick = () => Insp.open(b.dataset.open, a.path)),
   );
   $('#reanalyze').onclick = () => analyzePath(a.path);
+  wireGroupLinks($('#report-head'));
   $('#report-compare-pq').onclick = () => pqOpenWith(a.path);
   $('#edit-meta').onclick = () => editCaptureMeta(a.path, cap);
   $('#dl-json').onclick = () => {
@@ -6105,11 +6176,12 @@ const Insp = {
         times = s.index.t || [],
         duration = times.length ? times[times.length - 1] : null;
       return `<div><h4><span class="${side}">${side.toUpperCase()}</span> · ${esc(this.titleOf(side))}${m.reference ? ` · ID ${esc(m.reference)}` : ''}</h4>
-${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ? 'saved ' + fmtTime(file.mtime) + ' · ' : ''}${esc(st.codec || '')} ${st.width || ''}×${st.height || ''} ${esc(st.field_order || '')} · PID ${st.pid ?? '—'} · ${s.index.count} frames${duration != null ? ' · ' + fmtSec(duration) : ''}${m.source ? `<br>${esc(m.source)}` : ''}${m.description ? `<p>${esc(m.description)}</p>` : ''}<br><a href="#" data-edit-side="${side}">${m.title || m.description ? 'Edit details' : 'Add name / description'}</a></div>`;
+${esc(s.path)}<br>${file.size ? fmtBytes(file.size) + ' · ' : ''}${file.mtime ? 'saved ' + fmtTime(file.mtime) + ' · ' : ''}${esc(st.codec || '')} ${st.width || ''}×${st.height || ''} ${esc(st.field_order || '')} · PID ${st.pid ?? '—'} · ${s.index.count} frames${duration != null ? ' · ' + fmtSec(duration) : ''}${m.source ? `<br>${esc(m.source)}` : ''}${m.description ? `<p>${esc(m.description)}</p>` : ''}${inspectorSiblingHint(file, side, this.src)}<br><a href="#" data-edit-side="${side}">${m.title || m.description ? 'Edit details' : 'Add name / description'}</a></div>`;
     };
     const box = $('#rec-info');
     box.innerHTML =
       this.src.a || this.src.b ? block('a') + block('b') : '';
+    wireGroupLinks(box);
     box.querySelectorAll('[data-edit-side]').forEach(
       (link) =>
         (link.onclick = (ev) => {
@@ -6999,6 +7071,536 @@ $('#stream-form').elements.link_mode.addEventListener('change', updateSrtFields)
 $('#stream-form').elements.url.addEventListener('input', updateSrtFields);
 $('#close-dialog').onclick = $('#cancel-dialog').onclick = () =>
   $('#stream-dialog').close();
+/* ===== cycle 30: multi-stream (companion) capture; docs/cycle30-multi-capture.md section 7, docs/cycle30-wp2-implementation.md =====
+   A group is N ordinary recordings that share a start instant and one Stop. The UI only talks to POST /api/capture,
+   /api/capture/trigger, /api/capture/stop, DELETE /api/capture/trigger and GET /api/capture/capabilities (section 6).
+   Everything between the C30-MODEL markers is pure (no DOM access): tests/cycle30/ui runs it with node against a fake API. */
+/* C30-MODEL:BEGIN */
+// esc() leaves double quotes alone (it only fills text nodes); attribute values need them escaped.
+const escA = (v) => esc(v).replace(/"/g, '&quot;');
+const CAP_LABELS = ['Source', 'Output', 'Encoder in', 'Encoder out', 'Primary', 'Backup'];
+const CAP_RESERVE = 2 * 1024 ** 3; // the server stops recordings below 2 GiB free
+const capGroup = { main: '', label: '', companions: [], watch: 'main', onStop: 'stop_all', open: false, query: '', active: -1, free: null, freeLabel: 'Captures' };
+let captureCaps = null; // GET /api/capture/capabilities; null = the server cannot record groups, so the control stays hidden
+let capSession = 0;
+const capSupportsGroups = (caps) => !!caps && caps.groups === true;
+const capMax = (caps) => Math.min(8, Math.max(2, Math.floor(+caps?.max_members || 4)));
+async function loadCaptureCaps(apiFn) {
+  try {
+    const caps = await apiFn('/api/capture/capabilities');
+    return capSupportsGroups(caps) ? caps : null;
+  } catch (e) {
+    return null; // 404 on an old server (or any failure): single captures only
+  }
+}
+async function loadCaptureFree(apiFn) {
+  try {
+    const disks = (await apiFn('/api/health')).disks || [];
+    const d = disks.find((x) => /capture/i.test(x.label || '')) || null;
+    return d && Number.isFinite(d.free_bytes) ? { bytes: d.free_bytes, label: d.label } : null;
+  } catch (e) {
+    return null;
+  }
+}
+const capBitrate = (s) => +(s?.metrics?.bitrate_bps || 0);
+const capBufferS = (s) => +(s?.capture_seconds ?? 60);
+const capIsMpts = (s) => /^MPTS/.test(s?.thumbnail?.reason || '');
+// One row of the companion picker: blocking reasons disable the row, notes are informational (section 7.1).
+function companionOption(s, ctx) {
+  const reasons = [], notes = [];
+  if (ctx.chosen.includes(s.id)) reasons.push('already added');
+  else if (ctx.chosen.length >= ctx.max) reasons.push(`a group can have at most ${ctx.max} streams`);
+  let state = s.status === 'running' ? 'running' : s.status === 'disabled' ? 'disabled' : 'not running';
+  if (s.recording) state = 'recording now';
+  if (state === 'disabled' || state === 'not running') reasons.unshift('not running');
+  if (s.recording) reasons.unshift('recording now');
+  const buf = capBufferS(s), mainBuf = ctx.mainBuffer;
+  if (!reasons.length) {
+    if (buf < mainBuf) notes.push(`buffer ${buf} s: “before” limited to ${buf} s`);
+    if (ctx.mainMpts != null && capIsMpts(s) !== ctx.mainMpts)
+      notes.push('MPTS vs SPTS: fine for side-by-side; the Inspector compares one program at a time');
+    if (!capBitrate(s)) notes.push('no bitrate yet: size estimate excludes this stream');
+    if (s.trigger) notes.push('has an armed trigger');
+  }
+  return { id: s.id, name: s.name || s.id, url: s.url || '', bitrate: capBitrate(s), state, disabled: reasons.length > 0, reason: reasons[0] || '', notes };
+}
+function companionOptions(streams, grp, caps, query) {
+  const main = streams.find((s) => s.id === grp.main);
+  const ctx = {
+    chosen: [grp.main, ...grp.companions.map((c) => c.stream_id)], max: capMax(caps),
+    mainBuffer: capBufferS(main), mainMpts: main ? capIsMpts(main) : null,
+  };
+  const q = String(query || '').trim().toLowerCase();
+  return streams
+    .filter((s) => s.id !== grp.main && (!q || `${s.name} ${s.id} ${s.url}`.toLowerCase().includes(q)))
+    .map((s) => companionOption(s, ctx))
+    .sort((a, b) => a.disabled - b.disabled || a.name.localeCompare(b.name));
+}
+// Rolling buffer shared by the group: "before" and the prepend cannot be longer than the shortest member buffer.
+const groupRollingS = (streams, grp) =>
+  Math.min(...[grp.main, ...grp.companions.map((c) => c.stream_id)].map((id) => capBufferS(streams.find((s) => s.id === id))));
+function groupEstimate(members, opts) {
+  const withRate = members.filter((s) => capBitrate(s) > 0), bps = withRate.reduce((n, s) => n + capBitrate(s), 0);
+  const est = { n: members.length, bps, perHour: (bps / 8) * 3600, missing: members.filter((s) => !capBitrate(s)).map((s) => s.name || s.id), bytes: null, needed: null, available: null, over: false };
+  if (opts.mode === 'record' && opts.durationS > 0) {
+    est.bytes = (bps / 8) * (opts.durationS + (opts.includeBuffer ? opts.rollingS : 0));
+    if (opts.freeBytes != null) {
+      est.needed = est.bytes;
+      est.available = Math.max(0, opts.freeBytes - CAP_RESERVE);
+      est.over = est.bytes > est.available;
+    }
+  }
+  return est;
+}
+const capDur = (s) => (s >= 3600 ? `${+(s / 3600).toFixed(2)} h` : s >= 120 ? `${+(s / 60).toFixed(1)} min` : `${+s.toFixed(1)} s`);
+function groupSummary(est, opts) {
+  const free = opts.freeBytes != null ? ` · ${fmtBytes(opts.freeBytes)} free on ${opts.freeLabel || 'Captures'}` : '';
+  const miss = est.missing.length ? ` · size estimate excludes ${est.missing.join(', ')}` : '';
+  if (est.over)
+    return { over: true, text: `About ${fmtBytes(est.needed)} needed, ${fmtBytes(est.available)} free: shorten the duration or remove a stream` };
+  const head = `${est.n} streams`;
+  let text;
+  if (opts.mode === 'record' && est.bytes != null) text = `${head} · ${capDur(opts.durationS)} · about ${fmtBytes(est.bytes)} in total`;
+  else if (opts.mode === 'buffer') text = `${head} · the last ${opts.rollingS} s of every stream`;
+  else text = `${head} · about ${fmtBytes(est.perHour)} per hour (${fmtRate(est.bps)})`;
+  return { over: false, text: text + free + miss };
+}
+function submitText(mode, n) {
+  if (!(n > 1)) return { trigger: 'Arm trigger', buffer: 'Save snapshot' }[mode] || 'Start';
+  return { trigger: `Arm trigger on ${n} streams`, buffer: `Save ${n} snapshots` }[mode] || `Start ${n} recordings`;
+}
+// Extra request fields. No companion = {}: the single-capture request stays byte for byte what it was before cycle 30.
+function captureGroupFields(mode, grp) {
+  if (!grp.companions.length) return {};
+  const out = { companions: grp.companions.map((c) => ({ stream_id: c.stream_id, ...(c.label ? { label: c.label } : {}) })) };
+  if (grp.label) out.label = grp.label;
+  if (mode === 'trigger') out.group = { watch: grp.watch, on_member_stop: grp.onStop };
+  else if (mode !== 'buffer') out.group = { on_member_stop: grp.onStop };
+  return out;
+}
+// Everything the dialog shows for the current state (rendered by renderCaptureGroup; tested without a DOM).
+function captureGroupView(grp, streams, caps, form) {
+  const n = grp.companions.length + 1, grouped = grp.companions.length > 0;
+  const members = [grp.main, ...grp.companions.map((c) => c.stream_id)].map((id) => streams.find((s) => s.id === id) || { id, name: id });
+  const rollingS = grouped ? groupRollingS(streams, grp) : capBufferS(members[0]);
+  const est = groupEstimate(members, { mode: form.mode, durationS: form.durationS, includeBuffer: form.includeBuffer, rollingS, freeBytes: grp.free?.bytes ?? null });
+  const sum = grouped ? groupSummary(est, { mode: form.mode, durationS: form.durationS, rollingS, freeBytes: grp.free?.bytes ?? null, freeLabel: grp.free?.label }) : { text: '', over: false };
+  const max = capMax(caps);
+  return {
+    supported: capSupportsGroups(caps), grouped, n, rollingS, summary: sum.text, over: sum.over,
+    submit: submitText(form.mode, n),
+    submitDisabled: grouped && sum.over,
+    showOnStop: grouped && form.mode !== 'buffer',
+    showWatch: grouped && form.mode === 'trigger',
+    showNote: grouped,
+    addDisabled: n >= max,
+    addText: n >= max ? `A group can have at most ${max} streams` : '+ Add companion stream',
+    mainName: members[0].name,
+  };
+}
+// Keyboard model of the picker (ARIA 1.2 combobox with a listbox popup). Returns the action to apply or null.
+function nextEnabled(options, from, dir) {
+  const len = options.length;
+  for (let i = 1; i <= len; i++) {
+    const idx = (((from + dir * i) % len) + len) % len;
+    if (!options[idx].disabled) return idx;
+  }
+  return -1;
+}
+function pickerKey(key, st) {
+  if (key === 'ArrowDown' || key === 'ArrowUp') {
+    const idx = nextEnabled(st.options, st.active < 0 && key === 'ArrowDown' ? -1 : st.active < 0 ? 0 : st.active, key === 'ArrowDown' ? 1 : -1);
+    return idx < 0 ? null : { type: 'move', index: idx };
+  }
+  if (key === 'Enter') return st.active >= 0 && st.options[st.active] && !st.options[st.active].disabled ? { type: 'add', id: st.options[st.active].id } : { type: 'none' };
+  if (key === 'Escape') return { type: 'close' };
+  if (key === 'Backspace' && !st.query && st.chips > 0) return { type: 'removeLast' };
+  return null;
+}
+const capOptionName = (o) => `${o.name}, ${o.url}${o.bitrate ? ', ' + fmtRate(o.bitrate) : ''}, ${o.state}${o.reason && o.reason !== o.state ? ': ' + o.reason : ''}${o.notes.length ? '. ' + o.notes.join('; ') : ''}`;
+function pickerHtml(options, active, listId) {
+  if (!options.length) return '<li class="cs-empty" role="presentation">No input matches.</li>';
+  return options
+    .map(
+      (o, i) =>
+        `<li role="option" id="${listId}-${i}" class="cs-opt${o.disabled ? ' disabled' : ''}${i === active ? ' active' : ''}" data-cs-id="${escA(o.id)}" aria-selected="${i === active}"${o.disabled ? ' aria-disabled="true"' : ''} aria-label="${escA(capOptionName(o))}"><span class="cs-opt-name">${esc(o.name)}</span><span class="cs-opt-url mono">${esc(o.url)}</span><span class="cs-opt-rate mono">${o.bitrate ? esc(fmtRate(o.bitrate)) : '—'}</span><span class="cs-opt-state${o.state === 'running' ? ' ok' : ''}">${esc(o.state)}</span>${o.reason && o.reason !== o.state ? `<span class="cs-opt-note bad">${esc(o.reason)}</span>` : ''}${o.notes.map((t) => `<span class="cs-opt-note">${esc(t)}</span>`).join('')}</li>`,
+    )
+    .join('');
+}
+function chipsHtml(grp, streams) {
+  const name = (id) => streams.find((s) => s.id === id)?.name || id;
+  const row = (id, label, main) =>
+    `<li class="cs-chip${main ? ' cs-main' : ''}"><span class="cs-chip-name">${esc(name(id))}${main ? ' <small>main stream</small>' : ''}</span><input class="cs-label" data-cs-label="${main ? '' : esc(id)}" list="cs-label-list" maxlength="32" autocomplete="off" aria-label="Label for ${esc(name(id))}" placeholder="Label (default: input name)" value="${escA(label)}">${main ? '<span class="cs-fixed"></span>' : `<button type="button" class="cs-remove icon" data-cs-remove="${escA(id)}" aria-label="Remove companion ${esc(name(id))}" title="Remove">×</button>`}</li>`;
+  return row(grp.main, grp.label, true) + grp.companions.map((c) => row(c.stream_id, c.label || '', false)).join('');
+}
+// ---- the Group captures strip of the overview (section 7.2)
+function groupStripModel(streams) {
+  const byId = new Map(streams.map((s) => [s.id, s]));
+  const groups = new Map();
+  for (const s of streams) {
+    const act = s.recording?.group || s.trigger?.group;
+    if (!act) continue;
+    const kind = s.recording?.group ? 'rec' : 'armed';
+    let g = groups.get(act.id);
+    if (!g) {
+      g = { id: act.id, name: act.name || '', reference: act.reference || '', kind, size: act.size || 0, onStop: act.on_member_stop || 'stop_all', t0: act.t0 || null, elapsed_s: null, duration_s: null, bytes: 0, fired: 0, ids: new Set(), members: [] };
+      groups.set(act.id, g);
+    }
+    if (kind === 'rec') g.kind = 'rec';
+    (act.siblings || []).forEach((id) => g.ids.add(id));
+    g.ids.add(s.id);
+    g.size = Math.max(g.size, act.size || 0);
+  }
+  for (const g of groups.values()) {
+    const items = [...g.ids].map((id) => {
+      const s = byId.get(id) || { id, name: id };
+      const act = s.recording?.group?.id === g.id ? s.recording.group : s.trigger?.group?.id === g.id ? s.trigger.group : s.last_recording?.group?.id === g.id ? s.last_recording.group : null;
+      return { s, act };
+    });
+    g.size = Math.max(g.size, items.length);
+    items.sort((a, b) => (a.act?.index ?? 99) - (b.act?.index ?? 99) || String(a.s.name).localeCompare(String(b.s.name)));
+    for (const { s, act } of items) {
+      const rec = s.recording?.group?.id === g.id ? s.recording : null, trg = s.trigger?.group?.id === g.id ? s.trigger : null;
+      if (rec) {
+        g.bytes += rec.bytes || 0;
+        if (g.elapsed_s == null || (act?.index ?? 1) === 0) { g.elapsed_s = rec.elapsed_s; g.duration_s = rec.duration_s; }
+      }
+      if (trg) g.fired = Math.max(g.fired, trg.fired || 0);
+      if (!g.name && act?.name) g.name = act.name;
+      let word, tone = 'ok';
+      if (rec) {
+        const noData = rec.no_data_s > 2 ? `no data for ${Math.round(rec.no_data_s)} s` : s.status && s.status !== 'running' ? (s.status === 'reconnecting' ? 'no data (reconnecting)' : s.status) : '';
+        word = noData || 'recording';
+        if (noData) tone = 'warn';
+      } else if (g.kind === 'armed') {
+        if (trg) word = /follow/i.test(act?.role || trg.group?.role || '') ? 'follows' : 'watching';
+        else { word = 'not armed (restarted)'; tone = 'bad'; }
+      } else {
+        const why = s.last_recording?.group?.id === g.id ? s.last_recording.reason || 'stopped' : 'not recording';
+        word = `stopped: ${why}${/others/.test(why) ? '' : g.onStop === 'continue' ? ' — the others keep recording' : ' — the others were stopped too'}`;
+        tone = 'bad';
+      }
+      g.members.push({ id: s.id, name: s.name || s.id, label: act?.label || '', index: act?.index ?? null, bitrate: capBitrate(s), bytes: rec?.bytes ?? null, word, tone });
+    }
+    delete g.ids;
+  }
+  return [...groups.values()].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+}
+function groupStripHtml(groups) {
+  return groups
+    .map((g) => {
+      const title = esc(g.name || `Group of ${g.size}`) + (g.reference ? ` <span class="badge">${esc(g.reference)}</span>` : '');
+      const head =
+        g.kind === 'rec'
+          ? `<span class="rec-dot" aria-hidden="true"></span><b>REC</b> <span class="gc-name">${title}</span> <span class="mono">${esc(fmtSec(g.elapsed_s ?? 0).slice(0, 8))}${g.duration_s ? ' / ' + esc(fmtSec(g.duration_s).slice(0, 8)) : ' (until stopped)'}</span> <span>${g.size} streams</span> <span class="mono">${esc(fmtBytes(g.bytes))}</span>`
+          : `<span class="arm-dot" aria-hidden="true"></span><b>ARMED</b> <span class="gc-name">${title}</span> <span>${g.size} streams</span>${g.fired ? ` <span>fired ${g.fired}×</span>` : ''}`;
+      const btn = g.kind === 'rec' ? `<button type="button" class="danger" data-group-act="stop-group" data-group="${escA(g.id)}">■ Stop all</button>` : `<button type="button" data-group-act="disarm-group" data-group="${escA(g.id)}">Disarm all</button>`;
+      return `<article class="gc-group" data-group="${escA(g.id)}"><div class="gc-head">${head}${btn}</div><ul class="gc-members">${g.members
+        .map(
+          (m) =>
+            `<li class="gc-member tone-${m.tone}"><span class="gc-line1"><b class="gc-label">${esc(m.label || '—')}</b> <span class="gc-input">${esc(m.name)}</span></span><span class="gc-line2"><span class="mono">${m.bitrate ? esc(fmtRate(m.bitrate)) : '—'}</span> <span class="mono">${m.bytes != null ? esc(fmtBytes(m.bytes)) : ''}</span> <span class="gc-state">${esc(m.word)}</span></span></li>`,
+        )
+        .join('')}</ul></article>`;
+    })
+    .join('');
+}
+// "Group saved: 2 files (640 MiB); analyses #1, #2 started" from a group stop / buffer response (section 6.2).
+function groupSavedText(r) {
+  const members = r?.group?.members || [];
+  if (!members.length) return null;
+  const bytes = members.reduce((n, m) => n + (m.bytes || 0), 0), ids = members.map((m) => m.analysis_id).filter(Boolean);
+  return `Group saved: ${members.length} files${bytes ? ` (${fmtBytes(bytes)})` : ''}${ids.length ? `; analys${ids.length === 1 ? 'is' : 'es'} ${ids.map((i) => '#' + i).join(', ')} started` : ''}`;
+}
+const groupNote = (g) => (g ? ` · group ${esc(g.name || g.id)} (${g.label ? esc(g.label) + ', ' : ''}${(g.index ?? 0) + 1} of ${g.size})` : '');
+// ---- files of a group: report line, Inspector hint, TS Analyzer bar, delete
+const runningGroupIds = (streams) => new Set(streams.map((s) => s.recording?.group?.id).filter(Boolean));
+function reportGroupLine(file, files) {
+  const g = file && fileGroup(file);
+  if (!g) return '';
+  const sib = groupSiblings(files, g).filter((f) => f.path !== file.path);
+  const other = sib[0];
+  const missing = g.members.filter((m) => m.name !== file.name && !files.some((f) => f.name === m.name));
+  const idx = g.index != null && g.size ? `${g.label ? esc(g.label) + ', ' : ''}${g.index + 1} of ${g.size}` : g.label ? esc(g.label) : '';
+  return `<p class="muted-text group-line">Part of group <b>${esc(g.name || g.id)}</b>${idx ? ` (${idx})` : ''}${other ? ` · sibling: <span class="mono">${esc(other.name)}</span> <button type="button" class="linklike" data-group-report="${escA(other.path)}">open report</button> <button type="button" class="linklike" data-group-both="${escA(file.path)}">open both in Video Inspector</button>` : ''}${missing.length ? ` · <span class="muted-text">${missing.map((m) => esc(m.label || m.name) + ' deleted').join(', ')}</span>` : ''}</p>`;
+}
+function inspectorSiblingHint(file, side, src) {
+  const g = file && fileGroup(file);
+  if (!g) return '';
+  const otherSide = side === 'a' ? 'b' : 'a', loaded = src[otherSide]?.path;
+  const sib = groupSiblings(state.files, g).find((f) => f.path !== file.path && f.path !== loaded);
+  if (!sib) return '';
+  const sg = fileGroup(sib);
+  return `<br><span class="group-hint">Sibling: <span class="mono">${esc(sib.name)}</span>${sg?.label ? ` (${esc(sg.label)})` : ''} · <a href="#" data-load-sib="${otherSide}" data-path="${escA(sib.path)}">Load as ${otherSide.toUpperCase()}</a></span>`;
+}
+function analyzeGroupBarHtml(file, files, running) {
+  const g = file && fileGroup(file);
+  if (!g) return '';
+  const sib = groupSiblings(files, g);
+  const live = running.has(g.id);
+  return `<span class="gb-text">${esc(groupHeaderText(files, g))}${g.label ? ` · this file: ${esc(g.label)}` : ''}</span> <button type="button" data-group-both="${escA(file.path)}"${sib.length < 2 ? ' disabled title="The other file of this group is not available"' : ''}>Open both in Video Inspector</button> <button type="button" data-group-delete="${escA(file.path)}"${live ? ' disabled title="The group is still recording"' : ''}>Delete group…</button>`;
+}
+// Delete one request per file, in order, after one confirmation (no new endpoint, section 4.5).
+async function deleteFilesOneByOne(files, apiFn) {
+  const done = [], failed = [];
+  let bytes = 0;
+  for (const f of files) {
+    try {
+      const r = await apiFn(f.delete_api || '/api/capture', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: f.path }) });
+      done.push(f.name);
+      bytes += r?.bytes || 0;
+    } catch (e) {
+      failed.push({ name: f.name, error: e.message });
+    }
+  }
+  return { done, failed, bytes };
+}
+function deleteSummary(r) {
+  if (!r.failed.length) return `Deleted ${r.done.length} file${r.done.length === 1 ? '' : 's'} (${fmtBytes(r.bytes)})`;
+  return `${r.done.length} deleted, ${r.failed.length} refused: ${[...new Set(r.failed.map((f) => f.error))].join('; ')}`;
+}
+/* C30-MODEL:END */
+
+// ---- DOM glue for the model above
+function captureFormValues() {
+  const f = $('#capture-form').elements;
+  const unit = +f.unit.value || 1;
+  return { mode: f.mode.value, durationS: +f.duration.value * unit, includeBuffer: !!f.include_buffer.checked };
+}
+function renderCaptureGroup() {
+  const box = $('#capture-streams'), view = captureGroupView(capGroup, state.streams, captureCaps, captureFormValues());
+  box.classList.toggle('hidden', !view.supported);
+  $('#cs-group').classList.toggle('hidden', !view.grouped);
+  $('#cs-summary').classList.toggle('hidden', !view.grouped);
+  $('#cs-summary').textContent = view.summary;
+  $('#cs-summary').classList.toggle('over', view.over);
+  const add = $('#cs-add');
+  add.disabled = view.addDisabled;
+  add.textContent = view.addText;
+  $('#cs-onstop').classList.toggle('hidden', !view.showOnStop);
+  $('#cs-watch').classList.toggle('hidden', !view.showWatch);
+  $('#cs-note').classList.toggle('hidden', !view.showNote);
+  $('#cs-watch-main-name').textContent = view.mainName;
+  const form = $('#capture-form').elements;
+  form.cs_onstop.value = capGroup.onStop;
+  form.cs_watch.value = capGroup.watch;
+  const submit = $('#capture-submit');
+  submit.textContent = view.submit;
+  submit.disabled = view.submitDisabled;
+  if (view.grouped) {
+    $('#capture-buffer').textContent = view.rollingS;
+    form.t_pre.max = view.rollingS;
+    if (+form.t_pre.value > view.rollingS) form.t_pre.value = view.rollingS;
+  }
+}
+function renderCaptureChips() {
+  $('#cs-chips').innerHTML = chipsHtml(capGroup, state.streams);
+  renderCaptureGroup();
+}
+function renderCapturePicker() {
+  const options = companionOptions(state.streams, capGroup, captureCaps, capGroup.query);
+  capGroup.options = options;
+  if (capGroup.active >= options.length || (options[capGroup.active] && options[capGroup.active].disabled)) capGroup.active = -1;
+  $('#cs-list').innerHTML = pickerHtml(options, capGroup.active, 'cs-opt');
+  const search = $('#cs-search');
+  search.setAttribute('aria-expanded', capGroup.open ? 'true' : 'false');
+  if (capGroup.active >= 0) search.setAttribute('aria-activedescendant', `cs-opt-${capGroup.active}`);
+  else search.removeAttribute('aria-activedescendant');
+  $('#cs-picker').classList.toggle('hidden', !capGroup.open);
+  $('#cs-add').setAttribute('aria-expanded', capGroup.open ? 'true' : 'false');
+  const sel = $('#cs-list .active');
+  if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest' });
+}
+function setPickerOpen(open, focus) {
+  capGroup.open = open;
+  if (!open) { capGroup.query = ''; $('#cs-search').value = ''; capGroup.active = -1; }
+  renderCapturePicker();
+  if (focus === 'search') $('#cs-search').focus();
+  else if (focus === 'add') $('#cs-add').focus();
+}
+function addCompanion(id) {
+  const o = capGroup.options?.find((x) => x.id === id);
+  if (!o || o.disabled) return;
+  capGroup.companions.push({ stream_id: id, label: '' });
+  capGroup.query = '';
+  $('#cs-search').value = '';
+  capGroup.active = -1;
+  const full = capGroup.companions.length + 1 >= capMax(captureCaps);
+  renderCaptureChips();
+  if (full) setPickerOpen(false, 'add');
+  else { renderCapturePicker(); $('#cs-search').focus(); }
+}
+function removeCompanion(id) {
+  capGroup.companions = capGroup.companions.filter((c) => c.stream_id !== id);
+  renderCaptureChips();
+  if (capGroup.open) renderCapturePicker();
+  (capGroup.open ? $('#cs-search') : $('#cs-add')).focus();
+}
+function captureGroupOpen(id) {
+  Object.assign(capGroup, { main: id, label: '', companions: [], watch: 'main', onStop: 'stop_all', open: false, query: '', active: -1, free: null, options: [] });
+  captureCaps = null;
+  $('#cs-search').value = '';
+  $('#cs-chips').innerHTML = '';
+  renderCaptureGroup();
+  const token = ++capSession;
+  loadCaptureCaps(api).then(async (caps) => {
+    if (token !== capSession) return;
+    captureCaps = caps;
+    if (caps) {
+      const free = await loadCaptureFree(api);
+      if (token !== capSession) return;
+      capGroup.free = free ? { bytes: free.bytes, label: free.label } : null;
+    }
+    renderCaptureChips();
+    renderCapturePicker();
+  });
+}
+$('#cs-add').onclick = () => setPickerOpen(!capGroup.open, capGroup.open ? 'add' : 'search');
+$('#cs-search').addEventListener('input', (e) => {
+  capGroup.query = e.target.value;
+  capGroup.active = -1;
+  renderCapturePicker();
+});
+$('#cs-search').addEventListener('keydown', (e) => {
+  const act = pickerKey(e.key, { options: capGroup.options || [], active: capGroup.active, query: capGroup.query, chips: capGroup.companions.length });
+  if (e.key === 'Enter' || e.key === 'Escape') e.preventDefault(); // Enter must not submit the form; Escape closes the list, not the dialog
+  if (e.key === 'Escape') e.stopPropagation();
+  if (!act) return;
+  if (act.type === 'move') { e.preventDefault(); capGroup.active = act.index; renderCapturePicker(); }
+  else if (act.type === 'add') addCompanion(act.id);
+  else if (act.type === 'close') setPickerOpen(false, 'add');
+  else if (act.type === 'removeLast') removeCompanion(capGroup.companions[capGroup.companions.length - 1].stream_id);
+});
+$('#cs-list').addEventListener('mousedown', (e) => e.preventDefault()); // keep focus in the search box
+$('#cs-list').addEventListener('click', (e) => {
+  const li = e.target.closest('[data-cs-id]');
+  if (li && !li.classList.contains('disabled')) addCompanion(li.dataset.csId);
+});
+$('#cs-chips').addEventListener('input', (e) => {
+  if (!e.target.classList.contains('cs-label')) return;
+  const id = e.target.dataset.csLabel;
+  if (!id) capGroup.label = e.target.value.trim();
+  else { const c = capGroup.companions.find((x) => x.stream_id === id); if (c) c.label = e.target.value.trim(); }
+});
+$('#cs-chips').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-cs-remove]');
+  if (b) removeCompanion(b.dataset.csRemove);
+});
+$('#capture-form').addEventListener('change', (e) => {
+  if (e.target.name === 'cs_onstop') capGroup.onStop = e.target.value;
+  if (e.target.name === 'cs_watch') capGroup.watch = e.target.value;
+});
+$('#capture-form').addEventListener('input', () => { if (capGroup.companions.length) renderCaptureGroup(); });
+$('#capture-dialog').addEventListener('close', () => { capSession++; });
+$('#cs-label-list').innerHTML = CAP_LABELS.map((l) => `<option value="${esc(l)}">`).join('');
+
+// ---- Group captures strip and group actions
+let groupLiveSignature = '';
+function renderGroupStrip() {
+  const groups = groupStripModel(state.streams), box = $('#group-captures');
+  box.classList.toggle('hidden', !groups.length);
+  $('#group-captures-body').innerHTML = groupStripHtml(groups);
+  const signature = groups.map((g) => `${g.id}:${g.members.map((m) => m.word).join('|')}`).join(';');
+  if (signature !== groupLiveSignature) {
+    $('#group-live').textContent = groups.map((g) => `${g.name || 'Group'}: ${g.members.map((m) => `${m.label || m.name} ${m.word}`).join(', ')}`).join('. ');
+    groupLiveSignature = signature;
+  }
+}
+const streamGroupId = (s) => s?.recording?.group?.id || s?.trigger?.group?.id || null;
+function toastAction(text, label, fn) {
+  const e = $('#toast');
+  e.textContent = text + ' ';
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = label;
+  b.onclick = () => { e.style.display = 'none'; fn(); };
+  e.appendChild(b);
+  e.style.display = 'block';
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => (e.style.display = 'none'), 12000);
+}
+async function groupAction(act, gid) {
+  const post = (method, path) => api(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group_id: gid }) });
+  if (act === 'disarm-group' || act === 'stop-disarm-group') {
+    await post('DELETE', '/api/capture/trigger');
+    if (act === 'disarm-group') {
+      toast('Group trigger disarmed');
+      await refresh();
+      setTimeout(refresh, 1000);
+      return;
+    }
+  }
+  const r = await post('POST', '/api/capture/stop');
+  const text = groupSavedText(r) || `Recording saved: ${r.name} (${fmtBytes(r.bytes)})`;
+  const names = (r.group?.members || []).map((m) => m.name);
+  await refresh();
+  await loadFiles();
+  await loadAnalyses();
+  const files = names.map((n) => state.files.find((f) => f.name === n)).filter(Boolean);
+  if (files.length > 1) toastAction(text + (act === 'stop-disarm-group' ? '; trigger disarmed' : ''), 'Open both in Video Inspector', () => openGroupInInspector(files));
+  else toast(text);
+}
+$('#group-captures').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-group-act]');
+  if (!b) return;
+  b.disabled = true;
+  try { await groupAction(b.dataset.groupAct, b.dataset.group); } catch (x) { toast(x.message); b.disabled = false; }
+});
+async function openGroupInInspector(files) {
+  const [a, b] = files;
+  if (!a || !b) return toast('The other file of this group is no longer available');
+  Insp.offsets = { a: 0, b: 0 };
+  Insp.offsetMap = null;
+  try {
+    await Insp.open('a', a.path);
+    await Insp.open('b', b.path);
+    toast('Both files are loaded as A and B with offset 0. Use Alignment to auto-align them.');
+  } catch (x) { toast(x.message); }
+}
+function renderAnalyzeGroupBar(file) {
+  const bar = $('#analyze-group');
+  if (!bar) return;
+  const html = analyzeGroupBarHtml(file, state.files, runningGroupIds(state.streams));
+  bar.classList.toggle('hidden', !html);
+  bar.innerHTML = html;
+  wireGroupLinks(bar);
+}
+function wireGroupLinks(root) {
+  const fileAt = (path) => state.files.find((f) => f.path === path);
+  root.querySelectorAll('[data-group-both]').forEach((b) => (b.onclick = () => { const f = fileAt(b.dataset.groupBoth); if (f) openGroupInInspector(groupSiblings(state.files, fileGroup(f))); }));
+  root.querySelectorAll('[data-group-report]').forEach((b) => (b.onclick = () => { show('analysis'); analyzePath(b.dataset.groupReport); }));
+  root.querySelectorAll('[data-group-delete]').forEach((b) => (b.onclick = () => { const f = fileAt(b.dataset.groupDelete); if (f) deleteGroupFlow(f, true); }));
+  root.querySelectorAll('[data-load-sib]').forEach((a) => (a.onclick = (ev) => { ev.preventDefault(); Insp.open(a.dataset.loadSib, a.dataset.path).catch((x) => toast(x.message)); }));
+}
+function askGroupDelete(file, sib, groupOnly) {
+  const g = fileGroup(file), n = sib.length, dlg = $('#group-delete-dialog');
+  $('#gd-title').textContent = groupOnly ? 'Delete group' : 'Delete a group file';
+  $('#gd-text').textContent = groupOnly ? `Delete all ${n} files of the group "${g.name || g.id}"?` : `This file is one of ${n} in the group "${g.name || g.id}". Delete only this file, or all ${n} files?`;
+  $('#gd-note').textContent = `${sib.map((f) => f.name).join(', ')} (${fmtBytes(sib.reduce((t, f) => t + (f.size || 0), 0))}). This cannot be undone. Saved analysis reports are kept.`;
+  $('#gd-one').classList.toggle('hidden', !!groupOnly);
+  $('#gd-all').textContent = `Delete all ${n} files`;
+  return new Promise((resolve) => {
+    let answer = null;
+    const done = (v) => { answer = v; dlg.close(); };
+    $('#gd-one').onclick = () => done('one');
+    $('#gd-all').onclick = () => done('all');
+    $('#gd-cancel').onclick = () => done(null);
+    dlg.addEventListener('close', () => resolve(answer), { once: true });
+    dlg.showModal();
+    $('#gd-cancel').focus();
+  });
+}
+async function deleteGroupFlow(file, groupOnly) {
+  const g = fileGroup(file), sib = groupSiblings(state.files, g);
+  if (runningGroupIds(state.streams).has(g.id)) return toast('This group is still recording');
+  const choice = await askGroupDelete(file, sib, groupOnly);
+  if (!choice) return;
+  const list = (choice === 'all' ? sib : [file]).filter((f) => f.delete_api || f.deletable);
+  if (!list.length) return toast('These files cannot be deleted from here');
+  toast(deleteSummary(await deleteFilesOneByOne(list, api)));
+  await loadFiles();
+}
+/* ===== end of cycle 30 block ===== */
+
 $('#close-capture').onclick = $('#cancel-capture').onclick = () =>
   $('#capture-dialog').close();
 function updateCaptureMode() {
@@ -7009,6 +7611,7 @@ function updateCaptureMode() {
   );
   $('#capture-submit').textContent =
     { trigger: 'Arm trigger', buffer: 'Save snapshot' }[mode] || 'Start';
+  renderCaptureGroup(); // cycle 30: companion fields and "Start N recordings"
 }
 $$('#capture-form input[name="mode"]').forEach(
   (r) => (r.onchange = updateCaptureMode),
@@ -7041,6 +7644,7 @@ $('#capture-form').onsubmit = async (e) => {
       analyze,
       rearm: f.has('t_rearm'),
       cooldown_s: +f.get('t_cooldown') || 0,
+      ...captureGroupFields('trigger', capGroup),
     };
     try {
       const t = await api('/api/capture/trigger', {
@@ -7049,7 +7653,7 @@ $('#capture-form').onsubmit = async (e) => {
         body: JSON.stringify(body),
       });
       $('#capture-dialog').close();
-      toast(`Trigger armed: ${triggerText(t)}`);
+      toast(`Trigger armed${t.group ? ` on ${t.group.members?.length || capGroup.companions.length + 1} streams` : ''}: ${triggerText(t)}`);
       await refresh();
     } catch (x) {
       toast(x.message);
@@ -7065,6 +7669,7 @@ $('#capture-form').onsubmit = async (e) => {
       duration_s:
         mode === 'record' ? +f.get('duration') * +f.get('unit') : null,
     });
+  Object.assign(body, captureGroupFields(mode, capGroup));
   try {
     const r = await api('/api/capture', {
       method: 'POST',
@@ -7074,14 +7679,18 @@ $('#capture-form').onsubmit = async (e) => {
     $('#capture-dialog').close();
     if (mode === 'buffer') {
       toast(
-        `Buffer saved${r.analysis_id ? `; analysis #${r.analysis_id} started` : ''}`,
+        r.group?.members?.length
+          ? groupSavedText(r).replace('Group saved', 'Group snapshot saved')
+          : `Buffer saved${r.analysis_id ? `; analysis #${r.analysis_id} started` : ''}`,
       );
       if (r.analysis_id) show('analysis');
       await loadAnalyses();
       await loadFiles();
     } else {
       toast(
-        `Recording ${r.name} started${r.duration_s ? ` for ${fmtSec(r.duration_s).slice(0, 8)}` : ' — press Stop on the card to finish'}`,
+        r.group?.members?.length
+          ? `Group recording started on ${r.group.members.length} streams${r.duration_s ? ` for ${fmtSec(r.duration_s).slice(0, 8)}` : ' — press Stop all to finish'}`
+          : `Recording ${r.name} started${r.duration_s ? ` for ${fmtSec(r.duration_s).slice(0, 8)}` : ' — press Stop on the card to finish'}`,
       );
       await refresh();
     }

@@ -5338,3 +5338,71 @@ select optgroup {
 select optgroup option {
   font-weight: 400;
 }
+
+/* Cycle 30: multi-stream (companion) capture (docs/cycle30-multi-capture.md section 7). Only colours from the theme variables. */
+.capture-streams { margin: 0 0 12px; }
+.capture-streams .cs-title { font-size: 12px; font-weight: 600; margin: 0 0 6px; }
+.cs-chips { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; }
+.cs-chip { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--sub-bg); padding: 6px 8px; }
+.cs-chip.cs-main { background: var(--chip-bg); }
+.cs-chip-name { flex: 1 1 40%; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.cs-chip-name small { font-weight: 400; color: var(--muted); margin-left: 4px; }
+.cs-chip .cs-label { flex: 1 1 40%; min-width: 0; }
+.cs-chip .cs-fixed { width: 30px; flex: none; }
+.cs-chip .cs-remove { flex: none; width: 30px; }
+.cs-add { margin: 2px 0 8px; }
+.cs-picker { border: 1px solid var(--line); border-radius: 4px; padding: 8px; margin-bottom: 8px; background: var(--panel); }
+.cs-picker input[role="combobox"] { width: 100%; box-sizing: border-box; }
+.cs-list { list-style: none; margin: 6px 0 0; padding: 0; max-height: 40vh; overflow-y: auto; }
+.cs-opt { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.4fr) auto auto; gap: 2px 10px; align-items: baseline; padding: 6px 8px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.cs-opt:hover, .cs-opt.active { background: var(--chip-bg); }
+.cs-opt.active { outline: 2px solid var(--blue); outline-offset: -2px; }
+.cs-opt.disabled { color: var(--muted); cursor: not-allowed; }
+.cs-opt-name { font-weight: 600; overflow-wrap: anywhere; }
+.cs-opt-url, .cs-opt-rate { font-size: 12px; overflow-wrap: anywhere; }
+.cs-opt-state.ok { color: var(--green); }
+.cs-opt-note { grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
+.cs-opt-note.bad { color: var(--red); }
+.cs-empty { padding: 8px; color: var(--muted); font-size: 13px; }
+.cs-summary { margin: 4px 0 0; font-size: 12px; font-weight: 600; }
+.cs-summary.over { color: var(--red); }
+#capture-form .cs-radios { border: 0; padding: 0; margin: 8px 0; min-inline-size: 0; }
+#capture-form .cs-radios legend { font-size: 12px; font-weight: 600; padding: 0; margin-bottom: 2px; }
+#capture-form #cs-note { margin: 6px 0; }
+#capture-submit:disabled { opacity: 0.55; cursor: not-allowed; }
+/* Group captures strip (overview) */
+.group-captures { margin: 0 0 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 10px 12px; }
+.gc-title { font-size: 14px; margin: 0 0 8px; }
+.gc-group + .gc-group { border-top: 1px solid var(--row-line); margin-top: 8px; padding-top: 8px; }
+.gc-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.gc-head > button { margin-left: auto; }
+.gc-head .gc-name { font-weight: 600; overflow-wrap: anywhere; }
+.gc-head b { color: var(--red); }
+.gc-members { list-style: none; margin: 6px 0 0 0; padding: 0 0 0 18px; display: grid; gap: 2px; font-size: 13px; }
+.gc-member { display: flex; flex-wrap: wrap; gap: 2px 14px; align-items: baseline; }
+.gc-line1 { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.gc-line2 { display: flex; flex: 1 1 260px; flex-wrap: wrap; gap: 2px 12px; }
+.gc-label { margin-right: 6px; }
+.gc-member.tone-warn .gc-state { color: var(--warn-ink); background: var(--warn-bg); border-radius: 3px; padding: 0 5px; }
+.gc-member.tone-bad .gc-state { color: var(--red); background: var(--bad-bg); border-radius: 3px; padding: 0 5px; }
+/* Files of a group: TS Analyzer bar, report line, Inspector hint, toast action */
+.analyze-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--line); border-left: 4px solid var(--brand); border-radius: 4px; background: var(--sub-bg); font-size: 13px; }
+.analyze-group .gb-text { font-weight: 600; overflow-wrap: anywhere; }
+.group-line .linklike { border: 0; background: none; padding: 0 2px; color: var(--blue); text-decoration: underline; cursor: pointer; font: inherit; }
+.group-hint { font-size: 12px; color: var(--muted); }
+#toast button { margin-left: 8px; }
+#group-delete-form .dialog-actions { flex-wrap: wrap; }
+#gd-note { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .cs-chip { flex-wrap: wrap; }
+  .cs-chip-name, .cs-chip .cs-label { flex: 1 1 100%; }
+  .cs-chip .cs-remove { width: 100%; }
+  .cs-chip .cs-fixed { display: none; }
+  .cs-list { max-height: 40vh; }
+  .cs-opt { grid-template-columns: minmax(0, 1fr) auto; }
+  .cs-opt-url { grid-column: 1 / -1; }
+  .gc-members { padding-left: 0; }
+  .gc-head > button { margin-left: 0; width: 100%; }
+  .analyze-group button { flex: 1 1 100%; }
+  #toast { left: 12px; right: 12px; max-width: none; }
+}
