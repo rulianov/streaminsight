@@ -429,6 +429,16 @@ def make_handler(app: App) -> type[ApiHandler]:
                     raise Fail(503, f"{exc} is unavailable; try again")
                 if busy:
                     raise ValueError(reason)
+            if not app.legacy.enabled:
+                # Legacy off (CAT_LEGACY_URL empty, cycle 16a): unlink here, answer in legacy's own shape.
+                try:
+                    size = file_path.stat().st_size
+                    file_path.unlink()
+                except FileNotFoundError:
+                    raise ValueError("capture file does not exist or is not a transport stream")
+                catalog.store.delete_capture_meta(str(file_path))
+                self._json({"deleted": True, "path": str(file_path), "bytes": size})
+                return
             try:
                 status, raw = app.legacy.delete_capture(str(file_path))
             except Unavailable:
