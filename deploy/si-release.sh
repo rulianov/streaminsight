@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# One-command install / upgrade of the StreamInsight application layer from a container registry (ECR by default).
+# Prerequisite for `install`: the platform (deploy/platform/install.sh: namespaces, CRDs, Gateway, PostgreSQL, NATS, KEDA) is in place.
+# Nothing here is written to disk except the Helm releases; no credential is printed or stored in the repository.
+#
+#   export KUBECONFIG=<path>                       # a file you can read; never printed
+#   deploy/si-release.sh [--dry-run] <command> [release ...]
+#
+# Commands
+#   plan                 print every command of `install` without running anything (same as --dry-run install)
+#   pull-secret          create/refresh Secret `ecr-pull` in the two application namespaces (ECR token lasts 12 h)
+#   media-storage        create PVC `si-media` + Job `si-media-init` (must finish before legacy-core is installed)
+#   install [release..]  first install in dependency order (db-init, routes OFF); default: all releases
+#   upgrade [release..]  helm upgrade --reset-then-reuse-values to the tags of the manifest; default: all except the 5 legacy-bridge
+#   status               desired tag (manifest) vs running tag, per release
+#
+# Settings (environment variables)
+#   MANIFEST=deploy/release/release-1.4.env   tags of the release
+#   REG=<registry/prefix>                      default: the registry in the manifest (ECR)
+#   PULL_SECRET=ecr-pull                       imagePullSecret added to every release ("" = none, e.g. EKS nodes or a public mirror)
+#   RWX_CLASS=nfs                              ReadWriteMany StorageClass (si-media, pq results, media-batch data, media-inspector cache)
+#   FAST_CLASS=local-path                      fast ReadWriteOnce class for legacy-core's SQLite volume (never NFS)
+#   SI_MEDIA_SIZE=500Gi  SI_MEDIA_VOLUME=      size of si-media; SI_MEDIA_VOLUME=<pv name> binds it to that existing PV (docs/quickstart-ecr.md)
+#   APPARMOR_UNCONFINED=true                   k3s on Ubuntu 26.04 value; false on clusters without the containerd AppArmor denial
+#   AWS_REGION=us-east-1  ECR_REGISTRY=<host>  used by pull-secret only
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${KUBECONFIG:?export KUBECONFIG=<path to the kubeconfig> first}"
+DRY=0; [[ "${1:-}" == "--dry-run" ]] && { DRY=1; shift; }
+CMD="${1:-}"; shift || true
+MANIFEST="${MANIFEST:-deploy/release/release-1.4.env}"
+# shellcheck disable=SC1090
+source "$MANIFEST"
+REG="${REG:-$REG_DEFAULT}"; ECR_REGISTRY="${ECR_REGISTRY:-${REG%%/*}}"; AWS_REGION="${AWS_REGION:-us-east-1}"
+PULL_SECRET="${PULL_SECRET-ecr-pull}"
+RWX_CLASS="${RWX_CLASS:-nfs}"; FAST_CLASS="${FAST_CLASS:-local-path}"
+SI_MEDIA_SIZE="${SI_MEDIA_SIZE:-500Gi}"; SI_MEDIA_VOLUME="${SI_MEDIA_VOLUME:-}"
+APPARMOR_UNCONFINED="${APPARMOR_UNCONFINED:-true}"
+STG=streaminsight-staging; ING=streaminsight-ingest
+H=(helm --kubeconfig "$KUBECONFIG"); K=(kubectl --kubeconfig "$KUBECONFIG")
+
+run() { if ((DRY)); then printf '+'; printf ' %q' "$@"; echo; else "$@"; fi; }
+tag_of() { local v="TAG_${1//-/_}"; echo "${!v:?no tag for $1 in $MANIFEST}"; }
+
+# release | chart dir | namespace | image repository | db-init (y/n) | extra helm args (install only, space separated)
+# Order = dependency order of docs/deployment-guide.md 5.7-5.12. Routes stay OFF; turn them on one at a time (guide 5.13).
+TABLE=(
+"legacy-core|legacy-core|$ING|legacy-core|n|--set media.claimName=si-media --set persistence.storageClassName=$FAST_CLASS"
+"web-ui|web-ui|$STG|web-ui|n|--set route.enabled=false"
+"pq-service|pq-service|$ING|pq-service|y|--set legacy.claimName=si-media --set route.enabled=false --set results.storageClassName=$RWX_CLASS"
+"media-batch|media-batch|$ING|media-batch|y|--set legacy.claimName=si-media --set route.enabled=false --set data.storageClassName=$RWX_CLASS"
+"media-inspector|media-inspector|$ING|media-inspector|y|--set legacy.claimName=si-media --set route.enabled=false --set data.storageClassName=$RWX_CLASS"
+"media-catalog|media-catalog|$ING|media-catalog|y|--set route.enabled=false"
+"ts-analysis|ts-analysis|$ING|ts-analysis|y|--set legacy.claimName=si-media --set route.enabled=false --set dbRoute.enabled=false"
+"alarm-service|alarm-service|$STG|alarm-service|y|--set route.enabled=false"
+"legacy-bridge|legacy-bridge|$ING|legacy-bridge|n|"
+"scte35-service|scte35-service|$STG|scte35-service|y|--set route.enabled=false"
+"legacy-bridge-scte35|legacy-bridge|$ING|legacy-bridge|n|--set nameOverride=legacy-bridge-scte35 --set config.tables=scte35 --set config.resyncSubject=si.v1.legacy.bridge.resync.scte35"
+"metrics-service|metrics-service|$STG|metrics-service|y|--set route.enabled=false"
+"legacy-bridge-metrics|legacy-bridge|$ING|legacy-bridge|n|--set nameOverride=legacy-bridge-metrics --set config.tables=metrics\\,pid_metrics\\,srt_metrics --set config.resyncSubject=si.v1.legacy.bridge.resync.metrics"
+"source-registry|source-registry|$STG|source-registry|n|--set route.enabled=false"
+"probe-gateway|probe-gateway|$STG|probe-gateway|n|--set route.enabled=false"
+"probe-worker|probe-worker|$ING|probe-worker|n|--set appArmorUnconfined=$APPARMOR_UNCONFINED"
+"source-controller|source-controller|$STG|source-controller|n|--set replicaCount=2"
+"notification-service|notification-service|$STG|notification-service|y|-f deploy/site/notification-service.values.yaml"
+"legacy-bridge-status|legacy-bridge|$ING|legacy-bridge|n|-f deploy/legacy-bridge/values-status.yaml"
+"legacy-bridge-events|legacy-bridge|$ING|legacy-bridge|n|-f deploy/legacy-bridge/values-events.yaml"
+"node-agent|node-agent|$ING|node-agent|n|-f deploy/site/node-agent.values.yaml"
+"health-service|health-service|$ING|health-service|y|-f deploy/site/health-service.values.yaml"
+)
+SOAKED=" legacy-bridge legacy-bridge-scte35 legacy-bridge-metrics legacy-bridge-events legacy-bridge-status "
+
+wanted() { local r="$1"; shift; (($# == 0)) && return 0; local x; for x in "$@"; do [[ "$x" == "$r" ]] && return 0; done; return 1; }
+
+each() { # each <mode> [release...]
+  local mode="$1"; shift
+  local row rel chart ns img db extra tag secret=() args
+  for row in "${TABLE[@]}"; do
+    IFS='|' read -r rel chart ns img db extra <<<"$row"
+    wanted "$rel" "$@" || continue
+    if [[ "$mode" == upgrade && $# -eq 0 && "$SOAKED" == *" $rel "* ]]; then echo "-- skip $rel (soaked bridge: name it to upgrade it)"; continue; fi
+    tag="$(tag_of "$rel")"
+    secret=(); [[ -n "$PULL_SECRET" ]] && secret=(--set "imagePullSecrets[0].name=$PULL_SECRET")
+    echo "== $mode $rel  $img:$tag"
+    if [[ "$mode" == install ]]; then
+      [[ "$db" == y ]] && run "deploy/$chart/db-init.sh"
+      # shellcheck disable=SC2206
+      args=($extra)
+      [[ "$rel" == source-controller ]] && args+=(--set "probeImage=$REG/probe-worker:$(tag_of probe-worker)")
+      run "${H[@]}" upgrade --install "$rel" "deploy/$chart" -n "$ns" --set "image.repository=$REG/$img" --set "image.tag=$tag" \
+        ${secret[@]+"${secret[@]}"} ${args[@]+"${args[@]}"} --wait
+      if [[ "$rel" == probe-gateway ]]; then # guide 5.11 step 3: media-catalog learns the in-use checkers
+        run "${H[@]}" upgrade media-catalog deploy/media-catalog -n "$ING" --reset-then-reuse-values --set-json \
+          "config.inUseUrls=[\"http://ts-analysis-api.$ING.svc.cluster.local\",\"http://probe-gateway.$STG.svc.cluster.local\"]"
+      fi
+    else
+      run "${H[@]}" upgrade "$rel" "deploy/$chart" -n "$ns" --reset-then-reuse-values --set "image.repository=$REG/$img" \
+        --set "image.tag=$tag" ${secret[@]+"${secret[@]}"} --wait
+      [[ "$rel" == probe-worker ]] && echo "   note: probes already running change image through ProbeRollout.spec.image (guide 7.2), not through this release"
+    fi
+  done
+}
+
+case "$CMD" in
+  plan) DRY=1; each install "$@";;
+  install) each install "$@";;
+  upgrade) each upgrade "$@";;
+  pull-secret)
+    for ns in "$STG" "$ING"; do
+      if ((DRY)); then echo "+ (create/refresh Secret ecr-pull in $ns from 'aws ecr get-login-password --region $AWS_REGION')"; continue; fi
+      "${K[@]}" -n "$ns" create secret docker-registry ecr-pull --docker-server="$ECR_REGISTRY" --docker-username=AWS \
+        --docker-password="$(aws ecr get-login-password --region "$AWS_REGION")" --dry-run=client -o yaml | "${K[@]}" apply -f -
+    done;;
+  media-storage)
+    f=deploy/media-catalog/storage/si-media.yaml
+    if ((DRY)); then echo "+ apply $f with storageClassName=$RWX_CLASS size=$SI_MEDIA_SIZE volumeName=${SI_MEDIA_VOLUME:-<dynamic>}"; exit 0; fi
+    sed -e "s|storageClassName: nfs.*|storageClassName: $RWX_CLASS|" -e "s|storage: 500Gi|storage: $SI_MEDIA_SIZE|" \
+      ${SI_MEDIA_VOLUME:+-e "s|^  accessModes: \[ReadWriteMany\]|  accessModes: [ReadWriteMany]\n  volumeName: $SI_MEDIA_VOLUME|"} "$f" | "${K[@]}" apply -f -
+    "${K[@]}" -n "$ING" wait --for=condition=complete job/si-media-init --timeout=180s;;
+  status)
+    printf '%-24s %-10s %-28s %s\n' RELEASE NAMESPACE DESIRED RUNNING
+    for row in "${TABLE[@]}"; do
+      IFS='|' read -r rel chart ns img _ _ <<<"$row"
+      cur="$("${H[@]}" get values "$rel" -n "$ns" -a -o json 2>/dev/null | python3 -c 'import sys,json;print(json.load(sys.stdin)["image"]["tag"])' 2>/dev/null || echo "not installed")"
+      printf '%-24s %-10s %-28s %s\n' "$rel" "${ns#streaminsight-}" "$(tag_of "$rel")" "$cur"
+    done;;
+  *) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 2;;
+esac
