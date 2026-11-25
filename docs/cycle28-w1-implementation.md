@@ -18,8 +18,7 @@ Design: `docs/cycle28-pq-eta.md` (sections 3 A-D and "Estimator"). Files: `src/s
 
 ## Job fields used (design names exactly; all optional)
 `stage` (`signatures_reference|signatures_output|align|score|finalize`), `stage_started` (epoch s), `frames_done`, `frames_total`,
-`attempt` (1-based), `prior_s_per_frame` (history prior, C; the design left its exact name open between a field on running docs and
-an endpoint; only a per-doc field is read). `timings` is not read.
+`attempt` (1-based), `eta_hint` {samples, s_per_frame, pre_s, tail_s, seconds?} (history prior; ignored when samples < 2; `seconds` used only when s_per_frame is absent; `tail_s` replaces the 30 s allowance). `timings` is not read.
 - New service: in `score` with frames, rate = `frames_done / (now - stage_started)` (works right after a page reload, no local
   history) refined by the local slope; the prior is blended in with weight `1 - min(1, scoring_s / 120)`.
 - Old service (fields absent): the progress-sample method, units of progress. `finalize` shows "finishing up", no number.

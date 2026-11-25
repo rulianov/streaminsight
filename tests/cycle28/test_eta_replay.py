@@ -4,7 +4,7 @@ Series of (time, job doc) polled every 2 s are generated here from the recorded 
 (docs/cycle28-pq-eta.md section 2): the pipeline progress weights of pq.py (signatures .00-.40, align .40-.45,
 scoring .45-1.0 in steps of 25 pairs), a scoring speed that drifts a few percent and a 30 s tail after the last pair.
 Every series is replayed twice: as an OLD service (progress/started only) and as a NEW one (stage, stage_started,
-frames_done, frames_total, attempt, prior_s_per_frame).
+frames_done, frames_total, attempt, eta_hint).
 
 Pass: no number before 60 s of Scoring; the true remaining time is inside the shown range for >= 80 % of the
 samples; the middle value is within 25 % of the truth after 10 % of the pairs. The legacy pqEta (copied below, as
@@ -46,7 +46,7 @@ for (const fx of fixtures) {
       legacyMidChecked: 0, texts: [], afterRestart: null};
     for (const p of fx.polls) {
       const job = Object.assign({}, p.job);
-      if (mode === 'old') for (const k of ['stage', 'stage_started', 'frames_done', 'frames_total', 'attempt', 'prior_s_per_frame']) delete job[k];
+      if (mode === 'old') for (const k of ['stage', 'stage_started', 'frames_done', 'frames_total', 'attempt', 'eta_hint']) delete job[k];
       PqEta.observe(st, job, p.t);
       const e = PqEta.estimate(st, job, p.t);
       const text = PqEta.text(e);
@@ -123,7 +123,7 @@ def series(name, *, sig_s, fps, pairs, cache_hit=False, drift=0.08, seed=1, star
             job = {"id": "j", "status": "running", "started": started + t0, "progress": min(prog, 0.9999),
                    "stage": stage, "stage_started": started + sstart, "frames_done": fd, "frames_total": ft, "attempt": attempt}
             if prior:
-                job["prior_s_per_frame"] = prior
+                job["eta_hint"] = {"samples": 7, "s_per_frame": prior, "pre_s": 150, "tail_s": 30}
             polls.append({"t": started + tt, "job": job, "final": final,
                           "pairsDone": fd / pairs if tt >= score0 else 0, "scoredFor": max(0, tt - score0),
                           "sample": True, "afterRestart": (started + t0 + 1) if attempt > 1 else None})

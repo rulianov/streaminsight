@@ -9329,7 +9329,7 @@ async function loadPqJobs() {
 /* PqEta:start */
 /* Time estimate of a comparison (cycle 28). Pure: `now` is passed in (seconds). Progress is a fixed-weight pipeline value
    (signatures .00-.40, align .40-.45, scoring .45-1.0), so nothing is estimated before Scoring; in Scoring the speed is
-   measured from frames (new service: stage, stage_started, frames_done, frames_total, attempt, prior_s_per_frame) or,
+   measured from frames (new service: stage, stage_started, frames_done, frames_total, attempt, eta_hint) or,
    with an old service, from the UI's own samples of `progress`. */
 const PqEta = {
   MAX_ATTEMPTS: 3, WINDOW: 150, MIN_SPAN: 60, MIN_DISTINCT: 3, FLOOR: 60, TAIL: 30,
@@ -9354,6 +9354,13 @@ const PqEta = {
     st.samples.push({t: now, v});
     while (st.samples.length > 2 && st.samples[0].t < now - PqEta.WINDOW) st.samples.shift();
     return st;
+  },
+  hint(job) {  // eta_hint {samples, s_per_frame, pre_s, tail_s, seconds?}: history of similar comparisons; none when < 2 samples
+    const h = job.eta_hint;
+    if (!h || !(h.samples >= 2)) return null;
+    let spf = h.s_per_frame > 0 ? h.s_per_frame : 0;
+    if (!spf && h.seconds > 0 && job.frames_total > 0) spf = Math.max(0, h.seconds - (h.pre_s || 0) - (h.tail_s || 0)) / job.frames_total;
+    return spf > 0 ? {spf, tail: h.tail_s} : null;
   },
   distinct(list) {
     const vals = [];
@@ -9391,11 +9398,13 @@ const PqEta = {
     }
     const spread = Math.min(0.5, Math.max(0.1, 0.08 + q + Math.abs(rate - cum) / cum));
     let mid = rem / rate, low = rem / (rate * (1 + spread)), high = rem / (rate * (1 - spread));
-    if (framed && job.prior_s_per_frame > 0) {  // history prior, its weight fades out over the first 2 min of Scoring
-      const w = Math.min(1, age / 120), k = (w * mid + (1 - w) * rem * job.prior_s_per_frame) / mid;
+    const hint = PqEta.hint(job), prior = hint && framed ? hint.spf : 0;
+    if (prior > 0) {  // history prior, its weight fades out over the first 2 min of Scoring
+      const w = Math.min(1, age / 120), k = (w * mid + (1 - w) * rem * prior) / mid;
       mid *= k; low *= k; high *= k;
     }
-    low = Math.max(PqEta.FLOOR, low + PqEta.TAIL); high = Math.max(low, high + PqEta.TAIL); mid = Math.min(high, Math.max(low, mid + PqEta.TAIL));
+    const tail = hint && hint.tail > 0 ? hint.tail : PqEta.TAIL;
+    low = Math.max(PqEta.FLOOR, low + tail); high = Math.max(low, high + tail); mid = Math.min(high, Math.max(low, mid + tail));
     return Object.assign(out, {ready: true, low, high, mid});
   },
   round(s) { return s < 600 ? Math.round(s / 60) * 60 : Math.round(s / 300) * 300; },
