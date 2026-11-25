@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Any
 
-from pq_service.store import ID_RE, MAX_QUEUED, SCHEMA_VERSION, TRANSIENT_KEYS, QueueFull
+from pq_service.store import HISTORY_FETCH, ID_RE, LIVE_KEYS, MAX_QUEUED, SCHEMA_VERSION, TRANSIENT_KEYS, QueueFull
 
 
 class MemoryStore:
@@ -116,6 +116,8 @@ class MemoryStore:
                     if r["attempts"] + 1 < max_attempts:
                         r.update(status="queued", worker=None, heartbeat_at=None, attempts=r["attempts"] + 1)
                         r["doc"].update(status="queued", progress=0.0)
+                        for key in LIVE_KEYS + ("attempt",):
+                            r["doc"].pop(key, None)
                         requeued.append(job_id)
                     else:
                         r.update(status="failed", worker=None, attempts=r["attempts"] + 1)
@@ -131,17 +133,28 @@ class MemoryStore:
                 return None
             row = self.rows[queued[0][1]]
             row.update(status="running", worker=pod, heartbeat_at=time.time())
-            row["doc"].update(status="running", started=time.time(), progress=0.0)
+            for key in LIVE_KEYS:
+                row["doc"].pop(key, None)
+            row["doc"].update(status="running", started=time.time(), progress=0.0, attempt=row["attempts"] + 1)
             return copy.deepcopy(row["doc"])
 
-    def heartbeat(self, job_id: str, pod: str, progress: float) -> bool:
+    def heartbeat(self, job_id: str, pod: str, progress: float, live: dict[str, Any] | None = None) -> bool:
         with self.lock:
             row = self.rows.get(job_id)
             if not row or row["worker"] != pod or row["status"] != "running":
                 return False
             row["heartbeat_at"] = time.time()
             row["doc"]["progress"] = float(progress)
+            row["doc"].update({k: v for k, v in (live or {}).items() if k in LIVE_KEYS and v is not None})
             return True
+
+    def history(self, model: str, extended: bool, limit: int = HISTORY_FETCH) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = [r["doc"] for r in self.rows.values() if r["status"] == "complete" and r["doc"].get("model") == model
+                    and r["doc"].get("extended") is bool(extended) and isinstance(r["doc"].get("timings"), dict)]
+            rows.sort(key=lambda d: (d.get("finished") or 0, d["id"]), reverse=True)
+            return [copy.deepcopy({"status": d["status"], "finished": d.get("finished"), "created": d.get("created"),
+                                   "timings": d["timings"]}) for d in rows[:limit]]
 
     def save_from_worker(self, job: dict[str, Any], pod: str) -> bool:
         with self.lock:
@@ -162,6 +175,8 @@ class MemoryStore:
             if not row or row["worker"] != pod or row["status"] != "running":
                 return False
             row.update(status="queued", worker=None, heartbeat_at=None)
+            for key in LIVE_KEYS + ("attempt",):
+                row["doc"].pop(key, None)
             row["doc"].update(status="queued", progress=0.0)
             return True
 

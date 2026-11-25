@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import statistics
 import threading
 import time
 from pathlib import Path
@@ -19,7 +20,7 @@ from typing import Any
 from streamscope.pq_jobs import IN_USE_REASON, JOB_ID_RE, JOB_TIMEOUT_S, PqJobs, clean_batch_name  # noqa: F401
 
 from .log import log
-from .store import ID_RE, QueueFull  # noqa: F401
+from .store import HISTORY_LIMIT, HISTORY_MIN, ID_RE, QueueFull  # noqa: F401
 
 
 def _check_id(job_id: str) -> None:
@@ -53,6 +54,40 @@ class _Submission:
         return self.store.batch_name(batch)
 
 
+STAGES = ("signatures_reference", "signatures_output", "align", "score", "finalize")
+
+
+def eta_hint(history: list[dict[str, Any]], model: Any, extended: bool, threads: int | None,
+             frames: int | None = None) -> dict[str, Any] | None:
+    """Median over the last HISTORY_LIMIT matching finished jobs (`history`: dicts with `timings`, `finished`, `created`),
+    key = model, extended, threads (when known). Mirrors streamscope.pq_jobs.eta_hint of cycle 28 W2 without width/height
+    (not known for a queued job). None with fewer than HISTORY_MIN matches."""
+    rows = []
+    for item in history:
+        t = item.get("timings") if isinstance(item, dict) else None
+        if not isinstance(t, dict) or t.get("model") != model or bool(t.get("extended")) != bool(extended):
+            continue
+        if threads is not None and t.get("threads") != threads:
+            continue
+        fps = t.get("score_fps")
+        if not (isinstance(fps, (int, float)) and not isinstance(fps, bool) and fps > 0):
+            continue
+        rows.append((item.get("finished") or item.get("created") or 0, t))
+    rows = [t for _, t in sorted(rows, key=lambda r: r[0], reverse=True)[:HISTORY_LIMIT]]
+    if len(rows) < HISTORY_MIN:
+        return None
+
+    def num(value: Any) -> float:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+    out = {"samples": len(rows),
+           "s_per_frame": round(statistics.median(1.0 / t["score_fps"] for t in rows), 6),
+           "pre_s": round(statistics.median(sum(num(t.get(st)) for st in STAGES[:3]) for t in rows), 1),
+           "tail_s": round(statistics.median(num(t.get("finalize")) for t in rows), 1)}
+    if frames:
+        out["seconds"] = round(out["pre_s"] + out["s_per_frame"] * frames + out["tail_s"], 1)
+    return out
+
+
 class Catalog:
     """API side: file listing, probing, validation, job documents. State is in PostgreSQL."""
     resolve = PqJobs.resolve
@@ -66,6 +101,7 @@ class Catalog:
         self.cache_dir = Path(cache_exclude).resolve()
         self.probes: dict[Any, Any] = {}
         self.store = store
+        self.threads: int | None = None          # cycle 28: the workers' PQ_THREADS (eta_hint history key); None = any
         self.results = Path(results_dir)
         self.moved = self.moved_path             # PqJobs.resolve / probe on this object use it too
 
@@ -78,7 +114,27 @@ class Catalog:
         return sub.created
 
     def list(self) -> list[dict[str, Any]]:
-        return self.store.list_docs()
+        docs = self.store.list_docs()
+        hints: dict[Any, Any] = {}
+        for doc in docs:
+            self._hint(doc, hints)
+        return docs
+
+    def _hint(self, doc: dict[str, Any], cache: dict[Any, Any]) -> None:
+        """Cycle 28: additive `eta_hint` on queued/running docs, absent with fewer than HISTORY_MIN similar finished jobs.
+        Same result as the monolith's `streamscope.pq_jobs.eta_hint` (W2): {samples, s_per_frame, pre_s, tail_s[, seconds]};
+        `seconds` (whole job) only once scoring started and the worker published frames_total."""
+        if doc.get("status") not in ("queued", "running") or not hasattr(self.store, "history"):
+            return
+        key = (doc.get("model"), bool(doc.get("extended")))
+        if key not in cache:
+            cache[key] = self.store.history(key[0], key[1])
+        frames = doc.get("frames_total") if doc.get("stage") == "score" else None
+        if not (isinstance(frames, (int, float)) and not isinstance(frames, bool) and frames > 0):
+            frames = None
+        hint = eta_hint(cache[key], key[0], key[1], self.threads, frames)
+        if hint:
+            doc["eta_hint"] = hint
 
     def get(self, job_id: str) -> dict[str, Any]:
         _check_id(job_id)
@@ -86,6 +142,7 @@ class Catalog:
         if doc is None:
             raise ValueError("comparison not found")
         doc = dict(doc)
+        self._hint(doc, {})
         path = self.results / f"{job_id}.result.json"
         if doc["status"] == "complete" and path.is_file():
             doc["result"] = json.loads(path.read_text())

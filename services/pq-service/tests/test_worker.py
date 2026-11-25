@@ -123,6 +123,25 @@ class WorkerBase:
         statuses = [self.store.get_doc(i)["status"] for i in ids]
         self.assertEqual(statuses, ["complete", "queued", "queued"])
 
+    def test_live_fields_from_progress_line_and_old_monolith(self):
+        from pq_service.worker import Heartbeat
+        job = {"id": "x", "stage": "score", "stage_started": 12, "frames_done": 3, "frames_total": 10.0}
+        beat = Heartbeat(mock.Mock(), job, self.store, "pod-a", 1.0)
+        self.assertEqual(beat.live(), {"stage": "score", "stage_started": 12.0, "frames_done": 3, "frames_total": 10})
+        job.update(stage="", frames_done="3", frames_total=-1, stage_started=True)     # malformed: dropped
+        self.assertEqual(beat.live(), {})
+        self.assertEqual(Heartbeat(mock.Mock(), {"id": "x"}, self.store, "pod-a", 1.0).live(), {})   # old: progress only
+
+    def test_heartbeat_passes_live_fields_to_the_store(self):
+        [jid] = self.add()
+        job = self.store.claim("pod-a")
+        job.update(progress=0.6, stage="score", stage_started=5.0, frames_done=7, frames_total=9)
+        from pq_service.worker import Heartbeat
+        Heartbeat(mock.Mock(), job, self.store, "pod-a", 1.0).beat()
+        doc = self.store.get_doc(jid)
+        self.assertEqual((doc["progress"], doc["stage"], doc["stage_started"], doc["frames_done"], doc["frames_total"],
+                          doc["attempt"]), (0.6, "score", 5.0, 7, 9, 1))
+
     @needs_child_signals
     def test_heartbeat_writes_progress(self):
         [jid] = self.add()

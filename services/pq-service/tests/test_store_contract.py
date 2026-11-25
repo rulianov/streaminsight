@@ -125,6 +125,65 @@ class StoreContract:
         self.assertEqual(self.s.get_doc(jid)["status"], "queued")
         self.assertFalse(self.s.release(jid, "pod-a"))
 
+    # ---- cycle 28 W3: live ETA fields, attempt, history
+    LIVE = {"stage": "score", "stage_started": 1_800_000_100.5, "frames_done": 250, "frames_total": 6190}
+
+    def test_heartbeat_merges_live_fields_and_keeps_other_keys(self):
+        [jid] = self.add(1)
+        self.s.claim("pod-a")
+        self.assertTrue(self.s.heartbeat(jid, "pod-a", 0.5, dict(self.LIVE)))
+        doc = self.s.get_doc(jid)
+        self.assertEqual({k: doc[k] for k in self.LIVE}, self.LIVE)
+        self.assertEqual((doc["progress"], doc["status"], doc["model"], doc["attempt"]), (0.5, "running", "hd", 1))
+        # an old worker (no fields) or None values do not wipe or add keys
+        self.assertTrue(self.s.heartbeat(jid, "pod-a", 0.6))
+        self.assertTrue(self.s.heartbeat(jid, "pod-a", 0.7, {"stage": None, "frames_done": None}))
+        doc = self.s.get_doc(jid)
+        self.assertEqual((doc["progress"], doc["stage"], doc["frames_done"]), (0.7, "score", 250))
+
+    def test_old_worker_heartbeat_adds_no_keys(self):
+        [jid] = self.add(1)
+        before = self.s.claim("pod-a")
+        self.assertTrue(self.s.heartbeat(jid, "pod-a", 0.3))
+        after = self.s.get_doc(jid)
+        self.assertEqual(set(after) - set(before), set())
+        self.assertEqual(after["progress"], 0.3)
+
+    def test_claim_and_requeue_clear_live_fields_and_count_attempts(self):
+        [jid] = self.add(1)
+        self.assertEqual(self.s.claim("pod-a")["attempt"], 1)
+        self.s.heartbeat(jid, "pod-a", 0.5, dict(self.LIVE))
+        self.s.age_heartbeat(jid, 100)
+        self.assertEqual(self.s.reap(90, 3), ([jid], []))
+        doc = self.s.get_doc(jid)
+        self.assertEqual((doc["status"], doc["progress"]), ("queued", 0.0))
+        for key in list(self.LIVE) + ["attempt"]:
+            self.assertNotIn(key, doc)
+        self.assertEqual(self.s.claim("pod-b")["attempt"], 2)
+        self.s.heartbeat(jid, "pod-b", 0.2, dict(self.LIVE))
+        self.assertTrue(self.s.release(jid, "pod-b"))              # SIGTERM give-back: also clears
+        for key in list(self.LIVE) + ["attempt"]:
+            self.assertNotIn(key, self.s.get_doc(jid))
+        self.assertEqual(self.s.claim("pod-c")["attempt"], 2)      # release is not an attempt
+
+    def test_history_is_newest_first_and_matches_model_and_extended(self):
+        def done(i, model="hd", extended=False, timings=True, **kw):
+            [jid] = self.add(1, base=1_700_000_000.0 + i, model=model, extended=extended)
+            doc = self.s.claim("pod-x")
+            doc.update(status="complete", progress=1.0, finished=1_700_001_000.0 + i, **kw)
+            if timings:
+                doc["timings"] = {"score_fps": 1.0 + i}
+            self.assertTrue(self.s.save_from_worker(doc, "pod-x"))
+        for i in range(5):
+            done(i)
+        done(10, model="4k")
+        done(11, extended=True)
+        done(12, timings=False)
+        self.assertEqual([t["timings"]["score_fps"] for t in self.s.history("hd", False)], [5.0, 4.0, 3.0, 2.0, 1.0])
+        self.assertEqual([t["timings"]["score_fps"] for t in self.s.history("hd", False, 2)], [5.0, 4.0])
+        self.assertEqual([t["timings"]["score_fps"] for t in self.s.history("4k", False)], [11.0])
+        self.assertEqual([t["timings"]["score_fps"] for t in self.s.history("hd", True)], [12.0])
+
     def test_reaper_ignores_fresh_and_non_running(self):
         ids = self.add(2)
         self.s.claim("pod-a")
