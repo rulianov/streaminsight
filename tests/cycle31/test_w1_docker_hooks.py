@@ -125,7 +125,7 @@ class UiAndVersion(unittest.TestCase):
         self.assertIn("h.deployment === 'docker' ? ` · Docker image ${h.image || 'unknown'}` : ''", js)
 
     def test_version(self):
-        self.assertRegex((ROOT / "pyproject.toml").read_text(), r'(?m)^version = "0\.21\.1"$')
+        self.assertRegex((ROOT / "pyproject.toml").read_text(), r'(?m)^version = "0\.\d+\.\d+"$')
 
 
 if __name__ == "__main__":

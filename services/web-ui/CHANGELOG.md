@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.9.0
+- Cycle 32. One clear "Upload ..." button per place that opens the file window and starts the upload on selection (TS Analyzer, Picture quality, Import inputs), drop zones, an accessible upload panel (one Pause/Resume button, Retry, Cancel, speed and time left, Open analysis link), interrupted uploads listed after a reload, large-file hints for FTP/SFTP/SMB, no extension filter on media uploads (the server checks the content). Also: group capture trigger toast and 375 px file list fixes (cycle 30). Ships the monolith 0.22.0 static UI.
+
 ## 1.8.0 (cycle 30)
 - Cycle 30. Capture dialog: add companion streams (for example source and encoder output) recorded together with one Start and one Stop, group strip with member rows, TS Analyzer grouping, Open both in Video Inspector, delete group. Hidden until the probe gateway reports group support. Ships the monolith 0.21.0 static UI.
 

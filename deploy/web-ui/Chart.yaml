@@ -2,5 +2,5 @@ apiVersion: v2
 name: web-ui
 description: StreamInsight static UI (monolith static/* at the baseline commit given to prepare-context.sh) on an unprivileged nginx; strangler step for the UI paths
 type: application
-version: 0.2.8
-appVersion: "1.8.0"
+version: 0.2.9
+appVersion: "1.9.0"
