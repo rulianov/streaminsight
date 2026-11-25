@@ -59,6 +59,8 @@ paths:
         1.1.0 body {path, title, reference, description, source?}: replaces the three texts (probe pods). 1.2.0 (additive): a body with any
         other key (role, tags, settings, raw, origin, sha256, sha256_size, sha256_mtime) is a partial update of exactly the given keys
         (media-ingest, inbox watcher, checksums); editable keys use the monolith's clean_media_meta rules; unknown keys are a 400.
+        1.4.0: `origin` must be an object of at most 4096 bytes serialized, or 16384 when origin.kind is "capture" (then origin.group, if present, must be an object);
+        the probe sends the five 1.1.0 keys plus origin, which is a partial update of exactly those keys.
       requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/MetaWrite" } } } }
       responses: { "200": { description: the stored row (1.2.0 partial form - the library row) } }
   /api/library:
@@ -154,6 +156,7 @@ components:
         reference: { type: string }
         description: { type: string }
         source: { type: string, maxLength: 8192, description: "optional (1.1.0); empty or absent keeps the stored value" }
+        origin: { type: object, description: "optional (1.2.0, 1.4.0 raises the limit for kind capture to 16 KiB); see PUT /v1/files/meta" }
 # ---------------------------------------------------------------------------------------------------------------------
 # In-use checker contract (implemented by ts-analysis from cycle 6, by the probe gateway from cycle 12). The catalog calls
 # every URL in CAT_INUSE_URLS before it delegates a delete; a checker that does not answer 200 with this shape gives the
