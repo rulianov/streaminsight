@@ -44,7 +44,9 @@ init:
 
 # --- Service configuration (env, see docs/cycle5-media-catalog.md 2.2) -------------------------------------------------
 config:
-  legacyUrl: ""               # default http://legacy-core.<release namespace>.svc.cluster.local (importer, write-through, delete delegation)
+  # legacyUrl: unset (default) = http://legacy-core.<release namespace>.svc.cluster.local (importer, write-through, delete delegation).
+  # An explicit "" switches legacy off (cycle 16a): no importer, no write-through, DELETE /api/capture unlinks in the catalog.
+  # legacyUrl: ""
   analyzeUrl: http://traefik.kube-system.svc.cluster.local/api/analyze   # via the gateway so it follows the owner of /api/analyze; "" = no analysis after upload
   # Base URLs of in-use checkers (GET <url>/v1/in-use?path=), asked before DELETE /api/capture and DELETE /api/library/file.
   # ts-analysis (cycle 6), probe-gateway (cycle 12) and pq-service (cycle 20: a queued or running comparison uses the file).

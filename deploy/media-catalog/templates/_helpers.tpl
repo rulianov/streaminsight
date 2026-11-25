@@ -13,7 +13,8 @@ app.kubernetes.io/component: api
 {{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}
 {{- end -}}
 {{- define "mc.legacyUrl" -}}
-{{ default (printf "http://legacy-core.%s.svc.cluster.local" .Release.Namespace) .Values.config.legacyUrl }}
+{{- /* unset (null) = the legacy-core Service of the release namespace; "" = legacy off, rendered verbatim */ -}}
+{{ if kindIs "invalid" .Values.config.legacyUrl }}{{ printf "http://legacy-core.%s.svc.cluster.local" .Release.Namespace }}{{ else }}{{ .Values.config.legacyUrl }}{{ end }}
 {{- end -}}
 {{/* container securityContext; no AppArmor override: the catalog starts no subprocesses and sends no signals */}}
 {{- define "mc.containerSecurityContext" -}}
