@@ -103,8 +103,24 @@ def main() -> None:
     except OSError:
         pass
 
+    state: dict[str, Any] = {"value": 0.0, "stage": None}
+
+    def emit() -> None:
+        # "PROGRESS p [stage done total]": an old parser reads only the second token (cycle 28)
+        line = f"PROGRESS {state['value']:.4f}"
+        if state["stage"]:
+            line += " {} {} {}".format(*state["stage"])
+        print(line, file=sys.stderr, flush=True)
+
     def progress(value: float) -> None:
-        print(f"PROGRESS {min(max(value, 0.0), 1.0):.4f}", file=sys.stderr, flush=True)
+        state["value"] = min(max(value, 0.0), 1.0)
+        emit()
+
+    def detail(stage: str, done: int, total: int) -> None:
+        state["stage"] = (stage, int(done), int(total))
+        emit()
+
+    progress.detail = detail  # type: ignore[attr-defined]
 
     try:
         from . import cachectl

@@ -188,6 +188,114 @@ def clean_meta_snapshot(meta: Any) -> dict[str, Any]:
     return clean
 
 
+# Cycle 28 B/C: stages published by the worker ("PROGRESS p stage done total"), timings kept on finished jobs.
+STAGES = ("signatures_reference", "signatures_output", "align", "score", "finalize")
+STAGE_KEYS = ("stage", "stage_started", "frames_done", "frames_total")   # cleared when a run ends
+LIVE_KEYS = STAGE_KEYS + ("attempt", "eta_hint")                          # also cleared by the monolith loop
+HISTORY_JOBS = 20
+HISTORY_MIN = 2
+
+
+def parse_progress(line: str) -> dict[str, Any] | None:
+    """`PROGRESS 0.5315` or `PROGRESS 0.5315 score 3412 6190` -> {"progress", ["stage", "done", "total"]}.
+
+    The 2-token form (old workers) parses to the progress alone; a malformed extension is ignored, not an error.
+    """
+    parts = line.split()
+    if len(parts) < 2 or parts[0] != "PROGRESS":
+        return None
+    try:
+        parsed: dict[str, Any] = {"progress": float(parts[1])}
+    except ValueError:
+        return None
+    if len(parts) >= 5 and parts[2] in STAGES:
+        try:
+            done, total = int(parts[3]), int(parts[4])
+        except ValueError:
+            return parsed
+        if done >= 0 and total >= 0:
+            parsed.update(stage=parts[2], done=done, total=total)
+    return parsed
+
+
+def _median(values: list[float]) -> float:
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def eta_hint(jobs: Any, model: str, extended: bool, threads: int | None, frames: int | None = None,
+             width: int | None = None, height: int | None = None) -> dict[str, Any] | None:
+    """History estimate from the last 20 finished jobs with the same key (model, extended, threads and, when
+    given, scoring size); None when fewer than 2 match. `jobs` are job dicts (any order); only those carrying
+    `timings` count. Result: {"samples", "s_per_frame" (median scoring s/picture), "pre_s" (median seconds before
+    scoring), "tail_s" (median finalize), and "seconds" (total, when `frames` is given)}."""
+    matching = []
+    for job in jobs:
+        t = job.get("timings") if isinstance(job, dict) else None
+        if not isinstance(t, dict) or job.get("status") != "complete":
+            continue
+        if t.get("model") != model or bool(t.get("extended")) != bool(extended):
+            continue
+        if threads is not None and t.get("threads") != threads:
+            continue
+        if (width and t.get("width") != width) or (height and t.get("height") != height):
+            continue
+        if not (isinstance(t.get("score_fps"), (int, float)) and t["score_fps"] > 0):
+            continue
+        matching.append((job.get("finished") or job.get("created") or 0, t))
+    matching = [t for _, t in sorted(matching, key=lambda item: item[0], reverse=True)[:HISTORY_JOBS]]
+    if len(matching) < HISTORY_MIN:
+        return None
+    pre = [sum(t.get(stage) or 0 for stage in STAGES[:3]) for t in matching]
+    tail = [t.get("finalize") or 0 for t in matching]
+    hint = {"samples": len(matching), "s_per_frame": round(_median([1 / t["score_fps"] for t in matching]), 6),
+            "pre_s": round(_median(pre), 1), "tail_s": round(_median(tail), 1)}
+    if frames:
+        hint["seconds"] = round(hint["pre_s"] + hint["s_per_frame"] * frames + hint["tail_s"], 1)
+    return hint
+
+
+def stage_timings(starts: dict[str, float], ended: float) -> dict[str, float]:
+    """Seconds per stage from the time each stage was first seen; a stage ends where the next one starts."""
+    order = sorted(starts.items(), key=lambda item: item[1])
+    seconds = {}
+    for index, (stage, began) in enumerate(order):
+        end = order[index + 1][1] if index + 1 < len(order) else ended
+        seconds[stage] = round(max(end - began, 0.0), 2)
+    return seconds
+
+
+def _note_stage(job: dict[str, Any], starts: dict[str, float], stage: str, done: int, total: int) -> None:
+    if job.get("stage") != stage:
+        now = time.time()
+        starts.setdefault(stage, now)
+        job["stage_started"] = now
+        if stage == "score" and total and isinstance(job.get("eta_hint"), dict):
+            hint = job["eta_hint"]
+            hint["seconds"] = round(hint["pre_s"] + hint["s_per_frame"] * total + hint["tail_s"], 1)
+    job["stage"] = stage
+    if total > 0:
+        job["frames_done"], job["frames_total"] = min(done, total), total
+    else:
+        job.pop("frames_done", None)
+        job.pop("frames_total", None)
+
+def _job_timings(job: dict[str, Any], starts: dict[str, float], result: dict[str, Any]) -> dict[str, Any]:
+    seconds = stage_timings(starts, job["finished"])
+    compare = result.get("compare") or {}
+    frames = int(compare.get("frames") or 0)
+    timings: dict[str, Any] = dict(seconds)
+    if frames and seconds.get("score", 0) > 0:
+        timings["score_fps"] = round(frames / seconds["score"], 3)
+    timings.update(frames=frames, model=job["model"], extended=bool(job.get("extended")),
+                   width=compare.get("width"), height=compare.get("height"),
+                   threads=compare.get("threads"), cpus=os.cpu_count(),
+                   # decode of a signature cache hit takes no time: both stages ended almost at once
+                   cache_hit=all(seconds.get(stage, 0) < 1.0 for stage in STAGES[:2]))
+    return timings
+
+
 class PqJobs:
     def __init__(self, cache_dir: Path, roots: dict[str, Path], threads: int | None = None) -> None:
         self.root = cache_dir / "pq-jobs"
@@ -213,6 +321,8 @@ class PqJobs:
                 continue
             if job.get("status") == "running":
                 job.update(status="queued", progress=0.0)  # interrupted by a restart: run it again
+                for key in LIVE_KEYS:
+                    job.pop(key, None)
                 self._save(job)
             self.jobs[job["id"]] = job
         threading.Thread(target=self._loop, name="pq-jobs", daemon=True).start()
@@ -475,6 +585,12 @@ class PqJobs:
                 job = queued[0] if queued else None
                 if job:
                     job.update(status="running", started=time.time(), progress=0.0)
+                    for key in LIVE_KEYS:
+                        job.pop(key, None)
+                    job["attempt"] = 1
+                    hint = eta_hint(self.jobs.values(), job["model"], bool(job.get("extended")), self.threads)
+                    if hint:
+                        job["eta_hint"] = hint
                     self.current = job["id"]
                     self._save(job)
             if not job:
@@ -484,6 +600,10 @@ class PqJobs:
             self._run(job)
             with self.lock:
                 self.current = None
+                if job["id"] in self.jobs and job["status"] != "running":  # attempt / eta_hint only describe a run in progress
+                    job.pop("attempt", None)
+                    job.pop("eta_hint", None)
+                    self._save(job)
 
     def _run(self, job: dict[str, Any]) -> None:
         output = self.root / f"{job['id']}.result.json"
@@ -509,12 +629,14 @@ class PqJobs:
             timer = threading.Timer(JOB_TIMEOUT_S, self._kill)
             timer.start()
             assert self.process.stderr is not None
+            starts: dict[str, float] = {}
             for line in self.process.stderr:
                 if line.startswith("PROGRESS "):
-                    try:
-                        job["progress"] = float(line.split()[1])
-                    except ValueError:
-                        pass
+                    parsed = parse_progress(line)
+                    if parsed:
+                        job["progress"] = parsed["progress"]
+                        if "stage" in parsed:
+                            _note_stage(job, starts, parsed["stage"], parsed["done"], parsed["total"])
                 elif line.strip():
                     tail.append(line.rstrip())
             code = self.process.wait()
@@ -525,6 +647,8 @@ class PqJobs:
                                              tail[-1] if tail else f"the comparison stopped (exit {code})"))
             result = json.loads(output.read_text())
             job.update(status="complete", progress=1.0, finished=time.time(), summary=_summary_line(result))
+            if starts:
+                job["timings"] = _job_timings(job, starts, result)
         except Exception as exc:
             output.unlink(missing_ok=True)
             if self.stopping.is_set() and not job.get("cancel"):
@@ -533,6 +657,8 @@ class PqJobs:
                 job.update(status="failed", finished=time.time(), error=str(exc))
         finally:
             self.process = None
+            for key in STAGE_KEYS:  # no stale stage on a finished, failed or re-queued job
+                job.pop(key, None)
             with self.lock:
                 if job["id"] in self.jobs:
                     self._save(job)

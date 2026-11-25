@@ -14,6 +14,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable
@@ -27,6 +28,7 @@ METRICS = {"vmaf": "vmaf", "vmaf_neg": "vmaf_neg", "psnr_y": "psnr_y", "psnr_cb"
            "psnr_cr": "psnr_cr", "ssim": "float_ssim", "ms_ssim": "float_ms_ssim"}
 FP_W, FP_H = 48, 27
 REF_BUFFER_BYTES = 384 << 20
+PROGRESS_INTERVAL_S = 2.0   # cycle 28 D: scoring progress is published at most this often
 HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}
 # Matrices that the colorspace filter converts between; 601 variants share one matrix.
 MATRIX_GROUP = {"bt709": "bt709", "smpte170m": "601", "bt470bg": "601", "bt2020nc": "bt2020", "bt2020c": "bt2020"}
@@ -101,11 +103,16 @@ def _decoder(side: dict[str, Any], compare: dict[str, Any] | None, loglevel: str
                        "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"])
 
 
+def _expected_pictures(side: dict[str, Any]) -> float:
+    """Pictures the signature decode is expected to produce (0 when the duration is unknown)."""
+    expected = (side.get("duration") or 0) * (side.get("fps") or 25) * (2 if side["interlaced"] else 1)
+    return min(expected, side["max_seconds"] * (side.get("fps") or 25) * (2 if side["interlaced"] else 1))
+
+
 def signatures(side: dict[str, Any], progress: Callable[[float], None],
                cache_dir: Path | None = None) -> framealign.Signatures:
     """Grey signatures of every decoded picture as scored (field rate for interlaced sources), cached per file."""
-    expected = (side.get("duration") or 0) * (side.get("fps") or 25) * (2 if side["interlaced"] else 1)
-    expected = min(expected, side["max_seconds"] * (side.get("fps") or 25) * (2 if side["interlaced"] else 1))
+    expected = _expected_pictures(side)
     return framealign.signatures(Path(side["path"]), int(side["index"]), mode="pq", scan=side,
                                  max_seconds=side["max_seconds"], cache_dir=cache_dir, progress=progress,
                                  expected=expected or None, map_spec=side.get("map"))
@@ -160,7 +167,7 @@ def _vmaf_filter(model: dict[str, Any], threads: int, log: Path, extended: bool 
 
 def measure(ref: dict[str, Any], dis: dict[str, Any], pairs: list[tuple[int, int]], compare: dict[str, Any],
             model: dict[str, Any], threads: int, work: Path, progress: Callable[[float], None],
-            extended: bool = False) -> dict[str, list]:
+            extended: bool = False, report: Callable[[str, int, int], None] | None = None) -> dict[str, list]:
     """Decode both sides at the comparison size and stream the aligned pairs into libvmaf through FIFOs."""
     width, height, pix = compare["width"], compare["height"], compare["pix_fmt"]
     frame_bytes = width * height * 3 // 2 * (2 if pix.endswith("le") else 1)
@@ -220,6 +227,7 @@ def measure(ref: dict[str, Any], dis: dict[str, Any], pairs: list[tuple[int, int
     limit = max(4, REF_BUFFER_BYTES // frame_bytes)
     ref_read = dis_read = -1
     dis_frame = b""
+    last_report = 0.0
     try:
         for number, (ref_index, dis_index) in enumerate(pairs):
             while dis_read < dis_index:
@@ -232,8 +240,14 @@ def measure(ref: dict[str, Any], dis: dict[str, Any], pairs: list[tuple[int, int
                     cache.popitem(last=False)
             put("output", dis_frame)
             put("reference", cache[ref_index])
-            if number % 25 == 0:
+            now = time.monotonic()
+            if number == 0 or now - last_report >= PROGRESS_INTERVAL_S:  # cycle 28 D: by time, not every 25 pairs
+                last_report = now
                 progress(number / len(pairs))
+                if report:
+                    report("score", number, len(pairs))
+        if report:
+            report("finalize", len(pairs), len(pairs))
         put("output", None)
         put("reference", None)
         for writer in writers:
@@ -359,11 +373,24 @@ def run(params: dict[str, Any], progress: Callable[[float], None]) -> dict[str, 
     dis = _side({**params["output"], "max_seconds": params.get("max_duration_s", MAX_SECONDS)}, "output")
     compare, warnings = compare_settings(ref, dis, model)
     cache_dir = Path(params["cache_dir"]) if params.get("cache_dir") else None
-    ref["sig"] = signatures(ref, lambda v: progress(v * .25), cache_dir)
-    dis["sig"] = signatures(dis, lambda v: progress(.25 + v * .15), cache_dir)
+    # cycle 28 B: the worker's progress callable may carry .detail(stage, done, total); plain callables still work
+    detail = getattr(progress, "detail", None) or (lambda stage, done, total: None)
+
+    def decoding(stage: str, side: dict[str, Any], base: float, span: float) -> Callable[[float], None]:
+        total = int(_expected_pictures(side))
+        detail(stage, 0, total)
+
+        def update(v: float) -> None:
+            detail(stage, int(min(max(v, 0.0), 1.0) * total), total)
+            progress(base + v * span)
+        return update
+
+    ref["sig"] = signatures(ref, decoding("signatures_reference", ref, 0, .25), cache_dir)
+    dis["sig"] = signatures(dis, decoding("signatures_output", dis, .25, .15), cache_dir)
     ref["times"], dis["times"] = ref["sig"].times, dis["sig"].times
     ref["rate"], dis["rate"] = ref["sig"].rate, dis["sig"].rate
     anchors = [(int(a["output_frame"]), int(a["reference_frame"])) for a in params.get("anchors") or []]
+    detail("align", 0, 0)
     alignment = align(ref, dis, params.get("manual_offset_s"), anchors or None,
                       bool(params.get("allow_rate_conversion")))
     compare["rate"] = alignment["rate"]
@@ -395,9 +422,10 @@ def run(params: dict[str, Any], progress: Callable[[float], None]) -> dict[str, 
     if alignment.get("low_pairs"):
         warnings.append(f"{alignment['low_pairs']} picture pair(s) match with low confidence (similarity < 0.8); "
                         "they are scored and marked in the chart")
+    detail("score", 0, len(kept))
     with tempfile.TemporaryDirectory(dir=params.get("work_dir")) as work:
         scores = measure(ref, dis, kept, compare, model, threads, Path(work), lambda v: progress(.45 + v * .55),
-                         extended)
+                         extended, detail if getattr(progress, "detail", None) else None)
     # Monotonic timelines (PTS resets rebased), absolute pts_time and field numbers per pair.
     dis_times = dis["times"] - dis["times"][0]
     ref_times = ref["times"] - ref["times"][0]
