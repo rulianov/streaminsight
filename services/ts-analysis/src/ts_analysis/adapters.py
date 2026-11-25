@@ -32,7 +32,23 @@ class MetaCache:
             return self.fetch()
         with urllib.request.urlopen(self.files_url, timeout=self.timeout) as resp:
             data = json.loads(resp.read())
-        return {item["path"]: item.get("meta") for item in data.get("files", []) if item.get("meta")}
+        found = {item["path"]: item.get("meta") for item in data.get("files", []) if item.get("meta")}
+        # Cycle 29: the monolith keeps the details of PQ files in the same table as capture details, so an analysis of a PQ reference or
+        # output carries its title and description. /api/files does not list the pq/ roots; the library does (any error: as before).
+        library = self.library_url()
+        if library:
+            try:
+                with urllib.request.urlopen(library, timeout=self.timeout) as resp:
+                    for item in json.loads(resp.read()).get("files", []):
+                        if item.get("meta") and item.get("path") not in found:
+                            found[item["path"]] = item["meta"]
+            except Exception:  # noqa: BLE001  old catalog without /api/library, outage: the capture stays null as before
+                pass
+        return found
+
+    def library_url(self) -> str:
+        suffix = "/api/files"
+        return self.files_url[: -len(suffix)] + "/api/library?kind=all" if self.files_url.endswith(suffix) else ""
 
     def get(self) -> dict[str, Any]:
         with self.lock:

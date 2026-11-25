@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.2 (cycle 29)
+- An analysis of a PQ reference or output now carries the title and description saved under Picture quality (`capture` from the library: `/api/files` does not list the pq/ roots). Captures and uploads keep the `/api/files` details unchanged; an old catalog without `/api/library` behaves as before.
+
 ## 1.4.1 (cycle 27)
 - `POST /api/analyze` and `POST /v1/analyses` recognise MPEG-TS by content (`streamscope.tsdetect.is_mpegts` from the baseline), whatever
   the file extension, and refuse anything else with 400 `{"error": "Transport analysis needs an MPEG-TS file (a transport stream with
