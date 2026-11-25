@@ -278,3 +278,15 @@ Monolith 0.21.1 (cycle 30 core 0.21.0 + cycle 31 Docker hooks). Images (ECR, imm
 | web-ui 1.8.0 (chart 0.2.8) | `1.8.0-d9634f7` | sha256:5b0bbce92eb719b4ff9f4d3e1cc895fdf8b223139069af06ff99480529312430 |
 
 Deploy order media-catalog, probe-worker, probe-gateway, web-ui. Probes are bare pods owned by source-controller: after the probe-worker upgrade set source-controller `probeImage` to the new tag (si-release.sh does this from `TAG_probe_worker`); upgrading restarts all probe pods (about 95 s paced). Upgrade the monolith of production 192.0.2.159 separately (not part of this cycle). Known limitation: `origin.group.clock_offset_ms` is stored as 0.0 (the gateway does not pass it to the probe).
+
+## Release 1.8 (cycle 32: upload redesign, cycle 30 fixes; deployed on the lab cluster 2026-11-26)
+
+Monolith 0.22.0. Images (ECR, Kaniko from a clean checkout of 3016799):
+
+| Service | Tag | Digest |
+|---|---|---|
+| media-catalog 1.5.0 (chart 0.3.4) | `1.5.0-ae0f650` | sha256:63ab870183554c0b416d459317f33cf5e4b33632da2c5e4ad6f716787b962f76 |
+| probe-gateway 1.4.1 (chart 0.3.2) | `1.4.1-1ba9971` | sha256:4e96872cafb150c6922b6164301ed43364623c8495fc36390a015e5b4f666947 |
+| web-ui 1.9.0 (chart 0.2.9) | `1.9.0-ae0f650` | sha256:8cc0e6ca947f3be8bfb67d043f9115d612e12d9bd051e9496131d913a66c19a9 |
+
+Fix found in the deploy test: media-catalog `config.analyzeUrl` defaulted to the Traefik service URL, which returns 404 without a Host header, so no analysis started after an upload. The chart default is now `http://ts-analysis-api.streaminsight-ingest.svc.cluster.local/api/analyze` (chart 0.3.4, helm revision 6). Note: `/api/files` stays an extension-based legacy listing; the UI lists files from `/api/library` (content based).

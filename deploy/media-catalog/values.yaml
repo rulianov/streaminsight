@@ -47,7 +47,7 @@ config:
   # legacyUrl: unset (default) = http://legacy-core.<release namespace>.svc.cluster.local (importer, write-through, delete delegation).
   # An explicit "" switches legacy off (cycle 16a): no importer, no write-through, DELETE /api/capture unlinks in the catalog.
   # legacyUrl: ""
-  analyzeUrl: http://traefik.kube-system.svc.cluster.local/api/analyze   # via the gateway so it follows the owner of /api/analyze; "" = no analysis after upload
+  analyzeUrl: http://ts-analysis-api.streaminsight-ingest.svc.cluster.local/api/analyze   # the ts-analysis service directly (the gateway URL without a Host header returns 404); "" = no analysis after upload
   # Base URLs of in-use checkers (GET <url>/v1/in-use?path=), asked before DELETE /api/capture and DELETE /api/library/file.
   # ts-analysis (cycle 6), probe-gateway (cycle 12) and pq-service (cycle 20: a queued or running comparison uses the file).
   # A listed checker that does not answer makes the delete a 503: remove a URL here BEFORE uninstalling or rolling back its owner
