@@ -30,9 +30,43 @@
       "srt_report": {"args": {}, "timeout_s": 10, "note": "internal /v1/probe only"},
       "clear_history": {"args": {}, "timeout_s": 10, "result": {"deleted": "object of per-table counts"}},
       "in_use": {"args": {"path": {"type": "string"}}, "timeout_s": 2},
-      "state": {"args": {}, "timeout_s": 2}
+      "state": {"args": {}, "timeout_s": 2},
+      "group_start": {
+        "args": {"spec": {"type": "object", "description": "member spec of streamscope.capturegroup.plan (start_at, duration_s, include_buffer, analyze, pre_s, name_suffix, group, meta, source)"}},
+        "timeout_s": 70,
+        "result": "the worker's recording state (flat) + probe_time; the probe subscribes to si.v1.capture.group.<gid>.*"
+      },
+      "group_stop": {
+        "args": {"stop_at": {"type": ["number", "null"], "description": "epoch seconds: record packets with stamp < stop_at"}, "reason": {"type": ["string", "null"]}, "delete": {"type": "boolean", "description": "rollback of a failed start: delete the file"}, "group_id": {"type": ["string", "null"], "description": "404 `no running group <id>` unless this member records that group"}},
+        "timeout_s": 70,
+        "result": "the worker's stop result (flat: path, bytes, reason, analysis_id ...) + probe_time. Stops THIS member only; the whole group is the `.stop` request in group_subjects"
+      },
+      "group_buffer": {
+        "args": {"spec": {"type": "object", "description": "member spec: since, until, name_suffix, group, meta, source, analyze"}},
+        "timeout_s": 70,
+        "result": {"path": "string", "name": "string", "analysis_id": ["integer", "null"], "probe_time": "number"}
+      },
+      "group_arm": {
+        "args": {"spec": {"type": "object", "description": "member spec: trigger (worker trigger spec), group, meta, source_tail"}},
+        "timeout_s": 10,
+        "result": {"trigger": "the armed trigger state or null", "probe_time": "number"}
+      },
+      "group_disarm": {
+        "args": {"group_id": {"type": ["string", "null"], "description": "only disarm when the armed trigger belongs to this group"}},
+        "timeout_s": 10,
+        "result": {"trigger": "the remaining trigger state (null when disarmed)", "probe_time": "number"}
+      }
+    },
+    "group_subjects": {
+      "note": "core NATS only (never JetStream; never add si.v1.capture.group.> to a stream). A member subscribes to si.v1.capture.group.<gid>.* when group_start/group_arm succeeds and keeps answering for 60 s after it ended. The `member` of every message is the sender's source id; a probe ignores its own echo.",
+      "si.v1.capture.group.<gid>.stop": {"kind": "request", "from": "probe-gateway", "payload": {"t1": "epoch seconds (preferred) | margin_s: seconds from receipt"}, "reply": "{ok:true,result:{stream_id,index,size,label,state: stopped|idle|ended,result: stop result or last_recording or null,error?,probe_time}}; a member that does not belong answers nothing"},
+      "si.v1.capture.group.<gid>.disarm": {"kind": "request", "from": "probe-gateway", "payload": {}, "reply": "same row, state: disarmed|idle|ended; a recording started by a fired trigger keeps running"},
+      "si.v1.capture.group.<gid>.fired": {"kind": "publish", "from": "a watching member", "payload": {"member": "source id", "index": 0, "by": "source id", "T": "epoch seconds", "reason": "string", "pre_s": 0, "post_s": 0, "rearm": false}},
+      "si.v1.capture.group.<gid>.ended": {"kind": "publish", "from": "a member", "payload": {"member": "source id", "index": 0, "reason": "string", "early": false, "final": true}, "note": "early = ended on its own account (write error, disk, restart ...): the other members apply on_member_stop"},
+      "si.v1.capture.group.<gid>.alive": {"kind": "publish", "from": "each member every 5 s while recording or armed", "payload": {"member": "source id", "index": 0, "state": "recording|armed"}, "note": "no heartbeat for 20 s = the sibling ended early (\"stopped responding\")"}
     },
     "error_mapping": {
+      "group verb answered 404 unknown probe command": "HTTP 400 <input name> runs an older probe that cannot record in a group; update probe-worker (probe-gateway; rolls back the members already started)",
       "no responders (server status 503)": "HTTP 400 receiver is starting or restarting; retry shortly",
       "timeout": "HTTP 400 receiver command timed out",
       "NATS unreachable": "HTTP 503 probe command bus is unavailable; try again",
