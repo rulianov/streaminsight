@@ -313,7 +313,6 @@ class SubmitTests(ApiBase):
             (pq / folder).mkdir(parents=True)
         ok = [write_ts(pq / f / "clip.ts") for f in ("references", "outputs", "inbox")]
         (pq / "references" / "clip.mxf").write_bytes(b"x")
-        ok.append(pq / "references" / "clip.mxf")
         bad = [pq / "other" / "clip.ts", pq / "references" / "notes.txt"]
         for path in bad:
             path.write_bytes(b"x")
@@ -329,6 +328,28 @@ class SubmitTests(ApiBase):
                 MonitorManager.resolve_media(legacy, path)
             self.assertEqual(str(cm.exception), "path is outside the configured media directories")
             self.assertEqual(self.j("POST", "/api/analyze", {"path": str(path)})[:2], (400, {"error": str(cm.exception)}))
+
+    def test_post_analyze_refuses_non_ts_files_with_the_monolith_text(self):
+        """Cycle 27: a resolvable video that is not MPEG-TS is a 400 with the text of the monolith's analyze_async; nothing is queued."""
+        from ts_analysis.api import NOT_TS_REASON
+        self.assertEqual(NOT_TS_REASON, "Transport analysis needs an MPEG-TS file (.ts, .m2ts, .mts, .mpg, .mpeg, .trp)")
+        pq = self.tmp / "pq"
+        (pq / "references").mkdir(parents=True)
+        (pq / "outputs").mkdir(parents=True)
+        refused = []
+        for folder, name in (("references", "clip.mxf"), ("outputs", "clip.mp4"), ("references", "clip.mov"), ("outputs", "CLIP.MKV")):
+            (pq / folder / name).write_bytes(b"x")
+            refused.append(pq / folder / name)
+        (self.tmp / "captures" / "movie.mp4").write_bytes(b"x")
+        refused.append(self.tmp / "captures" / "movie.mp4")
+        before = self.store.active_count()
+        for path in refused:
+            for route in ("/api/analyze", "/v1/analyses"):
+                self.assertEqual(self.j("POST", route, {"path": str(path)})[:2], (400, {"error": NOT_TS_REASON}), (route, path))
+        self.assertEqual(self.store.active_count(), before)
+        # accepted types keep working, in upper case and from pq/ too
+        for folder, name in (("outputs", "CLIP.TS"), ("references", "a.m2ts"), ("references", "b.trp")):
+            self.assertEqual(self.j("POST", "/api/analyze", {"path": str(write_ts(pq / folder / name))})[0], 202, name)
 
     def test_v1_post_returns_id(self):
         s, body, _ = self.j("POST", "/v1/analyses", {"path": str(self.ts)})

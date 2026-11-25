@@ -12,7 +12,7 @@ paths:
       requestBody: {content: {application/json: {schema: {type: object, required: [path], properties: {path: {type: string}}}}}}
       responses:
         "202": {description: queued, content: {application/json: {schema: {type: object, properties: {analysis_id: {type: integer}}}}}}
-        "400": {description: "{error}: 'path' | path is outside the configured media directories | file does not exist | request body too large"}
+        "400": {description: "{error}: 'path' | path is outside the configured media directories | file does not exist | request body too large | Transport analysis needs an MPEG-TS file (.ts, .m2ts, .mts, .mpg, .mpeg, .trp) (cycle 27, any other file type)"}
         "503": {description: database unavailable}
   /api/analyses:
     get:

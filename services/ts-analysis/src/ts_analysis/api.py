@@ -30,6 +30,9 @@ SERVED_BY = "ts-analysis"
 IN_USE_REASON = "wait for the running analysis to finish before deleting this capture"
 PRUNE_EVERY_S = 3600
 OWNER_TIMEOUT_S = 10.0
+# Cycle 27: same refusal (status and text) as the monolith's analyze_async; service-local, no baseline dependency.
+TS_EXTENSIONS = (".ts", ".mpg", ".mpeg", ".m2ts", ".mts", ".trp")
+NOT_TS_REASON = "Transport analysis needs an MPEG-TS file (.ts, .m2ts, .mts, .mpg, .mpeg, .trp)"
 
 
 class OwnerUnavailable(Exception):
@@ -241,6 +244,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
 
         def _submit(self, value: Any) -> int:
             file_path = ctx.files.resolve_media(value)       # unchanged legacy resolve (analyze_async)
+            if file_path.suffix.lower() not in TS_EXTENSIONS:
+                raise ValueError(NOT_TS_REASON)             # cycle 27: 400, as analyze_async
             return ctx.store.create(str(file_path))
 
         # ------------------------------------------------------------------ DELETE
