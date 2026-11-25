@@ -28,6 +28,13 @@ def md(**kw: str) -> str:
     return ", ".join(f"{k} {b64(v)}" for k, v in kw.items())
 
 
+def ts_data(size: int, seed: int = 1) -> bytes:
+    """A transport-stream-looking body (0x47 every 188 bytes, 1.5.0 content check) with pseudo-random payload."""
+    import random
+    rnd = random.Random(seed)
+    return b"".join(b"\x47" + rnd.randbytes(187) for _ in range(size // 188 + 1))[:size]
+
+
 class TusBase(PgCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="cat-tus-")).resolve()
@@ -108,7 +115,7 @@ class CreationAndHeadTest(TusBase):
     def test_create_validation(self):
         cases = [
             (dict(length="5000", meta=md(filename=".h.ts")), 400, "unsupported capture file name"),
-            (dict(length="5000", meta=md(filename="a.mp4")), 400, "unsupported capture file name"),
+            (dict(length="5000", meta=md(filename="a.txt")), 400, "\u201ca.txt\u201d is not a video file"),     # 1.5.0: content decides
             (dict(length="5000", meta=md(filename="")), 400, "unsupported capture file name"),
             (dict(length="0", meta=md(filename="a.ts")), 400, "invalid upload size"),
             (dict(length="-4", meta=md(filename="a.ts")), 400, "invalid upload size"),
@@ -157,7 +164,7 @@ class CreationAndHeadTest(TusBase):
 
 class PatchTest(TusBase):
     def test_full_upload_in_chunks_is_atomic_and_complete(self):
-        data = os.urandom(3000)
+        data = ts_data(3000)
         uid = self.new_upload(len(data), title="Up title", reference="R9", description="desc")
         status, headers, _ = self.patch(uid, 0, data[:1000])
         self.assertEqual((status, headers["upload-offset"]), (204, "1000"))
@@ -242,7 +249,8 @@ class PatchTest(TusBase):
         other = Service(self.tmp, self.store, {"POD_NAME": "pod-b"})
         self.extra.append(other)
         uid = self.new_upload(2000)
-        s = self.raw_patch(self.svc, uid, 0, 1000, b"a" * 100)                         # pod-a is mid-PATCH
+        data = ts_data(2000)
+        s = self.raw_patch(self.svc, uid, 0, 1000, data[:100])                         # pod-a is mid-PATCH
         self.assertTrue(wait_for(lambda: self.row(uid)["lease_owner"] is not None))
         self.assertTrue(self.row(uid)["lease_owner"].startswith("pod-a:"))
         status, headers, _ = self.patch(uid, 0, b"b" * 10, svc=other)
@@ -251,9 +259,9 @@ class PatchTest(TusBase):
         self.assertTrue(wait_for(lambda: self.row(uid)["lease_owner"] is None))
         self.assertEqual(self.head(uid, svc=other)[1]["upload-offset"], "100")
         self.assertEqual(self.row(uid)["offset"], 100)
-        status, headers, _ = self.patch(uid, 100, b"c" * 1900, svc=other)               # the other replica resumes and finishes
+        status, headers, _ = self.patch(uid, 100, data[100:], svc=other)               # the other replica resumes and finishes
         self.assertEqual((status, headers["upload-offset"]), (204, "2000"))
-        self.assertEqual((self.svc.uploads / "clip.ts").read_bytes(), b"a" * 100 + b"c" * 1900)
+        self.assertEqual((self.svc.uploads / "clip.ts").read_bytes(), data)
 
     def test_short_body_keeps_what_was_written(self):
         uid = self.new_upload(5000)
@@ -267,10 +275,11 @@ class PatchTest(TusBase):
     def test_drain_over_stops_a_running_patch_at_a_chunk_boundary(self):
         mib = 1 << 20
         uid = self.new_upload(3 * mib)
-        s = self.raw_patch(self.svc, uid, 0, 3 * mib, b"\x00" * mib + b"\x01")
+        data = ts_data(3 * mib)
+        s = self.raw_patch(self.svc, uid, 0, 3 * mib, data[:mib + 1])
         time.sleep(0.3)
         self.svc.app.tus.abort.set()                                                    # SIGTERM drain time is over
-        s.sendall(b"\x01" * (mib - 1))
+        s.sendall(data[mib + 1:2 * mib])
         s.settimeout(10)
         data = s.recv(4096).decode()
         s.close()
@@ -297,6 +306,106 @@ class PatchTest(TusBase):
         self.assertEqual(self.row(uid)["status"], "complete")
         self.assertEqual((self.svc.uploads / "late.ts").read_bytes(), data)
         self.assertFalse((self.svc.mount / ".staging" / f"{uid}.part").exists())
+
+
+MP4_HEAD = b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41" + b"\x00" * 4000
+NOT_VIDEO = ("Picture quality needs a video file (MXF, MOV, MP4, MKV, AVI, Y4M, WebM, IVF, OBU, raw H.264/HEVC/VVC) "
+             "or an MPEG transport stream")
+
+
+class ContentCheckTest(TusBase):
+    """1.5.0 (cycle 32 WP2): content decides; same rules and texts as the monolith (tests/cycle32/test_upload_content.py)."""
+
+    def staged(self):
+        return list((self.svc.mount / ".staging").iterdir())
+
+    def test_options_announces_the_content_check(self):
+        _, headers, _ = self.svc.req("OPTIONS", "/v1/uploads")
+        self.assertEqual(headers["x-si-content-check"], "ts-head")
+
+    def test_non_media_names_are_refused_at_creation(self):
+        for target in ("uploads", "pq-references"):
+            for name in ("notes.txt", "A.JSON", "dir/x.csv"):
+                status, _, body = self.create(5000, filename=name, target=target)
+                shown = name.rsplit("/", 1)[-1]
+                self.assertEqual((status, json.loads(body)["error"]), (400, f"\u201c{shown}\u201d is not a video file"), (target, name))
+        self.assertEqual(self.staged(), [])
+
+    def test_mp4_named_ts_is_refused_after_the_first_2_kb(self):
+        uid = self.new_upload(100_000)
+        status, headers, body = self.patch(uid, 0, MP4_HEAD)
+        self.assertEqual(status, 415)
+        self.assertEqual(headers["connection"], "close")
+        self.assertIn("Transport analysis needs an MPEG-TS file", json.loads(body)["error"])
+        self.assertEqual(self.staged(), [])                                             # part deleted
+        row = self.row(uid)
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("MPEG-TS", row["error"])
+        self.assertEqual(self.head(uid)[0], 410)
+        self.assertFalse((self.svc.uploads / "clip.ts").exists())
+
+    def test_ts_content_with_any_name_is_stored_and_analysed(self):
+        for name in ("dump.bin", "rec.tp", "noext", "x.m2t"):
+            data = ts_data(5000)
+            uid = self.new_upload(len(data), filename=name)
+            status, headers, _ = self.patch(uid, 0, data)
+            self.assertEqual((status, headers["x-si-analysis-id"]), (204, "42"), name)
+            self.assertEqual((self.svc.uploads / name).read_bytes(), data)
+
+    def test_the_check_waits_for_the_first_2_kb(self):
+        data = ts_data(10_000)
+        uid = self.new_upload(len(data), filename="a.bin")
+        self.assertEqual(self.patch(uid, 0, data[:1000])[0], 204)                       # too early to judge
+        self.assertEqual(self.row(uid)["status"], "receiving")
+        self.assertEqual(self.patch(uid, 1000, data[1000:])[0], 204)
+        bad = MP4_HEAD + b"\x00" * 6000
+        uid = self.new_upload(len(bad), filename="b.ts")
+        self.assertEqual(self.patch(uid, 0, bad[:1000])[0], 204)
+        status, _, body = self.patch(uid, 1000, bad[1000:3000])                         # 2 KB reached: refused
+        self.assertEqual(status, 415)
+        self.assertEqual(self.row(uid)["status"], "failed")
+
+    def test_small_files_use_the_extension_fallback(self):
+        uid = self.new_upload(300, filename="s.ts")
+        self.assertEqual(self.patch(uid, 0, b"\x47" * 300)[0], 204)
+        uid = self.new_upload(300, filename="s.bin")
+        status, _, body = self.patch(uid, 0, b"\x47" * 300)
+        self.assertEqual(status, 415)
+        uid = self.new_upload(300, filename="s.tp")                                     # TS_EXTENSIONS, not an upload extension
+        self.assertEqual(self.patch(uid, 0, b"\x00" * 300)[0], 204)
+
+    def test_pq_video_extensions_are_not_checked(self):
+        uid = self.new_upload(len(MP4_HEAD), filename="m.mxf", target="pq-references")
+        self.assertEqual(self.patch(uid, 0, MP4_HEAD)[0], 204)
+
+    def test_pq_other_extensions_need_a_transport_stream(self):
+        data = ts_data(5000)
+        uid = self.new_upload(len(data), filename="dump.bin", target="pq-outputs")
+        self.assertEqual(self.patch(uid, 0, data)[0], 204)
+        uid = self.new_upload(len(MP4_HEAD), filename="junk.bin", target="pq-outputs")
+        status, _, body = self.patch(uid, 0, MP4_HEAD)
+        self.assertEqual((status, json.loads(body)["error"]), (415, NOT_VIDEO))
+        self.assertEqual(self.row(uid)["status"], "failed")
+
+    def test_texts_and_decisions_equal_the_monolith(self):
+        from streamscope import uploads as mono
+        from streamscope.tsdetect import NOT_TS_MESSAGE
+        self.assertEqual(NOT_VIDEO, mono.PQ_NOT_VIDEO_MESSAGE)
+        self.assertEqual(mono.CONTENT_CHECK, "ts-head")
+        heads = {"ts": ts_data(2048), "bdav": b"".join(b"\x00" * 4 + b"\x47" + b"\x01" * 187 for _ in range(11))[:2048],
+                 "mp4": MP4_HEAD[:2048], "zeros": b"\x00" * 2048, "short-ts": b"\x47" * 300}
+        for target in ("uploads", "pq-references", "pq-outputs", "pq-inbox"):
+            for name in ("a.ts", "a.bin", "a.mxf", "a.tp", "noext"):
+                for label, head in heads.items():
+                    expected = mono.check_upload_head(target, name, head)
+                    got = None
+                    if expected is not None:
+                        uid = self.new_upload(len(head) + 100, filename=name, target=target)
+                        status, _, body = self.patch(uid, 0, head + b"\x00" * 100)
+                        self.assertEqual(status, 415, (target, name, label))
+                        got = json.loads(body)["error"]
+                    self.assertEqual(got, expected, (target, name, label))
+                    self.assertIn(expected, (None, NOT_TS_MESSAGE, NOT_VIDEO))
 
 
 class TerminationAndExpiryTest(TusBase):

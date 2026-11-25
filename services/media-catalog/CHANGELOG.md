@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0 (cycle 32 WP2)
+- Content decides for uploads (design docs/cycle32-upload-ux.md section 5, same rule as cycle 27 `tsdetect`). Creation: any plain file name is accepted; known non-media extensions (`.txt`, `.json`, `.csv`, ...) are refused with 400 "“x.txt” is not a video file". PATCH: when the first 2 KB (or the whole file when smaller, judged by extension then) have arrived, `streamscope.uploads.check_upload_head` decides: target `uploads` must be an MPEG transport stream (whatever the extension), the `pq-*` targets keep video extensions unchecked and need a transport stream for any other name. Otherwise 415 `{error}` + `Connection: close`, the upload is failed and the part file deleted.
+- `OPTIONS /v1/uploads` adds `X-SI-Content-Check: ts-head` (additive; `X-SI-Targets`, `Tus-Max-Size`, 413, 507, 409 unchanged). No schema change.
+- Needs a streamscope baseline that contains `check_upload_head` and `non_media_message` (monolith 0.22.0): move `BASELINE` in `prepare-context.sh` (done by the release step). Rollback to 1.4.0 is safe.
+
 ## 1.4.0 (cycle 30)
 - `PUT /v1/files/meta`: an `origin` with `kind == "capture"` (member of a capture group, design docs/cycle30-multi-capture.md 4.3) may be up to 16 KiB serialized (other origins keep the 4096-byte limit) and, when it has a `group`, that must be an object. Written through the extended partial upsert (`update_media_meta`), never through the identity-pinned `set_capture_meta`; round trips through `GET /v1/files/meta`, `/api/files` and `/api/library`. The 1.1.0 body (no `origin`) is unchanged.
 

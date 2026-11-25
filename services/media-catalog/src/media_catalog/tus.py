@@ -29,7 +29,8 @@ from typing import Any
 from streamscope.library import INBOX_FOLDERS
 from streamscope.monitor import MonitorManager, clean_media_meta
 from streamscope.pq_jobs import VIDEO_EXTENSIONS
-from streamscope.uploads import Checksums, NameClash, NoSpace, Target, check_space, finalize_file, fmt_bytes, safe_name
+from streamscope.uploads import (CONTENT_CHECK, HEAD_BYTES, Checksums, NameClash, NoSpace, Target, check_space,
+                                 check_upload_head, finalize_file, fmt_bytes, non_media_message, safe_name)
 
 from .adapters import UPLOADED_SOURCE, Catalog
 from .config import Config
@@ -228,7 +229,8 @@ class TusService:
     def options(self) -> Reply:
         return Reply(204, {"Tus-Version": TUS_VERSION, "Tus-Extension": TUS_EXTENSIONS,
                            "Tus-Max-Size": str(self.max_size),
-                           "X-SI-Targets": ",".join(f"{t.id}={t.max_bytes}" for t in self.targets.values())})
+                           "X-SI-Targets": ",".join(f"{t.id}={t.max_bytes}" for t in self.targets.values()),
+                           "X-SI-Content-Check": CONTENT_CHECK})      # cycle 32 WP2: the server checks content
 
     def create(self, headers: Any) -> Reply:
         if headers.get("Upload-Defer-Length") is not None:
@@ -240,9 +242,14 @@ class TusService:
         target = self.targets.get(meta.get("target") or "uploads")
         if target is None:
             raise TusError(400, f"target must be one of: {', '.join(self.targets)}")
+        # 1.5.0 (cycle 32): content decides, not the extension. Known non-media extensions are refused here with a readable
+        # text; any other plain name is accepted and the first 2 KB are checked by `check_upload_head` in PATCH.
+        message = non_media_message(meta.get("filename"))
+        if message:
+            raise TusError(400, message)
         try:
             # 1.1.0 compatibility: a missing filename key means capture.ts for the legacy target (the monolith refuses it).
-            name = safe_name(meta.get("filename", "capture.ts" if target.id == "uploads" else ""), target.extensions)
+            name = safe_name(meta.get("filename", "capture.ts" if target.id == "uploads" else ""), ("",))
         except ValueError as exc:
             raise TusError(400, "unsupported capture file name" if target.id == "uploads" else str(exc))
         try:
@@ -414,6 +421,11 @@ class TusService:
                 self.store.release_lease(upload_id, token)
                 log("tus.write_error", level="error", id=upload_id, error=str(exc)[:200])
                 raise TusError(500, f"upload write failed: {exc}", close=True)
+        message = self._head_check(row, request_offset, stored)
+        if message:                                              # cycle 32: not what the target needs: end it now
+            self.store.set_failed(upload_id, message)
+            self._unlink_part(upload_id)
+            raise TusError(415, message, close=True)
         if lost or not self.store.commit_offset(upload_id, token, stored, self.cfg.upload_expiry_s):
             raise TusError(423, "the upload lease was lost", {"Retry-After": "5", "Upload-Offset": str(stored)}, close=True)
         if room_error is not None:
@@ -431,6 +443,19 @@ class TusService:
         row = self.store.get_upload(upload_id)
         headers["Upload-Expires"] = self._expires_header(row)
         return Reply(204, headers, close=close)
+
+    def _head_check(self, row: dict[str, Any], request_offset: int, stored: int) -> str | None:
+        """The 415 text when the first 2 KB (or the whole file when smaller) have arrived and are not what the target
+        needs (`streamscope.uploads.check_upload_head`, shared with the monolith), else None."""
+        need = min(HEAD_BYTES, row["length"])
+        if request_offset >= need or stored < need:
+            return None                                          # decided by an earlier PATCH, or not enough bytes yet
+        try:
+            with open(self.part_path(row["id"]), "rb") as handle:
+                head = handle.read(need)
+        except OSError:
+            return None
+        return check_upload_head(row.get("target_id") or "uploads", row["filename"], head)
 
     # ------------------------------------------------------------------ finishing
     def finalise_if_ready(self, row: dict[str, Any]) -> dict[str, Any] | None:
