@@ -20,7 +20,7 @@ RUN pip install --no-cache-dir -c constraints.txt . \
 USER 10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM
-LABEL org.opencontainers.image.title="pq-service" streaminsight.baseline="59a07b5"
+LABEL org.opencontainers.image.title="pq-service" streaminsight.baseline="c9f48f5"
 ENV XDG_CACHE_HOME=/tmp
 ENTRYPOINT ["python", "-m", "pq_service"]
 CMD ["api"]

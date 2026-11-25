@@ -3,7 +3,7 @@
 # (never from the working tree; ./src is only read via `git archive`), the adapter from services/pq-service.
 # Usage: services/pq-service/prepare-context.sh [OUT_DIR]   (default: build-context/pq-service)
 set -euo pipefail
-BASELINE="${BASELINE:-59a07b5}"
+BASELINE="${BASELINE:-c9f48f5}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SVC="$ROOT/services/pq-service"
 OUT="${1:-$ROOT/build-context/pq-service}"
