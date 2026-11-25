@@ -290,3 +290,5 @@ Monolith 0.22.0. Images (ECR, Kaniko from a clean checkout of 3016799):
 | web-ui 1.9.0 (chart 0.2.9) | `1.9.0-ae0f650` | sha256:8cc0e6ca947f3be8bfb67d043f9115d612e12d9bd051e9496131d913a66c19a9 |
 
 Fix found in the deploy test: media-catalog `config.analyzeUrl` defaulted to the Traefik service URL, which returns 404 without a Host header, so no analysis started after an upload. The chart default is now `http://ts-analysis-api.streaminsight-ingest.svc.cluster.local/api/analyze` (chart 0.3.4, helm revision 6). Note: `/api/files` stays an extension-based legacy listing; the UI lists files from `/api/library` (content based).
+
+Release 1.8 follow-up (2026-11-26): web-ui 1.9.1 (chart 0.2.10, monolith 0.22.1 static UI), `1.9.1-c689345`, digest sha256:d43331639190bf6020661bae221498613cab55f527c5c1a6c1d98debea91a5d9; helm revision 6 (rollback: `helm rollback web-ui 5 -n streaminsight-staging`). 375 px overflow fixed on TS Analyzer; clearer non-TS upload choice; master/encode help line; "Resuming..." label.
