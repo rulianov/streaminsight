@@ -8239,7 +8239,7 @@ async function loadHealth() {
     }
     $('#health-error').textContent = '';
     $('#health-host').textContent =
-      `${h.hostname} · ${h.platform} · StreamInsight ${h.version}${h.server_time_zone ? ` · server zone ${h.server_time_zone}` : ''}`;
+      `${h.hostname} · ${h.platform} · StreamInsight ${h.version}${h.deployment === 'docker' ? ` · Docker image ${h.image || 'unknown'}` : ''}${h.server_time_zone ? ` · server zone ${h.server_time_zone}` : ''}`;
     noteServerZone(h.server_time_zone);
     $('#health-updated').textContent = `Sample ${fmtTime(h.at)}`;
     const stat = (label, value, sub) =>

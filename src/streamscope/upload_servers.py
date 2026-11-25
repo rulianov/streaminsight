@@ -239,8 +239,8 @@ class UploadServers:
                            "max_accounts": (policy or FALLBACK_POLICY).get("max_accounts", 8),
                            "allowed_networks_max": (policy or FALLBACK_POLICY).get("allowed_networks_max", []),
                            "inbox": (policy or {}).get("inbox", "")},
-                "install_command": "sudo packaging/upload-servers/install.sh --protocols sftp,ftp,smb,nfs "
-                                   f"--inbox {self.inbox}"}
+                "install_command": os.environ.get("STREAMSCOPE_UPLOAD_HELPER_INSTALL")  # cycle 31 C4
+                or ("sudo packaging/upload-servers/install.sh --protocols sftp,ftp,smb,nfs " f"--inbox {self.inbox}")}
 
     def _effective_policy(self) -> dict[str, Any]:
         policy = self.policy()

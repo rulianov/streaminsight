@@ -236,9 +236,19 @@ class StorageScanner:
 def partitions() -> list[dict[str, Any]]:
     """Mount points and filesystem types (psutil); used to name the filesystem of each category."""
     try:
-        return [{"mount": p.mountpoint, "fstype": p.fstype} for p in psutil.disk_partitions(all=False)]
+        found = psutil.disk_partitions(all=False)
     except (OSError, psutil.Error):
         return []
+    out: list[dict[str, Any]] = []
+    for p in found:
+        # Cycle 31 C3: a Docker container bind-mounts single files (/etc/hosts, /etc/resolv.conf, ...): not filesystems to report.
+        if os.path.isfile(p.mountpoint):
+            continue
+        row: dict[str, Any] = {"mount": p.mountpoint, "fstype": p.fstype}
+        if p.mountpoint == "/" and p.fstype == "overlay":
+            row["label"] = "container root"
+        out.append(row)
+    return out
 
 
 class HealthSampler:
@@ -555,6 +565,8 @@ class HealthSampler:
             "hostname": platform.node(),
             "platform": platform.system(),
             "version": version("streamscope"),
+            "deployment": os.environ.get("STREAMSCOPE_DEPLOYMENT", "native"),  # cycle 31 C2
+            "image": os.environ.get("STREAMSCOPE_IMAGE", ""),
             "uptime_s": now - psutil.boot_time(),
             "service_uptime_s": now - self.started,
             "cpu": {

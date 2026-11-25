@@ -14,6 +14,7 @@ import time
 from collections import OrderedDict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.metadata import version as metadata_version
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -1234,8 +1235,26 @@ class GroupApiHandler(ApiHandler):
         data = json.loads(self._group_body or b"{}")
         return data if isinstance(data, dict) else {}
 
+    def _healthz(self) -> None:
+        """Cycle 31 C1: cheap liveness for the container healthcheck: one `SELECT 1` on the store, no psutil, no disk scan."""
+        try:
+            store = self.manager.store
+            if not store.lock.acquire(timeout=2):
+                raise TimeoutError("store busy")
+            try:
+                store.db.execute("SELECT 1").fetchone()
+            finally:
+                store.lock.release()
+            self._json({"status": "ok", "version": metadata_version("streamscope"),
+                        "deployment": os.environ.get("STREAMSCOPE_DEPLOYMENT", "native")}, headers={"Cache-Control": "no-store"})
+        except Exception as exc:  # noqa: BLE001 - any failure means unhealthy
+            self._json({"status": "unavailable", "error": str(exc)}, 503, headers={"Cache-Control": "no-store"})
+
     def do_GET(self) -> None:
-        if self._query()[0] == "/api/capture/capabilities":
+        path = self._query()[0]
+        if path == "/api/healthz":
+            self._healthz()
+        elif path == "/api/capture/capabilities":
             self._json(self.manager.capture_capabilities())
         else:
             super().do_GET()
