@@ -265,3 +265,16 @@ Cycle 28 (PQ time estimate, BASELINE c9f48f5 = monolith 0.20.0, built from cfd13
 pq-worker memory: requests 6Gi, limit 16Gi (chart default since cycle 28; 4k extended jobs peak near 9 GiB; 5 GiB was OOM-killed). Verified: the Studio Title pair (job 1795588757) completed in 4,544 s; Video Inspector auto-align on the same two 60000/1001 files returns fps 59.94006, offset -12, reliable.
 
 Cycle 29 follow-up (2026-11-25): ts-analysis 1.4.2 (chart 0.4.2), tag `ts-analysis: 1.4.2-75a61ce`, sha256:88c15cf3c2c12b11a7099ac8856b51dd00e5e2b179aa87cbe780eee35c85cc2e (built from 609e073; previous helm revision 2 = 1.4.1-75a61ce). Analyses of PQ files now carry their library title/description. Root cause of the empty `capture` was also the chart default `config.filesUrl` (Traefik answers 404 without the Gateway hostname); the default is now `http://media-catalog-api.streaminsight-ingest.svc/api/files` (release revision 4 carries it via --set). Verified: analyses 1000000/1000001 return "Studio Title source v3" / "Studio Title output v3".
+
+## Release 1.7 (cycle 30: multi-stream capture, deployed on the lab cluster 2026-11-25)
+
+Monolith 0.21.1 (cycle 30 core 0.21.0 + cycle 31 Docker hooks). Images (ECR, immutable tags; Kaniko from a clean checkout of 9e33a3a):
+
+| Service | Tag | Digest |
+|---|---|---|
+| media-catalog 1.4.0 (chart 0.3.2) | `1.4.0-75a61ce` | sha256:ee3874798af3e466d65d452bb5569b2442012ebeffc749c52ed25fca1a91b309 |
+| probe-worker 1.4.0 (chart 0.2.5) | `1.4.0-1ba9971` | sha256:3611a20df2ea78a3de3a6fc1a2e796b0255809e5406251a7a032eb8ca6e65431 |
+| probe-gateway 1.4.0 (chart 0.3.1) | `1.4.0-1ba9971` | sha256:e4a1f770f420466b6b383fb84cc669c750743329654a727d993f0aea7a915a99 |
+| web-ui 1.8.0 (chart 0.2.8) | `1.8.0-d9634f7` | sha256:5b0bbce92eb719b4ff9f4d3e1cc895fdf8b223139069af06ff99480529312430 |
+
+Deploy order media-catalog, probe-worker, probe-gateway, web-ui. Probes are bare pods owned by source-controller: after the probe-worker upgrade set source-controller `probeImage` to the new tag (si-release.sh does this from `TAG_probe_worker`); upgrading restarts all probe pods (about 95 s paced). Upgrade the monolith of production 192.0.2.159 separately (not part of this cycle). Known limitation: `origin.group.clock_offset_ms` is stored as 0.0 (the gateway does not pass it to the probe).
