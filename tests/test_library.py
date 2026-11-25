@@ -163,6 +163,10 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(by_name["up.ts"]["delete_api"], "/api/library/file")
         self.assertEqual(by_name["master.mov"]["kinds"], {"ts": False, "pq": True})
         self.assertEqual(by_name["rec.ts"]["kinds"], {"ts": True, "pq": True})
+        # cycle 27: pq/references and pq/outputs are TS roots (TS-family files there are TS-visible); the inbox is not
+        self.assertEqual({r["id"]: r["kinds"]["ts"] for r in listing["roots"]},
+                         {"captures": True, "uploads": True, "pq-references": True, "pq-outputs": True,
+                          "pq-inbox": False})
         self.assertEqual([r["id"] for r in listing["roots"]],
                          ["captures", "uploads", "pq-references", "pq-outputs", "pq-inbox"])
         self.assertEqual(listing["facets"]["roles"]["capture"], 1)

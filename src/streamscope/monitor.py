@@ -25,6 +25,7 @@ from .analyzer import (DEFAULT_PSI_PROFILE, PID_TIMEOUT_S, PSI_PROFILES, SrtDefr
 from .timing import PCR_DVB_INTERVAL_MS, PCR_REPETITION_LIMITS_MS
 from . import cachectl
 from .media import _showinfo
+from .tsdetect import NOT_TS_MESSAGE as NON_TS_ANALYZE_MESSAGE, is_mpegts
 from .health import HealthSampler, StorageScanner, storage_spec
 from .notify import Notifier
 from .psi import SPLICE_COMMANDS
@@ -2618,7 +2619,7 @@ class MonitorManager:
             pq_dir = Path(self.settings.get("pq_dir") or Path(self.settings["database"]).parent / "pq")
             pq_roots = [(pq_dir / folder).resolve() for folder in ("references", "outputs", "inbox")]
             if not (any(file_path.is_relative_to(root) for root in pq_roots)
-                    and file_path.suffix.lower() in VIDEO_EXTENSIONS
+                    and (file_path.suffix.lower() in VIDEO_EXTENSIONS or is_mpegts(file_path))
                     and not file_path.is_relative_to(self.cache_dir.resolve())):
                 raise ValueError("path is outside the configured media directories")
         if not file_path.is_file():
@@ -2757,6 +2758,8 @@ class MonitorManager:
 
     def analyze_async(self, path: str | Path) -> int:
         file_path = self.resolve_media(path)
+        if not is_mpegts(file_path):
+            raise ValueError(NON_TS_ANALYZE_MESSAGE)
         analysis_id = self.store.create_analysis(str(file_path))
         self.progress[analysis_id] = 0.0
 

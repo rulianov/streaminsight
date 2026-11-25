@@ -12,9 +12,14 @@ from typing import Any, Callable
 
 from .monitor import MIN_FREE_BYTES, MonitorManager, clean_media_meta, clean_media_tags
 from .pq_jobs import VIDEO_EXTENSIONS
+from .tsdetect import is_mpegts
 
 TS_EXTENSIONS = MonitorManager.MEDIA_EXTENSIONS
 LIBRARY_EXTENSIONS = tuple(dict.fromkeys((*VIDEO_EXTENSIONS, *TS_EXTENSIONS)))
+# Never sniffed for transport-stream content (cycle 27: any other extension is read once, then cached by size/mtime).
+NON_MEDIA_EXTENSIONS = frozenset({".txt", ".json", ".log", ".pcap", ".pcapng", ".xml", ".csv", ".md", ".html", ".htm",
+                                  ".xlsx", ".xls", ".pdf", ".zip", ".gz", ".sha256", ".md5", ".sig", ".db", ".sqlite",
+                                  ".jpg", ".jpeg", ".png", ".gif", ".yml", ".yaml", ".ini", ".cfg", ".srt", ".vtt"})
 INBOX_FOLDERS = {"references": "reference", "encodes": "encode", "other": "other"}
 MAX_LIMIT = 10000
 DEFAULT_LIMIT = 3000
@@ -49,7 +54,8 @@ class Root:
 
 
 class LibraryRoots:
-    """The roots of the library in one runtime. `extra` lets later work streams (ingest in-place sources) add roots."""
+    """The roots of the library in one runtime. pq/references and pq/outputs are TS roots (cycle 27: a TS-family file there is
+    listed for the TS Analyzer too); pq/inbox stays ts=False (transient, moved by the inbox watcher). `extra` lets later work streams (ingest in-place sources) add roots."""
 
     def __init__(self, manager: MonitorManager, pq_dir: Path, extra: list[Root] | None = None) -> None:
         self.pq_dir = Path(pq_dir)
@@ -59,9 +65,9 @@ class LibraryRoots:
             Root("uploads", "Uploads", manager.upload_dir, writable=True, upload_targets=["uploads"]),
             *(Root(f"media-{n}", f"Media folder {n}", Path(d), pq=False)
               for n, d in enumerate(manager.settings.get("media_dirs", []), 1)),
-            Root("pq-references", "PQ references", self.pq_dir / "references", ts=False, writable=True,
+            Root("pq-references", "PQ references", self.pq_dir / "references", writable=True,
                  default_role="reference", upload_targets=["pq-references"]),
-            Root("pq-outputs", "PQ outputs", self.pq_dir / "outputs", ts=False, writable=True,
+            Root("pq-outputs", "PQ outputs", self.pq_dir / "outputs", writable=True,
                  default_role="encode", upload_targets=["pq-outputs"]),
             Root("pq-inbox", "PQ inbox", self.inbox, kind="inbox", ts=False, writable=True,
                  upload_targets=["pq-inbox"]),
@@ -151,7 +157,8 @@ class Library:
                 continue
             for path in root.path.rglob("*"):
                 suffix = path.suffix.lower()
-                if suffix not in LIBRARY_EXTENSIONS or len(files) >= SCAN_CAP:
+                sniff = suffix not in LIBRARY_EXTENSIONS
+                if len(files) >= SCAN_CAP or (sniff and (not root.ts or suffix in NON_MEDIA_EXTENSIONS)):
                     continue
                 try:
                     real = path.resolve()
@@ -162,7 +169,8 @@ class Library:
                 if real in seen or owner is None or not path.is_file() or self.roots.excluded(real, owner) \
                         or self.roots.excluded(path, root):
                     continue
-                kinds = {"ts": suffix in TS_EXTENSIONS and owner.ts, "pq": suffix in VIDEO_EXTENSIONS and owner.pq}
+                # cycle 27: transport streams are recognised by content, whatever the extension
+                kinds = {"ts": owner.ts and is_mpegts(real), "pq": suffix in VIDEO_EXTENSIONS and owner.pq}
                 if not (kinds["ts"] or kinds["pq"]) or (kind != "all" and not kinds[kind]):
                     continue
                 seen.add(real)
@@ -275,7 +283,7 @@ class Library:
             raise ValueError("delete captures from TS Analyzer (DELETE /api/capture)")
         if not root.writable:
             raise ValueError(f"files in {root.label} cannot be deleted from the library")
-        if path.suffix.lower() not in LIBRARY_EXTENSIONS:
+        if path.suffix.lower() not in LIBRARY_EXTENSIONS and not is_mpegts(path):
             raise ValueError("only media files can be deleted")
         with self.manager.lock:
             for check in self.in_use:

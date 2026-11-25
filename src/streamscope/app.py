@@ -142,6 +142,16 @@ class ApiHandler(BaseHTTPRequestHandler):
                 out["Content-Encoding"] = "gzip"
         self._send(body, "application/json", status, out)
 
+    def _delete_capture(self, value: Any) -> dict:
+        """DELETE /api/capture: the library's in-use checks (picture-quality queue) run before the capture delete."""
+        if isinstance(value, str) and value and "\0" not in value:
+            resolved = Path(value).expanduser().resolve()
+            for check in self.library.in_use:
+                refusal = check(resolved)
+                if refusal:
+                    raise ValueError(refusal)
+        return self.manager.delete_capture(value)
+
     def _request_json(self) -> dict:
         length = int(self.headers.get("Content-Length", "0"))
         if length > 1 << 20:
@@ -622,7 +632,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             elif re.fullmatch(r"/api/pq/reports/[0-9a-f-]+", path):
                 self._json(self.pq_reports.delete(path.rsplit("/", 1)[-1]))
             elif self.path == "/api/capture":
-                self._json(self.manager.delete_capture(self._request_json()["path"]))
+                self._json(self._delete_capture(self._request_json()["path"]))
             elif self.path == "/api/capture/trigger":
                 self._json(
                     {
