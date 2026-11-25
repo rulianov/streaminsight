@@ -22,6 +22,7 @@
 #   REG=<registry/prefix>                      default: the registry in the manifest (ECR)
 #   PULL_SECRET=ecr-pull                       imagePullSecret added to every release ("" = none, e.g. EKS nodes or a public mirror)
 #   RWX_CLASS=nfs                              ReadWriteMany StorageClass (si-media, pq results, media-batch data, media-inspector cache)
+#   REPORT_CLASS=$RWX_CLASS                    class of report-service's 5Gi RWX claim `report-service-files` (namespace streaminsight-staging: a static PV for it needs claimRef there)
 #   FAST_CLASS=local-path                      fast ReadWriteOnce class for legacy-core's SQLite volume (never NFS)
 #   SI_MEDIA_SIZE=500Gi  SI_MEDIA_VOLUME=      size of si-media; SI_MEDIA_VOLUME=<pv name> binds it to that existing PV (docs/quickstart-ecr.md)
 #   APPARMOR_UNCONFINED=true                   k3s on Ubuntu 26.04 value; false on clusters without the containerd AppArmor denial
@@ -38,7 +39,7 @@ case "$PROFILE" in strangler) MANIFEST="${MANIFEST:-deploy/release/release-1.4.e
 source "$MANIFEST"
 REG="${REG:-$REG_DEFAULT}"; ECR_REGISTRY="${ECR_REGISTRY:-${REG%%/*}}"; AWS_REGION="${AWS_REGION:-us-east-1}"
 PULL_SECRET="${PULL_SECRET-ecr-pull}"
-RWX_CLASS="${RWX_CLASS:-nfs}"; FAST_CLASS="${FAST_CLASS:-local-path}"
+RWX_CLASS="${RWX_CLASS:-nfs}"; REPORT_CLASS="${REPORT_CLASS:-$RWX_CLASS}"; FAST_CLASS="${FAST_CLASS:-local-path}"
 SI_MEDIA_SIZE="${SI_MEDIA_SIZE:-500Gi}"; SI_MEDIA_VOLUME="${SI_MEDIA_VOLUME:-}"
 APPARMOR_UNCONFINED="${APPARMOR_UNCONFINED:-true}"
 STG=streaminsight-staging; ING=streaminsight-ingest
@@ -93,8 +94,8 @@ TABLE=(
 "notification-service|notification-service|$STG|notification-service|y|-f deploy/site/notification-service.values.yaml --set route.enabled=true --set config.agentVersion=$APP_VERSION"
 "node-agent|node-agent|$ING|node-agent|n|-f deploy/site/node-agent.values.yaml"
 "health-service|health-service|$ING|health-service|y|-f deploy/site/health-service.values.yaml --set route.enabled=true --set dbRoute.enabled=true --set config.eventSubject=live"
-"media-ingest|media-ingest|$ING|media-ingest|y|--set route.enabled=true"
-"report-service|report-service|$STG|report-service|y|--set route.enabled=true --set files.storageClassName=$RWX_CLASS"
+"media-ingest|media-ingest|$ING|media-ingest|y|-f deploy/site/media-ingest.values.yaml --set route.enabled=true"
+"report-service|report-service|$STG|report-service|y|--set route.enabled=true --set files.storageClassName=$REPORT_CLASS"
 )
 fi
 SOAKED=" legacy-bridge legacy-bridge-scte35 legacy-bridge-metrics legacy-bridge-events legacy-bridge-status "

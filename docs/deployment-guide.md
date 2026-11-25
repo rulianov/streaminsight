@@ -337,8 +337,8 @@ includes 14 probe pods and legacy-core 2 CPU / 4 GiB request, 8 GiB limit), `str
 values. The reference node has 88 CPU and 64 GB RAM; a much smaller node will schedule the control plane but
 needs a lower `pq-service` `worker.resources.requests.cpu` (quoted string, see 5.0).
 
-Disk: PostgreSQL 8Gi + 2Gi WAL (about 5 GB at 13 sources), NATS 4Gi (JetStream `maxSize: 3Gi`, reserved by
-streams and KV: 2,992 MiB of 3,072 MiB on the reference cluster), `legacy-core-data` 20Gi, media on NFS.
+Disk: PostgreSQL 8Gi + 2Gi WAL (about 5 GB at 13 sources), NATS 4Gi (JetStream `maxSize: 3500Mi`, reserved by
+streams and KV: about 3.16 GiB including SOURCE_DETAIL), `legacy-core-data` 20Gi, media on NFS.
 Single PostgreSQL `max_connections` is the PostgreSQL default 100 (peak seen 43; notification-service is capped
 at 5 per pod, health-service the same; caps for the other services are not rolled out, see 8.1).
 
@@ -676,7 +676,7 @@ kubectl -n streaminsight-data delete job nats-streams-bootstrap --ignore-not-fou
 kubectl apply -f deploy/platform/nats/streams.yaml
 kubectl -n streaminsight-data wait --for=condition=complete job/nats-streams-bootstrap --timeout=180s
 ```
-`deploy/platform/nats/values.yaml` defaults the JetStream PVC to `local-path` (4Gi, `maxSize: 3Gi`); pass your class as above. The bootstrap job
+`deploy/platform/nats/values.yaml` defaults the JetStream PVC to `local-path` (4Gi, `maxSize: 3500Mi`); pass your class as above. The bootstrap job
 (idempotent, safe to re-run) creates **everything the services use**:
 
 | Object | Subjects / settings | Used by |
@@ -699,8 +699,8 @@ $NATS kv ls              # SI_LEGACY_BRIDGE, SOURCE_STATE, SOURCE_STATE_SHADOW, 
 $NATS stream info EVENTS | grep -i subjects -A4        # four subjects incl. si.v1.health.>
 kubectl -n streaminsight-data get pvc nats-js-nats-0   # Bound, 4Gi
 ```
-JetStream budget: the sum of `max_bytes` must stay below `maxSize` 3 GiB (2,992 of 3,072 MiB are reserved on the
-reference cluster; 80 MiB left).
+JetStream budget: the sum of `max_bytes` must stay below `maxSize` 3500 MiB (about 3.16 GiB is reserved on the
+reference cluster; about 340 MiB left).
 
 ### 5.5 CRDs, admission policy and PostgreSQL
 

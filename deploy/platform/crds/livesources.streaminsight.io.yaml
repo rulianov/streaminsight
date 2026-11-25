@@ -79,6 +79,7 @@ spec:
                 listenAddress:      {type: string}
                 image:              {type: string}
                 observedGeneration: {type: integer, format: int64}
+                restartHandledAt:   {type: string}      # cycle 16a: the streaminsight.io/restart-at value the active pod was created for
                 sizing:                      # written only by source-controller: what the running pod is sized for
                   type: object
                   properties:

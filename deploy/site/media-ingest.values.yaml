@@ -1,0 +1,5 @@
+# SITE VALUES of media-ingest (found at the first legacy-free install, cycle 16). Pass with: -f deploy/site/media-ingest.values.yaml (si-release.sh does it).
+# The numbers below are the reference cluster (k3s, node 192.0.2.105). Replace every line marked SITE.
+networkPolicy:
+  apiServerCidrs: ["192.0.2.105/32"]    # SITE: addresses the Kubernetes API answers on (kubectl get endpoints kubernetes); without it the pod cannot read its Secrets and crash-loops
+  gatewayNamespace: kube-system         # SITE: namespace of the Gateway controller pods (Traefik on k3s: kube-system); the chart default blocks the Gateway (502)

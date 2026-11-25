@@ -12,7 +12,7 @@ config:
         enabled: true
         size: 4Gi
         storageClassName: local-path   # SITE VALUE (FAST_STORAGE_CLASS): install.sh passes --set for it; RWO, node-local or block
-      maxSize: 3Gi          # keep headroom below the PVC size
+      maxSize: 3500Mi       # keep headroom below the PVC size (4Gi). The streams and KV reserve about 3.16 GiB (SOURCE_DETAIL included): 3Gi made the bootstrap fail
     memoryStore:
       enabled: false
   nats:
