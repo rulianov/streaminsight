@@ -253,4 +253,13 @@ Cycle 27 (built and deployed 2026-11-25 from da42cbd, BASELINE 75a61ce = monolit
 | web-ui | 0.2.6 | 1.6.0 | web-ui: 1.6.0-75a61ce | sha256:5274b1b3b1dda75a842e8da3106f0686384fb3b1632d25ef32470fd75ebdfc3e |
 
 Rollback (helm revisions before this upgrade): ts-analysis 1, media-catalog 2, media-batch 1, media-inspector 1, web-ui 1. Smoke: `/api/files`, `/api/pq/files`, `/api/analyses` byte-identical; `/api/library?kind=ts` lists the two PQ `.ts` files (0 before).
-Cycle 28 (PQ time estimate: web-ui 1.7.0, pq-service 1.4.0, BASELINE c9f48f5 = monolith 0.20.0) is added below once built.
+
+Cycle 28 (PQ time estimate, BASELINE c9f48f5 = monolith 0.20.0, built from cfd13d2) and cycle 29 (Video Inspector auto-align frame-rate fix, BASELINE c60947d = monolith 0.20.1, built from a862853), deployed 2026-11-25:
+
+| Release | Chart | App | Image tag | Digest | Previous (helm revision) |
+|---|---|---|---|---|---|
+| web-ui | 0.2.7 | 1.7.0 | web-ui: 1.7.0-c9f48f5 | sha256:1cc280077530ed98b68090217198002707ea37dace70548a3844927a03d23ecb | rev 2 (1.6.0-75a61ce) |
+| pq-service | 0.4.1 | 1.4.0 | pq-service: 1.4.0-c9f48f5 | sha256:0009e1b99864c133d598d806444e9c243e2075bf3407f487a0ed379af0a1191e | rev 2 (1.3.0-59a07b5) |
+| media-batch | 0.3.3 | 1.2.3 | media-batch: 1.2.3-c60947d | sha256:84ea8571273fb3d12b3fa40b7abf9bc9f27d825c9f8b5a57569301358050ed44 | rev 2 (1.2.2-75a61ce) |
+
+pq-worker memory: requests 6Gi, limit 16Gi (chart default since cycle 28; 4k extended jobs peak near 9 GiB; 5 GiB was OOM-killed). Verified: the Studio Title pair (job 1795588757) completed in 4,544 s; Video Inspector auto-align on the same two 60000/1001 files returns fps 59.94006, offset -12, reliable.
