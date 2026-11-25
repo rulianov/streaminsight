@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import io
 import json
 import mimetypes
 import math
@@ -19,6 +20,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from . import media, pestable, psi_export, spreadsheets
+from .capturegroup import NoSuchGroup
 from .monitor import MonitorManager, clean_capture_meta, network_interfaces
 from .media_jobs import MediaJobs
 from .mediacache import MediaCache
@@ -1208,6 +1210,79 @@ class ApiHandler(BaseHTTPRequestHandler):
         self._send(body, content_type, headers=headers)
 
 
+class GroupApiHandler(ApiHandler):
+    """Cycle 30: multi-stream capture routes in front of ApiHandler.
+
+    A request without `companions` / `group_id` goes to the unchanged ApiHandler method with its body replayed, so single
+    captures answer byte for byte as before (and the identity-pinned ApiHandler methods stay untouched).
+    """
+
+    GROUP_PATHS = ("/api/capture", "/api/capture/stop", "/api/capture/trigger")
+
+    def _replay(self, method) -> None:
+        body, self.rfile = self._group_body, io.BytesIO(self._group_body)
+        method()
+
+    def _group_request(self, path: str, allowed: tuple[str, ...]) -> dict | None:
+        """The JSON body when this is a group request on one of the routes, else None (the body is kept for the replay)."""
+        if path not in allowed:
+            return None
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > 1 << 20:
+            raise ValueError("request body too large")
+        self._group_body = self.rfile.read(length) if length else b""
+        data = json.loads(self._group_body or b"{}")
+        return data if isinstance(data, dict) else {}
+
+    def do_GET(self) -> None:
+        if self._query()[0] == "/api/capture/capabilities":
+            self._json(self.manager.capture_capabilities())
+        else:
+            super().do_GET()
+
+    do_HEAD = do_GET
+
+    def do_POST(self) -> None:
+        path, _ = self._query()
+        try:
+            data = self._group_request(path, self.GROUP_PATHS)
+            if data is None:
+                return super().do_POST()
+            if path == "/api/capture" and data.get("companions"):
+                if not isinstance(data["companions"], list):
+                    raise ValueError("companions must be a list")
+                if data.get("mode", "buffer") == "record":
+                    self._json(self.manager.start_capture_group(data), 202)
+                else:
+                    self._json(self.manager.capture_group_buffer(data), 201)
+            elif path == "/api/capture/stop" and data.get("group_id"):
+                self._json(self.manager.stop_capture_group(str(data["group_id"])))
+            elif path == "/api/capture/trigger" and data.get("companions"):
+                if not isinstance(data["companions"], list):
+                    raise ValueError("companions must be a list")
+                self._json(self.manager.arm_group_trigger(data), 201)
+            else:
+                self._replay(super().do_POST)
+        except NoSuchGroup as exc:
+            self._json({"error": str(exc)}, 404)
+        except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError) as exc:
+            self._json({"error": str(exc)}, 400)
+
+    def do_DELETE(self) -> None:
+        try:
+            data = self._group_request(self.path, ("/api/capture/trigger",))
+            if data is not None and data.get("group_id"):
+                self._json(self.manager.disarm_group_trigger(str(data["group_id"])))
+            elif data is not None:
+                self._replay(super().do_DELETE)
+            else:
+                super().do_DELETE()
+        except NoSuchGroup as exc:
+            self._json({"error": str(exc)}, 404)
+        except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError) as exc:
+            self._json({"error": str(exc)}, 400)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="StreamInsight MPEG-TS monitoring service"
@@ -1256,7 +1331,7 @@ def main() -> None:
             manager.settings.get("http_bind", "0.0.0.0"),
             int(manager.settings.get("http_port", 8098)),
         ),
-        ApiHandler,
+        GroupApiHandler,
     )
     server.daemon_threads = True
     stop = threading.Event()

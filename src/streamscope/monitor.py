@@ -29,6 +29,7 @@ from .tsdetect import NOT_TS_MESSAGE as NON_TS_ANALYZE_MESSAGE, is_mpegts
 from .health import HealthSampler, StorageScanner, storage_spec
 from .notify import Notifier
 from .psi import SPLICE_COMMANDS
+from . import capturegroup
 from .receiver import ProcessWorker
 from .riststats import RIST_DEFAULT_BUFFER_MS, RistStats, parse_line as parse_rist_line
 from .srtstats import SrtStats
@@ -99,7 +100,7 @@ MIN_FREE_BYTES = 2 << 30
 # Capture file names (cycle 23 U4d, Q3): server local time plus its UTC offset, e.g. la-20261111-134702-0500-buffer.ts. Names written
 # before cycle 23 have no offset (la-20261111-134702-buffer.ts); CAPTURE_NAME matches both forms. Nothing in the monolith depends on
 # the stamp (library listing, TS Analyzer and PQ work on any file name).
-CAPTURE_NAME = re.compile(r"^(?P<stream>.+?)-(?P<date>\d{8})-(?P<time>\d{6})(?P<offset>[+-]\d{4})?-(?P<kind>buffer|rec-[^.]*|trigger-[^.]*)\.ts$")
+CAPTURE_NAME = re.compile(r"^(?P<stream>.+?)-(?P<date>\d{8})-(?P<time>\d{6})(?P<offset>[+-]\d{4})?-(?P<kind>buffer(?:-g[0-9a-f]{6})?|rec-[^.]*|trigger-[^.]*)\.ts$")
 
 
 def capture_stamp(t: float | None = None) -> str:
@@ -1015,7 +1016,7 @@ class StreamWorker(threading.Thread):
                 with self.lock:
                     self.ring.append((now, raw))
                 if self.recording:
-                    self._record(raw)
+                    self._record(raw, now)
             if self.recording:
                 self._check_recording()
             if batch:
@@ -1488,15 +1489,27 @@ class StreamWorker(threading.Thread):
         ]
         return sorted(rows, key=lambda r: (r["priority"], r["since"], r["code"], r["pid"] if r["pid"] is not None else -1))
 
-    def capture(self, name: str | None = None) -> Path:
+    def capture(
+        self,
+        name: str | None = None,
+        since: float | None = None,
+        until: float | None = None,
+        name_suffix: str = "",
+    ) -> Path:
+        """Rolling buffer snapshot. since/until/name_suffix (cycle 30) cut a window [since, until] for a group snapshot."""
         self.capture_dir.mkdir(parents=True, exist_ok=True)
-        filename = (
-            name or f"{self.config.id}-{capture_stamp()}-buffer.ts"
-        )
+        if name:
+            filename = name
+        elif until is None and not name_suffix:
+            filename = f"{self.config.id}-{capture_stamp()}-buffer.ts"
+        else:
+            filename = f"{self.config.id}-{capture_stamp(until)}-buffer{name_suffix}.ts"
         path = self.capture_dir / Path(filename).name
         with self.lock:
             chunks = [
-                data for _, data in self.ring
+                data
+                for stamp, data in self.ring
+                if (since is None or stamp >= since) and (until is None or stamp <= until)
             ]  # copy references only; write outside the lock
         with path.open("wb") as handle:
             for data in chunks:
@@ -1523,7 +1536,12 @@ class StreamWorker(threading.Thread):
         pre_s: float | None = None,
         kind: str = "manual",
         reason: str | None = None,
+        start_at: float | None = None,
+        name_suffix: str = "",
+        group: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """start_at / name_suffix / group (cycle 30): a group member starts its file with the ring packets stamped at or
+        after start_at (minus pre_s with include_buffer) and ends at start_at + duration_s; without them nothing changes."""
         if self.status != "running":
             raise ValueError("input is not running")
         if duration_s is not None and not 1 <= duration_s <= MAX_RECORD_SECONDS:
@@ -1537,17 +1555,41 @@ class StreamWorker(threading.Thread):
             if self.recording:
                 raise ValueError("a recording is already running on this input")
             preroll: list[bytes] = []
-            if include_buffer:
+            measured: dict[str, Any] = {}
+            if start_at is not None:
+                cutoff = start_at - (pre_s or 0.0 if include_buffer else 0.0)
+                kept = [(stamp, data) for stamp, data in self.ring if stamp >= cutoff]
+                preroll = [data for _, data in kept]
+                first = next((stamp for stamp, _ in kept if stamp >= start_at), None)
+                oldest = self.ring[0][0] if self.ring else None
+                measured = {
+                    "start_at": start_at,
+                    "first_packet_at": first,
+                    "cmd_latency_ms": round((time.time() - start_at) * 1000, 1),
+                    "backfill_short_ms": (
+                        round((oldest - cutoff) * 1000) if oldest is not None and oldest > cutoff + 0.05 else 0
+                    ),
+                    "stop_late_ms": 0,
+                    "pre_roll_s": round(max(0.0, start_at - kept[0][0]), 3) if kept and kept[0][0] < start_at else 0,
+                    "stop_at": start_at + duration_s if duration_s else None,
+                    "last_stamp": None,
+                    "group": dict(group or {}),
+                }
+                if group is not None and group.get("t0") is None:
+                    measured["group"]["t0"] = start_at
+            elif include_buffer:
                 cutoff = time.time() - pre_s if pre_s is not None else 0.0
                 preroll = [data for stamp, data in self.ring if stamp >= cutoff]
             stamp = capture_stamp()
+            if start_at is not None:
+                stamp = capture_stamp(start_at)
             if kind == "trigger":
                 slug = "".join(
                     c if c.isalnum() else "-" for c in (reason or "event")
                 ).strip("-")[:40]
-                name = f"{self.config.id}-{stamp}-trigger-{slug}.ts"
+                name = f"{self.config.id}-{stamp}-trigger-{slug}{name_suffix}.ts"
             else:
-                name = f"{self.config.id}-{stamp}-rec-{int(duration_s) if duration_s else 'manual'}{'s' if duration_s else ''}.ts"
+                name = f"{self.config.id}-{stamp}-rec-{int(duration_s) if duration_s else 'manual'}{'s' if duration_s else ''}{name_suffix}.ts"
             path = self.capture_dir / name
             recorder = _Recorder(path, preroll)
             recorder.start()
@@ -1555,7 +1597,7 @@ class StreamWorker(threading.Thread):
             self.recording = {
                 "path": path,
                 "recorder": recorder,
-                "started": time.time(),
+                "started": start_at if start_at is not None else time.time(),
                 "duration_s": duration_s,
                 "bytes": buffered,
                 "buffered_bytes": buffered,
@@ -1563,17 +1605,29 @@ class StreamWorker(threading.Thread):
                 "stop": None,
                 "kind": kind,
                 "reason": reason,
+                **measured,
             }
         return self.recording_state()
 
-    def stop_recording(self) -> dict[str, Any]:
+    def stop_recording(self, stop_at: float | None = None, reason: str | None = None) -> dict[str, Any]:
+        """stop_at / reason (cycle 30): end on a cut in the near future (packets stamped at or after it are not written),
+        so every member of a group ends on the same instant; a cut already in the past stops at once (stop_late_ms)."""
         with self.lock:
             if not self.recording:
                 raise ValueError("no recording is running on this input")
-            self.recording["stop"] = "stopped manually"
+            if stop_at is not None and stop_at > time.time():
+                self.recording["stop_after"] = stop_at
+                self.recording["stop_reason"] = reason or "stopped manually"
+                self.recording["stop_at"] = (
+                    stop_at if self.recording.get("stop_at") is None else min(stop_at, self.recording["stop_at"])
+                )
+            else:
+                if stop_at is not None:
+                    self.recording["stop_late_ms"] = round((time.time() - stop_at) * 1000)
+                self.recording["stop"] = reason or "stopped manually"
         if self.status != "running":
             self._finish_recording("stopped manually")
-        deadline = time.time() + 5
+        deadline = time.time() + (5 if stop_at is None else 5 + max(0.0, stop_at - time.time()))
         while self.recording and time.time() < deadline:
             time.sleep(0.05)
         if self.last_recorder:
@@ -1582,10 +1636,17 @@ class StreamWorker(threading.Thread):
             )  # file is complete and analysis has been queued
         return self.last_recording or {}
 
-    def _record(self, data: bytes) -> None:
+    def _record(self, data: bytes, stamp: float | None = None) -> None:
         recording = self.recording
+        stop_at = recording.get("stop_at")  # group members only: packets at or after the cut are not written
+        if stop_at is not None and stamp is not None and stamp >= stop_at:
+            return
         recording["recorder"].push(data)
         recording["bytes"] += len(data)
+        if stamp is not None and "start_at" in recording:
+            recording["last_stamp"] = stamp
+            if recording["first_packet_at"] is None and stamp >= recording["start_at"]:
+                recording["first_packet_at"] = stamp
 
     def _check_recording(self) -> None:
         recording = self.recording
@@ -1599,6 +1660,8 @@ class StreamWorker(threading.Thread):
             and now - recording["started"] >= recording["duration_s"]
         ):
             reason = "duration reached"
+        if not reason and recording.get("stop_after") and now >= recording["stop_after"]:
+            reason = recording["stop_reason"]
         if not reason and recording["bytes"] >= self.max_record_bytes:
             reason = f"size limit {self.max_record_bytes / (1 << 30):.1f} GiB reached"
         if not reason and now - recording.get("disk_checked", 0) > 5:
@@ -1627,6 +1690,9 @@ class StreamWorker(threading.Thread):
             "trigger_reason": recording.get("reason"),
             "pre_roll_bytes": recording.get("buffered_bytes", 0),
         }
+        if "start_at" in recording:
+            info["group"] = recording["group"]
+            info["measured"] = self._measured(recording, reason)
         self.last_recording, self.last_recorder = info, recorder
         trigger = self.trigger
         if trigger and info["kind"] == "trigger":
@@ -1640,6 +1706,49 @@ class StreamWorker(threading.Thread):
                     info["analysis_error"] = str(exc)
 
         recorder.finish(analyze)
+        if "start_at" in recording:
+            self._group_event("group_ended", self._group_info(
+                recording["group"], name=info["name"], path=info["path"], reason=reason,
+                early=capturegroup.is_early_end(reason), bytes=info["bytes"], measured=info["measured"],
+            ))
+
+    @staticmethod
+    def _measured(recording: dict[str, Any], reason: str) -> dict[str, Any]:
+        start = recording["start_at"]
+        first = recording["first_packet_at"]
+        return {
+            "t0": start,
+            "t_end": recording["last_stamp"],
+            "pre_roll_s": recording["pre_roll_s"],
+            "first_packet_at": first,
+            "start_skew_ms": round((first - start) * 1000, 1) if first is not None else None,
+            "cmd_latency_ms": recording["cmd_latency_ms"],
+            "clock_offset_ms": 0.0,
+            "backfill_short_ms": recording["backfill_short_ms"],
+            "stop_late_ms": recording["stop_late_ms"],
+            "end_reason": reason,
+            "trigger_reason": recording.get("reason"),
+        }
+
+    def _group_info(self, group: dict[str, Any], **fields: Any) -> dict[str, Any]:
+        return {"stream_id": self.config.id, "group": group, **fields}
+
+    def _group_event(self, kind: str, info: dict[str, Any]) -> None:
+        """Tell the process that owns this worker (receiver telemetry pipe) about a group event; a bare worker ignores it."""
+        emit = getattr(self.store, "emit", None)
+        if emit:
+            emit(kind, info)
+
+    def group_heartbeat_info(self) -> dict[str, Any] | None:
+        """What a running/armed group member says about itself every few seconds; None outside a group."""
+        recording, trigger = self.recording, self.trigger
+        group = capturegroup.group_of(recording) or capturegroup.group_of(trigger)
+        if not group:
+            return None
+        return self._group_info(
+            group, state="recording" if capturegroup.group_of(recording) else "armed",
+            bytes=(recording or {}).get("bytes", 0),
+        )
 
     def recording_state(self) -> dict[str, Any] | None:
         recording = self.recording
@@ -1661,6 +1770,20 @@ class StreamWorker(threading.Thread):
             "analyze": recording["analyze"],
             "kind": recording.get("kind", "manual"),
             "trigger_reason": recording.get("reason"),
+            **(
+                {
+                    "group": recording["group"],
+                    "cmd_latency_ms": recording["cmd_latency_ms"],
+                    # seconds without a packet while the group records (the UI shows "no data for N s" above 2 s)
+                    **(
+                        {"no_data_s": round(time.time() - self.last_packet_at, 1)}
+                        if self.last_packet_at and time.time() - self.last_packet_at > 2
+                        else {}
+                    ),
+                }
+                if "start_at" in recording
+                else {}
+            ),
         }
 
     def thumbnail_profile(self) -> dict[str, Any]:
@@ -1814,7 +1937,9 @@ class StreamWorker(threading.Thread):
             bool(spec.get("alarm")),
             bool(spec.get("packet_loss")),
         )
-        if not (scte35 or alarm or loss):
+        group = spec.get("group")
+        follower = bool(group) and group.get("role") == "follower"  # cycle 30: a follower only saves when the leader fires
+        if not (scte35 or alarm or loss or follower):
             raise ValueError("choose at least one trigger condition")
         pre_s, post_s = float(spec.get("pre_s", 30)), float(spec.get("post_s", 60))
         if not 0 <= pre_s <= self.config.capture_seconds:
@@ -1853,6 +1978,8 @@ class StreamWorker(threading.Thread):
             "last_fire": 0.0,
             "last_end": 0.0,
         }
+        if group:
+            self.trigger["group"] = dict(group)
         return self.trigger_state()
 
     def disarm_trigger(self) -> dict[str, Any] | None:
@@ -1888,15 +2015,22 @@ class StreamWorker(threading.Thread):
             reason = f"alarm {code}"
         if not reason:
             return
+        group = trigger.get("group")
         try:
-            state = self.start_recording(
-                trigger["post_s"],
-                True,
-                trigger["analyze"],
-                pre_s=trigger["pre_s"],
-                kind="trigger",
-                reason=reason,
-            )
+            if group:
+                state = self.start_recording(
+                    trigger["post_s"], True, trigger["analyze"], pre_s=trigger["pre_s"], kind="trigger",
+                    reason=reason, start_at=now, name_suffix=capturegroup.name_suffix(group["id"]), group=group,
+                )
+            else:
+                state = self.start_recording(
+                    trigger["post_s"],
+                    True,
+                    trigger["analyze"],
+                    pre_s=trigger["pre_s"],
+                    kind="trigger",
+                    reason=reason,
+                )
         except ValueError as exc:
             trigger["last_error"] = str(exc)
             return
@@ -1906,6 +2040,38 @@ class StreamWorker(threading.Thread):
         self.last_trigger = {"reason": reason, "at": now, "recording": state["name"]}
         if not trigger["rearm"]:
             self.trigger = None
+        if group:
+            self._group_event("group_fired", self._group_info(
+                group, t=now, reason=reason, pre_s=trigger["pre_s"], post_s=trigger["post_s"],
+                rearm=trigger["rearm"], by=group.get("index", 0),
+            ))
+
+    def group_fire(self, t: float, reason: str, pre_s: float, post_s: float, rearm: bool = False,
+                   group_id: str | None = None) -> dict[str, Any] | None:
+        """A sibling's trigger fired at t: save [t - pre_s, t + post_s] from this ring (cycle 30). A member that is already
+        recording keeps its own window and notes the missed fire."""
+        trigger = self.trigger
+        group = trigger.get("group") if trigger else None
+        if not trigger or not group or (group_id and group["id"] != group_id):
+            raise ValueError("no trigger is armed on this input for this group")
+        if self.recording:
+            trigger["last_error"] = f"missed fire at {time.strftime('%H:%M:%S', time.localtime(t))} (already recording)"
+            return None
+        try:
+            state = self.start_recording(
+                post_s, True, trigger["analyze"], pre_s=pre_s, kind="trigger", reason=reason, start_at=t,
+                name_suffix=capturegroup.name_suffix(group["id"]), group=group,
+            )
+        except ValueError as exc:
+            trigger["last_error"] = str(exc)
+            raise
+        trigger.pop("last_error", None)
+        trigger["fired"] += 1
+        trigger["last_fire"] = t
+        self.last_trigger = {"reason": reason, "at": t, "recording": state["name"]}
+        if not rearm:
+            self.trigger = None
+        return state
 
     def state(self) -> dict[str, Any]:
         return {
@@ -2012,6 +2178,7 @@ class MonitorManager:
         from .reporting.api import ReportService
 
         self.reports = ReportService(self)
+        self.groups: dict[str, dict[str, Any]] = {}  # cycle 30: running or armed capture groups (coordinator state)
         self._idle_since: dict[str, float] = {}
         self._idle_failed: set[str] = set()
         self._idle_stop = threading.Event()
@@ -2027,6 +2194,7 @@ class MonitorManager:
         self.health_sampler.start()
         self.reports.start()
         threading.Thread(target=self._idle_loop, name="idle-samples", daemon=True).start()
+        threading.Thread(target=self._group_loop, name="capture-groups", daemon=True).start()
         for item in self.settings.get("streams", []):
             config = StreamConfig(**item)
             if config.enabled:
@@ -2100,6 +2268,7 @@ class MonitorManager:
             self.analyze_async,
             self.thumbnail_slots,
         )
+        worker.on_group_event = lambda kind, info, _id=config.id: self._group_event(_id, kind, info)
         self.workers[config.id] = worker
         worker.start()
 
@@ -2517,6 +2686,364 @@ class MonitorManager:
         if stream_id not in self.workers:
             raise ValueError("stream is not running")
         return self.workers[stream_id].disarm_trigger()
+
+    # ------------------------------------------------------------ cycle 30: capture groups
+    # Member functions (group_member_*) are transport independent: the monolith coordinator below calls them in process, the
+    # cluster's ProbeManager binds them unchanged behind NATS. The planner is streamscope.capturegroup (pure).
+    def capture_capabilities(self) -> dict[str, Any]:
+        return capturegroup.capabilities(self.settings)
+
+    def _group_inputs(self) -> list[dict[str, Any]]:
+        rows = []
+        for item in self.settings.get("streams", []):
+            worker = self.workers.get(item["id"])
+            state = worker.state() if worker else {}
+            rows.append({
+                "id": item["id"],
+                "name": item.get("name") or item["id"],
+                "enabled": bool(item.get("enabled", True)) and worker is not None,
+                "status": state.get("status") if worker else "disabled",
+                "capture_seconds": int(item.get("capture_seconds", 60)),
+                "bitrate_bps": (state.get("metrics") or {}).get("bitrate_bps") or 0,
+                "recording": state.get("recording"),
+                "trigger": state.get("trigger"),
+            })
+        return rows
+
+    def _group_plan(self, data: dict[str, Any], mode: str) -> dict[str, Any]:
+        meta = clean_capture_meta(data.get("meta") or {})
+        self.capture_dir.mkdir(parents=True, exist_ok=True)
+        inputs = self._group_inputs()
+        in_use = sum(float(i["bitrate_bps"] or 0) for i in inputs if i["recording"])
+        return capturegroup.plan(
+            data, inputs, self.settings, time.time(), mode=mode, meta=meta,
+            free_bytes=shutil.disk_usage(self.capture_dir).free, write_bps_in_use=in_use,
+        )
+
+    def _group_fan_out(self, planned: dict[str, Any], call) -> list[dict[str, Any]]:
+        """call(member) on every member in parallel; each reply is {index, ok, result} or {index, ok: False, error}."""
+        replies: dict[int, dict[str, Any]] = {}
+
+        def run(member: dict[str, Any]) -> None:
+            try:
+                replies[member["index"]] = {"index": member["index"], "ok": True, "result": call(member)}
+            except (ValueError, OSError, RuntimeError) as exc:
+                replies[member["index"]] = {"index": member["index"], "ok": False, "error": str(exc)}
+
+        threads = [threading.Thread(target=run, args=(m,), daemon=True) for m in planned["members"]]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        return [replies[m["index"]] for m in planned["members"]]
+
+    def _register_group(self, planned: dict[str, Any]) -> dict[str, Any]:
+        group, now = planned["group"], time.time()
+        entry = {
+            "id": group["id"], "mode": group["mode"], "on_member_stop": group["on_member_stop"], "watch": group["watch"],
+            "rearm": group["rearm"], "started": now, "fires": 0,
+            "members": {
+                m["stream_id"]: {"index": m["index"], "label": m["label"], "input": m["input_name"], "role": m["role"],
+                                 "ended": None, "seen": now, "windows": 0}
+                for m in planned["members"]
+            },
+        }
+        with self.lock:
+            self.groups[group["id"]] = entry
+        return entry
+
+    def _worker_for(self, stream_id: str) -> ProcessWorker:
+        worker = self.workers.get(stream_id)
+        if not worker:
+            raise ValueError("input is not running")
+        return worker
+
+    def _write_origin(self, path: str | Path, origin: dict[str, Any]) -> None:
+        self.store.update_media_meta(str(Path(path).resolve()), {"origin": origin})
+
+    def group_member_start(self, stream_id: str, spec: dict[str, Any]) -> dict[str, Any]:
+        """Start one member recording (planner spec); returns the worker's recording state."""
+        worker = self._worker_for(stream_id)
+        result = worker.start_recording(
+            spec["duration_s"], spec["include_buffer"], spec["analyze"], pre_s=spec.get("pre_s"),
+            start_at=spec["start_at"], name_suffix=spec["name_suffix"], group=spec["group"],
+        )
+        details = clean_capture_meta(spec.get("meta") or {})
+        self.store.set_capture_meta(str(Path(result["path"]).resolve()), **details, source=spec["source"])
+        group = result.get("group") or spec["group"]
+        self._write_origin(result["path"], capturegroup.build_origin(
+            group, result["name"], stream_id,
+            {"t0": group.get("t0"), "cmd_latency_ms": result.get("cmd_latency_ms")},
+        ))
+        return result
+
+    def group_member_stop(self, stream_id: str, stop_at: float | None = None, reason: str | None = None,
+                          delete: bool = False) -> dict[str, Any]:
+        worker = self._worker_for(stream_id)
+        kwargs = {k: v for k, v in (("stop_at", stop_at), ("reason", reason)) if v is not None}
+        result = worker.stop_recording(**kwargs)
+        if delete and result.get("path"):
+            try:
+                self.delete_capture(result["path"])
+            except (ValueError, OSError):
+                pass
+        return result
+
+    def group_member_buffer(self, stream_id: str, spec: dict[str, Any]) -> dict[str, Any]:
+        worker = self._worker_for(stream_id)
+        path = worker.capture(since=spec["since"], until=spec["until"], name_suffix=spec["name_suffix"])
+        details = clean_capture_meta(spec.get("meta") or {})
+        self.store.set_capture_meta(str(path.resolve()), **details, source=spec["source"])
+        group = {**spec["group"], "t0": spec["until"]}
+        self._write_origin(path, capturegroup.build_origin(
+            group, path.name, stream_id, {"t0": spec["until"], "t_end": spec["until"], "end_reason": "snapshot"},
+        ))
+        return {"path": str(path), "name": path.name}
+
+    def group_member_arm(self, stream_id: str, spec: dict[str, Any]) -> dict[str, Any] | None:
+        worker = self._worker_for(stream_id)
+        worker.trigger_meta = {**clean_capture_meta(spec.get("meta") or {}), "input": spec["source_tail"]}
+        return worker.arm_trigger({**spec["trigger"], "group": spec["group"]})
+
+    def group_member_disarm(self, stream_id: str, group_id: str | None = None) -> dict[str, Any] | None:
+        worker = self._worker_for(stream_id)
+        armed = capturegroup.group_of(worker.trigger)
+        if group_id and (not armed or armed["id"] != group_id):
+            return worker.trigger
+        return worker.disarm_trigger()
+
+    def group_member_fire(self, stream_id: str, info: dict[str, Any]) -> dict[str, Any] | None:
+        """A sibling fired: info = {t, reason, pre_s, post_s, rearm, group_id}."""
+        return self._worker_for(stream_id).group_fire(
+            info["t"], info["reason"], info["pre_s"], info["post_s"], bool(info.get("rearm")), info.get("group_id"),
+        )
+
+    def start_capture_group(self, data: dict[str, Any]) -> dict[str, Any]:
+        planned = self._group_plan(data, "record" if data.get("duration_s") else "manual")
+        gid = planned["group"]["id"]
+        self._register_group(planned)
+        replies = self._group_fan_out(
+            planned, lambda m: self.group_member_start(m["stream_id"], m["spec"])
+        )
+        undo = capturegroup.rollback_needed(replies)
+        if undo or not all(r["ok"] for r in replies):
+            for index in undo:
+                member = planned["members"][index]
+                try:
+                    self.group_member_stop(member["stream_id"], delete=True)
+                except (ValueError, OSError):
+                    pass
+            self.groups.pop(gid, None)
+            raise capturegroup.GroupError(capturegroup.start_failure(planned, replies))
+        rows = [
+            {
+                "index": r["index"], "ok": True, "name": r["result"].get("name"), "state": "recording",
+                "cmd_latency_ms": r["result"].get("cmd_latency_ms"), "clock_offset_ms": 0.0,
+            }
+            for r in replies
+        ]
+        main = {k: v for k, v in replies[0]["result"].items() if k != "group"}
+        return {**main, "group": capturegroup.group_response(planned, rows, "recording")}
+
+    def capture_group_buffer(self, data: dict[str, Any]) -> dict[str, Any]:
+        planned = self._group_plan(data, "buffer")
+        replies = self._group_fan_out(planned, lambda m: self.group_member_buffer(m["stream_id"], m["spec"]))
+        if not all(r["ok"] for r in replies):
+            for reply in replies:
+                if reply["ok"]:
+                    try:
+                        self.delete_capture(reply["result"]["path"])
+                    except (ValueError, OSError):
+                        pass
+            raise capturegroup.GroupError(capturegroup.start_failure(planned, replies))
+        analyze = planned["group"]["analyze"]
+        rows = []
+        for reply in replies:
+            path = reply["result"]["path"]
+            rows.append({"index": reply["index"], "ok": True, "name": reply["result"]["name"], "path": path,
+                         "state": "saved", "analysis_id": self.analyze_async(path) if analyze else None})
+        block = capturegroup.group_response(planned, rows, "saved")
+        return {"path": rows[0]["path"], "analysis_id": rows[0]["analysis_id"], "group": block}
+
+    def arm_group_trigger(self, data: dict[str, Any]) -> dict[str, Any]:
+        planned = self._group_plan(data, "trigger")
+        gid = planned["group"]["id"]
+        self._register_group(planned)
+        replies = self._group_fan_out(planned, lambda m: self.group_member_arm(m["stream_id"], m["spec"]))
+        if not all(r["ok"] for r in replies):
+            for reply in replies:
+                if reply["ok"]:
+                    try:
+                        self.group_member_disarm(planned["members"][reply["index"]]["stream_id"], gid)
+                    except ValueError:
+                        pass
+            self.groups.pop(gid, None)
+            raise capturegroup.GroupError(capturegroup.start_failure(planned, replies))
+        rows = [{"index": r["index"], "ok": True, "state": "armed"} for r in replies]
+        main = {k: v for k, v in (replies[0]["result"] or {}).items() if k != "group"}
+        return {**main, "group": capturegroup.group_response(planned, rows, "armed")}
+
+    def stop_capture_group(self, group_id: str) -> dict[str, Any]:
+        with self.lock:
+            entry = self.groups.get(group_id)
+        if not entry:
+            raise capturegroup.NoSuchGroup(group_id)
+        t1 = capturegroup.stop_plan(time.time(), capturegroup.stop_margin(self.settings))
+        members = sorted(entry["members"].items(), key=lambda kv: kv[1]["index"])
+        results: dict[str, dict[str, Any]] = {}
+
+        def stop(stream_id: str) -> None:
+            try:
+                results[stream_id] = {
+                    "ok": True, "info": self.group_member_stop(stream_id, stop_at=t1, reason="stopped manually")}
+            except (ValueError, OSError) as exc:
+                results[stream_id] = {"ok": False, "error": str(exc)}
+
+        threads = [threading.Thread(target=stop, args=(sid,), daemon=True) for sid, _ in members]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if not any(r["ok"] for r in results.values()):
+            raise ValueError("no recording is running in this group")
+        rows = []
+        for sid, member in members:
+            outcome = results[sid]
+            info = outcome.get("info") or {}
+            rows.append({
+                "index": member["index"], "stream_id": sid, "label": member["label"], "name": info.get("name"),
+                "bytes": info.get("bytes"), "reason": info.get("reason") or outcome.get("error"),
+                "analysis_id": info.get("analysis_id"), "state": "stopped" if outcome["ok"] else "not recording",
+            })
+        main = {k: v for k, v in (results[members[0][0]].get("info") or {}).items() if k not in ("group", "measured")}
+        return {**main, "group": capturegroup.stop_response({"id": group_id}, rows)}
+
+    def disarm_group_trigger(self, group_id: str) -> dict[str, Any]:
+        with self.lock:
+            entry = self.groups.get(group_id)
+        if not entry or entry["mode"] != "trigger":
+            raise capturegroup.NoSuchGroup(group_id)
+        rows = []
+        for sid, member in sorted(entry["members"].items(), key=lambda kv: kv[1]["index"]):
+            try:
+                self.group_member_disarm(sid, group_id)
+                state = "disarmed"
+            except ValueError as exc:
+                state = f"unreachable: {exc}"
+            worker = self.workers.get(sid)
+            if not (worker and capturegroup.group_of(worker.recording)):
+                member["ended"] = member["ended"] or "disarmed"
+            rows.append({"index": member["index"], "stream_id": sid, "label": member["label"], "state": state})
+        self._drop_finished_group(entry)
+        return {"trigger": None, "group": {"id": group_id, "members": rows}}
+
+    def _drop_finished_group(self, entry: dict[str, Any]) -> None:
+        if all(m["ended"] for m in entry["members"].values()):
+            with self.lock:
+                self.groups.pop(entry["id"], None)
+
+    # coordinator events (called on the ProcessWorker supervisor thread: never block it)
+    def _group_event(self, stream_id: str, kind: str, info: dict[str, Any]) -> None:
+        entry = self.groups.get((info.get("group") or {}).get("id"))
+        member = entry["members"].get(stream_id) if entry else None
+        if not member:
+            return
+        if kind == "group_heartbeat":
+            member["seen"] = time.time()
+        elif kind == "group_fired":
+            threading.Thread(target=self._group_fan_fire, args=(entry, stream_id, info), daemon=True).start()
+        elif kind == "group_ended":
+            self._group_member_ended(entry, stream_id, info.get("reason") or "", bool(info.get("early")))
+
+    def _group_fan_fire(self, entry: dict[str, Any], origin: str, info: dict[str, Any]) -> None:
+        entry["fires"] += 1
+        if entry["watch"] == "main" and entry["members"][origin]["index"] != 0:
+            return
+        fire = {"t": info["t"], "reason": info["reason"], "pre_s": info["pre_s"], "post_s": info["post_s"],
+                "rearm": info.get("rearm"), "group_id": entry["id"]}
+
+        def one(stream_id: str) -> None:
+            try:
+                self.group_member_fire(stream_id, fire)
+            except ValueError:
+                pass
+
+        threads = [threading.Thread(target=one, args=(sid,), daemon=True)
+                   for sid, m in entry["members"].items() if sid != origin and not m["ended"]]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    def _group_member_ended(self, entry: dict[str, Any], stream_id: str, reason: str, early: bool) -> None:
+        member = entry["members"][stream_id]
+        if member["ended"]:
+            return
+        if entry["mode"] == "trigger" and entry["rearm"]:
+            member["windows"] += 1  # the trigger stays armed: this was one window
+            ended = False
+        else:
+            member["ended"] = reason or "ended"
+            ended = True
+        if early and entry["on_member_stop"] == "stop_all":
+            threading.Thread(target=self._group_cascade, args=(entry, stream_id, reason), daemon=True).start()
+        if ended and entry["mode"] == "trigger" and member["index"] == 0 and entry["watch"] == "main":
+            threading.Thread(target=self._group_disarm_rest, args=(entry,), daemon=True).start()
+        self._drop_finished_group(entry)
+
+    def _group_cascade(self, entry: dict[str, Any], origin: str, reason: str) -> None:
+        member = entry["members"][origin]
+        text = capturegroup.cascade_reason(member["label"] or member["input"], reason)
+        t1 = capturegroup.stop_plan(time.time(), capturegroup.stop_margin(self.settings))
+        for sid, other in list(entry["members"].items()):
+            if sid != origin and not other["ended"]:
+                try:
+                    self.group_member_stop(sid, stop_at=t1, reason=text)
+                except (ValueError, OSError):
+                    pass
+
+    def _group_disarm_rest(self, entry: dict[str, Any]) -> None:
+        for sid, member in list(entry["members"].items()):
+            if member["index"] != 0 and not member["ended"]:
+                try:
+                    self.group_member_disarm(sid, entry["id"])
+                except ValueError:
+                    pass
+                worker = self.workers.get(sid)
+                if not (worker and capturegroup.group_of(worker.recording)):
+                    member["ended"] = "disarmed"
+        self._drop_finished_group(entry)
+
+    def supervise_groups(self, now: float | None = None) -> None:
+        """Liveness (3.4): a member whose worker no longer shows the group's recording or trigger has ended early."""
+        now = now if now is not None else time.time()
+        for entry in list(self.groups.values()):
+            gid = entry["id"]
+            for sid, member in list(entry["members"].items()):
+                if member["ended"]:
+                    continue
+                worker = self.workers.get(sid)
+                state = worker.state() if worker else {}
+                recording = capturegroup.group_of(state.get("recording"))
+                trigger = capturegroup.group_of(state.get("trigger"))
+                if (recording and recording["id"] == gid) or (trigger and trigger["id"] == gid):
+                    member["seen"] = now
+                    continue
+                last = state.get("last_recording")
+                last_group = capturegroup.group_of(last)
+                if last_group and last_group["id"] == gid:  # the group_ended event was lost
+                    reason = last.get("reason") or "ended"
+                    self._group_member_ended(entry, sid, reason, capturegroup.is_early_end(reason))
+                elif now - entry["started"] > 3 and now - member["seen"] > 3:
+                    reason = "receiver restarted" if worker else "input disabled"
+                    self._group_member_ended(entry, sid, reason, True)
+
+    def _group_loop(self) -> None:
+        while not self._idle_stop.wait(1.0):
+            try:
+                self.supervise_groups()
+            except Exception:
+                pass
 
     def bitrate_history(self, stream_id: str, seconds: int, since: float | None = None,
                         until: float | None = None) -> dict[str, Any]:
