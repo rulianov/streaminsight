@@ -16,8 +16,10 @@ ingestNamespace: streaminsight-ingest
 config:
   namespace: ""               # default: ingestNamespace (scratch gates may point it elsewhere)
   # fallback.url: engine=legacy sources (all of them in cycle 11) and every request this service does not understand.
+  # Cycle 16a: legacyUrl: "" = legacy-free mode (rendered verbatim). Missing CR / engine=legacy -> 400 {"error":"unknown input"}, other unknown paths -> 404,
+  # nothing is proxied; set historyUrl to metrics-service then.
   legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local
-  # history.url: GET /api/streams/{id}/bitrates|srt|series. Empty = legacyUrl. Cycle 9 sets this to metrics-service instead of adding a route.
+  # history.url: GET /api/streams/{id}/bitrates|srt|series. Empty = legacyUrl (if that is empty too: 404). Cycle 9 sets this to metrics-service instead of adding a route.
   historyUrl: ""
   # Only for route.methodSplit=false: POST/DELETE /api/streams* are handed to source-registry (one extra in-cluster hop for rare writes).
   registryUrl: ""

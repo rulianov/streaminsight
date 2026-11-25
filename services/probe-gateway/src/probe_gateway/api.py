@@ -39,6 +39,8 @@ DISABLED_THUMBNAIL = {"eligible": False, "reason": "Input is disabled"}
 NOT_RUNNING = "input is not running"
 STREAM_NOT_RUNNING = "stream is not running"
 UPSTREAM_DOWN = "{} is unavailable; try again"
+UNKNOWN_INPUT = "unknown input"            # legacy MonitorManager text (monitor.py:2429), HTTP 400 through ApiHandler
+NOT_FOUND = "not found"                    # legacy ApiHandler text for unknown paths
 # Capture files are named <source id>-<YYYYmmdd-HHMMSS>[+-hhmm]-<kind>.ts (monitor.py CAPTURE_NAME / capture_stamp). Names written
 # before cycle 23 (U4d) carry no UTC offset; newer ones carry the server zone's offset, which may be +0000 or positive (+0530).
 STAMP = re.compile(r"-\d{8}-\d{6}(?:[+-]\d{4})?-")
@@ -62,8 +64,9 @@ class Context:
     informer: Informer | None = None
 
     def __post_init__(self) -> None:
-        self.legacy = Upstream(self.cfg.legacy_url, "legacy-core")
-        self.history = Upstream(self.cfg.history, "history")
+        # legacyUrl="" is the legacy-free mode (cycle 16a): nothing is ever proxied to legacy-core.
+        self.legacy = Upstream(self.cfg.legacy_url, "legacy-core") if self.cfg.legacy_url else None
+        self.history = Upstream(self.cfg.history, "history") if self.cfg.history else None
         self.registry = Upstream(self.cfg.registry_url, "source-registry") if self.cfg.registry_url else None
         self.flights = SingleFlight(self.cfg.thumb_ttl_s)
 
@@ -136,11 +139,31 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             metrics.inc("gateway_proxied_total", upstream=upstream.label)
             relay(self, upstream, self.path, body, timeout)
 
+        def _unknown_input(self) -> None:
+            self._json({"error": UNKNOWN_INPUT}, 400)
+
+        def _to_legacy(self, timeout: float, body: bytes | None = None) -> None:
+            """Hand the request to legacy-core; in legacy-free mode (legacyUrl="") a source legacy would have to run is unknown."""
+            if ctx.legacy is None:
+                self._unknown_input()
+            else:
+                self._proxy(ctx.legacy, timeout, body)
+
         def _proxy_generic(self) -> None:
             path = self.path.split("?", 1)[0]
             upstream = ctx.legacy
             if ctx.registry is not None and path.startswith("/api/streams") and self.command in ("POST", "DELETE", "PUT", "PATCH"):
                 upstream = ctx.registry                    # route.methodSplit=false: the registry owns the writes
+            if upstream is None:                           # legacy-free mode: an unknown path is a 404, never a proxy to an empty URL
+                if self.command in ("POST", "PUT", "PATCH", "DELETE"):
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length > MAX_FORWARD_BODY:
+                        self.close_connection = True
+                        raise ValueError("request body too large")
+                    if length:
+                        self.rfile.read(length)
+                self._json({"error": NOT_FOUND}, 404)
+                return
             body = None
             if self.command in ("POST", "PUT", "PATCH", "DELETE"):
                 length = int(self.headers.get("Content-Length", "0"))
@@ -195,8 +218,10 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._thumbnail(path.split("/")[3])
             elif path.startswith("/api/streams/") and path.endswith("/pidstats"):
                 self._pidstats(path.split("/")[3], query)
-            elif path.startswith("/api/streams/") and path.endswith(HISTORY_SUFFIXES):
+            elif path.startswith("/api/streams/") and path.endswith(HISTORY_SUFFIXES) and ctx.history is not None:
                 self._proxy(ctx.history, cfg.history_timeout_s)
+            elif ctx.legacy is None:
+                self._json({"error": NOT_FOUND}, 404)
             else:
                 self._proxy(ctx.legacy, cfg.fast_timeout_s)
 
@@ -228,7 +253,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
         def _thumbnail(self, source_id: str) -> None:
             engine, obj = self._engine(source_id)
             if engine != "probe" or obj is None:
-                self._proxy(ctx.legacy, cfg.fast_timeout_s)
+                self._to_legacy(cfg.fast_timeout_s)
                 return
             if not (obj.get("spec") or {}).get("enabled", True):
                 self._json(DISABLED_THUMBNAIL)
@@ -247,7 +272,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
         def _pidstats(self, source_id: str, query: dict[str, str]) -> None:
             engine, obj = self._engine(source_id)
             if engine != "probe" or obj is None:
-                self._proxy(ctx.legacy, cfg.fast_timeout_s)
+                self._to_legacy(cfg.fast_timeout_s)
                 return
             seconds = max(10, min(int(query.get("seconds", 900)), 3600))
             if not (obj.get("spec") or {}).get("enabled", True):
@@ -280,7 +305,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             raw = self._body()
             target = self._capture_target(raw)
             if target is None:
-                self._proxy(ctx.legacy, cfg.proxy_timeout_s, raw)
+                self._to_legacy(cfg.proxy_timeout_s, raw)
                 return
             data, obj = target
             source_id = data["stream_id"]
@@ -339,7 +364,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                         raise ValueError(STREAM_NOT_RUNNING)
                     self._answer(self._bus(data["stream_id"], "trigger_disarm"), wrap="trigger")
                 else:
-                    self._proxy(ctx.legacy, cfg.proxy_timeout_s, raw)
+                    self._to_legacy(cfg.proxy_timeout_s, raw)
             else:
                 self._proxy_generic()
 
