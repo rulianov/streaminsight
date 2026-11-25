@@ -25,6 +25,7 @@ from media_catalog.adapters import Catalog, validate_deletable
 
 A = app.ApiHandler
 # sha256 of inspect.getsource(...) in the baseline. A mismatch means the originals changed: re-check reuse and copy.
+# cycle 27: Library and LibraryRoots re-pinned after reading the diff (TS recognised by content in the TS roots; pq/references and pq/outputs are TS roots).
 BASELINE_DIGESTS = {
     "ApiHandler._upload": ("f4cdf44095ff870a82f48068d171649999774a7f86b7000ee8cc1a5b748a3f1d", A._upload),
     "ApiHandler._serve_file": ("d0f7bbdd19296a6c5c0cd789d6b89bbb7ef32d3ae1228d317d93a61969ce68ec", A._serve_file),
@@ -36,7 +37,7 @@ BASELINE_DIGESTS = {
     "ApiHandler._media": ("587d712f35840e1687e427ceadf5172f66b057a21dcfbc495e52dd7d6c3f24af", A._media),   # cycle 21: inbox moved-map fallback (no Handler.inbox here)
     "MonitorManager.list_media": ("b29733a961855332914686f209c467a837234590d2b79384fa82802967242337", MonitorManager.list_media),
     # cycle 21 W2 + W9: also PQ references/outputs/inbox (settings["pq_dir"], which Catalog sets)
-    "MonitorManager.resolve_media": ("09af9404fb529de69173a9a4ca5620c5194da4e49f99e704a8068026e42bad43", MonitorManager.resolve_media),
+    "MonitorManager.resolve_media": ("b9cdafa5bf473e7a8af718a5b47914529b8c51153ef594aff2a01f4b030794e2", MonitorManager.resolve_media),
     "MonitorManager.capture_download": ("689cb4e8e73b3e54984cebae0cd56ca602688d9531aaf9a3697686739ca0a004", MonitorManager.capture_download),
     "MonitorManager.set_capture_meta": ("e6dd360f935cf29463536130824387afb331d8b6424debe6643a587f92bfa960", MonitorManager.set_capture_meta),
     "MonitorManager.delete_capture": ("ee0cd83344520febe1447445465b3a45f87accaf7281fe5ef109bd8b5bea1e90", MonitorManager.delete_capture),
@@ -46,8 +47,8 @@ BASELINE_DIGESTS = {
     "Store.capture_meta": ("d4fa201065a206ac11be7f55fe045686f397790d073954ae4dc535405e8e01d4", Store.capture_meta),
     "Store.delete_capture_meta": ("ce7f8ada3909b70e2b9de6c0635ba33c6a6d27a96773deb0c97e55cf52a1ed48", Store.delete_capture_meta),
     # ---- 1.2.0: reused unchanged
-    "Library": ("40178a825dcb14e56efe5653752704ba777871d1ce0c05681e98090acf98ef59", Library),
-    "LibraryRoots": ("1cf11058366dee20a12d7dd04d253adbf9115a9d193a023ba2572d2e24fbd57c", LibraryRoots),
+    "Library": ("4732c2bb81085024230ce82648f5c2de184f4d6c1db892291c0b4c0773d38d72", Library),
+    "LibraryRoots": ("3dee2eee9ca22688d323754bdf2439ea309b4ead99fd9695265ff1e848a09607", LibraryRoots),
     "Root": ("89e05e24203d1274932232fe23ac759a435a2a738db128ad97e56b82e6a2e4fd", Root),
     "public_meta": ("c32290a112d8181fabfc9ffdcc757370ec2ea669f23fbc4bd44b1a54d76b6404", public_meta),
     "clean_media_meta": ("d9d567f6fd4a308cd0df464ef856bdaf4c3a78d1e7b12366f46bd2d7e29d3388", clean_media_meta),

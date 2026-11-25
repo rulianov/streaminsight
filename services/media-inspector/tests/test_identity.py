@@ -51,7 +51,7 @@ BASELINE_DIGESTS = {
     "ProxyManager.path_for": ("264dce49df3de6b056e99529b1c719dc50c33cf7a64a716b31efc3f9b708f24e", media.ProxyManager.path_for),
     "ProxyManager._build": ("86c9fb424243f8a6d644b9208ddb33a9e67a8abb7d19cba423fe4a2ee2bb6630", media.ProxyManager._build),
     # cycle 21 W2 + W9: PQ references/outputs/inbox (Files supplies settings["pq_dir"] from MI_PQ_DIR)
-    "MonitorManager.resolve_media": ("09af9404fb529de69173a9a4ca5620c5194da4e49f99e704a8068026e42bad43", MonitorManager.resolve_media),
+    "MonitorManager.resolve_media": ("b9cdafa5bf473e7a8af718a5b47914529b8c51153ef594aff2a01f4b030794e2", MonitorManager.resolve_media),
 }
 
 

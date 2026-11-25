@@ -13,6 +13,8 @@ Earlier review (ts-analysis 1.3.1, monolith 0.16): _json now sends through _send
 request accepts it; the list relays use it too); resolve_media accepts video files in settings["pq_dir"] references/outputs/inbox
 (adapters.Files provides pq_dir and cache_dir); _media gained the moved-inbox fallback (not used: /api/analyze resolves with
 resolve_media, as analyze_async does); do_GET/do_POST/do_DELETE changed only outside the analysis branches."""
+# cycle 27: resolve_media (TS by content in the pq roots) and do_DELETE (only the /api/capture branch gained the PQ in-use check; the analysis
+# branches the service copies are unchanged) re-pinned after reading the diff.
 from __future__ import annotations
 
 import hashlib
@@ -42,7 +44,7 @@ BASELINE_DIGESTS = {
     ApiHandler._request_json: "e1bbfdbb4d6864f414793c999792fe26a508ead785b8a92ec476fc1c4409a762",
     ApiHandler._query: "353ab1b1719ac60f7bdede9e2dad75f028a1542c78c8f470ff6b8ddf0dea0dbc",
     ApiHandler._media: "587d712f35840e1687e427ceadf5172f66b057a21dcfbc495e52dd7d6c3f24af",
-    MonitorManager.resolve_media: "09af9404fb529de69173a9a4ca5620c5194da4e49f99e704a8068026e42bad43",
+    MonitorManager.resolve_media: "b9cdafa5bf473e7a8af718a5b47914529b8c51153ef594aff2a01f4b030794e2",
     run_job: "b7e63b63c543291b166c7f1e1b0e5664c71883db1190e142441cc52e33204a34",
     psi_export.select: "e5dd616882d5e937468f77234edc308129585811cb764abcf0978453865eba97",
     psi_export.to_bin: "3c4a84dd23eb93cecfe011d970c28b055a116e75c6eee780574b0020cac88f81",
@@ -51,7 +53,7 @@ BASELINE_DIGESTS = {
     # copied (branches of these are reproduced in api.py: a change here means the copies must be reviewed)
     ApiHandler.do_GET: "c99ab3e8beb7dc202e4371e9f064e8b6e317de06cde1e002cf075c9df7741ab7",
     ApiHandler.do_POST: "9e4967e901edccffa4a6895b2401aba3dde1dceb56bf1d07ef2dcd570ef1470f",
-    ApiHandler.do_DELETE: "ec343ce22cdfde02bc26b5a40a238655964fa224a20251bd637759aa5ff5c345",
+    ApiHandler.do_DELETE: "7c0daae5c106dac5d911ff06306a9c1d6f6c5803dd7cf8e403866b8f47bbcf95",
 }
 
 
