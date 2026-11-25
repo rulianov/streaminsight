@@ -8419,7 +8419,7 @@ loadNotifications();
    three-step new comparison, comparison sets (batch) with ranking and progress phases, results with per-picture,
    rate-quality and distribution charts, and the report builder (/api/pq/report*, feature-detected).
    Cycle 21 W4 mounts its viewer in #pq-viewer and draws on #pq-chart through PQ.hooks (draw, click). */
-const PQ = {files: [], probes: new Map(), selected: new Map(), jobs: [], overlay: new Set(), results: new Map(),
+const PQ = {eta: new Map(), files: [], probes: new Map(), selected: new Map(), jobs: [], overlay: new Set(), results: new Map(),
   metric: 'vmaf', view: 'frames', timer: null, models: {}, maxSeconds: 3600, maxOutputs: 12, rows: [], loaded: false,
   loading: null, picked: new Set(), libPicked: new Set(), openSets: new Set(), seenSets: new Set(), editing: null,
   renaming: null, appendTo: null, sig: '', resultTitle: '', setLimit: 15, uploadTarget: 'pq-outputs',
@@ -9308,6 +9308,9 @@ async function loadPqJobs() {
   clearTimeout(PQ.timer);
   try {
     PQ.jobs = await api('/api/pq/jobs');
+    const polled = Date.now() / 1000;
+    for (const j of PQ.jobs) if (j.status === 'running') PqEta.observe(pqEtaState(j), j, polled);
+    for (const id of [...PQ.eta.keys()]) if (!PQ.jobs.some((j) => j.id === id && j.status === 'running')) PQ.eta.delete(id);
   } catch (e) {
     if (!PQ.jobs.length) $('#pq-sets').innerHTML = `<p class="pq-warn">Comparisons could not be read: ${esc(e.message)}</p>`;
     return;
@@ -9323,23 +9326,116 @@ async function loadPqJobs() {
   if (PQ.jobs.some((j) => j.status === 'queued' || j.status === 'running') && $('#quality').classList.contains('active'))
     PQ.timer = setTimeout(loadPqJobs, 2000);
 }
+/* PqEta:start */
+/* Time estimate of a comparison (cycle 28). Pure: `now` is passed in (seconds). Progress is a fixed-weight pipeline value
+   (signatures .00-.40, align .40-.45, scoring .45-1.0), so nothing is estimated before Scoring; in Scoring the speed is
+   measured from frames (new service: stage, stage_started, frames_done, frames_total, attempt, eta_hint) or,
+   with an old service, from the UI's own samples of `progress`. */
+const PqEta = {
+  MAX_ATTEMPTS: 3, WINDOW: 150, MIN_SPAN: 60, MIN_DISTINCT: 3, FLOOR: 60, TAIL: 30,
+  STAGES: {signatures_reference: 'Reading reference', signatures_output: 'Reading encode', align: 'Aligning', score: 'Scoring', finalize: 'Finishing'},
+  create() { return {key: null, lastP: 0, samples: [], first: null, mode: null, seen: 0, lastV: null}; },
+  phase(job) {
+    if (job.stage && PqEta.STAGES[job.stage]) return PqEta.STAGES[job.stage];
+    const p = job.progress || 0;
+    return p < 0.25 ? 'Reading reference' : p < 0.4 ? 'Reading encode' : p < 0.45 ? 'Aligning' : 'Scoring';
+  },
+  scoring(job) { return job.stage ? job.stage === 'score' : (job.progress || 0) >= 0.45; },
+  framed(job) { return job.stage === 'score' && job.frames_total > 0 && job.frames_done != null; },
+  observe(st, job, now) {
+    const key = `${job.started || 0}|${job.attempt || 1}`;
+    if (st.key !== key || (job.progress || 0) < st.lastP - 1e-9) Object.assign(st, PqEta.create(), {key});  // restart: forget
+    st.lastP = job.progress || 0;
+    if (!PqEta.scoring(job)) { st.samples = []; st.first = null; st.seen = 0; st.lastV = null; return st; }
+    const mode = PqEta.framed(job) ? 'frames' : 'progress', v = mode === 'frames' ? job.frames_done : job.progress;
+    if (st.mode !== mode) { st.samples = []; st.first = null; st.seen = 0; st.lastV = null; st.mode = mode; }
+    if (!st.first) st.first = {t: now, v};
+    if (v !== st.lastV) { st.seen++; st.lastV = v; }  // distinct values since Scoring began
+    st.samples.push({t: now, v});
+    while (st.samples.length > 2 && st.samples[0].t < now - PqEta.WINDOW) st.samples.shift();
+    return st;
+  },
+  hint(job) {  // eta_hint {samples, s_per_frame, pre_s, tail_s, seconds?}: history of similar comparisons; none when < 2 samples
+    const h = job.eta_hint;
+    if (!h || !(h.samples >= 2)) return null;
+    let spf = h.s_per_frame > 0 ? h.s_per_frame : 0;
+    if (!spf && h.seconds > 0 && job.frames_total > 0) spf = Math.max(0, h.seconds - (h.pre_s || 0) - (h.tail_s || 0)) / job.frames_total;
+    return spf > 0 ? {spf, tail: h.tail_s} : null;
+  },
+  distinct(list) {
+    const vals = [];
+    for (const s of list) if (!vals.length || s.v !== vals[vals.length - 1]) vals.push(s.v);
+    return vals;
+  },
+  slope(list) {  // least squares: smooths the 25-pair steps
+    const n = list.length, mt = list.reduce((a, s) => a + s.t, 0) / n, mv = list.reduce((a, s) => a + s.v, 0) / n;
+    let num = 0, den = 0;
+    for (const s of list) { num += (s.t - mt) * (s.v - mv); den += (s.t - mt) ** 2; }
+    return den > 0 ? num / den : 0;
+  },
+  estimate(st, job, now) {
+    const out = {phase: PqEta.phase(job), scoring: PqEta.scoring(job), ready: false, attempt: job.attempt || 1,
+      elapsed: job.started ? Math.max(0, now - job.started) : 0};
+    if (out.phase === 'Finishing' || !out.scoring || !st.first) return out;
+    const framed = PqEta.framed(job), cur = framed ? job.frames_done : job.progress;
+    const rem = framed ? job.frames_total - job.frames_done : 1 - job.progress;
+    if (!(rem > 0)) return out;
+    const useStart = framed && job.stage_started, age = now - (useStart ? Math.min(job.stage_started, st.first.t) : st.first.t);
+    let rate = null;
+    if (useStart) {  // the service says when the stage began: no local history needed (page reload)
+      if (job.frames_done >= 50 && age >= PqEta.MIN_SPAN) rate = job.frames_done / age;
+    } else if (age >= PqEta.MIN_SPAN && st.seen >= PqEta.MIN_DISTINCT) rate = (cur - st.first.v) / age;
+    if (!(rate > 0)) return out;
+    const cum = rate, win = st.samples.filter((s) => s.t >= now - PqEta.WINDOW), wv = PqEta.distinct(win);
+    let q = 0.02;
+    if (win.length > 2 && win[win.length - 1].t - win[0].t >= PqEta.MIN_SPAN && wv.length >= PqEta.MIN_DISTINCT) {
+      const r = PqEta.slope(win);
+      if (r > 0) {
+        rate = r;
+        const steps = wv.slice(1).map((x, i) => x - wv[i]).sort((a, b) => a - b), step = steps[steps.length >> 1];
+        q = step / Math.max(wv[wv.length - 1] - wv[0], step);
+      }
+    }
+    const spread = Math.min(0.5, Math.max(0.1, 0.08 + q + Math.abs(rate - cum) / cum));
+    let mid = rem / rate, low = rem / (rate * (1 + spread)), high = rem / (rate * (1 - spread));
+    const hint = PqEta.hint(job), prior = hint && framed ? hint.spf : 0;
+    if (prior > 0) {  // history prior, its weight fades out over the first 2 min of Scoring
+      const w = Math.min(1, age / 120), k = (w * mid + (1 - w) * rem * prior) / mid;
+      mid *= k; low *= k; high *= k;
+    }
+    const tail = hint && hint.tail > 0 ? hint.tail : PqEta.TAIL;
+    low = Math.max(PqEta.FLOOR, low + tail); high = Math.max(low, high + tail); mid = Math.min(high, Math.max(low, mid + tail));
+    return Object.assign(out, {ready: true, low, high, mid});
+  },
+  round(s) { return s < 600 ? Math.round(s / 60) * 60 : Math.round(s / 300) * 300; },
+  fmt(e) {  // "55-70 min", or one number when the spread is under 2 min
+    const lo = PqEta.round(e.low), hi = PqEta.round(e.high);
+    if (e.high - e.low < 120 || lo === hi) return pqDur(Math.max(PqEta.FLOOR, PqEta.round(e.mid)));
+    if (hi < 7200) return `${Math.round(lo / 60)}-${Math.round(hi / 60)} min`;
+    return `${(lo / 3600).toFixed(1)}-${(hi / 3600).toFixed(1)} h`;
+  },
+  text(e) {  // card text after the stage name and percent
+    const run = `running ${pqDur(e.elapsed)}`, att = e.attempt > 1 ? ` · attempt ${e.attempt} of ${PqEta.MAX_ATTEMPTS}` : '';
+    if (e.phase === 'Finishing') return `finishing up · ${run}${att}`;
+    if (!e.ready) return `estimating time left… · ${run}${att}`;
+    return `about ${PqEta.fmt(e)} left · ${run}${att}`;
+  },
+};
+/* PqEta:end */
 function pqPhase(p) {
-  return p < 0.25 ? 'Reading reference' : p < 0.4 ? 'Reading encode' : p < 0.45 ? 'Aligning' : 'Scoring';
+  return PqEta.phase({progress: p});
 }
-function pqEta(job) {
-  if (!job.started) return null;
-  const elapsed = Date.now() / 1000 - job.started;
-  if (elapsed < 120 || job.progress <= 0.05) return null;
-  return (elapsed / job.progress) * (1 - job.progress);
+function pqEtaState(j) {
+  if (!PQ.eta.has(j.id)) PQ.eta.set(j.id, PqEta.create());
+  return PQ.eta.get(j.id);
 }
 function pqQueue() {
   const queued = PQ.jobs.filter((j) => j.status === 'queued').sort((a, b) => a.created - b.created);
   return new Map(queued.map((j, i) => [j.id, i + 1]));
 }
 function pqRunText(j) {
-  const eta = pqEta(j),
-    elapsed = j.started ? Date.now() / 1000 - j.started : 0;
-  return `<b>${pqPhase(j.progress)}</b> ${Math.round(j.progress * 100)}% · ${eta != null ? `about ${pqDur(eta)} left` : elapsed < 120 ? 'estimating time left…' : `running for ${pqDur(elapsed)}`}`;
+  const st = pqEtaState(j);
+  return `<b>${PqEta.phase(j)}</b> ${Math.round(j.progress * 100)}% · ${PqEta.text(PqEta.estimate(st, j, Date.now() / 1000))}`;
 }
 function pqSets() {
   const sets = new Map(),
