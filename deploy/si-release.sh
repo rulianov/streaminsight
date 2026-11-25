@@ -9,13 +9,16 @@
 # Commands
 #   plan                 print every command of `install` without running anything (same as --dry-run install)
 #   pull-secret          create/refresh Secret `ecr-pull` in the two application namespaces (ECR token lasts 12 h)
-#   media-storage        create PVC `si-media` + Job `si-media-init` (must finish before legacy-core is installed)
+#   media-storage        create PVC `si-media` + Job `si-media-init` (must finish before the first service that mounts si-media)
 #   install [release..]  first install in dependency order (db-init, routes OFF); default: all releases
 #   upgrade [release..]  helm upgrade --reset-then-reuse-values to the tags of the manifest; default: all except the 5 legacy-bridge
 #   status               desired tag (manifest) vs running tag, per release
 #
 # Settings (environment variables)
-#   MANIFEST=deploy/release/release-1.4.env   tags of the release
+#   PROFILE=strangler|legacy-free              strangler (default, release 1.4): legacy-core + 5 bridges, routes OFF, source-registry mirrors it.
+#                                              legacy-free (release 1.5, cycle 16): NO legacy-core, NO bridges; every route ON, source-registry primary,
+#                                              probes record (record=probe), media-ingest and report-service included. Needs release-1.5.env.
+#   MANIFEST=deploy/release/release-1.4.env   tags of the release (legacy-free: deploy/release/release-1.5.env)
 #   REG=<registry/prefix>                      default: the registry in the manifest (ECR)
 #   PULL_SECRET=ecr-pull                       imagePullSecret added to every release ("" = none, e.g. EKS nodes or a public mirror)
 #   RWX_CLASS=nfs                              ReadWriteMany StorageClass (si-media, pq results, media-batch data, media-inspector cache)
@@ -28,7 +31,9 @@ cd "$(dirname "$0")/.."
 : "${KUBECONFIG:?export KUBECONFIG=<path to the kubeconfig> first}"
 DRY=0; [[ "${1:-}" == "--dry-run" ]] && { DRY=1; shift; }
 CMD="${1:-}"; shift || true
-MANIFEST="${MANIFEST:-deploy/release/release-1.4.env}"
+PROFILE="${PROFILE:-strangler}"
+case "$PROFILE" in strangler) MANIFEST="${MANIFEST:-deploy/release/release-1.4.env}";; legacy-free) MANIFEST="${MANIFEST:-deploy/release/release-1.5.env}";;
+  *) echo "PROFILE must be strangler or legacy-free" >&2; exit 2;; esac
 # shellcheck disable=SC1090
 source "$MANIFEST"
 REG="${REG:-$REG_DEFAULT}"; ECR_REGISTRY="${ECR_REGISTRY:-${REG%%/*}}"; AWS_REGION="${AWS_REGION:-us-east-1}"
@@ -68,6 +73,30 @@ TABLE=(
 "node-agent|node-agent|$ING|node-agent|n|-f deploy/site/node-agent.values.yaml"
 "health-service|health-service|$ING|health-service|y|-f deploy/site/health-service.values.yaml"
 )
+if [[ "$PROFILE" == legacy-free ]]; then
+# Cycle 16 (docs/cycle16-legacy-retirement.md 1.1): D1/D2 not installed; D3,D6-D15,D22 values below. Routes ON: there is no other upstream.
+HIST="http://metrics-service-api.$STG.svc.cluster.local"; NOLEG='--set-string config.legacyUrl= --set config.legacyFallback=false --set config.antiEntropySeconds=0'
+TABLE=(
+"web-ui|web-ui|$STG|web-ui|n|--set route.enabled=true"
+"pq-service|pq-service|$ING|pq-service|y|--set legacy.claimName=si-media --set route.enabled=true --set results.storageClassName=$RWX_CLASS"
+"media-batch|media-batch|$ING|media-batch|y|--set legacy.claimName=si-media --set route.enabled=true --set data.storageClassName=$RWX_CLASS"
+"media-inspector|media-inspector|$ING|media-inspector|y|--set legacy.claimName=si-media --set route.enabled=true --set data.storageClassName=$RWX_CLASS"
+"media-catalog|media-catalog|$ING|media-catalog|y|--set route.enabled=true --set-string config.legacyUrl="
+"ts-analysis|ts-analysis|$ING|ts-analysis|y|--set legacy.claimName=si-media --set route.enabled=true --set dbRoute.enabled=false --set-string config.legacyUrl="
+"alarm-service|alarm-service|$STG|alarm-service|y|--set route.enabled=true $NOLEG --set config.publishRecorded=true"
+"scte35-service|scte35-service|$STG|scte35-service|y|--set route.enabled=true $NOLEG"
+"metrics-service|metrics-service|$STG|metrics-service|y|--set route.enabled=true $NOLEG"
+"source-registry|source-registry|$STG|source-registry|n|--set route.enabled=true --set config.mode=primary --set follower.enabled=false --set rbac.write=true --set-string config.legacyUrl="
+"probe-gateway|probe-gateway|$STG|probe-gateway|n|--set route.enabled=true --set-string config.legacyUrl= --set config.historyUrl=$HIST"
+"probe-worker|probe-worker|$ING|probe-worker|n|--set appArmorUnconfined=$APPARMOR_UNCONFINED"
+"source-controller|source-controller|$STG|source-controller|n|--set replicaCount=2 --set config.shadowDefault=false"
+"notification-service|notification-service|$STG|notification-service|y|-f deploy/site/notification-service.values.yaml --set route.enabled=true --set config.agentVersion=$APP_VERSION"
+"node-agent|node-agent|$ING|node-agent|n|-f deploy/site/node-agent.values.yaml"
+"health-service|health-service|$ING|health-service|y|-f deploy/site/health-service.values.yaml --set route.enabled=true --set dbRoute.enabled=true --set config.eventSubject=live"
+"media-ingest|media-ingest|$ING|media-ingest|y|--set route.enabled=true"
+"report-service|report-service|$STG|report-service|y|--set route.enabled=true --set files.storageClassName=$RWX_CLASS"
+)
+fi
 SOAKED=" legacy-bridge legacy-bridge-scte35 legacy-bridge-metrics legacy-bridge-events legacy-bridge-status "
 
 wanted() { local r="$1"; shift; (($# == 0)) && return 0; local x; for x in "$@"; do [[ "$x" == "$r" ]] && return 0; done; return 1; }
@@ -87,6 +116,9 @@ each() { # each <mode> [release...]
       # shellcheck disable=SC2206
       args=($extra)
       [[ "$rel" == source-controller ]] && args+=(--set "probeImage=$REG/probe-worker:$(tag_of probe-worker)")
+      if [[ "$PROFILE" == legacy-free && "$rel" == health-service ]]; then # clean-database owners without legacy-core (D12)
+        args+=(--set-json "config.owners=[{\"name\":\"ts-analysis\",\"url\":\"http://ts-analysis-api.$ING.svc\",\"kind\":\"purge\",\"map\":{\"analyses\":\"analyses\"}},{\"name\":\"alarm-service\",\"url\":\"http://alarm-service-api.$STG.svc\",\"kind\":\"purge\",\"map\":{\"alarms\":\"alarms\"}},{\"name\":\"scte35-service\",\"url\":\"http://scte35-service-api.$STG.svc\",\"kind\":\"purge\",\"map\":{\"scte35\":\"scte35\"}},{\"name\":\"metrics-service\",\"url\":\"http://metrics-service-api.$STG.svc\",\"kind\":\"purge\",\"map\":{\"samples_1s\":\"metrics\",\"pid_1m\":\"pid_metrics\",\"srt_1m\":\"srt_metrics\"}}]")
+      fi
       run "${H[@]}" upgrade --install "$rel" "deploy/$chart" -n "$ns" --set "image.repository=$REG/$img" --set "image.tag=$tag" \
         ${secret[@]+"${secret[@]}"} ${args[@]+"${args[@]}"} --wait
       if [[ "$rel" == probe-gateway ]]; then # guide 5.11 step 3: media-catalog learns the in-use checkers

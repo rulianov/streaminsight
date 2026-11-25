@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.0 (release 1.5)
+- Cycle 16a. A changed `streaminsight.io/restart-at` annotation replaces the pod like a spec change (make-before-break; break-before-make for the listener class) and the new pod is promoted only after a fresh `SOURCE_STATE` entry; `status.restartHandledAt` echoes the active pod's token. Includes the 1.1.0 `config.testInputs` bench option (default false). No change without the annotation.
+
 ## 1.1.0
 - Cycle 14 (scale benchmark). `config.testInputs` (bool, default **false**): with true, a LiveSource whose url is `file:///<absolute path>` is classified `cni` (no hostNetwork, no ports) so the bench can run probes on the gated loopback test input (probe-worker 1.2.0, `PROBE_TEST_INPUTS=1`); with false it is refused with `ConfigValid=False`, reason `TestInputDisabled`. Every other scheme behaves as in 1.0.5. `classify(spec, test_inputs=False)` and `PodBuilder(..., test_inputs=False)` carry the flag; `Refused` has a `reason`.
 - New metrics: `si_reconcile_e2e_seconds` (histogram: a new LiveSource or a `metadata.generation` change -> the end of the reconcile pass that handled it; the operator's own status patches are not timed) and `si_watch_events_total{kind}` (kopf watch events by cr/pod/node/rollout).

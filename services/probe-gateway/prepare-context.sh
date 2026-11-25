@@ -4,7 +4,7 @@
 # Usage: services/probe-gateway/prepare-context.sh [OUT_DIR]   (default: build-context/probe-gateway)
 # Then:  deploy/kaniko/build.sh probe-gateway build-context/probe-gateway "$(cat services/probe-gateway/VERSION)-$(git rev-parse --short=7 HEAD)"
 set -euo pipefail
-BASELINE="${BASELINE:-d8d1c6d}"
+BASELINE="${BASELINE:-59a07b5}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SVC="$ROOT/services/probe-gateway"
 OUT="${1:-$ROOT/build-context/probe-gateway}"

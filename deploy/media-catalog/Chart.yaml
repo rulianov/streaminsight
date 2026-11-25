@@ -2,5 +2,5 @@ apiVersion: v2
 name: media-catalog
 description: StreamInsight media catalog (media-catalog-api Deployment), strangler step for /api/files, /api/upload, /api/capture/{download,meta}, DELETE /api/capture and the tus /v1/files, /v1/uploads endpoints
 type: application
-version: 0.2.0
-appVersion: "1.2.0"
+version: 0.3.0
+appVersion: "1.3.0"

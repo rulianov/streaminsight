@@ -2,5 +2,5 @@ apiVersion: v2
 name: source-controller
 description: StreamInsight source-controller, the LiveSource operator (Deployment in streaminsight-staging, 2 replicas, one leader through a coordination.k8s.io Lease). Creates, resizes in place and replaces the probe Pods of streaminsight-ingest. Optional template vap.yaml holds the ValidatingAdmissionPolicy that limits the pods it may create.
 type: application
-version: 0.2.0
-appVersion: "1.1.0"
+version: 0.3.0
+appVersion: "1.2.0"

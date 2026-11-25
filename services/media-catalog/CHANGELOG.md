@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.0 (release 1.5)
+- Cycle 16a. `config.legacyUrl: ""` now switches legacy off (chart renders it verbatim; an unset value keeps the default URL); with legacy off `DELETE /api/capture` unlinks the file itself after the same validation and in-use checks. Rebuilt on baseline 59a07b5 (monolith 0.18.0): the `_serve_file` identity pin follows the cycle 24 race fix.
+
 ## 1.2.0 (release 1.2, 2026-11-22)
 - Needs a streamscope baseline that contains cycles 20-23 (`streamscope.library`, `streamscope.uploads`, `clean_media_meta`):
   move `BASELINE` in `prepare-context.sh` (and the Dockerfile label) to the merge commit; 1eab3b9 no longer imports.

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.0 (release 1.5)
+- Cycle 16a. Legacy-free mode: `config.legacyUrl: ""` never proxies. Missing CR or `engine=legacy` -> 400 `{"error":"unknown input"}`, other unknown paths -> 404, history from `config.historyUrl`. With a legacy URL the behaviour is unchanged. Rebuilt on baseline 59a07b5 (monolith 0.18.0).
+
 ## 1.2.0 (release 1.2, 2026-11-22)
 - `GET /v1/in-use`: capture names with the UTC offset of cycle 23 U4d (`<id>-YYYYmmdd-HHMMSS[+-]hhmm-<kind>.ts`, also `+0000`
   and positive offsets) are attributed to their source; old names without an offset still are. Before, a name with `+hhmm`
