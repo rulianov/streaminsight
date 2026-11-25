@@ -66,7 +66,7 @@ class GatewayRig:
         self.direct = Legacy(streams or []) if with_legacy else None
         self.kube = FakeKube()
         self.bus = bus
-        url = legacy_url or (self.legacy.url if self.legacy else "http://127.0.0.1:9")
+        url = legacy_url if legacy_url is not None else (self.legacy.url if self.legacy else "http://127.0.0.1:9")
         self.cfg = replace(Config(), namespace=NS, legacy_url=url, pod_name="test-pod", version="test", **cfg_kw)
         self.cache = SourceCache()
         self.informer = Informer(self.kube, NS, self.cache, backoff_s=0.01, watch_timeout_s=30)
