@@ -1,12 +1,14 @@
 # Changelog
 
 ## 1.4.1 (cycle 27)
-- `POST /api/analyze` and `POST /v1/analyses` refuse files that are not MPEG-TS (.ts, .mpg, .mpeg, .m2ts, .mts, .trp, any case) with
-  400 `{"error": "Transport analysis needs an MPEG-TS file (.ts, .m2ts, .mts, .mpg, .mpeg, .trp)"}`, the same status and text as the
-  monolith 0.19.0 `analyze_async`. Before, any video in the PQ folders (mxf, mov, mp4 ...) was queued and produced a noise report. The check
-  runs after the unchanged `resolve_media`, so the other 400 texts and the `.ts` acceptance (including pq/ paths) are unchanged.
-- Tests: non-TS refusal on both routes (nothing queued), parity text, upper-case and pq/ TS types still 202; the pq parity test now
-  expects `clip.mxf` to be refused. VERSION, pyproject and chart are bumped by the release step, not here.
+- `POST /api/analyze` and `POST /v1/analyses` recognise MPEG-TS by content (`streamscope.tsdetect.is_mpegts` from the baseline), whatever
+  the file extension, and refuse anything else with 400 `{"error": "Transport analysis needs an MPEG-TS file (a transport stream with
+  188- or 192-byte packets, whatever the file extension)"}`, the same status and text as the monolith 0.19.0 `analyze_async`. Before, any
+  video in the PQ folders (mxf, mov, mp4 ...) was queued and produced a noise report. The check runs after the unchanged
+  `resolve_media`, so the other 400 texts are unchanged.
+- Tests: TS content with odd extensions or none is accepted (202); mp4/mxf content, also when named .ts, is refused on both routes with
+  nothing queued; parity text. `tests/__init__.py` installs a stand-in `streamscope.tsdetect` only while the baseline predates it.
+  VERSION, pyproject and chart are bumped by the release step, not here.
 
 ## 1.4.0 (chart 0.4.0; BASELINE moves from d8d1c6d to monolith 0.18.0, so cluster analyses use analyzer_version 6)
 - New `GET /api/analysis/{id}/pes-table?pid=N`: the PES timing table (PTS, DTS, STC, picture type or audio frames per PES) of one PID.

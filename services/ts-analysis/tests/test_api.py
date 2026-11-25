@@ -329,27 +329,28 @@ class SubmitTests(ApiBase):
             self.assertEqual(str(cm.exception), "path is outside the configured media directories")
             self.assertEqual(self.j("POST", "/api/analyze", {"path": str(path)})[:2], (400, {"error": str(cm.exception)}))
 
-    def test_post_analyze_refuses_non_ts_files_with_the_monolith_text(self):
-        """Cycle 27: a resolvable video that is not MPEG-TS is a 400 with the text of the monolith's analyze_async; nothing is queued."""
+    def test_post_analyze_recognises_ts_by_content(self):
+        """Cycle 27: TS is decided by content, not by extension; non-TS content is a 400 with the monolith's text, nothing queued."""
         from ts_analysis.api import NOT_TS_REASON
-        self.assertEqual(NOT_TS_REASON, "Transport analysis needs an MPEG-TS file (.ts, .m2ts, .mts, .mpg, .mpeg, .trp)")
+        self.assertEqual(NOT_TS_REASON, "Transport analysis needs an MPEG-TS file (a transport stream with 188- or 192-byte packets, "
+                                        "whatever the file extension)")
         pq = self.tmp / "pq"
         (pq / "references").mkdir(parents=True)
         (pq / "outputs").mkdir(parents=True)
         refused = []
-        for folder, name in (("references", "clip.mxf"), ("outputs", "clip.mp4"), ("references", "clip.mov"), ("outputs", "CLIP.MKV")):
-            (pq / folder / name).write_bytes(b"x")
+        for folder, name in (("references", "fake.ts"), ("outputs", "clip.mp4"), ("references", "clip.mxf")):
+            (pq / folder / name).write_bytes(b"\x00\x00\x00\x18ftypisom" + b"\x00" * 4000)     # mp4/mxf-like content, even when named .ts
             refused.append(pq / folder / name)
-        (self.tmp / "captures" / "movie.mp4").write_bytes(b"x")
-        refused.append(self.tmp / "captures" / "movie.mp4")
         before = self.store.active_count()
         for path in refused:
             for route in ("/api/analyze", "/v1/analyses"):
                 self.assertEqual(self.j("POST", route, {"path": str(path)})[:2], (400, {"error": NOT_TS_REASON}), (route, path))
         self.assertEqual(self.store.active_count(), before)
-        # accepted types keep working, in upper case and from pq/ too
-        for folder, name in (("outputs", "CLIP.TS"), ("references", "a.m2ts"), ("references", "b.trp")):
-            self.assertEqual(self.j("POST", "/api/analyze", {"path": str(write_ts(pq / folder / name))})[0], 202, name)
+        # odd extensions: whatever resolve_media accepts (media roots take any name; pq/ takes video extensions) is judged by content
+        for path in (self.tmp / "captures" / "stream.bin", self.tmp / "captures" / "noext", pq / "references" / "clip.mp4",
+                     pq / "outputs" / "CLIP.TS"):
+            s, body, _ = self.j("POST", "/api/analyze", {"path": str(write_ts(path))})
+            self.assertEqual(s, 202, (path.name, body))
 
     def test_v1_post_returns_id(self):
         s, body, _ = self.j("POST", "/v1/analyses", {"path": str(self.ts)})
