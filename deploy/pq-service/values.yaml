@@ -81,8 +81,9 @@ worker:
   scratchSize: 5Gi            # emptyDir /work (FIFOs, logs); never NFS
   resources:                  # no CPU limit: decoders and libvmaf burst (nice 15 keeps them behind live probes)
     # cpu must be a STRING: KEDA rewrites it as "6" in the ScaledJob and Helm's server-side apply conflicts on 6 vs "6".
-    requests: { cpu: "6", memory: 3Gi }
-    limits: { memory: 5Gi }
+    # 4k extended comparisons peak at about 9 GiB (two decoders upscaling to 3840x2160 plus libvmaf); 5 GiB was OOM-killed three times (cycle 16 install).
+    requests: { cpu: "6", memory: 6Gi }
+    limits: { memory: 16Gi }
 
 # --- PQ reports (cycle 20 W6; KEDA ScaledJob pq-report, one Job per queued report) ------------------------------------
 report:
