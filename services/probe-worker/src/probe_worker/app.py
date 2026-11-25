@@ -22,6 +22,7 @@ from .clients import AnalysisClient, CatalogClient
 from .commands import Commands
 from .config import ProbeConfig
 from .control import Control, ctl_subject
+from .groups import Groups
 from .log import log
 from .manager import ProbeManager
 from .restart import container_restart, pod_replaced, record_exit, restart_message
@@ -59,6 +60,7 @@ class Runtime:
         self.worker: ProcessWorker | None = None
         self.manager: ProbeManager | None = None
         self.commands: Commands | None = None
+        self.groups: Groups | None = None
         self.watchdog: Watchdog | None = None
         self.pacer: PacerSupervisor | None = None
         self._last_signature: tuple | None = None
@@ -75,10 +77,14 @@ class Runtime:
         restart_note = container_restart(s.run_dir)
         stream = StreamConfig(**cfg.legacy)
         self.worker = ProcessWorker(stream, self.store, Path(s.capture_dir), s.child_settings(), None, s.thumbnail_slots)
-        self.manager = ProbeManager(cfg.public(), self.worker, SafeMeta(self.store), AnalysisClient(s.ts_analysis_url) if s.ts_analysis_url else None)
+        self.manager = ProbeManager(cfg.public(), self.worker, SafeMeta(self.store), AnalysisClient(s.ts_analysis_url) if s.ts_analysis_url else None,
+                                    capture_dir=s.capture_dir)
         self.worker.on_recording_done = self.manager.on_recording_done
+        self.groups = Groups(cfg.source_id, self.manager, self.bus, self.clock)           # 1.4.0 cycle 30: capture groups
+        self.worker.on_group_event = self.groups.on_event
         self.store.status_provider = lambda: (self.worker.snapshot or {}).get("status", "unknown")
-        self.commands = Commands(self.manager, self.worker, cfg.source_id, self.state_value, lambda: self.bus.max_payload)
+        self.commands = Commands(self.manager, self.worker, cfg.source_id, self.state_value, lambda: self.bus.max_payload,
+                                 groups=self.groups)
         if cfg.test_input is not None:                       # 1.2.0 gated file:// input: the pacer first, so the receiver finds a stream
             self.pacer = PacerSupervisor(cfg.test_input)
             self.pacer.start()
@@ -176,7 +182,9 @@ class Runtime:
                     log("cmd.subscribe_failed", level="error", error=type(exc).__name__)
             else:
                 self.bus.unsubscribe_commands()
-        self._last_signature = None                          # publish the new `active` at once
+                if self.groups is not None:
+                    self.groups.close()                      # a stand-by answers no group requests either
+        self._last_signature = None                         # publish the new `active` at once
         log("probe.active", active=active)
 
     def _check_active_file(self) -> None:
@@ -264,6 +272,11 @@ class Runtime:
         if worker is None:
             return
         self._check_active_file()
+        if self.groups is not None:
+            try:
+                self.groups.tick()
+            except Exception as exc:                         # noqa: BLE001  (group bookkeeping must never stop the state loop)
+                log("group.tick_failed", level="error", error=type(exc).__name__)
         with worker.lock:
             snapshot = worker.snapshot
             signature = (snapshot.get("status"), bool(snapshot.get("recording")), bool(snapshot.get("trigger")))
@@ -295,6 +308,8 @@ class Runtime:
             self.watchdog.stop()
         try:
             self.bus.unsubscribe_commands()
+            if self.groups is not None:
+                self.groups.close()
         except Exception:                                    # noqa: BLE001
             pass
         if self.worker is not None:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import threading
 import time
 import uuid
@@ -74,6 +75,7 @@ class ProbeStore:
         self._seq = {"s": 0, "p": 0}
         self._lock = threading.Lock()
         self.meta_failures = 0
+        self.origin_failures = 0
         self.suppressed_events = 0                         # alarms/SCTE-35 not published because this probe is not active
         self.status_provider: Any = None                   # () -> worker status text, set by the runtime
 
@@ -145,6 +147,30 @@ class ProbeStore:
             raise OSError("PROBE_CATALOG_URL is empty")
         return self.catalog.put_meta(path, title, reference, description, source or "")
 
+    def update_media_meta(self, path: str, fields: dict[str, Any]) -> None:
+        """What `MonitorManager._write_origin` and `ProcessWorker.write_origin` call (cycle 30): only `origin` is ever written, through
+        media-catalog `PUT /v1/files/meta`. NEVER raises: an origin that cannot be stored must not fail a capture (the file name suffix
+        still groups the files); it is logged as `origin.write_failed` and counted (`origin_failures`)."""
+        try:
+            if set(fields) != {"origin"}:
+                raise ValueError("only origin can be written")
+            if self.catalog is None:
+                raise OSError("PROBE_CATALOG_URL is empty")
+            if not os.path.exists(path):                    # a rolled-back member: do not resurrect a catalog row for a deleted file
+                return
+            self.catalog.put_origin(path, fields["origin"])
+        except Exception as exc:                            # noqa: BLE001
+            self.origin_failures += 1
+            log("origin.write_failed", level="warning", error=type(exc).__name__)
+
+    def delete_file_meta(self, path: str) -> None:
+        """Best effort catalog cleanup after a group-start rollback."""
+        try:
+            if self.catalog is not None:
+                self.catalog.delete_file(path)
+        except Exception as exc:                            # noqa: BLE001
+            log("rollback.catalog_failed", level="warning", error=type(exc).__name__)
+
 
 class SafeMeta:
     """The store ProbeManager hands to the unbound MonitorManager methods: a metadata failure must not fail a capture or a recording
@@ -159,3 +185,9 @@ class SafeMeta:
         except Exception as exc:                            # noqa: BLE001
             self.store.meta_failures += 1
             log("meta.write_failed", level="warning", error=type(exc).__name__)
+
+    def update_media_meta(self, path: str, fields: dict[str, Any]) -> None:
+        self.store.update_media_meta(path, fields)             # already failure-proof
+
+    def delete_file_meta(self, path: str) -> None:
+        self.store.delete_file_meta(path)

@@ -79,6 +79,8 @@ class Bus:
         self._command_handler: CommandHandler | None = None
         self._ctl_sub: Any = None                          # 1.1.0: control subject of this pod (set_active), subscribed whether active or not
         self._ctl_handler: CommandHandler | None = None
+        self._group_subs: dict[str, Any] = {}              # 1.4.0: group id -> core subscription `si.v1.capture.group.<gid>.*`
+        self._group_handler: CommandHandler | None = None
         self._tasks: list[asyncio.Task] = []
         self._inflight_now = 0
 
@@ -317,6 +319,68 @@ class Bus:
         async def sub() -> None:
             self._ctl_sub = await self._nc.subscribe(subject, cb=self._on_control)
         asyncio.run_coroutine_threadsafe(sub(), self.loop).result(5)
+
+    # ------------------------------------------------------------------ cycle 30: capture group subjects (core NATS only)
+    def subscribe_group(self, gid: str, handler: CommandHandler) -> None:
+        """Plain subscription `si.v1.capture.group.<gid>.*` (stop, disarm, fired, ended, alive). Idempotent. Raises when not connected.
+        The handler's reply (if any) is sent only for a request (message with a reply subject)."""
+        self._group_handler = handler
+        if gid in self._group_subs:
+            return
+
+        async def sub() -> None:
+            self._group_subs[gid] = await self._nc.subscribe(f"si.v1.capture.group.{gid}.*", cb=self._on_group)
+        asyncio.run_coroutine_threadsafe(sub(), self.loop).result(5)
+
+    def unsubscribe_group(self, gid: str) -> None:
+        subscription = self._group_subs.pop(gid, None)
+        if subscription is None:
+            return
+
+        async def unsub() -> None:
+            try:
+                await subscription.unsubscribe()
+            except Exception:                               # noqa: BLE001
+                pass
+        try:
+            asyncio.run_coroutine_threadsafe(unsub(), self.loop).result(5)
+        except Exception:                                   # noqa: BLE001
+            pass
+
+    def publish_core(self, subject: str, payload: bytes) -> bool:
+        """Fire-and-forget core publish from any thread (never blocks, never queues: group messages are only useful now; the 20 s
+        heartbeat timeout covers a lost one). False when the connection is down."""
+        if not self.connected or self.loop.is_closed():
+            return False
+
+        async def pub() -> None:
+            try:
+                await self._nc.publish(subject, payload)
+            except Exception as exc:                        # noqa: BLE001
+                log("group.publish_failed", level="warning", error=type(exc).__name__)
+        try:
+            asyncio.run_coroutine_threadsafe(pub(), self.loop)
+        except RuntimeError:
+            return False
+        return True
+
+    async def _on_group(self, msg: Any) -> None:
+        self.loop.run_in_executor(self._pool, self._handle_group, msg, self._group_handler)
+
+    def _handle_group(self, msg: Any, handler: CommandHandler | None) -> None:
+        if handler is None:
+            return
+        try:
+            reply = handler(msg.subject, bytes(msg.data), dict(msg.headers or {}))
+        except Exception as exc:                            # noqa: BLE001
+            log("group.crash", level="error", error=type(exc).__name__)
+            reply = CommandReply(b'{"ok":false,"status":500,"error":"internal error"}') if msg.reply else None
+        if reply is None or not msg.reply:
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(self._nc.publish(msg.reply, reply.data, headers=reply.headers or None), self.loop).result(5)
+        except Exception as exc:                            # noqa: BLE001
+            log("group.reply_failed", level="warning", error=type(exc).__name__)
 
     async def _on_command(self, msg: Any) -> None:
         self.loop.run_in_executor(self._pool, self._handle, msg, self._command_handler)

@@ -7,7 +7,7 @@ from __future__ import annotations
 import http.client
 import json
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 
 class HttpError(OSError):
@@ -43,6 +43,20 @@ class CatalogClient:
             raise HttpError("PROBE_CATALOG_URL is empty")
         return _call(self.base, "PUT", "/v1/files/meta", {"path": path, "title": title, "reference": reference,
                                                           "description": description, "source": source}, self.timeout_s, (200,))
+
+
+    def put_origin(self, path: str, origin: dict[str, Any]) -> dict[str, Any]:
+        """1.4.0 (media-catalog 1.4.0, cycle 30): `PUT /v1/files/meta {path, origin}` is a partial update; origin.kind == "capture" may
+        be up to 16 KiB. Raises HttpError (an older catalog answers 400 unknown field origin)."""
+        if not self.base:
+            raise HttpError("PROBE_CATALOG_URL is empty")
+        return _call(self.base, "PUT", "/v1/files/meta", {"path": path, "origin": origin}, self.timeout_s, (200,))
+
+    def delete_file(self, path: str) -> None:
+        """`DELETE /v1/files?path=` (rollback of a group start only; best effort)."""
+        if not self.base:
+            raise HttpError("PROBE_CATALOG_URL is empty")
+        _call(self.base, "DELETE", "/v1/files?path=" + quote(path, safe=""), {}, self.timeout_s, (200,))
 
 
 class AnalysisClient:
