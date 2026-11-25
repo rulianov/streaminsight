@@ -3,3 +3,16 @@
 networkPolicy:
   apiServerCidrs: ["192.0.2.105/32"]    # SITE: addresses the Kubernetes API answers on (kubectl get endpoints kubernetes); without it the pod cannot read its Secrets and crash-loops
   gatewayNamespace: kube-system         # SITE: namespace of the Gateway controller pods (Traefik on k3s: kube-system); the chart default blocks the Gateway (502)
+config:
+  publicHost: 192.0.2.105               # SITE: address clients use; shown in Admin > Upload servers
+uploadServers:                          # SFTP, FTP and SMB upload servers (cycle 20 W8); NFS has no server pod (needs an external export)
+  allowRootPods: true                   # SFTP and SMB need root in the container; streaminsight-ingest is PSA privileged
+  sftp:
+    enabled: true
+    image: { repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-ingest-sftp, tag: 1.0.0-7d187c7 }   # SITE: registry
+  ftp:
+    enabled: true
+    masqueradeAddress: 192.0.2.105      # SITE: REQUIRED for passive mode: the address FTP clients use
+  smb:
+    enabled: true
+    image: { repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-ingest-smb, tag: 1.0.0-7d187c7 }     # SITE: registry
