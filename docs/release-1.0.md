@@ -226,3 +226,16 @@ Not rebuilt (unchanged baseline code): health-service 1.2.0-bf11292, notificatio
 Notes: the TS frame cache key gains `map-pid` (frames re-decode once after the upgrade); offline analyses report `analyzer_version` 6 (decode-lead checks use the interpolated STC);
 new endpoint `GET /api/analysis/{id}/pes-table?pid=`; `/api/pq/probe` gains `programs`/`mpts`/`pid`; `POST /api/pq/jobs` sides accept `program`, `video_pid`, `audio_pid`.
 Lab test file `uploads/test-mpts-2svc.ts` (2 services, made with ffmpeg from existing uploads) is for MPTS checks.
+
+## Release 1.5 (2026-11-25): cycle 16a, legacy-free profile (not deployed yet)
+
+Built with Kaniko from commit 9c7ae90, baseline 59a07b5. In-image check is the import smoke test only (these Dockerfiles run no pytest); unit tests ran locally (source-registry 103, probe-gateway 49, source-controller 167 with 1 import error on Python 3.14 in `test_podspec.py` that also fails without the change, media-catalog 114 with the pin repinned afterwards).
+
+| Release | Chart | App | Image tag | Digest |
+|---|---|---|---|---|
+| source-registry | 0.3.0 | 1.2.0 | source-registry: 1.2.0-59a07b5 | sha256:8c6b472384061381d430572681425c3bee93ed5047d09dafa42d7465c7f88e11 |
+| source-controller | 0.3.0 | 1.2.0 | source-controller: 1.2.0-59a07b5 | sha256:17d82e02dfac421a16541eb7f23f8ed032c417f0170aa7c5cd9b5ea156e8df0a |
+| probe-gateway | 0.3.0 | 1.3.0 | probe-gateway: 1.3.0-59a07b5 | sha256:4a0608b08f9c72d7703320643c1135a93cb4344b47543da0818be422698f7fab |
+| media-catalog | 0.3.0 | 1.3.0 | media-catalog: 1.3.0-59a07b5 | sha256:4f9317f9524e5a51a4841bae3687937f6c86bf57d077daa0c7a8d3c9988c8584 |
+
+Install: `PROFILE=legacy-free deploy/si-release.sh install` (manifest `deploy/release/release-1.5.env`; no legacy-core, no bridges, routes on, source-registry primary, media-ingest and report-service included). Design: `docs/cycle16-legacy-retirement.md`. Requires the CRD change in `deploy/source-registry/platform/livesources-crd.yaml` (status.restartHandledAt) to be applied by the platform step. Not run against a cluster yet.
