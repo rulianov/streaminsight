@@ -12,7 +12,7 @@ root@198.51.100.59). Operator guide (install, migrate, upgrade, rollback, backup
 | `packaging/docker/ffmpeg-static/{Dockerfile,SHA256}` | scratch image; refuses to build while `SHA256` says `PENDING` |
 | `packaging/docker/{constraints.txt,si-healthcheck,prepare-context.sh}` | pins named in the design, stdlib `/api/healthz` probe (needs W1), `git archive` context + `VERSION` |
 | `packaging/docker/kaniko/{build.sh,job.example.yaml}` | wrapper over `deploy/kaniko/build.sh` (no edit there) and a reviewable rendered Job |
-| `packaging/docker/{compose.yaml,env.example}` | host network, `init`, user from `.env`, `read_only`, `cap_drop ALL` + `NET_BIND_SERVICE`, no-new-privileges, nofile 65536/524288, 90 s stop, same-path binds, journald tag, healthcheck, no resource limits |
+| `packaging/docker/{compose.yaml,env.example}` | host network, user from `.env`, `read_only`, `cap_drop ALL` + `NET_BIND_SERVICE` (no `init`, no no-new-privileges: see defects D6, D7), nofile 65536/524288, 90 s stop, same-path binds, journald tag, healthcheck, no resource limits |
 | `packaging/docker/si-docker.sh` | preflight, install, migrate-from-native, revert-to-native, upgrade, rollback, backup, restore, status, logs, start, stop, reconfigure, upload-helper, verify-bundle, offline-bundle, bench-prep, bench-switch, test-cleanup, derive-binds; `--dry-run`, `--yes`, `--test` |
 | `packaging/docker/make-bundle.sh`, `host/{90-streamscope.conf,daemon.json}` | offline bundle (`docker save`, SHA256SUMS, image-id), host settings |
 | `tests/cycle31/test_w2w3_packaging.py` | 43 Docker-free tests |
@@ -65,3 +65,28 @@ bench/bundle, test-mode isolation and cleanup scoping, the real SQLite backup sn
    (not meaningful on the shared test host).
 8. `shellcheck` (not available here) on the four shell scripts.
 9. W1 dependency: `/api/healthz`, `deployment`/`image` health fields, upload-helper install hint (C4) are not in `src/` yet.
+
+## Defects found on the first Docker test host and fixed (D1-D8)
+
+Source: tester run of the built image on a Docker host; patches tested there were re-read and adapted to main (e979314), not applied blindly.
+Design note: where this section and `docs/cycle31-monolith-docker.md` (3.2, 3.3 and the Q3 row: `init: true`, `no-new-privileges`,
+`unittest discover`) differ, this section wins; the design document itself is a shared file and was not edited.
+
+| # | Defect | Fix |
+|---|---|---|
+| D1 | self-test `unittest discover -s tests -t .` fails: `tests/` has no `__init__.py` | context now also archives `packaging/upload-servers` (legacy tests read it), the Dockerfile COPYs it and runs the suite from inside `tests/` as top-level modules; cleanup removes `packaging` |
+| D2 | `tests/test_links.py` `RistReceiverTests...statistics_and_alarms` asserts 2100 packets over loopback UDP and loses some under load | src tests untouched. `packaging/docker/selftest.py` (copied into the context and image build only) loads `test_*.py` and drops tests whose id contains `RistReceiverTests` and `statistics_and_alarms`; the excluded ids are printed. Everything else must pass |
+| D3 | `image_get` / `make-bundle.sh` always `docker pull`, failing for a locally built tag | skipped when `docker image inspect` finds the tag (tags are immutable); dry-run still prints the pull |
+| D4 | `compose()` ran with the environment `load_env` exported before `render_env`/`rollback` rewrote `.env` (shell env beats `--env-file`): upgrade kept the old image, rollback kept the failed one | `compose()` re-sources `$SI_HOME/.env` with `set -a` on every call; covers upgrade, rollback, reconfigure, bench-switch, start/stop/status |
+| D5 | `restore` chowned to the `streamscope` user, ignoring `SI_UID/SI_GID` | uses `SI_UID/SI_GID`, then the service user, then 996 (as `render_env` does) |
+| D6 | `no-new-privileges:true` makes the kernel ignore the python file capability: non-root bind of 80/21 fails | removed from `compose.yaml`; `cap_drop ALL` + `cap_add NET_BIND_SERVICE` kept; README troubleshooting row updated; sysctl alternative documented |
+| D7 | `init: true` duplicates tini, already `ENTRYPOINT` of `si-media-base` | removed |
+| D8 | the app writes `config.tmp` next to `config.json`: the directory must be writable by `SI_UID` | README install step and troubleshooting row; preflight warns (owner/mode check; dry-run only says what it would check) |
+
+Tests: `tests/cycle31/test_w2w3_packaging.py` updated (no-new-privileges and init now asserted absent, self-test tokens) and
+`tests/cycle31/test_w2w3_defects.py` added (dry-run order, `.env` re-sourcing with a fake docker, restore chown, local image skips pull,
+selftest filter, preflight D8 warning).
+
+Still needs a Docker host: a Kaniko rebuild with the new self-test command (D1/D2 pass), gate S2 bind as non-root without NNP on the pulled
+image, upgrade/rollback actually switching the image tag, `restore` ownership, the D8 preflight warning on a real directory, a container
+start without `init` (tini PID 1 from the base ENTRYPOINT), `make-bundle.sh` with a locally built tag.

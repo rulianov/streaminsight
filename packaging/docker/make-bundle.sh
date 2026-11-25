@@ -12,7 +12,7 @@ IMAGE="${SI_IMAGE:-123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/st
 NAME="streaminsight-docker-${TAG}"; STAGE="$(mktemp -d)/$NAME"
 run() { if [[ "${DRY_RUN:-}" == "1" ]]; then printf '+'; printf ' %q' "$@"; echo; else "$@"; fi; }
 run mkdir -p "$STAGE/host"
-run docker pull "$IMAGE:$TAG"
+if [[ "${DRY_RUN:-}" != "1" ]] && docker image inspect "$IMAGE:$TAG" >/dev/null 2>&1; then echo "image $IMAGE:$TAG present locally: not pulling"; else run docker pull "$IMAGE:$TAG"; fi
 if [[ "${DRY_RUN:-}" == "1" ]]; then echo "+ docker save $IMAGE:$TAG | gzip > $STAGE/image.tar.gz"; else docker save "$IMAGE:$TAG" | gzip -n > "$STAGE/image.tar.gz"; fi
 if [[ "${DRY_RUN:-}" != "1" ]]; then
   docker image inspect --format '{{.Id}}' "$IMAGE:$TAG" > "$STAGE/image-id.txt"; echo "$TAG" > "$STAGE/tag.txt"

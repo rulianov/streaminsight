@@ -12,7 +12,7 @@ services:
       streaminsight.test-prefix: "${SI_PREFIX:-}"
       streaminsight.component: streamscope
     network_mode: host
-    init: true
+    # no `init: true`: si-media-base already runs tini as ENTRYPOINT (a second init would not be PID 1 and would warn)
     user: "${SI_UID}:${SI_GID}"
     restart: unless-stopped
     stop_signal: SIGTERM
@@ -22,8 +22,9 @@ services:
       - ALL
     cap_add:
       - NET_BIND_SERVICE
-    security_opt:
-      - "no-new-privileges:true"
+    # No `no-new-privileges`: with it the kernel ignores the file capability on python and a non-root uid cannot bind
+    # ports 80/21 on the host network (gate S2, verified on Docker 28.3.3). Alternative: keep it and set the host sysctl
+    # net.ipv4.ip_unprivileged_port_start=21.
     shm_size: 1g
     ulimits:
       nofile:

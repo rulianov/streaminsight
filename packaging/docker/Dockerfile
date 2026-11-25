@@ -2,7 +2,8 @@
 # Design: docs/cycle31-monolith-docker.md section 3.2. Built by Kaniko in the k3s cluster (packaging/docker/kaniko/build.sh);
 # NOT build-tested here (no Docker host was available when this was written): the first Kaniko build is the test.
 #
-# Build context: produced by packaging/docker/prepare-context.sh (pyproject.toml src tests constraints.txt si-healthcheck VERSION).
+# Build context: produced by packaging/docker/prepare-context.sh (pyproject.toml src tests packaging/upload-servers
+# constraints.txt si-healthcheck selftest.py VERSION).
 # Required build args (no defaults on purpose; an unpinned base or FFmpeg would change PQ timing and the media cache key):
 #   BASE_IMAGE   si-media-base pinned by digest, e.g. <ecr>/streaminsight/si-media-base@sha256:...
 #   FFMPEG_IMAGE scratch image holding the static ffmpeg/ffprobe (packaging/docker/ffmpeg-static), e.g.
@@ -41,6 +42,8 @@ WORKDIR /opt/streamscope
 COPY pyproject.toml constraints.txt ./
 COPY src ./src
 COPY tests ./tests
+COPY packaging/upload-servers ./packaging/upload-servers
+COPY selftest.py ./selftest.py
 RUN pip install --no-cache-dir -c constraints.txt ".[ingest,upload-servers,pdf]" \
  && python -m compileall -q "$(python -c 'import streamscope, os; print(os.path.dirname(streamscope.__file__))')"
 
@@ -48,7 +51,7 @@ COPY si-healthcheck /usr/local/bin/si-healthcheck
 RUN chmod 0755 /usr/local/bin/si-healthcheck
 
 # Bind privilege for ports 80 and 21 as a non-root user: file capability on the real interpreter, used together with
-# cap_add NET_BIND_SERVICE and no-new-privileges (Docker >= 24.0.6). Re-check on the PULLED image (gate S2):
+# cap_add NET_BIND_SERVICE (WITHOUT no-new-privileges: the kernel ignores file capabilities under it). Re-check on the PULLED image (gate S2):
 # Kaniko must keep the security.capability xattr. A file capability puts python in secure-exec mode (LD_LIBRARY_PATH is
 # ignored for the interpreter itself), hence the import smoke test right after setcap.
 RUN PY="$(readlink -f "$(command -v python3.12 || command -v python3)")" \
@@ -56,13 +59,14 @@ RUN PY="$(readlink -f "$(command -v python3.12 || command -v python3)")" \
  && getcap "$PY" | grep -q cap_net_bind_service \
  && "$PY" -c "import ssl, sqlite3, ctypes; print('setcap python ok')"
 
-# Self-test stage: fails the build when the toolchain is incomplete or the legacy suite does not pass.
+# Self-test stage: fails the build when the toolchain is incomplete or the legacy suite does not pass. tests/ is not a package, so
+# selftest.py loads tests/test_*.py as top-level modules and excludes one known-flaky UDP-loopback test (see selftest.py).
 RUN streamscope --help >/dev/null \
  && for t in ffmpeg ffprobe srt-live-transmit ristreceiver ccextractor tesseract ionice nice; do command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }; done \
  && ffmpeg -hide_banner -filters | grep -q libvmaf \
  && python -c "import weasyprint, paramiko, smbprotocol, pyftpdlib" \
- && python -m unittest discover -s tests -t . \
- && rm -rf /opt/streamscope/tests /opt/streamscope/src
+ && (cd tests && python ../selftest.py) \
+ && rm -rf /opt/streamscope/tests /opt/streamscope/src /opt/streamscope/packaging /opt/streamscope/selftest.py
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp XDG_CACHE_HOME=/tmp/.cache \
     STREAMSCOPE_DEPLOYMENT=docker
