@@ -239,3 +239,18 @@ Built with Kaniko from commit 9c7ae90, baseline 59a07b5. In-image check is the i
 | media-catalog | 0.3.0 | 1.3.0 | media-catalog: 1.3.0-59a07b5 | sha256:4f9317f9524e5a51a4841bae3687937f6c86bf57d077daa0c7a8d3c9988c8584 |
 
 Install: `PROFILE=legacy-free deploy/si-release.sh install` (manifest `deploy/release/release-1.5.env`; no legacy-core, no bridges, routes on, source-registry primary, media-ingest and report-service included). Design: `docs/cycle16-legacy-retirement.md`. Requires the CRD change in `deploy/source-registry/platform/livesources-crd.yaml` (status.restartHandledAt) to be applied by the platform step. Not run against a cluster yet.
+
+## Release 1.6 (2026-11-25): cycles 27-28 (file visibility, PQ time estimate), on the legacy-free install
+
+Cycle 27 (built and deployed 2026-11-25 from da42cbd, BASELINE 75a61ce = monolith 0.19.0): MPEG-TS recognised by content (`streamscope.tsdetect`), PQ references/outputs listed in the TS Analyzer, non-TS refused by the analyzer with a 400, monolith `DELETE /api/capture` runs the PQ in-use check.
+
+| Release | Chart | App | Image tag | Digest |
+|---|---|---|---|---|
+| ts-analysis | 0.4.1 | 1.4.1 | ts-analysis: 1.4.1-75a61ce | sha256:be04ea7416bce5d5c8d21f2f882593d32047ed8af801b4732d4dda87cada9458 |
+| media-catalog | 0.3.1 | 1.3.1 | media-catalog: 1.3.1-75a61ce | sha256:0e84b9247df83b309451164e1a6857bdb4294a3d60e08df86951c5f4b07bb0d4 |
+| media-batch | 0.3.2 | 1.2.2 | media-batch: 1.2.2-75a61ce | sha256:da402f3fd525be22c4fc21636bca0618dff6fc78204629cc84e02871f775bf71 |
+| media-inspector | 0.4.1 | 1.3.1 | media-inspector: 1.3.1-75a61ce | sha256:d2ef1d0a8c6730922b01ab513903b8413706d1abc88550ad689bff6f7f4708ac |
+| web-ui | 0.2.6 | 1.6.0 | web-ui: 1.6.0-75a61ce | sha256:5274b1b3b1dda75a842e8da3106f0686384fb3b1632d25ef32470fd75ebdfc3e |
+
+Rollback (helm revisions before this upgrade): ts-analysis 1, media-catalog 2, media-batch 1, media-inspector 1, web-ui 1. Smoke: `/api/files`, `/api/pq/files`, `/api/analyses` byte-identical; `/api/library?kind=ts` lists the two PQ `.ts` files (0 before).
+Cycle 28 (PQ time estimate: web-ui 1.7.0, pq-service 1.4.0, BASELINE c9f48f5 = monolith 0.20.0) is added below once built.
