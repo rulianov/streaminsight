@@ -8475,14 +8475,13 @@ function pqAudioOptions(info, service, selected) {
 const pqSideMeta = (side) => pqFile(side)?.meta || side?.meta || {};
 const pqRoleChip = (role) => `<span class="chip-role chip-role-${PQ_ROLES[role] ? role : 'none'}">${PQ_ROLES[role] || 'No role'}</span>`;
 const pqTags = (tags) => (tags || []).map((t) => `<span class="lib-tag">${esc(t)}</span>`).join('');
-const pqIsTs = (path) => /\.(ts|m2ts|mts|trp|mpg|mpeg)$/i.test(path || '');
-/* TS Analyzer can open it: the library knows (kinds.ts: TS extension in a TS root); without it, the extension decides. */
-const pqTsOk = (path) => (Lib.byPath.get(path)?.kinds ? !!Lib.byPath.get(path).kinds.ts : pqIsTs(path));
+/* TS Analyzer can open it: only the library's kinds.ts (content sniffing on the server) decides, never the extension. */
+const pqTsOk = (path) => !!Lib.byPath.get(path)?.kinds?.ts;
 /* The TS button is always shown for library rows; disabled with the reason when the TS Analyzer cannot open the file. */
 function pqTsReason(path) {
   if (pqTsOk(path)) return '';
   if (Lib.byPath.get(path)?.root === 'pq-inbox') return 'Available once the file is picked up from the inbox';
-  return pqIsTs(path) ? 'Transport analysis is not available for the location of this file' : 'Transport analysis needs an MPEG-TS file (.ts, .m2ts, .mts, .mpg, .mpeg, .trp)';
+  return 'Transport analysis needs an MPEG-TS file (a transport stream with 188- or 192-byte packets, whatever the file extension)';
 }
 const pqTsButton = (path, attr = 'data-act="ts"') => {
   const why = pqTsReason(path);
@@ -8545,7 +8544,7 @@ async function loadLibrary() {
       PQ.legacyAt = Date.now();
       data = {
         roots: f.roots.map((r) => ({id: r.label, label: r.label, path: r.path, kind: 'local', hint: r.path, kinds: {pq: true}})),
-        files: f.files.map((x) => ({...x, root_label: x.root, kinds: {pq: true, ts: pqIsTs(x.name)},
+        files: f.files.map((x) => ({...x, root_label: x.root, kinds: {pq: true, ts: false},
           meta: {title: '', tags: [], settings: [], effective_role: ''}, deletable: false})),
         facets: {tags: [], roles: {}},
       };

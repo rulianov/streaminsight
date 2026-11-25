@@ -44,7 +44,9 @@ class Static(unittest.TestCase):
     def test_pq_ts_button_is_always_rendered_with_a_reason(self):
         self.assertNotIn("${f.kinds?.ts ?", JS)
         self.assertEqual(JS.count("${pqTsButton("), 2)
-        self.assertIn("Transport analysis needs an MPEG-TS file", JS)
+        self.assertIn("whatever the file extension", JS)
+        self.assertNotIn("pqIsTs", JS)
+        self.assertNotIn("m2ts|mts", JS)
         self.assertIn("Available once the file is picked up from the inbox", JS)
 
     def test_transport_matches_by_exact_path_only(self):

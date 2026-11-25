@@ -8,8 +8,9 @@ Design: docs/cycle27-file-visibility.md section 4 (W2). Files: `src/streamscope/
 * Delete (`#delete-capture`): enabled when the row has `delete_api` (or legacy `deletable`); calls `file.delete_api`
   (`/api/capture` or `/api/library/file`), default `/api/capture`. Same confirm text; the backend enforces in-use.
 * PQ library rows, PQ job rows: TS button always rendered (`pqTsButton`); disabled with a title when `pqTsOk` is false:
-  inbox rows "Available once the file is picked up from the inbox"; TS extension outside a TS root "not available for the
-  location of this file" (what today's backend shows for pq/ `.ts` until W1); other extensions "needs an MPEG-TS file ...".
+  inbox rows "Available once the file is picked up from the inbox"; every other row "Transport analysis needs an MPEG-TS file
+  (a transport stream with 188- or 192-byte packets, whatever the file extension)". Only the library's `kinds.ts` (server-side
+  content sniffing) decides; there is no extension list in the UI, and the legacy `/api/pq/files` fallback sets `ts:false`.
   The result-detail "Transport analysis" button is likewise disabled with the reason.
 * `pqTransport` matches an existing analysis by exact path only (no file-name fallback; the UI has no inbox moved-map).
 * `index.html`: `#analyze-file` aria-label "File to analyze". `styles.css`: optgroup label weight (colours inherit theme).
