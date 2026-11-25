@@ -300,6 +300,36 @@ class V1MetaAndBridgeTest(PgCase):
         status, row, _ = self.svc.j("PUT", "/v1/files/meta", {"path": str(c), "title": "C2"})
         self.assertEqual((status, row["title"], row["reference"]), (200, "C2", ""))
 
+    def test_v1_put_capture_origin_round_trip_and_limits(self):
+        c = make_ts(self.svc.captures / "g.ts")
+        origin = {"kind": "capture", "v": 1, "group": {"id": "g7f3a9c", "name": "n", "index": 1, "size": 2,
+                                                       "members": [{"index": 0, "stream_id": "la", "name": "a.ts"}]}}
+        body = {"path": str(c), "title": "T", "reference": "", "description": "D", "source": "Live recording of input LA (la)",
+                "origin": origin}
+        status, row, _ = self.svc.j("PUT", "/v1/files/meta", body)
+        self.assertEqual((status, row["origin"], row["title"], row["source"]), (200, origin, "T", "Live recording of input LA (la)"))
+        status, got, _ = self.svc.j("GET", "/v1/files/meta?path=" + quote(str(c), safe=""))
+        self.assertEqual(got["origin"], origin)
+        _, files, _ = self.svc.j("GET", "/api/files")
+        self.assertEqual([f["meta"]["origin"] for f in files["files"] if f["path"] == str(c)], [origin])
+        _, lib, _ = self.svc.j("GET", "/api/library")
+        self.assertEqual([f["meta"]["origin"] for f in lib["files"] if f["path"] == str(c)], [origin])
+        # a second write (finish) replaces the origin; the 1.1.0 body without origin keeps it
+        origin2 = {**origin, "group": {**origin["group"], "t_end": 1.5}}
+        self.svc.j("PUT", "/v1/files/meta", {**body, "origin": origin2})
+        status, row, _ = self.svc.j("PUT", "/v1/files/meta", {"path": str(c), "title": "T3", "reference": "", "description": ""})
+        self.assertEqual((status, row["origin"]), (200, origin2))
+        # limits: capture origins up to 16 KiB, others 4 KiB; non-object group refused
+        big = {"kind": "capture", "pad": "x" * 10000}
+        status, row, _ = self.svc.j("PUT", "/v1/files/meta", {"path": str(c), "origin": big})
+        self.assertEqual((status, row["origin"]), (200, big))
+        for bad, error in (({"kind": "capture", "pad": "x" * 17000}, "origin must be an object of at most 16384 bytes"),
+                           ({"kind": "upload", "pad": "x" * 5000}, "origin must be an object of at most 4096 bytes"),
+                           ({"kind": "capture", "group": []}, "origin.group must be an object"),
+                           ("text", "origin must be an object of at most 4096 bytes")):
+            status, doc, _ = self.svc.j("PUT", "/v1/files/meta", {"path": str(c), "origin": bad})
+            self.assertEqual((status, doc), (400, {"error": error}), bad)
+
     def test_importer_carries_extended_fields_and_write_through_uses_put(self):
         a = make_ts(self.svc.captures / "a.ts")
         now = time.time()

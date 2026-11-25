@@ -37,6 +37,7 @@ READY_DB_TTL_S = 2.0
 MAX_SOURCE_CHARS = 8192          # legacy texts: "Triggered capture (<reason>) of input <name> (<id>)"; names are up to 4096 characters
 V1_META_CLASSIC = {"path", "title", "reference", "description", "source"}     # the 1.1.0 body of PUT /v1/files/meta
 MAX_ORIGIN_BYTES = 4096
+MAX_CAPTURE_ORIGIN_BYTES = 16384      # 1.4.0: origin.kind == "capture" (member of a capture group, cycle 30) may be larger
 
 
 class Fail(Exception):
@@ -111,8 +112,12 @@ def clean_v1_meta(data: dict[str, Any]) -> dict[str, Any]:
         if data["source"]:
             fields["source"] = data["source"]
     if "origin" in data:
-        if not isinstance(data["origin"], dict) or len(json.dumps(data["origin"])) > MAX_ORIGIN_BYTES:
-            raise ValueError(f"origin must be an object of at most {MAX_ORIGIN_BYTES} bytes")
+        origin = data["origin"]
+        limit = MAX_CAPTURE_ORIGIN_BYTES if isinstance(origin, dict) and origin.get("kind") == "capture" else MAX_ORIGIN_BYTES
+        if not isinstance(origin, dict) or len(json.dumps(origin)) > limit:
+            raise ValueError(f"origin must be an object of at most {limit} bytes")
+        if origin.get("kind") == "capture" and "group" in origin and not isinstance(origin["group"], dict):
+            raise ValueError("origin.group must be an object")
         fields["origin"] = data["origin"]
     if "sha256" in data:
         if not isinstance(data["sha256"], str) or not re.fullmatch(r"(|[0-9a-f]{64})", data["sha256"]):

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.0 (cycle 30)
+- `PUT /v1/files/meta`: an `origin` with `kind == "capture"` (member of a capture group, design docs/cycle30-multi-capture.md 4.3) may be up to 16 KiB serialized (other origins keep the 4096-byte limit) and, when it has a `group`, that must be an object. Written through the extended partial upsert (`update_media_meta`), never through the identity-pinned `set_capture_meta`; round trips through `GET /v1/files/meta`, `/api/files` and `/api/library`. The 1.1.0 body (no `origin`) is unchanged.
+
 ## 1.3.1 (cycle 27)
 - Cycle 27. Baseline with `tsdetect` and the cycle 27 library rules (TS recognised by content, pq/references and pq/outputs are TS roots); identity pins follow.
 
