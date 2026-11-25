@@ -26,10 +26,11 @@ from email.utils import formatdate
 from pathlib import Path
 from typing import Any, Callable
 
-from .library import INBOX_FOLDERS, LibraryRoots
+from .library import INBOX_FOLDERS, NON_MEDIA_EXTENSIONS, LibraryRoots
 from .monitor import MIN_FREE_BYTES, MonitorManager, clean_media_meta
 from .pq_jobs import VIDEO_EXTENSIONS
 from .store import Store
+from .tsdetect import MIN_PACKETS, NOT_TS_MESSAGE, SNIFF_BYTES, TS_EXTENSIONS, sniff_bytes
 
 TUS_VERSION = "1.0.0"
 TUS_EXTENSIONS = "creation,expiration,termination"
@@ -190,6 +191,45 @@ class Checksums:
                     self.record(path, digest)
             except OSError:
                 pass
+
+
+# ------------------------------------------------------------------------------ content check (cycle 32 WP2)
+# Content decides, not the extension (cycle 27 rule, design docs/cycle32-upload-ux.md section 5). `safe_name` stays the
+# identity-pinned original; these helpers are new and used by `ContentCheckedUploads` here and by media-catalog's tus.py.
+CONTENT_CHECK = "ts-head"                  # value of the additive `X-SI-Content-Check` response header on OPTIONS
+HEAD_BYTES = SNIFF_BYTES                   # the first 2 KB are enough to decide
+PQ_NOT_VIDEO_MESSAGE = ("Picture quality needs a video file (MXF, MOV, MP4, MKV, AVI, Y4M, WebM, IVF, OBU, raw "
+                        "H.264/HEVC/VVC) or an MPEG transport stream")
+
+
+def non_media_message(value: Any) -> str | None:
+    """The 400 text for a name with a known non-media extension (txt, json, csv, ...), else None. Other name rules
+    (plain printable name, not hidden) stay with `safe_name`."""
+    if not isinstance(value, str):
+        return None
+    name = Path(value.replace("\\", "/")).name.strip()
+    if name and Path(name).suffix.lower() in NON_MEDIA_EXTENSIONS:
+        return f"\u201c{name}\u201d is not a video file"
+    return None
+
+
+def check_upload_head(target: Any, name: str, head: bytes) -> str | None:
+    """None when the upload may continue, else the 415 text. `target` is a Target or its id; `head` is the first
+    min(HEAD_BYTES, length) bytes of the file. PQ targets: a VIDEO_EXTENSIONS name is unchanged (no check), any
+    other name must be an MPEG transport stream. `uploads`: always an MPEG transport stream. A head too short to
+    hold MIN_PACKETS packets (a tiny file) falls back to the extension, as `tsdetect.is_mpegts` does."""
+    target_id = getattr(target, "id", target)
+    suffix = Path(name).suffix.lower()
+    pq = target_id != "uploads"
+    if pq and suffix in VIDEO_EXTENSIONS:
+        return None
+    if len(head) >= (MIN_PACKETS - 1) * 188 + 1:
+        is_ts = sniff_bytes(head)
+    else:
+        is_ts = suffix in TS_EXTENSIONS
+    if is_ts:
+        return None
+    return PQ_NOT_VIDEO_MESSAGE if pq else NOT_TS_MESSAGE
 
 
 # ---------------------------------------------------------------------------------------------- tus protocol
@@ -607,6 +647,11 @@ class TusUploads:
             except OSError as exc:
                 self.hashers.pop(upload_id, None)
                 raise TusError(500, f"upload write failed: {exc}", close=True)
+        message = self._head_check(row, request_offset, stored)
+        if message:
+            self.hashers.pop(upload_id, None)
+            self._end(upload_id, "failed", message)
+            raise TusError(415, message, close=True)
         if digest is not None and stored == written:
             self.hashers[upload_id] = (stored, digest)
         else:
@@ -623,6 +668,10 @@ class TusUploads:
             if result.get("analysis_id") is not None:
                 headers["X-SI-Analysis-Id"] = str(result["analysis_id"])
         return Reply(204, headers, close=remaining > 0)
+
+    def _head_check(self, row: dict[str, Any], request_offset: int, stored: int) -> str | None:
+        """Content check hook, called after every PATCH write. The base class checks nothing (names only)."""
+        return None
 
     # ------------------------------------------------------------------ finishing
     def _finalise(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -706,3 +755,43 @@ class TusUploads:
                 self.janitor()
             except Exception as exc:  # never let the janitor die
                 print(f"tus janitor: {exc}")
+
+
+class ContentCheckedUploads(TusUploads):
+    """TusUploads where content decides (cycle 32 WP2): any plain file name is accepted at creation (known non-media
+    extensions refused with a readable 400), and when the first 2 KB (or the whole file when smaller) have arrived a
+    file that is not what the target needs ends the upload with 415, the part file is deleted and the row fails.
+    OPTIONS carries `X-SI-Content-Check: ts-head` so a client knows. The identity-pinned TusUploads.__init__/create
+    stay untouched: the targets' extension filter is opened here ("" matches every name) and the non-media rule
+    runs first in `create`."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        for target in self.targets.values():
+            target.extensions = ("",)
+
+    def options(self) -> Reply:
+        reply = super().options()
+        reply.headers["X-SI-Content-Check"] = CONTENT_CHECK
+        return reply
+
+    def create(self, headers: Any) -> Reply:
+        try:
+            meta = parse_metadata(headers.get("Upload-Metadata"))
+        except ValueError:
+            meta = {}                       # the original reports the same error
+        message = non_media_message(meta.get("filename"))
+        if message:
+            raise TusError(400, message)
+        return super().create(headers)
+
+    def _head_check(self, row: dict[str, Any], request_offset: int, stored: int) -> str | None:
+        need = min(HEAD_BYTES, row["length"])
+        if request_offset >= need or stored < need:
+            return None                     # decided earlier, or the first 2 KB are not there yet
+        try:
+            with open(self.part_path(row["id"]), "rb") as handle:
+                head = handle.read(need)
+        except OSError:
+            return None
+        return check_upload_head(row["target"], row["filename"], head)

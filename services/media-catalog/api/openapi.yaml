@@ -104,7 +104,7 @@ paths:
       responses: { "200": { description: '{"key","path","size","mtime_ns"}' } }
   /v1/uploads:
     options:
-      responses: { "204": { description: "Tus-Version 1.0.0, Tus-Extension creation,expiration,termination, Tus-Max-Size (largest target), X-SI-Targets id=max,..." } }
+      responses: { "204": { description: "Tus-Version 1.0.0, Tus-Extension creation,expiration,termination, Tus-Max-Size (largest target), X-SI-Targets id=max,..., 1.5.0 X-SI-Content-Check ts-head (the server checks the content of the first 2 KB)" } }
     post:
       summary: "tus creation. Tus-Resumable 1.0.0 is required on every tus request but OPTIONS (else 412)."
       parameters:
@@ -112,7 +112,7 @@ paths:
         - { name: Upload-Metadata, in: header, description: "filename, title, reference, description (base64 values), analyze (true|false, default true); 1.2.0 target (uploads|pq-references|pq-outputs|pq-inbox, default uploads), role, tags and settings (JSON)", schema: { type: string } }
       responses:
         "201": { description: "Location: /v1/uploads/<uuid>, Upload-Expires" }
-        "400": { description: "unsupported capture file name | invalid upload size | Upload-Defer-Length is not supported | metadata errors" }
+        "400": { description: "1.5.0 “<name>” is not a video file (known non-media extension: txt, json, csv, ...; any other extension is accepted and decided by content) | unsupported capture file name | invalid upload size | Upload-Defer-Length is not supported | metadata errors" }
         "409": { description: "1.2.0 PQ targets - a file named <name> already exists in <label>, or another upload of <name> to <label> is in progress" }
         "413": { description: "Upload-Length above the limit of the target (Tus-Max-Size)" }
         "507": { description: "1.2.0 - not enough free space on <label> (...), or upload quota of <label> exceeded (...)" }
@@ -128,7 +128,7 @@ paths:
         "409": { description: "offset mismatch; Upload-Offset holds the stored size" }
         "411": {}
         "413": {}
-        "415": {}
+        "415": { description: "Content-Type is not application/offset+octet-stream, or (1.5.0) the first 2 KB (the whole file when smaller, then judged by its extension) are not what the target needs: not an MPEG transport stream for uploads, not a video file or transport stream for the pq-* targets (video extensions are not checked). JSON {error}, Connection close; the upload is failed and its part file deleted (a later HEAD gives 410)" }
         "423": { description: "another request holds the upload lease; Retry-After 5" }
     delete:
       responses: { "204": {}, "404": {}, "410": {} }

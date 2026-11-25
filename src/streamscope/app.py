@@ -28,7 +28,7 @@ from .mediacache import MediaCache
 from .pq_jobs import PqJobs
 from .pq_reports import PqReports
 from .library import Library, LibraryRoots, pq_in_use
-from .uploads import TUS_VERSION, Reply, TusError, TusUploads
+from .uploads import TUS_VERSION, ContentCheckedUploads, Reply, TusError, TusUploads
 from .ingest import Conflict, IngestManager, apply_inplace_roots
 from .inbox import InboxWatcher
 from .upload_servers import UploadServers
@@ -1327,7 +1327,7 @@ def main() -> None:
     ApiHandler.library.in_use.append(pq_in_use(ApiHandler.pq))
     ApiHandler.cache = MediaCache(manager, ApiHandler.pq, ApiHandler.jobs)  # cycle 24: catalog + cleaner
     ApiHandler.cache.start()
-    ApiHandler.tus = TusUploads(manager, library_roots, manager.analyze_async)
+    ApiHandler.tus = ContentCheckedUploads(manager, library_roots, manager.analyze_async)
     ApiHandler.tus.start()
     # cycle 20 W5/W9: remote file sources (client), upload servers (desired state + FTP child), inbox watcher
     data_dir = Path(manager.settings["database"]).parent
