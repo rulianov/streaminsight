@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.6.0 (cycle 27)
+- Cycle 27. The TS Analyzer lists MPEG-TS files by content from every TS-capable root including PQ references and outputs; Inspector and Alignment list all video; the PQ TS button follows the library (any file extension); PQ report lookup matches by exact path. Ships the monolith 0.19.0 static UI.
+
 ## 1.5.0
 - Static UI of monolith 0.18.0: PQ service/PID selectors for MPTS files (cycle 26) and the PES timing tab of the TS Analyzer report (cycle 25). Chart 0.2.5.
 

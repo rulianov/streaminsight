@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.1 (cycle 27)
+- Cycle 27. Baseline with `tsdetect` and the cycle 27 library rules (TS recognised by content, pq/references and pq/outputs are TS roots); identity pins follow.
+
 ## 1.3.0 (release 1.5)
 - Cycle 16a. `config.legacyUrl: ""` now switches legacy off (chart renders it verbatim; an unset value keeps the default URL); with legacy off `DELETE /api/capture` unlinks the file itself after the same validation and in-use checks. Rebuilt on baseline 59a07b5 (monolith 0.18.0): the `_serve_file` identity pin follows the cycle 24 race fix.
 

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.1 (cycle 27)
+- Cycle 27. Rebuilt on the baseline with TS-by-content `resolve_media` (identity pin follows). No behaviour change for existing file types.
+
 ## 1.3.0
 - Cycle 26: MPTS support (monolith 0.18.0 baseline). Probe lists programs/PIDs; TS frames are decoded by PID. Chart 0.4.0.
 

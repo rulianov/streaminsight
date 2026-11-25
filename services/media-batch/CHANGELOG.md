@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.2 (cycle 27)
+- Cycle 27. Rebuilt on the baseline with TS-by-content `resolve_media` (identity pin follows). No behaviour change for existing file types.
+
 ## 1.2.1
 - Baseline monolith 0.18.0 (cycle 26 probe changes). No service code change. Chart 0.3.1.
 
