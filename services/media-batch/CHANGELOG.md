@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.3 (cycle 29)
+- Video Inspector auto-align: the picture rate is measured over windows of 120 pictures instead of the median of single 90 kHz tick intervals, which at 59.94 fps flipped between 59.92, 59.94 and 59.96 and made two 60000/1001 files look like different rates ("requires matching frame rates"). Same-rate files now agree to 1e-5; real rate differences still refuse.
+
 ## 1.2.2 (cycle 27)
 - Cycle 27. Rebuilt on the baseline with TS-by-content `resolve_media` (identity pin follows). No behaviour change for existing file types.
 

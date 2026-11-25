@@ -12,9 +12,36 @@ from . import framealign, media
 MAX_FRAMES = 108000  # one hour at 30 fps per side (signatures take 2.3 KB per picture)
 
 
+RATE_WINDOW = 120  # pictures per window of the rate estimate (cycle 29)
+
+
 def frame_rate(index: dict[str, Any]) -> float:
-    intervals = np.diff(np.asarray(index["t"], dtype=np.float64))
-    intervals = intervals[(intervals > .0001) & (intervals < 1)]
+    """Picture rate from the presentation times of the Inspector index.
+
+    The times sit on the 90 kHz clock and are whole ticks, so at 59.94 fps (1501.5 ticks) single intervals alternate 1501 and 1502
+    and the median of single intervals jumps between 59.92, 59.94 and 59.96 with the phase and length of the file: two files with the
+    same 60000/1001 rate then looked like different rates. The rate is therefore the median over windows of RATE_WINDOW pictures of
+    (time spanned / pictures), which averages the rounding out (error below 1e-5), and only windows without a gap or repeat count."""
+    times = np.asarray(index["t"], dtype=np.float64)
+    steps = np.diff(times)
+    good = (steps > .0001) & (steps < 1)
+    spans: list[float] = []
+    longest: tuple[int, int] = (0, 0)
+    start = 0
+    for end in range(len(good) + 1):
+        if end < len(good) and good[end]:
+            continue
+        if end - start > longest[1] - longest[0]:
+            longest = (start, end)
+        for lo in range(start, end - RATE_WINDOW + 1, RATE_WINDOW):
+            spans.append((times[lo + RATE_WINDOW] - times[lo]) / RATE_WINDOW)
+        start = end + 1
+    if spans:
+        return float(1 / np.median(spans))
+    lo, hi = longest
+    if hi - lo >= 2:  # a short clean run: its mean interval
+        return float((hi - lo) / (times[hi] - times[lo]))
+    intervals = steps[good]
     if not len(intervals):
         raise ValueError("Not enough presentation timestamps to establish picture rate")
     return float(1 / np.median(intervals))
