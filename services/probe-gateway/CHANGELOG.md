@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.1 (cycle 30 post-test fix)
+- D1: group trigger arm returns the flat trigger state plus `group` (the probe nests it under `trigger`); the UI toast no longer shows NaN.
+
 ## 1.4.0 (cycle 30, multi-stream capture)
 - Group capture on the three Exact capture paths, using the shared planner `streamscope.capturegroup` (baseline 1ba9971 = monolith 0.21.0):
   `POST /api/capture` and `/api/capture/trigger` with `companions` fan out one command per member in parallel (`group_start`, `group_buffer`,

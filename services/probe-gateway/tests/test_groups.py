@@ -55,7 +55,8 @@ class Fleet(FakeBus):
                 return json_reply({"discarded": args["discard"]})
             return json_reply({"path": f"/captures/{source}-buf.ts", "name": f"{source}-buf.ts", "analysis_id": 7})
         if verb == "group_arm":
-            return json_reply({"armed": True, "group": args["spec"]["group"]})
+            return json_reply({"trigger": {"armed": True, "pre_s": args["spec"]["trigger"].get("pre_s"), "post_s": args["spec"]["trigger"].get("post_s"),
+                                           "packet_loss": True, "group": args["spec"]["group"]}})
         if verb == "group_disarm":
             return json_reply(None)
         raise AssertionError(f"unexpected verb {verb}")
@@ -219,6 +220,8 @@ class BufferAndArmTests(GroupBase):
                                                          "companions": [{"stream_id": "b"}], "group": {"watch": "any"}})
         self.assertEqual(status, 201, doc)
         self.assertTrue(doc["armed"])
+        self.assertNotIn("trigger", doc)  # flat trigger state, like the monolith (D1: the UI toast read NaN from a nested one)
+        self.assertEqual((doc["pre_s"], doc["post_s"]), (5, 10))
         self.assertEqual([(m["state"], m["role"]) for m in doc["group"]["members"]], [("armed", "leader"), ("armed", "leader")])
         self.assertEqual(doc["group"]["watch"], "any")
         specs = dict(self.fleet.sent("group_arm"))

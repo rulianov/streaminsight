@@ -223,7 +223,9 @@ class GroupOps:
             self._fail(planned, outs, lambda m, o: self._call(m["index"], m["stream_id"], "group_disarm", {"group_id": gid}, ROLLBACK_TIMEOUT_S), "arm")
         rows = [{"index": m["index"], "ok": True, "state": "armed"} for m in planned["members"]]
         self.metrics.inc("gateway_group_total", op="arm", outcome="ok")
-        return {**self._main(outs[0]), "group": capturegroup.group_response(planned, rows, "armed")}
+        # the probe replies {"trigger": state}; the monolith and the design return the flat trigger state plus "group"
+        trigger = self._main(outs[0]).get("trigger")
+        return {**(trigger if isinstance(trigger, dict) else {}), "group": capturegroup.group_response(planned, rows, "armed")}
 
     # ------------------------------------------------------------------ stop / disarm by group id (scatter-gather)
     def _gather(self, group_id: Any, op: str, args: dict[str, Any]) -> tuple[list[dict[str, Any]], list[Any], list[str]]:

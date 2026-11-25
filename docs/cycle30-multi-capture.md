@@ -56,7 +56,7 @@
 
 ```
 group  = { id: "g7f3a9c", name, reference, description,          # name/ID/description shared (Recording details)
-           mode: record | manual | trigger | buffer,
+           mode: record | manual | trigger | buffer,   # as reported in responses; "manual" = record without duration_s
            t0, t1?, duration_s?, include_buffer, pre_s?, post_s?,
            on_member_stop: "stop_all" | "continue",
            watch: "main" | "any"  (trigger only), analyze,
@@ -258,6 +258,7 @@ Rearm and cooldown are the leader's (watch=main) or each watcher's (watch=any) a
  "group": {"on_member_stop": "stop_all"}}
 ```
 
+- Request `mode` values are `buffer` (default), `record` (without `duration_s` = until stopped) and `trigger` (the trigger route). `manual` is not a request value: any other value behaves as `buffer`, as in the single-capture handler (kept unchanged on purpose). `group.mode` in responses may read `manual` for an until-stopped recording.
 - `companions`: 1..(max-1) items; `stream_id` required, `label` optional (<= 32). An empty list = single capture.
 - `mode: "buffer"` with companions saves one window snapshot per member (window `[t0 - min ring, t0]`); 201.
 

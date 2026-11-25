@@ -114,6 +114,20 @@ class Static(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
+class FixesD1D3(unittest.TestCase):
+    def test_toast_reads_flat_trigger_fields(self):
+        """D1: the trigger summary (toast) reads pre_s/post_s from the top level of the arm response."""
+        fn = JS[JS.index("${fmtDur(t.pre_s)} before"):][:120]
+        self.assertIn("t.post_s", fn)
+        gw = (ROOT / "services/probe-gateway/src/probe_gateway/groups.py").read_text()
+        self.assertIn('.get("trigger")', gw)
+
+    def test_file_select_fits_375px(self):
+        """D3: the 420px cap of .file-select is lifted inside the max-width 600px block."""
+        blocks = re.findall(r"@media \(max-width: 600px\) \{(.*?)\n\}", CSS, re.S)
+        self.assertTrue(any(re.search(r"\.file-select\s*\{[^}]*max-width:\s*100%", b) for b in blocks))
+
+
 class Capabilities(unittest.TestCase):
     def test_supported_and_cached_shape(self):
         out = run_js("""

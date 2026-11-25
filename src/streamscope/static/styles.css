@@ -5394,6 +5394,7 @@ select optgroup option {
 #group-delete-form .dialog-actions { flex-wrap: wrap; }
 #gd-note { overflow-wrap: anywhere; }
 @media (max-width: 600px) {
+  .file-select { max-width: 100%; min-width: 0; }  /* cycle 30 fix D3: 420px cap overflowed the 375px viewport in TS Analyzer */
   .cs-chip { flex-wrap: wrap; }
   .cs-chip-name, .cs-chip .cs-label { flex: 1 1 100%; }
   .cs-chip .cs-remove { width: 100%; }
