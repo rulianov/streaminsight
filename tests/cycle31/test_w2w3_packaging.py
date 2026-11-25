@@ -90,11 +90,11 @@ class Compose(unittest.TestCase):
 
     def test_hardening(self):
         s = self.svc
-        self.assertTrue(s["init"])
+        self.assertNotIn("init", s)   # D7: si-media-base already has tini as ENTRYPOINT
         self.assertTrue(s["read_only"])
         self.assertEqual(s["cap_drop"], ["ALL"])
         self.assertEqual(s["cap_add"], ["NET_BIND_SERVICE"])
-        self.assertIn("no-new-privileges:true", s["security_opt"])
+        self.assertNotIn("no-new-privileges:true", s.get("security_opt", []))   # D6: breaks the file capability
         self.assertEqual(s["stop_grace_period"], "90s")
         self.assertEqual(s["stop_signal"], "SIGTERM")
         self.assertEqual(s["ulimits"]["nofile"], {"soft": 65536, "hard": 524288})
@@ -189,7 +189,7 @@ class Dockerfile(unittest.TestCase):
             self.assertIn(extra, self.code)
 
     def test_self_test_stage(self):
-        for token in ("streamscope --help", "libvmaf", "unittest discover", "srt-live-transmit", "ristreceiver", "ccextractor",
+        for token in ("streamscope --help", "libvmaf", "selftest.py", "srt-live-transmit", "ristreceiver", "ccextractor",
                       "tesseract", "ionice", "import weasyprint, paramiko, smbprotocol, pyftpdlib"):
             self.assertIn(token, self.code)
 
@@ -206,7 +206,8 @@ class Dockerfile(unittest.TestCase):
         self.assertIn("FROM scratch", t)
         self.assertIn("sha256sum -c", t)
         self.assertIn("PENDING", t)
-        self.assertIn("PENDING", (PKG / "ffmpeg-static" / "SHA256").read_text())
+        # the checksum is committed since the first Docker test (a 64-hex line); PENDING is only the placeholder state
+        self.assertRegex((PKG / "ffmpeg-static" / "SHA256").read_text(), r"^(PENDING|[0-9a-f]{64})\b")
 
     def test_constraints_pinned(self):
         lines = [l for l in (PKG / "constraints.txt").read_text().splitlines() if l and not l.startswith("#")]

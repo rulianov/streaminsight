@@ -22,7 +22,9 @@ container never becomes `healthy` and `install`/`upgrade` report a failed health
 ## Install on a host with an existing config and data directory
 
 1. Put `/etc/streamscope/config.json` and the data directory in place (the same layout the native install uses). Create the
-   `streamscope` user (uid/gid are copied into `.env`) or export `SI_UID`/`SI_GID`.
+   `streamscope` user (uid/gid are copied into `.env`) or export `SI_UID`/`SI_GID`. **The directory holding `config.json` must be
+   writable by that uid**: the app saves settings atomically through `config.tmp` in the same directory, which fails otherwise
+   (preflight warns; fix with `chown <uid> /etc/streamscope`).
 2. Registry login (ECR): `aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin <registry>`
    (token lasts 12 h). Offline: use a bundle (below).
 3. `sudo ./si-docker.sh --dry-run install --tag <version>-<sha7>` prints every command; then without `--dry-run`.
@@ -107,7 +109,9 @@ restart, no native unit handling. Override with `SI_PREFIX`, `SI_HOME`, `SI_CONF
 | Symptom | Check |
 |---|---|
 | never `healthy` | W1 (`/api/healthz`) missing in the image; `docker inspect` health log; `si-docker.sh logs` |
-| cannot bind port 80/21 | gate S2: `getcap` on python in the pulled image; fallback host sysctl `net.ipv4.ip_unprivileged_port_start=21` |
+| cannot bind port 80/21 | gate S2: `getcap` on python in the pulled image. `no-new-privileges` must NOT be set (the kernel then ignores the file capability; it was removed from `compose.yaml`; check `compose.override.yaml` too). Alternative: keep it and set host sysctl `net.ipv4.ip_unprivileged_port_start=21` |
+| settings cannot be saved in the UI | the config directory is not writable by `SI_UID` (`config.tmp`): `chown <uid> /etc/streamscope` |
+| upgrade/rollback keeps the old tag | `compose` reads `$SI_HOME/.env`; check that file's `SI_TAG` and for a `compose.override.yaml` pinning an image |
 | no multicast data | `ip maddr show dev <nic>`, `rp_filter`, firewall; same as native |
 | root filesystem full | Docker `data-root` must be on the data disk (`host/daemon.json`) |
 | files owned by root | `SI_UID/SI_GID` in `.env` must be the data owner; never run the container as root |

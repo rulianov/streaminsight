@@ -82,7 +82,13 @@ compose_files() {
   [[ -f "$SI_HOME/compose.override.yaml" ]] && CF+=(-f "$SI_HOME/compose.override.yaml")
   return 0
 }
-compose() { compose_files; run "$DOCKER" compose "${CF[@]}" "$@"; }
+# The shell environment beats --env-file in compose interpolation, and load_env exported the values read BEFORE render_env /
+# rollback changed .env (stale SI_TAG: upgrade kept the old image, rollback kept the failed one). .env is authoritative here.
+compose() {
+  compose_files
+  if [[ -f "$SI_HOME/.env" ]]; then set -a; source "$SI_HOME/.env"; set +a; fi
+  run "$DOCKER" compose "${CF[@]}" "$@"
+}
 
 # ---------- config parsing (python3 stdlib only; never prints values other than paths and ints) ----------
 derive_binds() {
@@ -130,6 +136,15 @@ cmd_preflight() {
   [[ "$(json_get "$d" http_port)" == "$hp" ]] || warn "SI_HTTP_PORT=$hp differs from http_port=$(json_get "$d" http_port) in $SI_CONFIG: the app listens on the config value; fix one of them"
   if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
     warn "firewalld is active: open TCP $hp (and the FTP ports if used), e.g. firewall-cmd --add-port=$hp/tcp (runtime only unless --permanent). Host network = host firewall rules."
+  fi
+  # D8: the app saves config.json atomically through config.tmp in the same directory: that directory must be writable by SI_UID.
+  local cdir cuid cown cmode; cdir="$(dirname "$SI_CONFIG")"; cuid="${SI_UID:-$(id -u "$SI_SVC_USER" 2>/dev/null || echo 996)}"
+  if ((DRY)); then log "[dry-run] would check: $cdir writable by uid $cuid (the app writes config.tmp there)"
+  elif [[ -d "$cdir" ]]; then
+    cown="$(stat -c %u "$cdir" 2>/dev/null || echo -1)"; cmode="$(stat -c %a "$cdir" 2>/dev/null || echo 000)"
+    if ! { [[ "$cown" == "$cuid" && "${cmode: -3:1}" =~ [2367] ]] || [[ "${cmode: -1}" =~ [2367] ]]; }; then
+      warn "config directory $cdir (owner uid $cown, mode $cmode) is not writable by uid $cuid: saving settings in the UI writes $cdir/config.tmp and fails. Fix: chown $cuid $cdir (or give a shared group write access)"
+    fi
   fi
   getent passwd "$SI_SVC_USER" >/dev/null || [[ -n "${SI_UID:-}" ]] || ((DRY)) || die "user $SI_SVC_USER not found (the container runs as the native service user)"
   command -v journalctl >/dev/null || warn "no journald: set logging driver to local in compose.override.yaml (Q10)"
@@ -198,9 +213,13 @@ bundle_load() {   # $1 = bundle dir ; sets SI_TAG
 image_get() {   # $1 = tag, $2 = optional bundle dir
   if [[ -n "${2:-}" ]]; then bundle_load "$2"
   else
-    log "pulling ${SI_IMAGE:-$DEFAULT_IMAGE}:$1 (run aws ecr get-login-password | docker login first when the registry is ECR)"
-    run "$DOCKER" pull "${SI_IMAGE:-$DEFAULT_IMAGE}:$1"
-    ((DRY)) || { install -d "$SI_HOME"; echo "${SI_IMAGE:-$DEFAULT_IMAGE}:$1" >> "$SI_HOME/.images"; }
+    if ! ((DRY)) && "$DOCKER" image inspect "${SI_IMAGE:-$DEFAULT_IMAGE}:$1" >/dev/null 2>&1; then
+      log "image ${SI_IMAGE:-$DEFAULT_IMAGE}:$1 is already present locally: not pulling (tags are immutable)"
+    else
+      log "pulling ${SI_IMAGE:-$DEFAULT_IMAGE}:$1 (run aws ecr get-login-password | docker login first when the registry is ECR)"
+      run "$DOCKER" pull "${SI_IMAGE:-$DEFAULT_IMAGE}:$1"
+      ((DRY)) || { install -d "$SI_HOME"; echo "${SI_IMAGE:-$DEFAULT_IMAGE}:$1" >> "$SI_HOME/.images"; }
+    fi
   fi
 }
 cmd_verify_bundle() {
@@ -293,7 +312,7 @@ cmd_restore() {
   local b="${1:?backup dir}"; [[ -d "$b" ]] || die "backup dir not found: $b"
   load_env
   local d db uid gid; d="$(derive_binds "$SI_CONFIG")"; db="$(json_get "$d" database)"
-  uid="$(id -u "$SI_SVC_USER" 2>/dev/null || echo 996)"; gid="$(id -g "$SI_SVC_USER" 2>/dev/null || echo 996)"
+  uid="${SI_UID:-$(id -u "$SI_SVC_USER" 2>/dev/null || echo 996)}"; gid="${SI_GID:-$(id -g "$SI_SVC_USER" 2>/dev/null || echo 996)}"
   confirm "restore $b over the live database $db and /etc/streamscope? The current database is kept as ${db}.pre-restore" || die "aborted"
   if native_active; then run systemctl stop "$SI_NATIVE_UNIT"; fi
   [[ -f "$SI_HOME/.env" ]] && compose down
