@@ -11,6 +11,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from . import capturegroup
+
 
 class ThumbnailSlots:
     def __init__(self, directory: Path, count: int) -> None:
@@ -123,6 +125,7 @@ def _receiver_main(
     worker.start()
     usage = psutil.Process()
     published = 0.0
+    heartbeat_at = 0.0
     allowed = {
         "capture",
         "start_recording",
@@ -134,6 +137,7 @@ def _receiver_main(
         "srt_report",
         "clear_history",
         "capture_in_use",
+        "group_fire",
     }
     try:
         while True:
@@ -170,6 +174,10 @@ def _receiver_main(
                 state["receiver_rss_bytes"] = usage.memory_info().rss
                 store.emit("state", state)
                 published = time.monotonic()
+            if time.monotonic() - heartbeat_at >= capturegroup.HEARTBEAT_S:
+                heartbeat_at = time.monotonic()
+                if (beat := worker.group_heartbeat_info()) is not None:
+                    store.emit("group_heartbeat", beat)
             if not worker.is_alive():
                 store.emit("state", worker.state())
                 break
@@ -205,6 +213,8 @@ class ProcessWorker(threading.Thread):
         self.config = config
         self.store = store
         self.on_recording_done = on_recording_done
+        # cycle 30: on_group_event(kind, info) gets group_fired / group_ended / group_heartbeat from the receiver
+        self.on_group_event = None
         self.thumbnail_slots = thumbnail_slots
         self.settings = {
             key: settings[key]
@@ -397,9 +407,25 @@ class ProcessWorker(threading.Thread):
             analysis_id = self.on_recording_done(Path(args[0]))
             if acknowledge and not self.stop_event.is_set():
                 self._call("analysis_done", args[0], analysis_id)
+        elif kind in {"group_fired", "group_ended", "group_heartbeat"}:
+            if kind == "group_ended":
+                self._write_group_origin(args[0])
+            if self.on_group_event:
+                self.on_group_event(kind, args[0])
         elif kind in {"metric", "alarm", "scte35", "pid_metrics", "tr101290_minute"}:
             getattr(self.store, kind)(*args, **kwargs)
             self.telemetry_error = ""
+
+    def write_origin(self, path: str, origin: dict[str, Any]) -> None:
+        """Store capture_meta.origin of a group member file (the cluster's probe replaces this to call media-catalog)."""
+        self.store.update_media_meta(str(Path(path).resolve()), {"origin": origin})
+
+    def _write_group_origin(self, info: dict[str, Any]) -> None:
+        try:
+            origin = capturegroup.build_origin(info["group"], info["name"], info["stream_id"], info.get("measured"))
+            self.write_origin(info["path"], origin)
+        except Exception as exc:
+            self.telemetry_error = str(exc)
 
     def _describe_trigger_recording(self, recording) -> None:
         meta = self.trigger_meta
@@ -419,6 +445,13 @@ class ProcessWorker(threading.Thread):
                 meta["description"],
                 f"Triggered capture ({recording.get('trigger_reason') or 'event'}) of input {meta['input']}",
             )
+            group = capturegroup.group_of(recording)
+            if group:
+                self.write_origin(recording["path"], capturegroup.build_origin(
+                    group, recording["name"], self.config.id,
+                    {"t0": group.get("t0"), "cmd_latency_ms": recording.get("cmd_latency_ms"),
+                     "trigger_reason": recording.get("trigger_reason")},
+                ))
         except Exception as exc:
             self.telemetry_error = str(exc)
 
@@ -442,8 +475,8 @@ class ProcessWorker(threading.Thread):
     def pid_names(self):
         return self.state().get("pid_names", {})
 
-    def capture(self):
-        return self._call("capture")
+    def capture(self, **kwargs):
+        return self._call("capture", **kwargs)
 
     def _controlled(self, **fields) -> None:
         with self.lock:
@@ -455,9 +488,15 @@ class ProcessWorker(threading.Thread):
         self._controlled(recording=result)
         return result
 
-    def stop_recording(self):
-        result = self._call("stop_recording")
+    def stop_recording(self, **kwargs):
+        result = self._call("stop_recording", **kwargs)
         self._controlled(recording=None)
+        return result
+
+    def group_fire(self, *args, **kwargs):
+        result = self._call("group_fire", *args, **kwargs)
+        if result:
+            self._controlled(recording=result)
         return result
 
     def arm_trigger(self, spec):
