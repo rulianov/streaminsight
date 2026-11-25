@@ -17,7 +17,7 @@ RUN pip install --no-cache-dir -c constraints.txt . \
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 USER 10001
 STOPSIGNAL SIGTERM
-LABEL org.opencontainers.image.title="probe-worker" streaminsight.baseline="59a07b5"
+LABEL org.opencontainers.image.title="probe-worker" streaminsight.baseline="1ba9971"
 # tini (PID 1) reaps orphaned ffmpeg / srt-live-transmit / ristreceiver grandchildren and forwards SIGTERM to the supervisor (PID 2).
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["python", "-m", "probe_worker", "run"]

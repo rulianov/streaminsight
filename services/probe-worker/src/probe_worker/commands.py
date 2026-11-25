@@ -17,6 +17,7 @@ from .log import log
 VERB_TIMEOUT_S = {  # defaults when Si-Timeout-Ms is absent (schema "timeout_s")
     "thumbnail": 5.0, "pidstats": 10.0, "capture": 70.0, "record_start": 70.0, "record_stop": 70.0, "trigger_arm": 10.0,
     "trigger_disarm": 10.0, "bitrate_history": 10.0, "srt_report": 10.0, "clear_history": 10.0, "in_use": 2.0, "state": 2.0,
+    "group_start": 70.0, "group_stop": 70.0, "group_buffer": 70.0, "group_arm": 10.0, "group_disarm": 10.0,        # 1.4.0 (cycle 30)
 }
 LATE_GRACE_S = 0.5
 THUMBNAIL_HEADROOM = 8 * 1024
@@ -46,7 +47,8 @@ def _header(headers: dict[str, str], name: str) -> str | None:
 
 class Commands:
     def __init__(self, manager: Any, worker: Any, source_id: str, state_provider: Callable[[], dict[str, Any]],
-                 max_payload: Callable[[], int] = lambda: 1048576, clock: Callable[[], float] = time.time) -> None:
+                 max_payload: Callable[[], int] = lambda: 1048576, clock: Callable[[], float] = time.time, groups: Any = None) -> None:
+        self.groups = groups                                 # 1.4.0: probe_worker.groups.Groups (None in tests that do not need it)
         self.manager, self.worker, self.source_id = manager, worker, source_id
         self.state_provider, self.max_payload, self.clock = state_provider, max_payload, clock
         self.late = 0
@@ -55,6 +57,8 @@ class Commands:
             "record_stop": self._record_stop, "trigger_arm": self._trigger_arm, "trigger_disarm": self._trigger_disarm,
             "bitrate_history": self._bitrate_history, "srt_report": self._srt_report, "clear_history": self._clear_history,
             "in_use": self._in_use, "state": self._state,
+            "group_start": self._group_start, "group_stop": self._group_stop, "group_buffer": self._group_buffer,
+            "group_arm": self._group_arm, "group_disarm": self._group_disarm,
         }
 
     # ------------------------------------------------------------------ dispatch
@@ -156,3 +160,71 @@ class Commands:
 
     def _state(self, args: dict[str, Any]) -> CommandReply:
         return ok(self.state_provider())
+
+    # ------------------------------------------------------------------ cycle 30 group verbs (1.4.0)
+    # Every reply carries `probe_time` (this pod's wall clock when the command finished): the gateway estimates the clock offset
+    # as `probe_time - (send + reply) / 2` and stores it as `clock_offset_ms` (design 3.3).
+    def _stamped(self, result: Any, key: str | None = None) -> dict[str, Any]:
+        """A dict result is returned flat plus probe_time; anything else goes under `key`."""
+        if isinstance(result, dict) and key is None:
+            return {**result, "probe_time": self.clock()}
+        return {key or "result": result, "probe_time": self.clock()}
+
+    @staticmethod
+    def _spec(args: dict[str, Any]) -> dict[str, Any]:
+        spec = args["spec"]
+        if not isinstance(spec, dict):
+            raise TypeError("spec must be an object")
+        return spec
+
+    def _group_start(self, args: dict[str, Any]) -> CommandReply:
+        spec = self._spec(args)
+        result = self.manager.group_member_start(self.source_id, spec)
+        if self.groups is not None:
+            self.groups.track((result.get("group") if isinstance(result, dict) else None) or spec["group"], "recording")
+        return ok(self._stamped(result))
+
+    def _group_buffer(self, args: dict[str, Any]) -> CommandReply:
+        if "discard" in args:                               # rollback of a partly saved group snapshot: delete that file
+            path = args["discard"]
+            if not isinstance(path, str):
+                raise TypeError("discard must be a path")
+            return ok(self._stamped(self.manager.delete_capture(path)))
+        spec = self._spec(args)
+        result = dict(self.manager.group_member_buffer(self.source_id, spec))
+        analysis_id = None
+        if spec.get("analyze", True):
+            try:
+                analysis_id = self.manager.analyze_async(result["path"])
+            except OSError as exc:                          # as `capture`: the snapshot succeeds without an analysis
+                self.manager.analysis_failures += 1
+                log("analysis.failed", level="warning", error=type(exc).__name__)
+        result["analysis_id"] = analysis_id
+        return ok(self._stamped(result))
+
+    def _group_arm(self, args: dict[str, Any]) -> CommandReply:
+        spec = self._spec(args)
+        trigger = self.manager.group_member_arm(self.source_id, spec)
+        if self.groups is not None:
+            self.groups.track(spec["group"], "armed", rearm=bool((spec.get("trigger") or {}).get("rearm")))
+        return ok(self._stamped(trigger, "trigger"))
+
+    def _group_stop(self, args: dict[str, Any]) -> CommandReply:
+        """`{stop_at?, reason?, delete?, group_id?}`: this member only (the gateway's rollback of a failed start, and a fallback).
+        The whole-group stop is the `.stop` request on si.v1.capture.group.<gid> (probe_worker.groups)."""
+        gid = args.get("group_id")
+        if gid is not None:
+            recording = (self.state_provider() or {}).get("recording")
+            group = recording.get("group") if isinstance(recording, dict) else None
+            if not (isinstance(group, dict) and group.get("id") == gid):
+                return fail(404, f"no running group {gid}")
+        stop_at, reason = args.get("stop_at"), args.get("reason")
+        result = self.manager.group_member_stop(self.source_id, float(stop_at) if stop_at is not None else None,
+                                                str(reason) if reason is not None else None, bool(args.get("delete", False)))
+        if args.get("delete") and self.groups is not None and gid:
+            self.groups.forget(gid)
+        return ok(self._stamped(result))
+
+    def _group_disarm(self, args: dict[str, Any]) -> CommandReply:
+        trigger = self.manager.group_member_disarm(self.source_id, args.get("group_id"))
+        return ok(self._stamped(trigger, "trigger"))

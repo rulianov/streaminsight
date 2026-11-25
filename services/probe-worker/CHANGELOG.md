@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 (cycle 30, multi-stream capture)
+- Baseline monolith 0.21.0 (`1ba9971`). New verbs `group_start`, `group_stop`, `group_buffer` (also `{discard}`), `group_arm`, `group_disarm` (the unmodified `MonitorManager.group_member_*`), each reply with `probe_time` for the gateway's clock-offset estimate.
+- Core NATS group subjects `si.v1.capture.group.<gid>.{stop,disarm,fired,ended,alive}`: scatter-gather stop/disarm, trigger fire fan-out, `stop_all`/`continue` cascade, 20 s sibling liveness, follower disarm, receiver-restart detection (`groups.py`).
+- Origin of group files written to media-catalog 1.4.0 (`PUT /v1/files/meta {path, origin}`); a failed origin write is logged and never fails a capture. Needs media-catalog 1.4.0 deployed first.
+- Schema `api/probe-cmd.schema.json` extended (copy it to probe-gateway). 185 tests.
+
 ## 1.3.4 (chart 0.2.4)
 - Baseline monolith 0.18.0 (live PES timing checks, cycle 25). No probe-worker code change. Chart 0.2.4.
 
