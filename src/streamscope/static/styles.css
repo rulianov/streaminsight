@@ -5330,3 +5330,11 @@ button.danger:disabled {
     grid-template-columns: 1fr 1fr;
   }
 }
+/* Cycle 27: TS Analyzer select groups files by root */
+select optgroup {
+  font-style: normal;
+  font-weight: 700;
+}
+select optgroup option {
+  font-weight: 400;
+}

@@ -2869,20 +2869,43 @@ function showScte(e) {
 $('#close-event').onclick = () => $('#event-dialog').close();
 
 /* ------------------------------------------------------------ files */
+/* Cycle 27: one listing for every function. GET /api/library?kind=all feeds the TS Analyzer select (rows with kinds.ts,
+   grouped by root) and the Inspector selects (every video row). A server without /api/library (404) keeps /api/files. */
+const fileOptionLabel = (f) =>
+  `${f.meta?.title ? esc(mediaName(f)) + (f.meta.reference ? ` [${esc(f.meta.reference)}]` : '') + ' · ' : ''}${PQ_ROLES[f.meta?.role] ? `[${PQ_ROLES[f.meta.role].toLowerCase()}] ` : ''}${esc(f.name)} · ${fmtBytes(f.size)}`;
+const fileOptions = (files, grouped) => {
+  if (!grouped) return files.map((f) => `<option value="${esc(f.path)}">${fileOptionLabel(f)}</option>`).join('');
+  const groups = new Map();
+  files.forEach((f) => {
+    const key = f.root_label || f.root || '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(f);
+  });
+  return [...groups]
+    .map(([label, rows]) => {
+      const options = rows.map((f) => `<option value="${esc(f.path)}">${fileOptionLabel(f)}</option>`).join('');
+      return groups.size > 1 && label ? `<optgroup label="${esc(label)}">${options}</optgroup>` : options;
+    })
+    .join('');
+};
 async function loadFiles() {
   try {
-    const r = await api('/api/files');
-    state.files = r.files;
+    let all, legacy = false;
+    try {
+      all = (await api('/api/library?kind=all')).files;
+    } catch (e) {
+      if (!/not found/i.test(e.message)) throw e;
+      legacy = true;
+      all = (await api('/api/files')).files;
+    }
+    const tsFiles = legacy ? all : all.filter((f) => f.kinds?.ts);
+    state.files = all;
     $$('.file-select').forEach((sel) => {
       const current = sel.value;
+      const src = sel.classList.contains('src-file');
       sel.innerHTML =
-        `<option value="">${sel.classList.contains('src-file') ? '— choose file —' : '— choose a capture —'}</option>` +
-        r.files
-          .map(
-            (f) =>
-              `<option value="${esc(f.path)}">${f.meta?.title ? esc(mediaName(f)) + (f.meta.reference ? ` [${esc(f.meta.reference)}]` : '') + ' · ' : ''}${PQ_ROLES[f.meta?.role] ? `[${PQ_ROLES[f.meta.role].toLowerCase()}] ` : ''}${esc(f.name)} · ${fmtBytes(f.size)}</option>`,
-          )
-          .join('');
+        `<option value="">${src ? '— choose file —' : '— choose a capture —'}</option>` +
+        (src ? fileOptions(all, false) : fileOptions(tsFiles, !legacy));
       if (current) sel.value = current;
     });
     updateCaptureDelete();
@@ -2895,7 +2918,7 @@ function updateCaptureDelete() {
   const file = state.files.find(
     (item) => item.path === $('#analyze-file').value,
   );
-  $('#delete-capture').disabled = !file?.deletable;
+  $('#delete-capture').disabled = !(file?.delete_api || file?.deletable);
   $('#download-ts').disabled = !file;
   $('#analyze-compare-pq').disabled = !file;
   $('#download-pcap').disabled = !file?.pcap_available;
@@ -2923,7 +2946,7 @@ $('#delete-capture').onclick = async () => {
     (item) => item.path === $('#analyze-file').value,
   );
   if (
-    !file?.deletable ||
+    !(file?.delete_api || file?.deletable) ||
     !confirm(
       `Permanently delete ${file.name} (${fmtBytes(file.size)})?\n\n${file.path}\n\nThis cannot be undone. Saved analysis reports will be kept.`,
     )
@@ -2931,7 +2954,8 @@ $('#delete-capture').onclick = async () => {
     return;
   $('#delete-capture').disabled = true;
   try {
-    const result = await api('/api/capture', {
+    // The row's delete_api: /api/capture for captures, /api/library/file for uploads and PQ files (both in-use guarded).
+    const result = await api(file.delete_api || '/api/capture', {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: file.path }),
@@ -8454,6 +8478,16 @@ const pqTags = (tags) => (tags || []).map((t) => `<span class="lib-tag">${esc(t)
 const pqIsTs = (path) => /\.(ts|m2ts|mts|trp|mpg|mpeg)$/i.test(path || '');
 /* TS Analyzer can open it: the library knows (kinds.ts: TS extension in a TS root); without it, the extension decides. */
 const pqTsOk = (path) => (Lib.byPath.get(path)?.kinds ? !!Lib.byPath.get(path).kinds.ts : pqIsTs(path));
+/* The TS button is always shown for library rows; disabled with the reason when the TS Analyzer cannot open the file. */
+function pqTsReason(path) {
+  if (pqTsOk(path)) return '';
+  if (Lib.byPath.get(path)?.root === 'pq-inbox') return 'Available once the file is picked up from the inbox';
+  return pqIsTs(path) ? 'Transport analysis is not available for the location of this file' : 'Transport analysis needs an MPEG-TS file (.ts, .m2ts, .mts, .mpg, .mpeg, .trp)';
+}
+const pqTsButton = (path, attr = 'data-act="ts"') => {
+  const why = pqTsReason(path);
+  return why ? `<button type="button" ${attr} disabled title="${esc(why)}">TS</button>` : `<button type="button" ${attr} title="Transport analysis in TS Analyzer">TS</button>`;
+};
 const pqModelShort = (key) => (PQ.models[key] || key || '').split(':')[0];
 function pqParseTags(text) {
   const seen = new Set();
@@ -8627,7 +8661,7 @@ function renderPqLibrary() {
         return `<tr data-path="${esc(f.path)}"${isRef || isEnc ? ' class="lib-in-use"' : ''}><td class="lib-pick"><input type="checkbox" data-pick ${PQ.libPicked.has(f.path) ? 'checked' : ''} aria-label="Select ${esc(name)}"/></td>
 <td class="wrap lib-name"><b>${esc(name)}</b>${m.reference ? ` <span class="badge">ID ${esc(m.reference)}</span>` : ''}<small class="mono">${esc(f.name)} · ${esc(f.root_label || f.root)}${esc(folder)}</small>${m.description ? `<small class="lib-desc">${esc(m.description)}</small>` : ''}</td>
 <td>${pqRoleChip(m.effective_role)}</td><td class="wrap lib-tags">${pqTags(m.tags)}</td><td class="num">${fmtBytes(f.size)}</td><td class="mono">${fmtTime(f.mtime)}</td>
-<td class="nowrap lib-actions">${action}${Lib.available ? `<button type="button" data-act="edit" aria-expanded="${PQ.editing === f.path}">Edit</button>` : ''}${f.kinds?.ts ? '<button type="button" data-act="ts" title="Transport analysis of this file in TS Analyzer">TS</button>' : ''}${f.delete_api === '/api/library/file' ? `<button type="button" data-act="delete" class="danger-text" aria-label="Delete ${esc(name)}" title="Delete this file">×</button>` : ''}</td></tr>${PQ.editing === f.path ? pqEditRow(f) : ''}`;
+<td class="nowrap lib-actions">${action}${Lib.available ? `<button type="button" data-act="edit" aria-expanded="${PQ.editing === f.path}">Edit</button>` : ''}${pqTsButton(f.path)}${f.delete_api === '/api/library/file' ? `<button type="button" data-act="delete" class="danger-text" aria-label="Delete ${esc(name)}" title="Delete this file">×</button>` : ''}</td></tr>${PQ.editing === f.path ? pqEditRow(f) : ''}`;
       })
       .join('') || `<tr><td colspan="7" class="muted-text">No file matches the filters. <button type="button" class="link" data-act="clear-filters">Clear filters</button></td></tr>`;
   $('#pq-lib-all').checked = shown.length > 0 && shown.every((f) => PQ.libPicked.has(f.path));
@@ -9383,7 +9417,7 @@ function renderPqSets() {
             return `<tr data-id="${esc(j.id)}" class="pq-row-${j.status}"><td><input type="checkbox" data-pick aria-label="Tick ${esc(pqSideName(j.output))}" ${PQ.picked.has(j.id) ? 'checked' : ''} ${j.status === 'complete' ? '' : 'disabled'}/></td>
 <td class="num">${rank}</td><td class="wrap pq-enc-cell"><b title="${esc(j.output.name)}">${esc(pqSideName(j.output))}</b> ${pqTags(meta.tags)}<small class="mono">${esc(j.output.name)}${sm.output_format ? ' · ' + esc(sm.output_format) : ''}</small></td>
 <td class="wrap">${status}</td><td class="num"><b>${n(sm.vmaf, 2)}</b></td><td class="num">${delta}</td><td class="num">${n(sm.vmaf_harmonic, 2)}</td><td class="num">${n(sm.vmaf_p5, 2)}</td><td class="num">${n(sm.vmaf_min, 2)}</td><td class="num">${n(sm.psnr_y, 2)}</td><td class="num">${n(sm.ssim, 4)}</td><td class="num">${n(sm.ms_ssim, 4)}</td>
-<td class="nowrap">${j.status === 'complete' ? '<button type="button" data-act="view">View</button><button type="button" data-act="csv" title="Per-picture scores as CSV">CSV</button>' : ''}${pqTsOk(j.output.path) ? '<button type="button" data-act="ts" title="Transport analysis of this encode in TS Analyzer">TS</button>' : ''}<button type="button" data-act="delete" class="danger-text" aria-label="${j.status === 'running' ? 'Cancel and delete' : 'Delete'} ${esc(pqSideName(j.output))}" title="${j.status === 'running' ? 'Cancel and delete' : 'Delete'}">×</button></td></tr>${
+<td class="nowrap">${j.status === 'complete' ? '<button type="button" data-act="view">View</button><button type="button" data-act="csv" title="Per-picture scores as CSV">CSV</button>' : ''}${pqTsButton(j.output.path)}<button type="button" data-act="delete" class="danger-text" aria-label="${j.status === 'running' ? 'Cancel and delete' : 'Delete'} ${esc(pqSideName(j.output))}" title="${j.status === 'running' ? 'Cancel and delete' : 'Delete'}">×</button></td></tr>${
               j.status === 'failed'
                 ? `<tr class="pq-fail-row" data-id="${esc(j.id)}"><td></td><td colspan="12"><details><summary>Why it failed</summary><pre class="pq-error">${esc(j.error || 'no message')}</pre></details><button type="button" data-act="rerun">Re-run</button></td></tr>`
                 : ''
@@ -9593,7 +9627,7 @@ async function pqTransport(path) {
   const name = path.split('/').pop();
   try {
     const list = await api('/api/analyses?limit=500'),
-      hit = list.find((a) => a.path === path) || list.find((a) => a.path.split('/').pop() === name);
+      hit = list.find((a) => a.path === path);
     if (hit) {
       show('analysis');
       return openReport(hit.id);
@@ -9680,7 +9714,7 @@ ${r.warnings.map((w) => `<p class="pq-warn">⚠ ${esc(w)}</p>`).join('')}
 <p><b>Reference:</b> ${esc(pqSideName(row.job?.reference || r.reference))} (${esc(r.reference.name)}) · ${r.reference.width}×${r.reference.height} ${esc(r.reference.codec || '')} ${r.reference.bit_depth}-bit · ${r.reference.interlaced ? `interlaced ${String(r.reference.parity).toUpperCase()}` : 'progressive'} (${esc(r.reference.source)})<br><code>${esc(r.reference.filters)}</code></p>
 <p><b>Encode:</b> ${esc(r.output.name)} · ${r.output.width}×${r.output.height} ${esc(r.output.codec || '')} ${r.output.bit_depth}-bit · ${r.output.interlaced ? `interlaced ${String(r.output.parity).toUpperCase()}` : 'progressive'} (${esc(r.output.source)})<br><code>${esc(r.output.filters)}</code></p>
 <p><b>Scorer:</b> <code>${esc(r.compare.vmaf_filter)}</code> · ${r.compare.threads} threads</p>
-<p class="pq-detail-actions"><button type="button" data-csv="${esc(row.id)}">Download CSV</button>${pqTsOk(r.output.path) ? `<button type="button" data-ts="${esc(r.output.path)}">Transport analysis</button>` : ''}</p></details>`;
+<p class="pq-detail-actions"><button type="button" data-csv="${esc(row.id)}">Download CSV</button>${pqTsOk(r.output.path) ? `<button type="button" data-ts="${esc(r.output.path)}">Transport analysis</button>` : `<button type="button" disabled title="${esc(pqTsReason(r.output.path))}">Transport analysis</button>`}</p></details>`;
     })
     .join('')}`;
   $$('#pq-details [data-csv]').forEach((b) => (b.onclick = () => (location.href = `/api/pq/jobs/${encodeURIComponent(b.dataset.csv)}/csv`)));
