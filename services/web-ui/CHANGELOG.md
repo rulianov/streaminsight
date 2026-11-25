@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.9.1
+- Upload follow-up (cycle 32): TS Analyzer no longer scrolls sideways at 375 px, clearer "Not an MPEG-TS file" choice (Add to Picture quality only for video names), master/encode help line, "Resuming..." after Resume. Ships the monolith 0.22.1 static UI.
+
 ## 1.9.0
 - Cycle 32. One clear "Upload ..." button per place that opens the file window and starts the upload on selection (TS Analyzer, Picture quality, Import inputs), drop zones, an accessible upload panel (one Pause/Resume button, Retry, Cancel, speed and time left, Open analysis link), interrupted uploads listed after a reload, large-file hints for FTP/SFTP/SMB, no extension filter on media uploads (the server checks the content). Also: group capture trigger toast and 375 px file list fixes (cycle 30). Ships the monolith 0.22.0 static UI.
 
