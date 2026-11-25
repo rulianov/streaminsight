@@ -24,10 +24,31 @@ paths:
     post:
       summary: Buffer capture (201 {path, analysis_id}) or recording (mode=record, 202); only for stream_id of this service's engine=probe sources, others go to legacy-core
       responses: {"201": {description: capture}, "202": {description: recording started}, "400": {description: "stream is not running | 'stream_id' | ..."}}
-  /api/capture/stop: {post: {summary: Stop a recording, responses: {"200": {description: ok}}}}
+      description: >
+        Cycle 30: with `companions: [{stream_id, label?}]` (1..max_members-1, all engine=probe sources) the request is a group capture:
+        mode=record -> 202 (main member's recording state + `group`), anything else -> 201 {path, analysis_id, group} (one window snapshot
+        per member). All or nothing: when any member fails, the others are stopped and deleted and the answer is 400
+        `<input>: <error>; nothing was recorded`. A probe without the group verbs gives 400 `<input> runs an older probe that cannot record in a
+        group; update probe-worker`. Planner errors (docs/cycle30-multi-capture.md 6.3) are 400. Without `companions` nothing changes.
+  /api/capture/capabilities:
+    get:
+      summary: Group capture capabilities (cycle 30)
+      responses: {"200": {description: '{groups, version, max_members, watch, on_member_stop, stop_margin_s, ad_hoc_urls}'}}
+  /api/capture/stop:
+    post:
+      summary: Stop a recording; with `group_id` stop every member of that group
+      description: >
+        `group_id` -> scatter-gather request on core NATS `si.v1.capture.group.<gid>.stop`; answers the main member's stop info plus
+        `group.members[{index, stream_id, label, name, bytes, reason, analysis_id, state}]`; a member that did not answer within 3 s is
+        listed with state `unreachable`. 404 `no running group <gid>` when nobody answered or the id is malformed.
+      responses: {"200": {description: ok}, "400": {description: no recording is running in this group}, "404": {description: no running group <gid>}}
   /api/capture/trigger:
-    post: {summary: Arm a trigger (201), responses: {"201": {description: armed}}}
-    delete: {summary: 'Disarm; answers {"trigger": ...}', responses: {"200": {description: ok}}}
+    post:
+      summary: Arm a trigger (201); with `companions` (and `group.watch` main or any) arm a group trigger, all or nothing
+      responses: {"201": {description: armed}}
+    delete:
+      summary: 'Disarm; answers {"trigger": ...}. With `group_id`: disarm every member, answers {"trigger": null, "group": {id, members}}'
+      responses: {"200": {description: ok}, "404": {description: no running group <gid>}}
   /v1/probe/{id}/{verb}:
     post:
       summary: Internal command pass-through for metrics-service, media-catalog (in_use) and the registry (clear_history)

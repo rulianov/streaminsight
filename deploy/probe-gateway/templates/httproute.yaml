@@ -34,6 +34,9 @@ spec:
         {{- end }}
         - path: { type: Exact, value: /api/capture/stop }
         - path: { type: Exact, value: /api/capture/trigger }
+        # cycle 30: group capture capabilities (GET only; the group requests themselves ride on the three Exact paths above)
+        - path: { type: Exact, value: /api/capture/capabilities }
+          method: GET
         - path: { type: PathPrefix, value: /v1/probe }
       backendRefs:
         - name: probe-gateway
