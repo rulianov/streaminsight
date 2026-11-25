@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.8.0 (cycle 30)
+- Cycle 30. Capture dialog: add companion streams (for example source and encoder output) recorded together with one Start and one Stop, group strip with member rows, TS Analyzer grouping, Open both in Video Inspector, delete group. Hidden until the probe gateway reports group support. Ships the monolith 0.21.0 static UI.
+
 ## 1.7.0 (cycle 28)
 - Cycle 28. PQ job cards show a time-left range estimated from the scoring speed (no estimate before Scoring, attempt number, history hint); replaces the linear estimate that was about 6x too short on 4k extended jobs. Ships the monolith 0.20.0 static UI.
 
