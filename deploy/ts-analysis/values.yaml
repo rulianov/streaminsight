@@ -37,8 +37,10 @@ config:
   idBase: 1000000             # first service analysis ID (legacy IDs stay below). NEVER lower after go-live.
   # Empty string disables merging into /api/analyses and forwarding of IDs below idBase (cycle 16, legacy-core retired).
   legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local
-  # Capture details (`capture` field) come from the owner of /api/files through the gateway's in-cluster Service.
-  filesUrl: http://traefik.kube-system.svc.cluster.local/api/files
+  # Capture details (`capture` field) come from media-catalog (owner of /api/files and /api/library). Cycle 29: the old default went through Traefik,
+  # which answers 404 for a request without the Gateway's hostname, so `capture` was always null; the library details of PQ files are read from
+  # <same host>/api/library?kind=all.
+  filesUrl: http://media-catalog-api.streaminsight-ingest.svc/api/files
   # Cycle 8 (ts-analysis 1.1.0): services that own a copy of legacy history. After legacy answered 200 for DELETE /api/database scope=all the
   # facade calls POST <url>/v1/admin/purge on each and adds the count to deleted.<table>. Default []: no fan-out (1.0.x behaviour, N-1 safe).
   # Staging value once scte35-service is deployed (values file or --set-json):
