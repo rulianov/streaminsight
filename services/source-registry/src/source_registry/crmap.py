@@ -25,6 +25,8 @@ L_COMPONENT = "streaminsight.io/component"
 L_SOURCE_KEY = "streaminsight.io/source-key"
 L_MANAGED_BY = "app.kubernetes.io/managed-by"
 A_ENGINE = "streaminsight.io/engine"
+A_RECORD = "streaminsight.io/record"
+A_RESTART_AT = "streaminsight.io/restart-at"       # cycle 16a: request a pod replacement (counters reset); handled by source-controller
 A_PASSPHRASE_GEN = "streaminsight.io/passphrase-generation"
 COMPONENT_PASSPHRASE = "source-passphrase"
 
@@ -238,7 +240,8 @@ def engine_of(obj: dict[str, Any]) -> str:
 
 
 def cr_body(item: dict[str, Any], position: int, namespace: str, manager: str, engine: str | None = None,
-            passphrase_generation: int | None = None, secret_name: str | None = None) -> dict[str, Any]:
+            passphrase_generation: int | None = None, secret_name: str | None = None,
+            record: str | None = None) -> dict[str, Any]:
     name = cr_name(item["id"])
     metadata: dict[str, Any] = {
         "name": name, "namespace": namespace,
@@ -247,6 +250,8 @@ def cr_body(item: dict[str, Any], position: int, namespace: str, manager: str, e
     annotations: dict[str, str] = {}
     if engine:
         annotations[A_ENGINE] = engine
+    if record:                                       # None (mirror mode, follower) keeps the body byte-identical to before
+        annotations[A_RECORD] = record
     if passphrase_generation is not None:
         annotations[A_PASSPHRASE_GEN] = str(passphrase_generation)
     if annotations:

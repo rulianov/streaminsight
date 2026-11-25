@@ -113,6 +113,9 @@ class FakeKube:
             else:
                 new["metadata"]["uid"] = current["metadata"]["uid"]
                 new["metadata"]["creationTimestamp"] = current["metadata"]["creationTimestamp"]
+                for part in ("spec", "status"):              # SSA: a partial apply (metadata only) keeps what other managers own
+                    if part not in body and part in current:
+                        new[part] = copy.deepcopy(current[part])
                 ann = dict(current["metadata"].get("annotations") or {})
                 for key in self.owned_annotations.get((ns, name, field_manager), set()) - set(ann_in):
                     ann.pop(key, None)                            # SSA: omitted fields this manager owned are removed

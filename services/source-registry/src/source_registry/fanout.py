@@ -3,26 +3,59 @@
 1. unknown id                   -> 400 {"error": "unknown input"} (legacy text)
 2. engine=legacy                -> legacy-core's own `DELETE /api/database {scope: stream}` (relayed 400s; unreachable -> 502, NO owner called)
 3. every REG_HISTORY_OWNERS     -> POST <url>/v1/admin/purge {scope: stream, stream_id, confirmation: DELETE}  (native rows only)
-4. engine=probe                 -> probe-gateway verb clear_history; reset_counters is a probe-pod restart (cycle 13): 501 until then
+4. engine=probe                 -> probe-gateway verb clear_history. reset_counters (cycle 16a): first the restart annotation
+                                   streaminsight.io/restart-at=<token> on the CR; source-controller replaces the pod (make-before-break, the
+                                   new pod is promoted only after its KV SOURCE_STATE entry is fresh) and echoes the token in
+                                   status.restartHandledAt; the wait is bounded (REG_RESTART_TIMEOUT_S) and nothing is deleted on a timeout
 5. answer in legacy's shape; counts are legacy's plus the owners' for the same table
 """
 from __future__ import annotations
 
 import json
+import time
+import uuid
 from typing import Any
 
 from .config import Config
-from .crmap import engine_of
+from .crmap import A_RESTART_AT, cr_name, engine_of
 from .informer import SourceCache
+from .k8s import KubeError
 from .log import log
 from .mirror import LegacyClient, LegacyUnavailable
 
 TABLES = ("metrics", "pid_metrics", "alarms", "scte35", "srt_metrics")
 OWNER_TIMEOUT_S = 10.0
+FIELD_MANAGER_RESTART = "source-registry-restart"
+
+
+def restart_probe(cfg: Config, cache: SourceCache, kube: Any, obj: dict[str, Any]) -> tuple[bool, str]:
+    """Ask source-controller to replace the probe pod and wait until the new pod is the active one. Returns (ok, error text)."""
+    name = obj["metadata"]["name"]
+    token = f"{int(time.time())}-{uuid.uuid4().hex[:8]}"
+    body = {"apiVersion": obj.get("apiVersion", "streaminsight.io/v1alpha1"), "kind": "LiveSource",
+            "metadata": {"name": name, "namespace": cfg.namespace, "annotations": {A_RESTART_AT: token}}}
+    try:
+        stored = kube.apply_livesource(cfg.namespace, name, body, FIELD_MANAGER_RESTART)
+    except KubeError as exc:
+        if exc.status == 403:
+            return False, "this registry may not write LiveSources (mode=mirror or rbac.write=false); the probe was not restarted, nothing was deleted"
+        return False, f"could not request the probe restart ({type(exc).__name__}); nothing was deleted"
+    cache.upsert(stored)
+
+    def handled() -> bool:
+        current = cache.get(name) or {}
+        status = current.get("status") or {}
+        return status.get("restartHandledAt") == token and status.get("phase") == "Running"
+
+    if not cache.wait_until(handled, cfg.restart_timeout_s):
+        log("fanout.restart_timeout", level="warning", cr=name, timeout_s=cfg.restart_timeout_s)
+        return False, (f"the probe pod was not replaced within {cfg.restart_timeout_s:g} s: source-controller did not confirm "
+                       f"{A_RESTART_AT} (an older controller ignores it); nothing was deleted, retry or clean without reset_counters")
+    return True, ""
 
 
 def clear_history(cfg: Config, cache: SourceCache, legacy: LegacyClient, source_id: str, reset_counters: bool,
-                  owner_client: Any = None) -> tuple[int, dict[str, Any]]:
+                  owner_client: Any = None, kube: Any = None) -> tuple[int, dict[str, Any]]:
     obj = cache.by_source_id(source_id)
     if obj is None:
         return 400, {"error": "unknown input"}
@@ -48,7 +81,12 @@ def clear_history(cfg: Config, cache: SourceCache, legacy: LegacyClient, source_
         counters_reset = bool(answer.get("counters_reset"))
     else:
         if reset_counters:
-            return 501, {"error": "restarting a probe input is not available yet"}
+            if kube is None:
+                return 501, {"error": "restarting a probe input is not available: this registry has no Kubernetes access"}
+            ok, error = restart_probe(cfg, cache, kube, obj)
+            if not ok:
+                return 504, {"error": error}
+            counters_reset = True
         try:
             client = owner_client or LegacyClient(cfg.probe_gateway_url)
             status, _, payload = client.request("POST", f"/v1/probe/{source_id}/clear_history", b"{}", "application/json",

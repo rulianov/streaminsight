@@ -74,6 +74,7 @@ spec:
                 probeClass:         {type: string, enum: [cni, multicast-host, listener-host]}
                 listenAddress:      {type: string}
                 image:              {type: string}
+                restartHandledAt:   {type: string}      # cycle 16a: the streaminsight.io/restart-at value the active pod was created for
                 observedGeneration: {type: integer, format: int64}
                 conditions:
                   type: array
