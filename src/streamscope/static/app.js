@@ -5133,12 +5133,270 @@ async function editCaptureMeta(path, meta) {
     },
   });
 }
-/* uploads: tus 1.0.0 client for /v1/uploads (cycle 20 W3). 64 MiB PATCH chunks, at most 2 files at a time. The upload
-   URL is kept per file (name, size, last modified) in localStorage, so re-selecting the same file after a reload resumes. */
+/* uploads (cycle 20 W3, cycle 32): tus 1.0.0 client for /v1/uploads. 64 MiB PATCH chunks, at most 2 files at a time. The
+   upload URL is kept per file (name, size, last modified) in localStorage; si.tusmeta.* keeps what the "Interrupted"
+   list needs after a reload. docs/cycle32-upload-ux.md */
+/* UploadKit:start  pure: no DOM, no fetch */
+const UploadKit = {
+  HINT_BYTES: 20 * 2 ** 30,
+  CANCEL_CONFIRM_BYTES: 2 ** 30,
+  SHEET_MAX: 2 * 1024 * 1024,
+  MAX_ATTEMPTS: 8,
+  // copy of library.NON_MEDIA_EXTENSIONS (tests/cycle32/ui keeps them equal)
+  NON_MEDIA: ['.txt', '.json', '.log', '.pcap', '.pcapng', '.xml', '.csv', '.md', '.html', '.htm', '.xlsx', '.xls', '.pdf', '.zip', '.gz', '.sha256', '.md5', '.sig', '.db', '.sqlite', '.jpg', '.jpeg', '.png', '.gif', '.yml', '.yaml', '.ini', '.cfg', '.srt', '.vtt'],
+  // the name lists of servers that do not check content (MonitorManager.MEDIA_EXTENSIONS, pq_jobs.VIDEO_EXTENSIONS)
+  LEGACY_NAMES: {
+    uploads: ['.ts', '.mpg', '.mpeg', '.m2ts', '.mts', '.trp'],
+    pq: ['.mov', '.mxf', '.mp4', '.m4v', '.mkv', '.avi', '.y4m', '.webm', '.ts', '.m2ts', '.mts', '.mpg', '.mpeg', '.trp', '.264', '.h264', '.265', '.hevc', '.266', '.vvc', '.ivf', '.obu'],
+  },
+  fmt: (n) => fmtBytes(n),
+  ext(name) {
+    const m = /\.[^./\\]+$/.exec(String(name || ''));
+    return m ? m[0].toLowerCase() : '';
+  },
+  limit(n) {
+    return n >= 2 ** 40 ? `${+(n / 2 ** 40).toFixed(1)} TiB` : `${+(n / 2 ** 30).toFixed(1)} GiB`;
+  },
+  // port of tsdetect.sniff_bytes: 4 sync bytes 188 or 192 apart, junk before the first one allowed
+  sniffTs(u8) {
+    for (const step of [188, 192]) {
+      for (let s = 0; s < u8.length - 3 * step; s++)
+        if (u8[s] === 0x47 && u8[s + step] === 0x47 && u8[s + 2 * step] === 0x47 && u8[s + 3 * step] === 0x47) return true;
+    }
+    return false;
+  },
+  // content of a file the head of which is known; a file too short for 4 packets is judged by its name, as the server does
+  isTs(file, head) {
+    if (!head) return true;
+    if (file.size < 3 * 188 + 1) return UploadKit.LEGACY_NAMES.uploads.includes(UploadKit.ext(file.name));
+    return UploadKit.sniffTs(head);
+  },
+  // advisory checks before a file starts. rules: {place, expect: 'ts'|'video'|'spreadsheet', maxBytes, hintBytes,
+  // contentCheck, alternative}. -> {block: text|null, confirm: {text, actions}|null, large}
+  check(file, head, rules) {
+    const K = UploadKit,
+      name = file.name,
+      ext = K.ext(name),
+      q = `“${name}”`,
+      none = { block: null, confirm: null };
+    if (rules.expect === 'spreadsheet') {
+      if (ext !== '.xls' && ext !== '.xlsx')
+        return { ...none, block: `${q} is not an Excel workbook. Choose an .xls or .xlsx file up to 2 MB.` };
+      if (file.size > K.SHEET_MAX) return { ...none, block: `${q} is ${K.fmt(file.size)}, more than the 2 MiB limit for an input list.` };
+      return none;
+    }
+    if (!file.size) return { ...none, block: `${q} is empty.` };
+    if (K.NON_MEDIA.includes(ext)) return { ...none, block: `${q} is not a video file.` };
+    if (rules.maxBytes && file.size > rules.maxBytes)
+      return {
+        ...none,
+        large: true,
+        block: `${q} is ${K.fmt(file.size)}, more than the ${K.limit(rules.maxBytes)} browser limit for ${rules.place}.`,
+      };
+    if (!rules.contentCheck) {
+      const names = K.LEGACY_NAMES[rules.expect === 'ts' ? 'uploads' : 'pq'];
+      if (!names.includes(ext))
+        return {
+          ...none,
+          block: `${q}: This server accepts ${names.join(', ')} for ${rules.expect === 'ts' ? 'TS Analyzer' : 'Picture quality'}; rename the file or update StreamInsight`,
+        };
+    }
+    const ts = K.isTs(file, head);
+    if (rules.expect === 'ts' && !ts) {
+      const skip = { act: 'confirm-no', label: 'Skip', safe: true };
+      return {
+        ...none,
+        confirm: {
+          kind: 'not-ts',
+          text: `${q} is not an MPEG transport stream, so TS Analyzer cannot read it.`,
+          actions: rules.alternative ? [{ act: 'confirm-alt', label: 'Upload to Picture quality instead' }, skip] : [skip],
+        },
+      };
+    }
+    if (rules.expect === 'video' && !K.LEGACY_NAMES.pq.includes(ext) && !ts)
+      return { ...none, block: `${q} is not a video file that Picture quality can read (MXF, MOV, MP4, MKV, AVI, Y4M, WebM, IVF, OBU, raw H.264/HEVC/VVC or an MPEG transport stream).` };
+    if (file.size > (rules.hintBytes || K.HINT_BYTES))
+      return {
+        ...none,
+        confirm: {
+          kind: 'huge',
+          text: `${q} is ${K.fmt(file.size)}. A browser upload this large can take hours and pauses if this tab closes.`,
+          actions: [
+            { act: 'confirm-yes', label: 'Upload anyway' },
+            { act: 'confirm-hint', label: 'Faster ways to copy large files' },
+            { act: 'confirm-no', label: 'Skip', safe: true },
+          ],
+        },
+      };
+    return none;
+  },
+  // bytes/s smoothed over about 10 s; null for the first 3 s. samples: [{t (ms), b (bytes)}]
+  rate(samples, now) {
+    if (!samples || samples.length < 2 || now - samples[0].t < 3000) return null;
+    let r = null;
+    for (let i = 1; i < samples.length; i++) {
+      const dt = samples[i].t - samples[i - 1].t;
+      if (dt <= 0) continue;
+      const inst = ((samples[i].b - samples[i - 1].b) * 1000) / dt;
+      r = r === null ? inst : r + (1 - Math.exp(-dt / 10000)) * (inst - r);
+    }
+    return r > 0 ? r : null;
+  },
+  eta(s) {
+    return s >= 3600 ? (s / 3600).toFixed(1) + ' h' : s >= 60 ? Math.ceil(s / 60) + ' min' : Math.ceil(s) + ' s';
+  },
+  dur(s) {
+    s = Math.max(0, Math.round(s));
+    const two = (n) => String(n).padStart(2, '0');
+    return s >= 3600 ? `${Math.floor(s / 3600)} h ${two(Math.floor((s % 3600) / 60))} min` : s >= 60 ? `${Math.floor(s / 60)} min ${two(s % 60)} s` : `${s} s`;
+  },
+  pct(p) {
+    return p > 0 && p < 1 ? p.toFixed(1) : String(Math.floor(p));
+  },
+  stateOf(item) {
+    return item.state === 'done' ? 'finished' : item.state;
+  },
+  // one row of the panel as plain data. item: {file:{name,size}, state, sent, error, place, pausedBy, attempt, samples,
+  // t0, t1, legacy, cancelAsk, confirm, large, detailsOk, nextLinks, saved:{expires}}
+  view(item, now) {
+    const K = UploadKit,
+      size = item.file.size || 0,
+      sent = Math.min(item.sent || 0, size),
+      p = size ? (sent / size) * 100 : 0,
+      pct = K.pct(p),
+      bytes = `${K.fmt(sent)} of ${K.fmt(size)}`,
+      state = K.stateOf(item),
+      cancel = { act: 'cancel', label: 'Cancel', icon: 'x' };
+    const pause = item.legacy ? [] : [{ act: 'toggle', label: 'Pause', icon: 'pause' }];
+    const v = { state, label: '', progress: `${bytes} · ${pct} %`, buttons: [], msg: '', bad: false, next: [], chip: item.place || '', name: item.file.name };
+    switch (state) {
+      case 'confirm':
+        v.label = 'Needs your choice';
+        v.progress = K.fmt(size);
+        v.msg = item.confirm?.text || '';
+        v.buttons = item.confirm?.actions || [];
+        break;
+      case 'blocked':
+        v.label = 'Not uploaded';
+        v.progress = K.fmt(size);
+        v.msg = item.error || '';
+        v.bad = true;
+        v.buttons = [...(item.large ? [{ act: 'hint', label: 'Faster ways to copy large files' }] : []), { act: 'dismiss', label: 'Dismiss' }];
+        break;
+      case 'queued':
+        v.label = 'Waiting';
+        v.progress = K.fmt(size);
+        v.buttons = [...pause, cancel];
+        break;
+      case 'uploading': {
+        v.label = 'Uploading';
+        const r = K.rate(item.samples, now);
+        v.progress += r ? ` · ${K.fmt(r)}/s · ${K.eta((size - sent) / r)} left` : ' · —';
+        v.buttons = [...pause, cancel];
+        break;
+      }
+      case 'retrying':
+        v.label = `Reconnecting (attempt ${item.attempt || 1} of ${K.MAX_ATTEMPTS})`;
+        v.progress = bytes;
+        v.buttons = [...pause, cancel];
+        break;
+      case 'paused':
+        v.label = item.pausedBy === 'server' && item.error ? `Paused: ${item.error}` : 'Paused';
+        v.buttons = [{ act: 'toggle', label: 'Resume', icon: 'play' }, cancel];
+        break;
+      case 'finished':
+        v.label = 'Finished';
+        v.progress = `${K.fmt(size)} in ${K.dur(((item.t1 ?? now) - (item.t0 ?? now)) / 1000)}`;
+        v.buttons = [{ act: 'dismiss', label: 'Dismiss' }];
+        v.next = (item.nextLinks || []).map((l, i) => ({ label: l.label, i }));
+        break;
+      case 'failed':
+        v.label = `Failed: ${item.error || 'upload failed'}`;
+        v.progress = bytes;
+        v.bad = true;
+        v.buttons = [...(item.retryable === false ? [] : [{ act: 'retry', label: 'Retry', icon: 'retry' }]), { act: 'dismiss', label: 'Dismiss' }];
+        break;
+      case 'interrupted': {
+        v.label = 'Interrupted';
+        const until = item.saved?.expires
+          ? ` · kept until ${new Date(item.saved.expires).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+          : '';
+        v.progress = bytes + until;
+        v.msg = item.error || '';
+        v.bad = !!item.error;
+        v.buttons = [{ act: 'resume-pick', label: 'Choose file to resume', icon: 'upload' }, { act: 'discard', label: 'Discard' }];
+        break;
+      }
+    }
+    if (item.detailsOk && ['queued', 'uploading', 'retrying', 'paused', 'finished'].includes(state)) {
+      const dismiss = v.buttons.filter((b) => b.act === 'dismiss');
+      v.buttons = [...v.buttons.filter((b) => b.act !== 'dismiss'), { act: 'details', label: 'Add details' }, ...dismiss];
+    }
+    if (item.cancelAsk && ['queued', 'uploading', 'retrying', 'paused'].includes(state)) {
+      v.msg = `Stop and delete the ${K.fmt(sent)} uploaded so far?`;
+      v.buttons = [{ act: 'cancel-no', label: 'Keep uploading', safe: true }, { act: 'cancel-yes', label: 'Delete upload', icon: 'x' }];
+    }
+    v.aria = { now: Math.floor(p), text: `${bytes}, ${pct} percent` };
+    return v;
+  },
+  // text for the polite live region when the state changed (never for percent ticks); prev = previous view state
+  announce(prev, item) {
+    const K = UploadKit,
+      s = K.stateOf(item),
+      name = item.file.name;
+    if (s === prev) return null;
+    const pct = K.pct(item.file.size ? (Math.min(item.sent || 0, item.file.size) / item.file.size) * 100 : 0);
+    switch (s) {
+      case 'confirm':
+        return `${name} needs a choice: ${item.confirm?.text || ''}`;
+      case 'blocked':
+        return `${name} not uploaded: ${item.error || ''}`;
+      case 'uploading':
+        return prev === undefined || prev === 'queued' || prev === 'confirm' ? `Upload started: ${name}` : null;
+      case 'paused':
+        return item.pausedBy === 'server' && item.error ? `Upload paused: ${name}. ${item.error}` : `Upload paused: ${name}, ${pct} percent`;
+      case 'finished':
+        return `Upload finished: ${name}.${item.result?.analysis_id ? ` Analysis ${item.result.analysis_id} started.` : ''}`;
+      case 'failed':
+        return `Upload failed: ${name}. ${item.error || ''}`;
+      default:
+        return null;
+    }
+  },
+  // 'N uploading · N waiting · N finished' for the panel header
+  summary(states) {
+    const groups = [
+      [['uploading', 'retrying'], 'uploading'],
+      [['queued'], 'waiting'],
+      [['paused'], 'paused'],
+      [['confirm'], 'needing a choice'],
+      [['interrupted'], 'interrupted'],
+      [['failed', 'blocked'], 'not uploaded'],
+      [['finished'], 'finished'],
+    ];
+    return groups
+      .map(([of, text]) => [states.filter((s) => of.includes(s)).length, text])
+      .filter(([n]) => n)
+      .map(([n, text]) => `${n} ${text}`)
+      .join(' · ');
+  },
+  // 'uploads=53687091200,pq-references=2199023255552' -> {uploads: n, ...}
+  parseTargets(header) {
+    const out = {};
+    for (const part of String(header || '').split(',')) {
+      const [k, v] = part.split('=');
+      if (k && v !== undefined && /^\d+$/.test(v.trim())) out[k.trim()] = Number(v);
+    }
+    return out;
+  },
+  savedKey: (f) => `si.tus.${f.name}.${f.size}.${f.lastModified}`,
+  metaKey: (f) => `si.tusmeta.${f.name}.${f.size}.${f.lastModified}`,
+};
+/* UploadKit:end */
 const TUS_CHUNK = 64 << 20;
 const TUS_TARGETS = { uploads: 'Uploads', 'pq-references': 'PQ references', 'pq-outputs': 'PQ outputs', 'pq-inbox': 'PQ inbox' };
-const Uploads = { items: [], running: 0, max: 2, seq: 0, tus: null };
-const tusKey = (f) => `si.tus.${f.name}.${f.size}.${f.lastModified}`;
+const Uploads = { items: [], running: 0, max: 2, seq: 0, tus: null, targets: {}, maxSize: 0, contentCheck: false };
+const tusKey = UploadKit.savedKey;
 function tusSaved(key, value) {
   try {
     if (value === undefined) return localStorage.getItem(key);
@@ -5149,11 +5407,30 @@ function tusSaved(key, value) {
   }
   return null;
 }
+/* The URL (old key, unchanged so 1.8.0 and 1.9.0 stay compatible) and what the Interrupted list needs. */
+function tusRemember(item) {
+  const f = item.file;
+  tusSaved(UploadKit.savedKey(f), item.url);
+  tusSaved(
+    UploadKit.metaKey(f),
+    JSON.stringify({ v: 1, url: item.url, target: item.target, name: f.name, size: f.size, lastModified: f.lastModified, title: item.meta?.title || '', place: item.place || '', started: Date.now() }),
+  );
+}
+function tusForget(file) {
+  tusSaved(UploadKit.savedKey(file), null);
+  tusSaved(UploadKit.metaKey(file), null);
+}
 async function tusAvailable() {
   if (Uploads.tus === null) {
     try {
       const r = await fetch('/v1/uploads', { method: 'OPTIONS' });
       Uploads.tus = r.status === 204 && (r.headers.get('Tus-Version') || '').split(',').includes('1.0.0');
+      if (Uploads.tus) {
+        Uploads.targets = UploadKit.parseTargets(r.headers.get('X-SI-Targets'));
+        Uploads.maxSize = Number(r.headers.get('Tus-Max-Size')) || 0;
+        // absent on servers that only check file names (monolith before 0.22.0, media-catalog before 1.5.0)
+        Uploads.contentCheck = (r.headers.get('X-SI-Content-Check') || '').toLowerCase() === 'ts-head';
+      }
     } catch {
       return false;
     }
@@ -5186,14 +5463,27 @@ function tusRequest(method, url, headers = {}, body = null, onprogress = null, i
     xhr.send(body);
   });
 }
-/* Queue one file. Resolves with {path, analysis_id} when the server has the whole file; rejects on a refusal
+/* Add a row to the panel. state 'queued' starts (up to Uploads.max at a time); 'confirm', 'blocked' and 'interrupted' wait
+   for the user. item.done resolves with {path, analysis_id} when the server has the whole file, rejects on a refusal
    (name clash, wrong type, expired) or with 'cancelled'. Network drops and a full disk pause the item instead. */
-function tusUpload(file, meta = {}, target = 'uploads') {
-  return new Promise((resolve, reject) => {
-    Uploads.items.push({ id: ++Uploads.seq, file, meta, target, offset: 0, sent: 0, state: 'queued', resolve, reject });
-    renderUploadQueue();
-    pumpUploads();
+function uploadEnqueue(file, o = {}) {
+  const item = {
+    id: ++Uploads.seq, file, meta: o.meta || {}, target: o.target || 'uploads', place: o.place || '', ub: o.ub || null,
+    offset: 0, sent: 0, state: o.state || 'queued', error: o.error || '', large: !!o.large, confirm: o.confirm || null,
+    legacy: !!o.legacy, saved: o.saved || null, detailsOk: !!o.detailsOk && !o.legacy, samples: [], nextLinks: [],
+  };
+  item.done = new Promise((resolve, reject) => {
+    item.resolve = resolve;
+    item.reject = reject;
   });
+  item.done.then(() => uploadFinished(item), () => {});
+  Uploads.items.push(item);
+  renderUploadQueue();
+  if (item.state === 'queued') pumpUploads();
+  return item;
+}
+function tusUpload(file, meta = {}, target = 'uploads') {
+  return uploadEnqueue(file, { meta, target }).done;
 }
 function pumpUploads() {
   while (Uploads.running < Uploads.max) {
@@ -5202,8 +5492,9 @@ function pumpUploads() {
     Uploads.running++;
     item.state = 'uploading';
     item.error = '';
+    item.samples = [];
     renderUploadQueue();
-    runUpload(item).finally(() => {
+    (item.legacy ? runLegacy(item) : runUpload(item)).finally(() => {
       Uploads.running--;
       pumpUploads();
     });
@@ -5217,19 +5508,20 @@ async function tusHead(item) {
 }
 function tusPause(item, message) {
   item.paused = true;
+  item.pausedBy = 'server';
   item.state = 'paused';
   item.error = message;
   renderUploadQueue();
 }
 async function runUpload(item) {
   const { file } = item,
-    key = tusKey(file);
+    key = UploadKit.savedKey(file);
   try {
     if (!item.url && tusSaved(key)) {
       item.url = tusSaved(key);
       if (!(await tusHead(item))) {
         item.url = null;
-        tusSaved(key, null);
+        tusForget(file);
       }
     } else if (item.url && !(await tusHead(item)))
       throw Object.assign(new Error('the upload expired; select the file again'), { gone: true });
@@ -5247,8 +5539,8 @@ async function runUpload(item) {
       });
       if (r.status !== 201) throw new Error(r.json?.error || `upload refused (HTTP ${r.status})`);
       item.url = r.header('Location');
-      tusSaved(key, item.url);
-    }
+      tusRemember(item);
+    } else if (!tusSaved(UploadKit.metaKey(file))) tusRemember(item);
     item.t0 = performance.now();
     item.o0 = item.offset;
     let retries = 0;
@@ -5286,9 +5578,10 @@ async function runUpload(item) {
       if (r?.status === 507) return tusPause(item, r.json?.error || 'not enough free space');
       if (r && r.status < 500 && r.status !== 423 && !(r.status === 409 && r.header('Upload-Offset')))
         throw Object.assign(new Error(r.json?.error || `upload failed (HTTP ${r.status})`), {
-          gone: [404, 409, 410].includes(r.status),
+          gone: [404, 409, 410, 415].includes(r.status),
         });
-      if (++retries > 8) return tusPause(item, 'connection lost; press Resume to continue');
+      if (++retries > UploadKit.MAX_ATTEMPTS) return tusPause(item, 'connection lost');
+      item.attempt = retries;
       item.state = 'retrying';
       renderUploadQueue();
       await new Promise((ok) => setTimeout(ok, Math.min(30000, 1000 * 2 ** retries)));
@@ -5297,149 +5590,609 @@ async function runUpload(item) {
       item.state = 'uploading';
       renderUploadQueue();
     }
-    tusSaved(key, null);
+    tusForget(file);
     item.state = 'done';
     item.sent = file.size;
+    item.t1 = performance.now();
     renderUploadQueue();
     item.resolve(item.result);
-    setTimeout(() => dropUpload(item), 8000);
   } catch (e) {
     if (item.paused || item.cancelled) return;
-    if (e.gone) tusSaved(key, null);
+    if (e.gone) tusForget(file);
     item.state = 'failed';
     item.error = e.message === 'network' ? 'connection lost' : e.message;
     renderUploadQueue();
     item.reject(new Error(item.error));
   }
 }
+/* Old servers without /v1/uploads: one raw request (no resume, no pause). */
+function runLegacy(item) {
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest(),
+      f = item.file;
+    item.xhr = xhr;
+    item.t0 = performance.now();
+    xhr.open('POST', '/api/upload');
+    xhr.setRequestHeader('X-Filename', f.name);
+    for (const [key, value] of Object.entries(item.meta || {}))
+      if (['title', 'reference', 'description'].includes(key))
+        xhr.setRequestHeader('X-Capture-' + key[0].toUpperCase() + key.slice(1), encodeURIComponent(value || ''));
+    xhr.upload.onprogress = (ev) => {
+      item.sent = ev.loaded;
+      updateUploadItem(item);
+    };
+    const fail = (text) => {
+      if (item.cancelled) return resolve();
+      item.state = 'failed';
+      item.error = text;
+      renderUploadQueue();
+      item.reject(new Error(text));
+      resolve();
+    };
+    xhr.onload = () => {
+      let r = null;
+      try {
+        r = JSON.parse(xhr.responseText);
+      } catch {
+        /* not JSON */
+      }
+      if (xhr.status >= 400) return fail(r?.error || `upload failed (HTTP ${xhr.status})`);
+      item.result = { path: r?.path, analysis_id: r?.analysis_id };
+      item.state = 'done';
+      item.sent = f.size;
+      item.t1 = performance.now();
+      renderUploadQueue();
+      item.resolve(item.result);
+      resolve();
+    };
+    xhr.onerror = xhr.onabort = () => fail('connection lost');
+    xhr.send(f);
+  });
+}
 function dropUpload(item) {
+  // keyboard focus must not fall back to the page when the row it is on disappears
+  const li = document.querySelector(`#upq-list [data-upload="${item.id}"]`),
+    had = li?.contains(document.activeElement);
+  let target = null;
+  if (had) target = (li.nextElementSibling || li.previousElementSibling)?.querySelector('button') || item.ub?.button || null;
   Uploads.items = Uploads.items.filter((i) => i !== item);
   renderUploadQueue();
+  if (had && target && document.contains(target)) target.focus();
 }
-function uploadAction(item, act) {
-  if (act === 'pause') {
-    item.paused = true;
-    item.state = 'paused';
-    item.xhr?.abort();
-  } else if (act === 'resume') {
-    item.paused = false;
+/* After the whole file is on the server: refresh the lists, build the next-action links, write details given meanwhile. */
+function uploadFinished(item) {
+  const ub = item.ub || UploadButton.byTarget[item.target];
+  try {
+    item.nextLinks = ub?.next(item) || [];
+    ub?.refresh();
+  } catch {
+    /* the links are a convenience */
+  }
+  if (item.details && item.result?.path) uploadSaveDetails(item);
+  renderUploadQueue();
+  if (!item.nextLinks.length) setTimeout(() => Uploads.items.includes(item) && item.state === 'done' && dropUpload(item), 30000);
+}
+async function uploadSaveDetails(item) {
+  const data = item.details;
+  item.details = null;
+  const body = JSON.stringify({ path: item.result.path, ...data }),
+    json = { 'Content-Type': 'application/json' };
+  try {
+    await api('/api/library/meta', { method: 'PUT', headers: json, body });
+  } catch {
+    try {
+      await api('/api/capture/meta', { method: 'POST', headers: json, body });
+    } catch (e) {
+      return toast(`Details of ${item.file.name} were not saved: ${e.message}`);
+    }
+  }
+  toast(`Details of ${item.file.name} saved`);
+  item.ub?.refresh();
+}
+function uploadDetails(item) {
+  const ub = item.ub;
+  openMetaDialog({
+    heading: 'Upload details',
+    file: `${item.file.name} · ${fmtBytes(item.file.size)}`,
+    meta: { ...item.meta, ...(item.details || {}) },
+    extended: !!ub?.opts.extended,
+    autoRole: ub?.opts.role || '',
+    submit: 'Save details',
+    onSave: async (data) => {
+      if (!item.url) item.meta = { ...item.meta, ...data }; // sent when the upload is created
+      else if (item.state === 'done' && item.result?.path) {
+        item.details = data;
+        await uploadSaveDetails(item);
+      } else {
+        item.details = data; // written when the upload ends
+        toast('Details are saved when the upload ends');
+      }
+    },
+  });
+}
+/* A file window of its own for "Choose file to resume": the same file (name, size, modified) continues from the server offset. */
+function uploadResumePick(item) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.hidden = true;
+  input.addEventListener('cancel', () => input.remove());
+  input.onchange = () => {
+    const f = input.files[0],
+      s = item.file;
+    input.remove();
+    if (!f) return;
+    if (f.name !== s.name || f.size !== s.size || f.lastModified !== s.lastModified) {
+      item.error = `This is a different file. Choose ${s.name} (${fmtBytes(s.size)}, modified ${new Date(s.lastModified).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}).`;
+      return renderUploadQueue();
+    }
+    item.file = f;
+    item.url = item.saved.url;
     item.state = 'queued';
     item.error = '';
+    renderUploadQueue();
     pumpUploads();
+  };
+  document.body.append(input);
+  input.click();
+}
+function uploadStartItem(item) {
+  item.confirm = null;
+  item.state = 'queued';
+  item.detailsOk = !item.legacy && item.ub?.opts.details !== false;
+  renderUploadQueue();
+  pumpUploads();
+}
+function uploadCancel(item) {
+  item.cancelled = true;
+  item.xhr?.abort();
+  if (item.url && !item.legacy) tusRequest('DELETE', item.url).catch(() => {});
+  tusForget(item.file);
+  item.reject(new Error('cancelled'));
+  dropUpload(item);
+}
+function uploadAction(item, act, arg) {
+  if (act === 'toggle') {
+    if (item.state === 'paused') {
+      item.paused = false;
+      item.pausedBy = null;
+      item.state = 'queued';
+      item.error = '';
+      pumpUploads();
+    } else {
+      item.paused = true;
+      item.pausedBy = 'user';
+      item.state = 'paused';
+      item.xhr?.abort();
+    }
   } else if (act === 'cancel') {
-    item.cancelled = true;
-    item.xhr?.abort();
-    if (item.url) tusRequest('DELETE', item.url).catch(() => {});
-    tusSaved(tusKey(item.file), null);
-    dropUpload(item);
+    if (item.sent >= UploadKit.CANCEL_CONFIRM_BYTES && item.url && !item.legacy) item.cancelAsk = true;
+    else return uploadCancel(item);
+  } else if (act === 'cancel-no') item.cancelAsk = false;
+  else if (act === 'cancel-yes') return uploadCancel(item);
+  else if (act === 'dismiss' || act === 'confirm-no') {
     item.reject(new Error('cancelled'));
-    return;
-  } else if (act === 'dismiss') return dropUpload(item);
+    return dropUpload(item);
+  } else if (act === 'retry') {
+    dropUpload(item);
+    return item.ub?.start(item.file);
+  } else if (act === 'confirm-yes') return uploadStartItem(item);
+  else if (act === 'confirm-alt') {
+    const alt = item.ub?.opts.alternative?.();
+    dropUpload(item);
+    return alt?.start(item.file);
+  } else if (act === 'confirm-hint' || act === 'hint') return largeFileHint(`“${item.file.name}” is ${fmtBytes(item.file.size)}.`);
+  else if (act === 'details') return uploadDetails(item);
+  else if (act === 'resume-pick') return uploadResumePick(item);
+  else if (act === 'discard') {
+    if (item.saved?.url) tusRequest('DELETE', item.saved.url).catch(() => {});
+    tusForget(item.file);
+    return dropUpload(item);
+  } else if (act === 'next') return item.nextLinks[+arg]?.run();
   renderUploadQueue();
 }
 function updateUploadItem(item) {
-  const el = document.querySelector(`#upload-queue [data-upload="${item.id}"]`);
-  if (!el) return;
-  const size = item.file.size,
-    pct = size ? (item.sent / size) * 100 : 100;
-  el.querySelector('.upload-item-bar span').style.width = pct.toFixed(1) + '%';
-  let text = `${fmtBytes(item.sent)} of ${fmtBytes(size)}`;
-  const secs = (performance.now() - (item.t0 || 0)) / 1000,
-    rate = item.t0 && secs > 1 ? (item.sent - item.o0) / secs : 0;
-  if (item.state === 'uploading' && rate > 0) {
-    const eta = (size - item.sent) / rate;
-    text += ` · ${fmtBytes(rate)}/s · ${
-      eta >= 3600 ? (eta / 3600).toFixed(1) + ' h' : eta >= 60 ? Math.ceil(eta / 60) + ' min' : Math.ceil(eta) + ' s'
-    } left`;
+  const now = performance.now(),
+    last = item.samples[item.samples.length - 1];
+  if (!last || now - last.t >= 500) {
+    item.samples.push({ t: now, b: item.sent });
+    if (item.samples.length > 40) item.samples.shift();
   }
-  el.querySelector('.upload-item-progress').textContent = text;
+  const li = document.querySelector(`#upq-list [data-upload="${item.id}"]`);
+  if (li) UploadQueue.patch(li, item);
 }
-function renderUploadQueue() {
-  const box = $('#upload-queue');
-  if (!box) return;
-  box.hidden = !Uploads.items.length;
-  const label = { queued: 'waiting', uploading: 'uploading', retrying: 'reconnecting…', paused: 'paused', done: 'done', failed: 'failed' };
-  box.innerHTML = Uploads.items
-    .map((i) => {
-      const buttons = ['uploading', 'retrying', 'queued'].includes(i.state)
-        ? '<button type="button" data-act="pause">Pause</button><button type="button" data-act="cancel">Cancel</button>'
-        : i.state === 'paused'
-          ? '<button type="button" data-act="resume">Resume</button><button type="button" data-act="cancel">Cancel</button>'
-          : '<button type="button" data-act="dismiss">Dismiss</button>';
-      return `<div class="upload-item" data-upload="${i.id}">
-        <div class="upload-item-head"><span class="upload-item-name" title="${esc(i.file.name)}">${esc(i.meta?.title || i.file.name)}</span>
-        <span class="upload-item-state${i.state === 'failed' ? ' bad' : ''}">${esc(TUS_TARGETS[i.target] || i.target)} · ${label[i.state]}</span></div>
-        <div class="upload-item-bar" role="progressbar" aria-label="Upload of ${esc(i.file.name)}"><span></span></div>
-        <div class="upload-item-foot"><span class="upload-item-progress"></span><span class="actions">${buttons}</span></div>
-        ${i.error ? `<div class="upload-item-state bad">${esc(i.error)}</div>` : ''}</div>`;
-    })
-    .join('');
-  Uploads.items.forEach(updateUploadItem);
-}
-$('#upload-queue').onclick = (e) => {
+/* Keyed panel: a row is created once and then patched, so keyboard focus stays on the button that was used. */
+const UploadLive = {
+  queue: [],
+  timer: null,
+  say(text) {
+    if (!text) return;
+    this.queue.push(text);
+    if (!this.timer) this.flush();
+  },
+  flush() {
+    if (!this.queue.length) return (this.timer = null);
+    $('#upload-live').textContent = this.queue.splice(0).join(' ');
+    this.timer = setTimeout(() => this.flush(), 1500);
+  },
+};
+const UploadQueue = {
+  button(b) {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.dataset.act = b.act;
+    if (b.arg !== undefined) el.dataset.arg = b.arg;
+    el.innerHTML = `${b.icon ? `<svg class="btn-ico" aria-hidden="true" focusable="false"><use href="#i-${b.icon}"></use></svg>` : ''}<span></span>`;
+    return el;
+  },
+  create(item) {
+    const li = document.createElement('li');
+    li.className = 'upload-item';
+    li.dataset.upload = item.id;
+    li.innerHTML = `<div class="upload-item-head"><span class="upload-item-name"></span><span class="upload-item-state"><span class="upl-chip"></span><span class="upload-item-label"></span></span></div>
+<div class="upload-item-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><span></span></div>
+<div class="upload-item-foot"><span class="upload-item-progress"></span><span class="actions"></span></div>
+<p class="upload-item-msg" hidden></p><p class="upload-item-next" hidden></p>`;
+    const name = li.querySelector('.upload-item-name');
+    name.textContent = item.file.name;
+    name.title = item.file.name;
+    li.querySelector('.upload-item-bar').setAttribute('aria-label', `Upload of ${item.file.name}`);
+    return li;
+  },
+  patch(li, item) {
+    const v = UploadKit.view(item, performance.now()),
+      set = (sel, text) => {
+        const e = li.querySelector(sel);
+        if (e.textContent !== text) e.textContent = text;
+      };
+    const wasState = li.dataset.state,
+      wasAsk = li.dataset.ask;
+    li.dataset.state = v.state;
+    li.dataset.ask = item.cancelAsk ? '1' : '';
+    set('.upl-chip', v.chip);
+    li.querySelector('.upl-chip').hidden = !v.chip;
+    set('.upload-item-label', v.label);
+    const bar = li.querySelector('.upload-item-bar');
+    bar.hidden = v.state === 'confirm' || v.state === 'blocked';
+    bar.setAttribute('aria-valuenow', v.aria.now);
+    bar.setAttribute('aria-valuetext', v.aria.text);
+    const w = Math.min(100, (item.sent / (item.file.size || 1)) * 100).toFixed(1) + '%';
+    if (bar.firstElementChild.style.width !== w) bar.firstElementChild.style.width = w;
+    set('.upload-item-progress', v.progress);
+    const msg = li.querySelector('.upload-item-msg');
+    set('.upload-item-msg', v.msg);
+    msg.hidden = !v.msg;
+    msg.classList.toggle('bad', v.bad);
+    const next = li.querySelector('.upload-item-next'),
+      nextSig = v.next.map((n) => n.label).join('|');
+    if (next.dataset.sig !== nextSig) {
+      next.dataset.sig = nextSig;
+      next.replaceChildren(
+        ...v.next.map((n) => {
+          const b = UploadQueue.button({ act: 'next', arg: n.i });
+          b.lastElementChild.textContent = n.label;
+          return b;
+        }),
+      );
+    }
+    next.hidden = !v.next.length;
+    // buttons: rebuilt only when the set of actions changes, otherwise label and icon are patched in place
+    const box = li.querySelector('.actions'),
+      sig = v.buttons.map((b) => b.act).join(',');
+    const focused = box.contains(document.activeElement) ? document.activeElement.dataset.act : null;
+    if (box.dataset.sig !== sig) {
+      box.dataset.sig = sig;
+      box.replaceChildren(...v.buttons.map((b) => UploadQueue.button(b)));
+    }
+    v.buttons.forEach((b, i) => {
+      const el = box.children[i],
+        text = el.lastElementChild;
+      if (text.textContent !== b.label) text.textContent = b.label;
+      if (b.safe) el.dataset.safe = '1';
+      else delete el.dataset.safe;
+      const use = el.querySelector('use');
+      if (use && b.icon && use.getAttribute('href') !== `#i-${b.icon}`) use.setAttribute('href', `#i-${b.icon}`);
+    });
+    if (focused && !box.contains(document.activeElement)) (box.querySelector(`[data-act="${focused}"]`) || box.querySelector('button'))?.focus();
+    // a choice line that has just appeared takes the focus on its first (safe or main) button
+    const askNow = v.state === 'confirm' || item.cancelAsk;
+    if (askNow && (wasState !== v.state || wasAsk !== li.dataset.ask) && wasState !== undefined) box.querySelector('button')?.focus();
+    return v;
+  },
+  sync() {
+    const box = $('#upload-queue');
+    if (!box) return;
+    const list = $('#upq-list'),
+      ids = new Set(Uploads.items.map((i) => String(i.id)));
+    for (const li of [...list.children]) if (!ids.has(li.dataset.upload)) li.remove();
+    for (const item of Uploads.items) {
+      let li = list.querySelector(`[data-upload="${item.id}"]`);
+      const fresh = !li;
+      if (fresh) list.append((li = UploadQueue.create(item)));
+      const prev = li.dataset.state,
+        v = UploadQueue.patch(li, item);
+      if (fresh && v.state === 'confirm') li.querySelector('.actions button')?.focus();
+      UploadLive.say(UploadKit.announce(prev, item));
+    }
+    box.hidden = !Uploads.items.length;
+    const states = Uploads.items.map(UploadKit.stateOf);
+    box.querySelector('.upq-sum').textContent = UploadKit.summary(states);
+    box.querySelector('.upq-clear').hidden = !states.some((s) => s === 'finished' || s === 'blocked');
+  },
+};
+const renderUploadQueue = () => UploadQueue.sync();
+$('#upload-queue').addEventListener('click', (e) => {
+  const clear = e.target.closest('.upq-clear'),
+    min = e.target.closest('.upq-min');
+  if (clear) {
+    for (const i of Uploads.items.filter((x) => x.state === 'done' || x.state === 'blocked')) dropUpload(i);
+    return;
+  }
+  if (min) {
+    const list = $('#upq-list'),
+      hide = !list.hidden;
+    list.hidden = hide;
+    min.setAttribute('aria-expanded', String(!hide));
+    min.querySelector('.sr-only').textContent = hide ? 'Show uploads' : 'Hide uploads';
+    return;
+  }
   const button = e.target.closest('button[data-act]'),
     row = e.target.closest('[data-upload]');
   const item = row && Uploads.items.find((i) => i.id === +row.dataset.upload);
-  if (button && item) uploadAction(item, button.dataset.act);
-};
+  if (button && item) uploadAction(item, button.dataset.act, button.dataset.arg);
+});
+$('#upload-queue').addEventListener('keydown', (e) => {
+  // Escape on a choice line picks the safe answer
+  if (e.key !== 'Escape') return;
+  const safe = e.target.closest('[data-upload]')?.querySelector('[data-safe]');
+  if (safe) {
+    e.preventDefault();
+    safe.click();
+  }
+});
 window.addEventListener('beforeunload', (e) => {
   if (Uploads.items.some((i) => ['uploading', 'retrying', 'queued'].includes(i.state))) e.preventDefault();
 });
-async function uploadCapture(f, meta) {
-  if (!(await tusAvailable())) return uploadCaptureLegacy(f, meta);
-  tusUpload(f, meta, 'uploads').then(
-    async (r) => {
-      toast(r.analysis_id ? `Uploaded; analysis #${r.analysis_id} started` : `Uploaded ${f.name}`);
-      await loadAnalyses();
-      await loadFiles();
-    },
-    (e) => e.message !== 'cancelled' && toast(e.message),
-  );
-}
-/* Old servers without /v1/uploads: one raw request (no resume). */
-function uploadCaptureLegacy(f, meta) {
-  const xhr = new XMLHttpRequest(),
-    bar = $('#upload-progress');
-  xhr.open('POST', '/api/upload');
-  xhr.setRequestHeader('X-Filename', f.name);
-  for (const [key, value] of Object.entries(meta))
-    xhr.setRequestHeader(
-      'X-Capture-' + key[0].toUpperCase() + key.slice(1),
-      encodeURIComponent(value || ''),
-    );
-  xhr.upload.onprogress = (ev) => {
-    bar.style.width = (ev.loaded / ev.total) * 100 + '%';
-  };
-  xhr.onload = async () => {
-    bar.style.width = '0';
+/* After a reload: uploads the server still holds (HEAD) are listed as Interrupted; one file pick resumes them. */
+async function uploadsRestore() {
+  if (!(await tusAvailable())) return;
+  const keys = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) if (localStorage.key(i)?.startsWith('si.tusmeta.')) keys.push(localStorage.key(i));
+  } catch {
+    return;
+  }
+  let shown = 0;
+  for (const k of keys.slice(0, 20)) {
+    let rec = null;
     try {
-      const r = JSON.parse(xhr.responseText);
-      if (xhr.status >= 400) throw new Error(r.error);
-      toast(`Uploaded; analysis #${r.analysis_id} started`);
-      await loadAnalyses();
-      await loadFiles();
-    } catch (x) {
-      toast(x.message);
+      rec = JSON.parse(localStorage.getItem(k));
+    } catch {
+      /* damaged record */
     }
-  };
-  xhr.onerror = () => {
-    bar.style.width = '0';
-    toast('Upload failed');
-  };
-  xhr.send(f);
+    if (!rec?.url || !rec.name) {
+      tusSaved(k, null);
+      continue;
+    }
+    if (Uploads.items.some((i) => UploadKit.savedKey(i.file) === UploadKit.savedKey(rec))) continue;
+    try {
+      const r = await tusRequest('HEAD', rec.url);
+      if (r.status === 404 || r.status === 410) {
+        tusForget(rec);
+        continue;
+      }
+      if (r.status !== 200) continue;
+      const offset = +r.header('Upload-Offset'),
+        length = +r.header('Upload-Length') || rec.size;
+      if (!(offset < length)) continue;
+      const item = uploadEnqueue({ name: rec.name, size: rec.size, lastModified: rec.lastModified }, {
+        state: 'interrupted', target: rec.target, place: rec.place, meta: { title: rec.title },
+        saved: { url: rec.url, expires: new Date(r.header('Upload-Expires') || NaN).getTime() || null }, // an HTTP-date header
+      });
+      item.sent = item.offset = offset;
+      shown++;
+    } catch {
+      /* offline: try again after the next reload */
+    }
+  }
+  if (shown) {
+    renderUploadQueue();
+    UploadLive.say(`${shown} interrupted upload${shown === 1 ? '' : 's'} can be resumed`);
+  }
 }
-$('#upload-file').onchange = (e) => {
-  const f = e.target.files[0];
-  e.target.value = '';
-  if (!f) return;
-  openMetaDialog({
-    heading: 'Upload capture',
-    file: `${f.name} · ${fmtBytes(f.size)}`,
-    meta: { title: f.name.replace(/\.[^.]+$/, '') },
-    submit: 'Upload and analyze',
-    onSave: async (data) => uploadCapture(f, data),
+/* Advice for large files: the enabled upload servers, the server folders, File sources. */
+async function largeFileHint(lead = '') {
+  const box = $('#upload-hint'),
+    opener = document.activeElement;
+  const labels = { sftp: 'SFTP', ftp: 'FTPS', smb: 'SMB', nfs: 'NFS' };
+  const render = (servers) => {
+    const on = Object.entries(servers?.servers || {}).filter(([, s]) => s.enabled && s.endpoint?.url);
+    box.innerHTML = `<div class="upl-hint-head"><h3 id="upl-hint-title" tabindex="-1">Faster ways to copy large files</h3><button type="button" class="icon" aria-label="Close the hint">×</button></div>
+${lead ? `<p><b>${esc(lead)}</b></p>` : ''}
+${
+  servers
+    ? `<h4>Upload servers</h4>${
+        on.length
+          ? `<ul>${on.map(([p, s]) => `<li>${esc(p === 'ftp' ? (s.endpoint.url.split(':')[0] || 'ftps').toUpperCase() : labels[p] || p)} <code>${esc(s.endpoint.url)}</code> <button type="button" class="upl-copy" data-copy="${esc(s.endpoint.url)}">Copy</button></li>`).join('')}</ul><p>Files go to the inbox and appear in Picture quality (and TS Analyzer when they are MPEG-TS) once picked up.</p>`
+          : '<p>An administrator can enable SFTP, FTPS or SMB upload in Admin › Upload servers.</p>'
+      }`
+    : ''
+}
+<h4>Copy to the server folders</h4><p>${pqRootHint()}</p>
+<h4>Pull from another server</h4><p>Admin › File sources copies from SFTP, FTP or SMB and resumes after a drop.</p>`;
+  };
+  render(null);
+  box.hidden = false;
+  const close = () => {
+    box.hidden = true;
+    if (opener && document.contains(opener)) opener.focus();
+  };
+  box.onclick = (e) => {
+    if (e.target.closest('.icon')) return close();
+    const c = e.target.closest('[data-copy]');
+    if (c) navigator.clipboard?.writeText(c.dataset.copy).then(() => (c.textContent = 'Copied'), () => {});
+  };
+  box.onkeydown = (e) => e.key === 'Escape' && close();
+  $('#upl-hint-title').focus();
+  try {
+    render(await api('/api/upload-servers'));
+    if (!box.hidden) $('#upl-hint-title').focus();
+  } catch {
+    /* old server or no access: the folders and File sources text stays */
+  }
+}
+const pqShowCopyHint = (lead = '') => largeFileHint(lead);
+/* UploadButton:start */
+async function uploadHead(file) {
+  try {
+    return new Uint8Array(await file.slice(0, 2048).arrayBuffer());
+  } catch {
+    return null; // cannot read: the server decides
+  }
+}
+/* A drop target. Only drags that carry files react; the window-level guard below keeps a stray drop from leaving the app. */
+const uploadHasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+function uploadDropZone(el, { onFiles, overlay = null }) {
+  el.setAttribute('data-upl-zone', '');
+  let depth = 0;
+  const mark = (on) => {
+    el.classList.toggle('is-over', on);
+    if (overlay) overlay.hidden = !on;
+  };
+  el.addEventListener('dragenter', (e) => {
+    if (!uploadHasFiles(e)) return;
+    e.preventDefault();
+    depth++;
+    mark(true);
   });
-};
+  el.addEventListener('dragover', (e) => {
+    if (!uploadHasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  el.addEventListener('dragleave', (e) => {
+    if (!uploadHasFiles(e)) return;
+    depth = Math.max(0, depth - 1);
+    if (!depth) mark(false);
+  });
+  el.addEventListener('drop', (e) => {
+    if (!uploadHasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    mark(false);
+    const files = [...e.dataTransfer.files];
+    if (files.length) onFiles(files);
+  });
+}
+for (const type of ['dragover', 'drop'])
+  window.addEventListener(type, (e) => {
+    if (!uploadHasFiles(e) || e.target.closest?.('[data-upl-zone]')) return;
+    e.preventDefault();
+    if (type === 'drop') toast('Drop the file on an upload area');
+  });
+/* One pattern for every file control: a real button opens the file window at once, files start on selection.
+   opts: {place, target, expect: 'ts'|'video'|'spreadsheet', multiple, accept, drop, overlay, dropText, meta(file), role,
+   extended, details, next(result, item) -> [{label, run}], refresh(), onFiles(files), alternative() -> UploadButton} */
+function UploadButton(button, input, opts) {
+  const o = { multiple: true, details: true, ...opts };
+  input.multiple = !!o.multiple;
+  if (o.accept) input.accept = o.accept;
+  const api = {
+    button, input, opts: o, place: o.place,
+    open() {
+      input.value = '';
+      input.click();
+    },
+    rules(tus) {
+      return {
+        place: o.place, expect: o.expect, alternative: !!o.alternative,
+        maxBytes: tus ? Uploads.targets[o.target] || Uploads.maxSize || 0 : 0,
+        contentCheck: !!tus && Uploads.contentCheck,
+      };
+    },
+    start(file) {
+      return uploadEnqueue(file, {
+        meta: o.meta ? o.meta(file) : { title: mediaStem(file.name) },
+        target: o.target, place: o.place, ub: api, legacy: Uploads.tus === false, detailsOk: o.details,
+      });
+    },
+    async add(files) {
+      files = [...files];
+      if (!files.length) return;
+      if (!o.multiple && files.length > 1) {
+        toast('Only the first file is used');
+        files = files.slice(0, 1);
+      }
+      if (o.onFiles) return o.onFiles(files, api);
+      const tus = await tusAvailable();
+      if (!tus && o.target !== 'uploads') return largeFileHint('This server does not accept uploads from the browser.');
+      for (const file of files) {
+        const v = UploadKit.check(file, await uploadHead(file), api.rules(tus)),
+          base = { target: o.target, place: o.place, ub: api, legacy: !tus, meta: o.meta ? o.meta(file) : { title: mediaStem(file.name) } };
+        if (v.block) uploadEnqueue(file, { ...base, state: 'blocked', error: v.block, large: v.large });
+        else if (v.confirm) uploadEnqueue(file, { ...base, state: 'confirm', confirm: v.confirm });
+        else api.start(file);
+      }
+    },
+    next: (item) => (o.next ? o.next(item.result, item) : []),
+    refresh: () => o.refresh?.(),
+    setEnabled(on, reason = '') {
+      button.disabled = !on;
+      button.title = on ? '' : reason;
+    },
+  };
+  button.addEventListener('click', () => api.open());
+  input.addEventListener('change', () => {
+    const files = [...input.files];
+    input.value = '';
+    api.add(files);
+  });
+  if (o.drop) {
+    let overlay = null;
+    if (o.overlay) {
+      overlay = document.createElement('div');
+      overlay.className = 'upl-overlay';
+      overlay.hidden = true;
+      overlay.textContent = o.dropText || 'Drop to upload';
+      o.drop.append(overlay);
+    }
+    uploadDropZone(o.drop, { onFiles: (files) => api.add(files), overlay });
+  }
+  if (o.target) UploadButton.byTarget[o.target] = api;
+  return api;
+}
+UploadButton.byTarget = {};
+/* UploadButton:end */
+/* TS Analyzer: Upload capture */
+const TsUpload = UploadButton($('#ts-upload-btn'), $('#upload-file'), {
+  place: 'TS Analyzer', target: 'uploads', expect: 'ts', drop: $('#analysis'), overlay: true, dropText: 'Drop to upload and analyze',
+  alternative: () => PQ.uploadMasters,
+  refresh: async () => {
+    await loadAnalyses();
+    await loadFiles();
+  },
+  next: (result) => {
+    const id = result?.analysis_id,
+      path = result?.path;
+    if (id)
+      return [{ label: `Open analysis #${id}`, run: () => { show('analysis'); openReport(+id); } }];
+    return [{
+      label: 'Show in TS Analyzer',
+      run: () => {
+        show('analysis');
+        const sel = $('#analyze-file');
+        if (path && [...sel.options].some((x) => x.value === path)) sel.value = path;
+      },
+    }];
+  },
+});
+/* Help lines that name the server's limits (known after OPTIONS /v1/uploads). */
+async function uploadHelp() {
+  if (!(await tusAvailable())) return;
+  const ts = Uploads.targets.uploads || Uploads.maxSize,
+    pq = Uploads.targets['pq-references'] || Uploads.maxSize;
+  if (ts) $('#ts-upload-help').textContent = `MPEG-TS files up to ${UploadKit.limit(ts)} each; analysis starts when the upload ends. You can also drop files here.`;
+  if (pq) $('#pq-upload-help').textContent = `Any video file (MXF, MOV, MP4, MKV, TS, raw H.264, HEVC, VVC…) up to ${UploadKit.limit(pq)} each.`;
+}
 
 /* ------------------------------------------------------------ video inspector */
 const GOP_START = new Set(['IDR', 'I', 'I(closed)', 'CRA', 'BLA']);
@@ -7856,13 +8609,7 @@ function resetImportPreview() {
   $('#import-apply').disabled = true;
   $('#import-message').textContent = '';
 }
-$('#import-inputs').onclick = () => {
-  $('#import-form').reset();
-  resetImportPreview();
-  $('#import-dialog').showModal();
-};
 $('#import-close').onclick = () => $('#import-dialog').close();
-$('#import-file').onchange = resetImportPreview;
 $('#import-confirm').onchange = () => {
   $('#import-apply').disabled = !$('#import-confirm').checked || !importPreview;
 };
@@ -7878,21 +8625,24 @@ $('#export-inputs').onclick = () => {
   link.download = 'streaminsight-inputs.' + $('#export-format').value;
   link.click();
 };
-$('#import-form').onsubmit = async (event) => {
-  event.preventDefault();
+/* Import inputs (cycle 32): the button opens the file window; the chosen workbook is previewed at once. */
+const ImportUpload = UploadButton($('#import-inputs'), $('#import-file'), {
+  place: 'Import', expect: 'spreadsheet', multiple: false, drop: $('#import-dialog'),
+  onFiles: ([file]) => importOpen(file),
+});
+$('#import-choose').onclick = () => ImportUpload.open();
+$('#import-form').onsubmit = (event) => event.preventDefault();
+function importOpen(file) {
+  const dialog = $('#import-dialog');
+  if (!dialog.open) dialog.showModal();
   resetImportPreview();
-  const file = $('#import-file').files[0];
-  if (
-    !file ||
-    !/\.(xls|xlsx)$/i.test(file.name) ||
-    file.size > 2 * 1024 * 1024
-  ) {
-    $('#import-message').textContent =
-      'Choose an .xls or .xlsx file no larger than 2 MiB.';
-    return;
-  }
-  $('#import-check').disabled = true;
-  $('#import-message').textContent = 'Checking workbook…';
+  $('#import-file-line').textContent = `${file.name} · ${fmtBytes(file.size)}`;
+  const check = UploadKit.check(file, null, { expect: 'spreadsheet', place: 'Import' });
+  if (check.block) return ($('#import-message').textContent = check.block);
+  runImportPreview(file);
+}
+async function runImportPreview(file) {
+  $('#import-message').textContent = `Checking ${file.name}…`;
   try {
     const result = await api('/api/inputs/import', {
       method: 'POST',
@@ -7921,14 +8671,11 @@ $('#import-form').onsubmit = async (event) => {
     $('#import-confirm-label').classList.remove('hidden');
   } catch (error) {
     $('#import-message').textContent = error.message;
-  } finally {
-    $('#import-check').disabled = false;
   }
-};
+}
 $('#import-apply').onclick = async () => {
   if (!importPreview || !$('#import-confirm').checked) return;
-  $('#import-apply').disabled = $('#import-check').disabled = true;
-  $('#import-file').disabled = true;
+  $('#import-apply').disabled = true;
   try {
     const response = await fetch('/api/inputs/apply', {
       method: 'POST',
@@ -7952,9 +8699,7 @@ $('#import-apply').onclick = async () => {
   } catch (error) {
     resetImportPreview();
     $('#import-message').textContent =
-      error.message + ' Preview again before applying.';
-  } finally {
-    $('#import-file').disabled = $('#import-check').disabled = false;
+      error.message + ' Choose the file again to preview it.';
   }
 };
 
@@ -9187,13 +9932,6 @@ function pqRootHint() {
     ? `${parts.join(', ')}. Copy with <code>scp</code>, <code>rsync</code> or any file transfer to the server, then press Refresh. Browser uploads resume after a dropped connection but suit files up to tens of GB; for larger masters copy them to the server.`
     : 'Copy files to the picture-quality folders on the server, then press Refresh.';
 }
-function pqShowCopyHint(lead = '') {
-  const box = $('#pq-copy-hint');
-  box.innerHTML = `<div>${lead ? `<b>${esc(lead)}</b> ` : ''}${pqRootHint()}</div><button type="button" class="icon" aria-label="Close the hint">×</button>`;
-  box.classList.remove('hidden');
-  box.querySelector('button').onclick = () => box.classList.add('hidden');
-  box.querySelector('button').focus();
-}
 function pqLibShown() {
   const q = $('#pq-lib-q').value.trim().toLowerCase(),
     role = $('#pq-lib-role').value,
@@ -9236,7 +9974,7 @@ function renderPqLibrary() {
   if (!Lib.files.length) {
     $('#pq-lib-count').textContent = 'No video files yet';
     empty.innerHTML = `<h3>Add your first files</h3><p>Picture quality compares an encode (or a capture) with its master. Add the master and one or more encodes to start.</p>
-<div class="lib-empty-actions"><button type="button" class="primary" data-empty="pq-references">Upload a master…</button><button type="button" data-empty="pq-outputs">Upload encodes…</button><button type="button" data-empty="copy">Copy large files to the server…</button></div>
+<div class="lib-empty-actions"><button type="button" class="primary" data-empty="pq-references">Upload masters</button><button type="button" data-empty="pq-outputs">Upload encodes</button><button type="button" data-empty="copy">Faster ways to copy large files</button></div>
 <p class="muted-text">Live captures and TS uploads appear here too once they exist.</p>`;
     empty.classList.remove('hidden');
     wrap.classList.add('hidden');
@@ -9449,7 +10187,7 @@ $('#pq-bulk-tag').onkeydown = (event) => {
   }
 };
 
-/* ---- add files (tus uploads into the PQ folders; W5/W9 may add import and upload-server items to #pq-add-menu) */
+/* ---- add files (cycle 32: Upload masters / Upload encodes are buttons; the menu keeps the inbox and the large-file advice) */
 function pqMenu(open) {
   const menu = $('#pq-add-menu'),
     button = $('#pq-add-files');
@@ -9476,44 +10214,54 @@ $('#pq-add-menu').addEventListener('click', (event) => {
   const item = event.target.closest('[role="menuitem"]');
   if (!item) return;
   pqMenu(false);
-  if (item.dataset.upload) pqPickUpload(item.dataset.upload);
-  else if (item.dataset.menu === 'copy-hint') pqShowCopyHint();
+  if (item.dataset.menu === 'copy-hint') largeFileHint();
 });
-function pqPickUpload(target) {
-  PQ.uploadTarget = target;
-  $('#pq-upload-file').click();
-}
-function pqUpload(file, meta, target) {
-  tusUpload(file, meta, target).then(
-    async () => {
-      toast(`Uploaded ${meta.title || file.name}`);
-      await loadLibrary();
+function pqUploadOptions(place, target, role) {
+  return {
+    place, target, expect: 'video', role, extended: true,
+    refresh: () => loadLibrary(),
+    next: (result) => {
+      const path = result?.path,
+        links = [];
+      if (target === 'pq-references' && path) links.push({ label: 'Compare against this master', run: () => pqOpenWith(path) });
+      links.push({
+        label: target === 'pq-inbox' ? 'Show in library (inbox)' : 'Show in library',
+        run: () => {
+          show('quality');
+          $('#pq-library').scrollIntoView?.({ block: 'start' });
+        },
+      });
+      return links;
     },
-    (e) => e.message !== 'cancelled' && toast(e.message),
-  );
+  };
 }
-$('#pq-upload-file').onchange = async (event) => {
-  const files = [...event.target.files],
-    target = PQ.uploadTarget,
-    role = {'pq-references': 'reference', 'pq-outputs': 'encode'}[target] || '';
-  event.target.value = '';
-  if (!files.length) return;
-  if (!(await tusAvailable())) return pqShowCopyHint('This server does not accept uploads from the browser.');
-  if (files.length > 1) {
-    files.forEach((f) => pqUpload(f, {title: mediaStem(f.name)}, target));
-    return toast(`${files.length} uploads started; name and tag them in the library when they are done`);
-  }
-  const f = files[0];
-  openMetaDialog({
-    heading: `Upload to ${TUS_TARGETS[target] || target}`,
-    file: `${f.name} · ${fmtBytes(f.size)}`,
-    meta: {title: mediaStem(f.name), role},
-    extended: true,
-    autoRole: role,
-    submit: 'Upload',
-    onSave: async (data) => pqUpload(f, data, target),
-  });
-};
+PQ.uploadMasters = UploadButton($('#pq-upload-masters-btn'), $('#pq-upload-masters'), pqUploadOptions('Masters', 'pq-references', 'reference'));
+PQ.uploadEncodes = UploadButton($('#pq-upload-encodes-btn'), $('#pq-upload-encodes'), pqUploadOptions('Encodes', 'pq-outputs', 'encode'));
+PQ.uploadInbox = UploadButton($('#pq-upload-inbox-btn'), $('#pq-upload-inbox'), pqUploadOptions('Inbox', 'pq-inbox', ''));
+function pqPickUpload(target) {
+  ({ 'pq-references': PQ.uploadMasters, 'pq-outputs': PQ.uploadEncodes, 'pq-inbox': PQ.uploadInbox })[target]?.open();
+}
+/* Dropped files ask for their role in one line (no remembered choice). */
+function pqAskRole(files) {
+  const box = $('#pq-drop-role'),
+    n = files.length;
+  box.hidden = false;
+  box.innerHTML = `<span>Add ${n} file${n === 1 ? '' : 's'} as:</span><button type="button" data-role="masters">Masters</button><button type="button" data-role="encodes">Encodes</button><button type="button" data-role="inbox">Inbox: decide later</button><button type="button" data-role="cancel" data-safe>Cancel</button>`;
+  box.querySelector('button').focus();
+  const close = (role) => {
+    box.hidden = true;
+    box.innerHTML = '';
+    ({ masters: PQ.uploadMasters, encodes: PQ.uploadEncodes, inbox: PQ.uploadInbox })[role]?.add(files);
+  };
+  box.onclick = (e) => {
+    const b = e.target.closest('button[data-role]');
+    if (b) close(b.dataset.role);
+  };
+  box.onkeydown = (e) => e.key === 'Escape' && close('cancel');
+}
+uploadDropZone($('#pq-drop'), { onFiles: pqAskRole });
+uploadHelp();
+uploadsRestore();
 
 /* ---- new comparison: 1 reference, 2 encodes, 3 settings */
 function pqProbe(path) {

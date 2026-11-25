@@ -165,7 +165,8 @@ class Moves(unittest.TestCase):
             self.assertIn(needed, looked_up & html_ids)
 
     def test_handlers_for_moved_controls_are_unchanged(self):
-        self.assertIn("$('#import-inputs').onclick = () => {", JS)
+        # cycle 32: the button opens the file window through UploadButton; the preview runs on selection
+        self.assertIn("ImportUpload = UploadButton($('#import-inputs'), $('#import-file')", JS)
         self.assertIn("$('#export-inputs').onclick = () => {", JS)
         self.assertIn("$('#clean-database').onclick = () => openDatabaseDialog();", JS)
         self.assertIn("data-detail-action=\"history\"", JS)  # per-input history stays on the input
