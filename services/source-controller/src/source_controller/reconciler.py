@@ -85,6 +85,7 @@ class Ctx:
     image: str
     version: str
     hash: str
+    restart_at: str = ""                  # the CR's streaminsight.io/restart-at (empty = none requested)
 
 
 def unschedulable_class(status: dict[str, Any]) -> str:
@@ -205,7 +206,7 @@ class Reconciler:
         image = self.image()
         version = image.rsplit(":", 1)[-1] if ":" in image.rsplit("/", 1)[-1] else "unknown"
         return Ctx(meta["name"], cr, spec, engine, record_req, record, shadow, enabled, cls, want, image, version,
-                   template_hash(spec, cls or "", record))
+                   template_hash(spec, cls or "", record), ann.get(C.A_RESTART_AT) or "")
 
     def image(self) -> str:
         rollout = self.caches.rollout
@@ -286,6 +287,8 @@ class Reconciler:
         extra: dict[str, str] = {}
         if floor:
             extra[C.A_LIMIT_FLOOR] = str(floor)
+        if ctx.restart_at:
+            extra[C.A_RESTART_HANDLED_AT] = ctx.restart_at                # this pod satisfies the request: no replacement loop
         if old is not None:
             for k in (C.A_LAST_GROW, C.A_LAST_SHRINK, C.A_PIN, C.A_LAST_RESIZE):
                 if k in pv.annotations(old):
@@ -345,6 +348,9 @@ class Reconciler:
         ann = pv.annotations(pod)
         if ann.get(C.A_TEMPLATE_HASH) != ctx.hash:
             self._start_replace(ctx, pod, all_pods, "spec", w)
+            return
+        if ctx.restart_at and ann.get(C.A_RESTART_HANDLED_AT) != ctx.restart_at:
+            self._start_replace(ctx, pod, all_pods, "restart", w)        # cycle 16a: counters reset = a fresh probe process
             return
         if pv.container(pod).get("image") != ctx.image or ann.get(C.A_TEMPLATE_REV) != self.builder.templates.rev:
             granted, why = self._rollout_slot(ctx)
@@ -425,7 +431,8 @@ class Reconciler:
     # ------------------------------------------------------------------ two pods: make-before-break
     def _replacement(self, ctx: Ctx, live: list[dict[str, Any]], all_pods: list[dict[str, Any]], w: Work) -> None:
         image_ok = lambda p: pv.container(p).get("image") == ctx.image and pv.annotations(p).get(C.A_TEMPLATE_REV) == self.builder.templates.rev
-        fits = [p for p in live if pv.annotations(p).get(C.A_TEMPLATE_HASH) == ctx.hash and image_ok(p)]
+        restart_ok = lambda p: not ctx.restart_at or pv.annotations(p).get(C.A_RESTART_HANDLED_AT) == ctx.restart_at
+        fits = [p for p in live if pv.annotations(p).get(C.A_TEMPLATE_HASH) == ctx.hash and image_ok(p) and restart_ok(p)]
         if not fits:
             # the spec changed again mid-replacement: drop the newest inactive pod, the single-pod path deals with the rest
             victims = sorted((p for p in live if not pv.is_active(p)), key=pv.created_at, reverse=True) or sorted(live, key=pv.created_at, reverse=True)
@@ -783,6 +790,9 @@ class Reconciler:
                 ip = next((a["address"] for a in host if a.get("type") == "InternalIP"), (active.get("status") or {}).get("hostIP", ""))
                 if ip:
                     status["listenAddress"] = f"{ip}:{port}"
+            handled_at = pv.annotations(active).get(C.A_RESTART_HANDLED_AT)
+            if handled_at:
+                status["restartHandledAt"] = handled_at                    # the registry waits for its token here
             self._status_sizing(ctx, active, status, prev, now)
             restarts = pv.restart_count(active)
             term = pv.last_terminated(active)

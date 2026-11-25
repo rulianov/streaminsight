@@ -52,7 +52,7 @@ def run_api(cfg: Config) -> int:
     informer.start()
     import os
     from .writer import CrWriter
-    writer = CrWriter(kube, cache, cfg, engine=os.environ.get("REG_PRIMARY_ENGINE", "probe")) if cfg.mode == "primary" else None
+    writer = CrWriter(kube, cache, cfg, engine=cfg.primary_engine, record=cfg.primary_record or None) if cfg.mode == "primary" else None
     ctx = Context(cfg=cfg, cache=cache, legacy=LegacyClient(cfg.legacy_url), metrics=Metrics(), informer=informer, kube=kube,
                   writer=writer)
     return serve(cfg, ctx)

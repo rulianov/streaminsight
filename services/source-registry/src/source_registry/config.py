@@ -36,6 +36,9 @@ class Config:
     mirror_wait_s: float = 3.0
     follower_stale_s: float = 30.0
     history_owners: tuple[tuple[str, str], ...] = ()          # (name, url)
+    primary_engine: str = "probe"              # REG_PRIMARY_ENGINE: engine annotation of a CR created in primary mode
+    primary_record: str = "probe"              # REG_PRIMARY_RECORD (cycle 16a): record annotation of a CR created in primary mode; "" = none
+    restart_timeout_s: float = 90.0            # REG_RESTART_TIMEOUT_S: wait for the replaced probe pod (reset_counters)
     probe_gateway_url: str = DEFAULT_PROBE_GATEWAY_URL
     http_port: int = 8080
     config_path: str = "/legacy/config/config.json"
@@ -69,6 +72,9 @@ class Config:
             mirror_wait_s=_float(env, "REG_MIRROR_WAIT_S", 3.0),
             follower_stale_s=_float(env, "REG_FOLLOWER_STALE_S", 30.0),
             history_owners=owners,
+            primary_engine=env.get("REG_PRIMARY_ENGINE", "probe") or "probe",
+            primary_record=env.get("REG_PRIMARY_RECORD", "probe") if env.get("REG_PRIMARY_RECORD") is not None else "probe",
+            restart_timeout_s=_float(env, "REG_RESTART_TIMEOUT_S", 90.0),
             probe_gateway_url=env.get("REG_PROBE_GATEWAY_URL", DEFAULT_PROBE_GATEWAY_URL).rstrip("/"),
             http_port=_int(env, "REG_HTTP_PORT", 8080),
             config_path=env.get("FOL_CONFIG_PATH", "/legacy/config/config.json"),

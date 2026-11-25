@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from .config import Config
-from .crmap import (A_ENGINE, A_PASSPHRASE_GEN, assign_positions, is_saved, cr_body, cr_name, full_item, secret_body, source_key,
+from .crmap import (A_ENGINE, A_RECORD, A_PASSPHRASE_GEN, assign_positions, is_saved, cr_body, cr_name, full_item, secret_body, source_key,
                     storable_problem, to_spec, values_equal)
 from .informer import SourceCache
 from .k8s import Conflict, Kube, lease_body
@@ -90,8 +90,9 @@ class WriterLease:
 
 
 class CrWriter:
-    def __init__(self, kube: Kube, cache: SourceCache, cfg: Config, engine: str = "probe") -> None:
+    def __init__(self, kube: Kube, cache: SourceCache, cfg: Config, engine: str = "probe", record: str | None = None) -> None:
         self.kube, self.cache, self.cfg, self.engine = kube, cache, cfg, engine
+        self.record = record                              # annotation value for NEW CRs (cycle 16a G-d); None = no record annotation
         self.writes = 0
 
     # ------------------------------------------------------------------ planning
@@ -199,8 +200,11 @@ class CrWriter:
         existing = self.cache.by_source_id(op["id"])
         name = cr_name(op["id"])
         # SSA removes fields this manager applied earlier and now omits, so an existing engine annotation is carried over
-        engine = self.engine if existing is None else ((existing["metadata"].get("annotations") or {}).get(A_ENGINE))
-        body = cr_body(item, op["position"], ns, self.cfg.field_manager_api, engine=engine,
+        # the same for the record annotation (an operator flip to record=probe, or a kubectl annotate, is never reverted)
+        existing_ann = (existing["metadata"].get("annotations") or {}) if existing is not None else {}
+        engine = self.engine if existing is None else existing_ann.get(A_ENGINE)
+        record = self.record if existing is None else existing_ann.get(A_RECORD)
+        body = cr_body(item, op["position"], ns, self.cfg.field_manager_api, engine=engine, record=record,
                        passphrase_generation=op["gen"] if op["gen"] else None)
         stored = self.kube.apply_livesource(ns, name, body, self.cfg.field_manager_api)
         self.cache.upsert(stored)

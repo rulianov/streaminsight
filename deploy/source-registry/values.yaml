@@ -28,6 +28,8 @@ config:
   historyOwners: "[]"
   probeGatewayUrl: http://probe-gateway.streaminsight-staging.svc
   primaryEngine: probe        # engine annotation of CRs created in primary mode
+  primaryRecord: probe        # cycle 16a: record annotation of CRs created in primary mode (record=probe: the probe is the record owner). "" = none
+  restartTimeoutSeconds: 90   # cycle 16a: reset_counters waits this long for source-controller to replace the probe pod (needs source-controller >= the cycle 16a release; an older one makes the wait time out with a clear error)
 
 # --- source-registry-api ---------------------------------------------------------------------------------------------
 api:

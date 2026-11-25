@@ -51,6 +51,8 @@ spec:
             - { name: REG_HISTORY_OWNERS, value: {{ .Values.config.historyOwners | quote }} }
             - { name: REG_PROBE_GATEWAY_URL, value: {{ .Values.config.probeGatewayUrl | quote }} }
             - { name: REG_PRIMARY_ENGINE, value: {{ .Values.config.primaryEngine | quote }} }
+            - { name: REG_PRIMARY_RECORD, value: {{ .Values.config.primaryRecord | default "" | quote }} }
+            - { name: REG_RESTART_TIMEOUT_S, value: {{ .Values.config.restartTimeoutSeconds | default 90 | quote }} }
           securityContext: {{- include "sr.containerSecurityContext" (dict "ctx" . "unconfined" .Values.api.appArmorUnconfined) | nindent 12 }}
           readinessProbe:       # informer synced (and, in primary mode, the API server reachable); legacy-core is never a readiness condition
             httpGet: { path: /readyz, port: http }

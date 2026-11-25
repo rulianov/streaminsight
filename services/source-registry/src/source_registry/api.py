@@ -441,7 +441,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             parts = path.split("/")
             if parts[:3] == ["", "v1", "sources"] and len(parts) == 5 and parts[4] == "history" and parts[3] != "-":
                 reset = query.get("reset_counters", "false").lower() in ("1", "true", "yes")
-                status, answer = fanout.clear_history(cfg, cache, legacy, unquote(parts[3]), reset, ctx.owner_client)
+                status, answer = fanout.clear_history(cfg, cache, legacy, unquote(parts[3]), reset, ctx.owner_client, ctx.kube)
                 self._json(answer, status)
             elif parts[:3] == ["", "v1", "sources"] and len(parts) == 4 and parts[3] != "-":
                 source_id = unquote(parts[3])
