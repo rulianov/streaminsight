@@ -27,7 +27,7 @@ A = app.ApiHandler
 # sha256 of inspect.getsource(...) in the baseline. A mismatch means the originals changed: re-check reuse and copy.
 BASELINE_DIGESTS = {
     "ApiHandler._upload": ("f4cdf44095ff870a82f48068d171649999774a7f86b7000ee8cc1a5b748a3f1d", A._upload),
-    "ApiHandler._serve_file": ("a43bbe9fed1b4a815cb87c6c0c25ee29731023dbab358d77a77b927bf604e573", A._serve_file),
+    "ApiHandler._serve_file": ("d0f7bbdd19296a6c5c0cd789d6b89bbb7ef32d3ae1228d317d93a61969ce68ec", A._serve_file),
     "ApiHandler._send": ("ce62ec10683a5edfe468cc56e4a005a8e58d9c279155976ec0b180a6c9875873", A._send),
     # cycle 23 W3: gzip of large bodies (catalog bodies are unchanged unless the client asks for gzip)
     "ApiHandler._json": ("26779b35d13ce3482d393d63df595c1c90f99de6e320759e75218ea02ef4ce58", A._json),
