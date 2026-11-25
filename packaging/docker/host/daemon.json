@@ -1,0 +1,5 @@
+{
+  "data-root": "/tsanalyser/docker",
+  "log-driver": "journald",
+  "live-restore": true
+}

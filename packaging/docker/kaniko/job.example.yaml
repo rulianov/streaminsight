@@ -1,0 +1,75 @@
+# Reviewable example of the Kaniko Job that builds the monolith image: what deploy/kaniko/build.sh renders from
+# deploy/kaniko/job.yaml.tmpl for `streamscope` with the build args below (DRY_RUN=1 prints the live version). It is NOT applied
+# by hand: the build context is streamed into the init container by build.sh. Placeholders in <> are filled by build.sh.
+# Conventions (CLAUDE.md): Kaniko in the k3s cluster, namespace streaminsight-build, push to ECR us-east-1 with an immutable
+# <version>-<sha7> tag, credentials from Secret kaniko-aws (never in the repository).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kaniko-streamscope-0-20-2-abc1234-000000
+  namespace: streaminsight-build
+  labels:
+    app.kubernetes.io/part-of: streaminsight
+    streaminsight.io/build-service: streamscope
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 5400
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        job-name: kaniko-streamscope-0-20-2-abc1234-000000
+        streaminsight.io/build-service: streamscope
+    spec:
+      restartPolicy: Never
+      initContainers:
+        - name: context-receiver
+          image: busybox:1.37.0
+          command: ["/bin/sh", "-c", "mkdir -p /workspace; until [ -f /workspace/.context-done ]; do sleep 1; done"]
+          volumeMounts:
+            - { name: workspace, mountPath: /workspace }
+      containers:
+        - name: kaniko
+          image: ghcr.io/osscontainertools/kaniko@sha256:0c0b6c02991bba44090fad918ae177d193e1bd3fd0ccc643e7cc1f9f1a5a373d
+          args:
+            - --context=dir:///workspace
+            - --dockerfile=/workspace/Dockerfile
+            - --destination=<account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/streamscope:0.20.2-abc1234
+            - --cache=false
+            - --compressed-caching=false
+            - --snapshot-mode=redo
+            - --use-new-run
+            - --log-format=text
+            - --build-arg=BASE_IMAGE=<account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base@sha256:<digest>
+            - --build-arg=FFMPEG_IMAGE=<account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/ffmpeg-static:9.0.2-39-20261030
+            - --build-arg=FFMPEG_MTIME=<epoch seconds of the native /usr/local/bin/ffmpeg>
+            - --build-arg=VERSION=0.20.2
+            - --build-arg=COMMIT=abc1234
+            - --build-arg=BASE_DIGEST=sha256:<digest>
+            # Optional, for the offline bundle without a Docker host: also write the image as a tarball into the
+            # (ephemeral) workspace; copy it out with kubectl cp before the Job ends, or use make-bundle.sh on a Docker host.
+            # - --tar-path=/workspace/image.tar
+            # - --no-push
+          env:
+            - name: AWS_REGION
+              value: us-east-1
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: { secretKeyRef: { name: kaniko-aws, key: AWS_ACCESS_KEY_ID } }
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: kaniko-aws, key: AWS_SECRET_ACCESS_KEY } }
+            - name: AWS_SESSION_TOKEN
+              valueFrom: { secretKeyRef: { name: kaniko-aws, key: AWS_SESSION_TOKEN, optional: true } }
+          securityContext:
+            appArmorProfile: { type: Unconfined }
+          resources:
+            requests: { cpu: "2", memory: 4Gi, ephemeral-storage: 4Gi }
+            limits: { memory: 10Gi, ephemeral-storage: 20Gi }
+          volumeMounts:
+            - { name: workspace, mountPath: /workspace }
+            - { name: docker-config, mountPath: /kaniko/.docker }
+      volumes:
+        - name: workspace
+          emptyDir: {}
+        - name: docker-config
+          configMap:
+            name: kaniko-docker-config
