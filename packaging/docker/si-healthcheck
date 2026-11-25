@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Container liveness probe: GET /api/healthz on the port named in the config (stdlib only, 3 s timeout).
+
+Exit 0 when the endpoint answers 200, 1 otherwise. Depends on the /api/healthz endpoint (cycle 31 W1, change C1).
+"""
+import json
+import os
+import sys
+import urllib.request
+
+CONFIG = os.environ.get("STREAMSCOPE_CONFIG", "/etc/streamscope/config.json")
+
+
+def main() -> int:
+    port, bind = 80, "127.0.0.1"
+    try:
+        with open(CONFIG, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        port = int(cfg.get("http_port", port))
+        configured = str(cfg.get("http_bind", "") or "")
+        if configured and configured not in ("0.0.0.0", "::"):
+            bind = configured
+    except (OSError, ValueError):
+        pass
+    if os.environ.get("SI_HTTP_PORT", "").isdigit():
+        port = int(os.environ["SI_HTTP_PORT"])
+    try:
+        with urllib.request.urlopen(f"http://{bind}:{port}/api/healthz", timeout=3) as resp:
+            return 0 if resp.status == 200 else 1
+    except Exception:  # noqa: BLE001 - any failure means unhealthy
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

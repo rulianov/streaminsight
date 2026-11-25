@@ -1,0 +1,55 @@
+# StreamInsight monolith on one dedicated host (cycle 31, docs/cycle31-monolith-docker.md 3.3).
+# Settings come from .env next to this file (see env.example). Extra bind mounts for directories outside SI_DATA
+# (media_dirs, capture_dir elsewhere, ...) are rendered by `si-docker.sh install` into compose.override.yaml.
+# Test hosts: .env sets SI_PREFIX/SI_PROJECT (container, project and journald tag names), SI_CONF_DIR, SI_DATA, SI_HTTP_PORT.
+# Deliberately NO resource limits (no deploy.resources, cpus, mem_limit, cpuset): the host is dedicated (Q5).
+name: ${SI_PROJECT:-streaminsight}
+services:
+  streamscope:
+    image: ${SI_IMAGE}:${SI_TAG}
+    container_name: ${SI_PREFIX:-}streamscope
+    labels:
+      streaminsight.test-prefix: "${SI_PREFIX:-}"
+      streaminsight.component: streamscope
+    network_mode: host
+    init: true
+    user: "${SI_UID}:${SI_GID}"
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 90s
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - "no-new-privileges:true"
+    shm_size: 1g
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 524288
+    environment:
+      TZ: "${SI_TZ}"
+      STREAMSCOPE_DEPLOYMENT: docker
+      # Read by si-healthcheck only (the app takes its ports from config.json / the admin UI): HTTP port override for test hosts.
+      SI_HTTP_PORT: "${SI_HTTP_PORT:-}"
+      STREAMSCOPE_IMAGE: "${SI_IMAGE}:${SI_TAG}"
+      STREAMSCOPE_UPLOAD_HELPER_INSTALL: "sudo ${SI_HOME}/si-docker.sh upload-helper"
+    volumes:
+      # Same absolute paths inside and outside: no config rewrite, no SQLite path rewrite, trivial rollback to native.
+      - ${SI_CONF_DIR:-/etc/streamscope}:/etc/streamscope
+      - ${SI_DATA}:${SI_DATA}
+      - ${SI_HOME}/tmp:/tmp
+      - /etc/localtime:/etc/localtime:ro
+    healthcheck:
+      # Needs GET /api/healthz (W1, change C1).
+      test: ["CMD", "si-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    logging:
+      driver: journald
+      options:
+        tag: ${SI_PREFIX:-}streamscope

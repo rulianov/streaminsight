@@ -1,0 +1,1 @@
+PENDING  ff.tar.xz   # replace with the sha256sum -c line of /tsanalyser/ffmpeg-9.0-stage/ff.tar.xz; never commit the tarball
