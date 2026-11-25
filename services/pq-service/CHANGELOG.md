@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0 (cycle 28)
+- Truthful comparison ETA (design `docs/cycle28-pq-eta.md`, W3). Additive job keys on `GET /api/pq/jobs` and `/api/pq/jobs/{id}`,
+  absent when unknown: `stage`, `stage_started`, `frames_done`, `frames_total` (from the monolith worker's
+  `PROGRESS p stage done total` line), `attempt` (1-based claim count) and `eta_hint`
+  (`{samples, s_per_frame, pre_s, tail_s[, seconds]}`, same as the monolith's `pq_jobs.eta_hint` (W2): medians over the last 20
+  complete jobs with the same model/extended/threads that stored `timings`; none with fewer than 2; `seconds` = whole job once scoring has `frames_total`). Existing keys unchanged.
+- The heartbeat merges the new fields into `jobs.doc` (NULL-stripped); claim and the reaper/release re-queue clear them.
+  No schema change (all inside `doc`). An old worker (progress only) or an old UI keeps working.
+- Needs the cycle 28 monolith baseline (W2) for the fields to be non-empty; without it the service behaves as 1.3.0 plus `attempt`.
+
 ## 1.3.0
 - Cycle 26: MPTS support (monolith 0.18.0 baseline). Each side of a job can select a service or video PID; SPTS results unchanged. Chart 0.4.0.
 

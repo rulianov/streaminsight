@@ -19,6 +19,11 @@ MOVED_KEEP = 5000      # streamscope.inbox.MOVED_KEEP
 ID_RE = re.compile(r"[0-9]{10}-[0-9a-f]{8}")
 # Keys that live only in the worker process and are never stored.
 TRANSIENT_KEYS = ("cancel",)
+# Cycle 28 (W3): live ETA fields published by the worker's progress line; cleared on claim / re-queue.
+LIVE_KEYS = ("stage", "stage_started", "frames_done", "frames_total")
+HISTORY_LIMIT = 20         # finished jobs the eta_hint median looks at
+HISTORY_FETCH = 200         # rows read per (model, extended) before the finer key is applied
+HISTORY_MIN = 2            # fewer matches: no hint
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS schema_version (v int PRIMARY KEY);
@@ -75,9 +80,33 @@ WHERE id = (SELECT id FROM jobs WHERE status='queued' ORDER BY created LIMIT 1 F
 RETURNING doc
 """
 
+# Cycle 28: the job queue's own claim (the report queue keeps CLAIM_SQL): clears the previous run's live fields and
+# records the 1-based attempt (claims so far; the reaper bumps `attempts` on each re-queue).
+JOB_CLAIM_SQL = """
+UPDATE jobs SET status='running', worker=%(pod)s, heartbeat_at=now(),
+       doc = (doc - ARRAY['stage','stage_started','frames_done','frames_total'])
+             || jsonb_build_object('status','running','started',extract(epoch from now())::float8,'progress',0.0,
+                                   'attempt',attempts+1)
+WHERE id = (SELECT id FROM jobs WHERE status='queued' ORDER BY created LIMIT 1 FOR UPDATE SKIP LOCKED)
+RETURNING doc
+"""
+
+# Cycle 28: merges the live fields; NULL parameters (an old worker, or a field not yet known) are stripped from the
+# merged object, so they never overwrite or add a key.
 HEARTBEAT_SQL = """
-UPDATE jobs SET heartbeat_at=now(), doc=jsonb_set(doc,'{progress}',to_jsonb(%(p)s::float8))
+UPDATE jobs SET heartbeat_at=now(),
+       doc = doc || jsonb_strip_nulls(jsonb_build_object('progress', %(p)s::float8, 'stage', %(stage)s::text,
+             'stage_started', %(stage_started)s::float8, 'frames_done', %(frames_done)s::bigint,
+             'frames_total', %(frames_total)s::bigint))
 WHERE id=%(id)s AND worker=%(pod)s AND status='running'
+"""
+
+JOB_REAP_REQUEUE_SQL = """
+UPDATE jobs SET status='queued', worker=NULL, heartbeat_at=NULL, attempts=attempts+1,
+       doc = (doc - ARRAY['stage','stage_started','frames_done','frames_total','attempt'])
+             || '{"status":"queued","progress":0.0}'::jsonb
+WHERE status='running' AND heartbeat_at < now() - make_interval(secs => %(stale)s) AND attempts+1 < %(max)s
+RETURNING id
 """
 
 REAP_REQUEUE_SQL = """
@@ -237,20 +266,36 @@ class PgStore:
         """Running jobs whose worker stopped heartbeating: re-queue, or fail once attempts are used up."""
         params = {"stale": float(stale_s), "max": int(max_attempts)}
         with self._conn() as conn, conn.transaction():
-            requeued = [r[0] for r in conn.execute(REAP_REQUEUE_SQL, params).fetchall()]
+            requeued = [r[0] for r in conn.execute(JOB_REAP_REQUEUE_SQL, params).fetchall()]
             failed = [r[0] for r in conn.execute(REAP_FAIL_SQL, params).fetchall()]
         return requeued, failed
 
     # ------------------------------------------------------------------ worker side
     def claim(self, pod: str) -> dict[str, Any] | None:
         with self._conn() as conn:
-            row = conn.execute(CLAIM_SQL, {"pod": pod}).fetchone()
+            row = conn.execute(JOB_CLAIM_SQL, {"pod": pod}).fetchone()
         return row[0] if row else None
 
-    def heartbeat(self, job_id: str, pod: str, progress: float) -> bool:
-        """False when the row is gone or no longer ours (deleted = cancel, or reaped)."""
+    def heartbeat(self, job_id: str, pod: str, progress: float, live: dict[str, Any] | None = None) -> bool:
+        """False when the row is gone or no longer ours (deleted = cancel, or reaped). `live` (cycle 28) holds the
+        optional stage/stage_started/frames_done/frames_total of the worker's progress line; absent or None keys
+        are not written (an old worker publishes progress only)."""
+        live = live or {}
+        params = {"id": job_id, "pod": pod, "p": float(progress), **{k: live.get(k) for k in LIVE_KEYS}}
         with self._conn() as conn:
-            return conn.execute(HEARTBEAT_SQL, {"id": job_id, "pod": pod, "p": float(progress)}).rowcount == 1
+            return conn.execute(HEARTBEAT_SQL, params).rowcount == 1
+
+    def history(self, model: str, extended: bool, limit: int = HISTORY_FETCH) -> list[dict[str, Any]]:
+        """Newest complete jobs of the same model/extended that stored `timings`, as {status, finished, created, timings}
+        (the eta_hint median applies the finer key and keeps the last HISTORY_LIMIT)."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT jsonb_build_object('status', doc->'status', 'finished', doc->'finished', 'created', doc->'created', "
+                "'timings', doc->'timings') FROM jobs WHERE status='complete' AND doc->>'model'=%s "
+                "AND doc->'extended' = to_jsonb(%s::boolean) AND jsonb_typeof(doc->'timings')='object' "
+                "ORDER BY (doc->>'finished')::float8 DESC NULLS LAST, id DESC LIMIT %s",
+                (model, bool(extended), int(limit))).fetchall()
+        return [r[0] for r in rows]
 
     def save_from_worker(self, job: dict[str, Any], pod: str) -> bool:
         """Final state written by the run loop (complete / failed / re-queued on SIGTERM).
@@ -272,7 +317,8 @@ class PgStore:
         with self._conn() as conn:
             return conn.execute(
                 "UPDATE jobs SET status='queued', worker=NULL, heartbeat_at=NULL, "
-                "doc = doc || '{\"status\":\"queued\",\"progress\":0.0}'::jsonb "
+                "doc = (doc - ARRAY['stage','stage_started','frames_done','frames_total','attempt']) "
+                "|| '{\"status\":\"queued\",\"progress\":0.0}'::jsonb "
                 "WHERE id=%s AND worker=%s AND status='running'", (job_id, pod)).rowcount == 1
 
     # ------------------------------------------------------------------ reports (cycle 20 W6)

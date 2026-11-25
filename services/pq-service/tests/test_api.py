@@ -129,6 +129,40 @@ class ApiBase:
         status, one, _ = self.j("GET", f"/api/pq/jobs/{docs[0]['id']}")
         self.assertEqual((status, one), (200, docs[0]))
 
+    def _finish(self, i, fps, model="hd", extended=False):
+        doc = job_doc(created=1_700_000_000.0 + i, model=model, extended=extended)
+        self.store.insert_jobs([doc])
+        claimed = self.store.claim("pod-h")
+        claimed.update(status="complete", progress=1.0, finished=1_700_001_000.0 + i,
+                       timings={"score_fps": fps, "frames": 100, "model": model, "extended": extended, "threads": 6,
+                                "signatures_reference": 10.0, "signatures_output": 6.0, "align": 4.0, "score": 100 / fps,
+                                "finalize": 2.0})
+        self.assertTrue(self.store.save_from_worker(claimed, "pod-h"))
+        return doc["id"]
+
+    def test_eta_hint_additive_and_needs_two_matching_jobs(self):
+        queued = job_doc(created=1_800_000_000.0, model="hd", extended=False)
+        self.store.insert_jobs([queued])
+        self._finish(1, 2.0)
+        _, listed, _ = self.j("GET", "/api/pq/jobs")
+        self.assertNotIn("eta_hint", [d for d in listed if d["id"] == queued["id"]][0])      # one sample: none
+        self._finish(2, 4.0)
+        self._finish(3, 4.0, model="4k")
+        _, listed, _ = self.j("GET", "/api/pq/jobs")
+        by_id = {d["id"]: d for d in listed}
+        self.assertEqual(by_id[queued["id"]]["eta_hint"], {"samples": 2, "s_per_frame": 0.375, "pre_s": 20.0, "tail_s": 2.0})
+        finished = [d for d in listed if d["status"] == "complete"]
+        self.assertTrue(finished and all("eta_hint" not in d for d in finished))            # finished docs unchanged
+        # running with frames: seconds = remaining pictures * s_per_frame; `get` carries the same hint
+        claimed = self.store.claim("pod-w")
+        self.assertEqual(claimed["id"], queued["id"])
+        self.store.heartbeat(claimed["id"], "pod-w", 0.5, {"stage": "score", "stage_started": 1.0,
+                                                            "frames_done": 40, "frames_total": 100})
+        _, one, _ = self.j("GET", f"/api/pq/jobs/{claimed['id']}")
+        self.assertEqual(one["eta_hint"], {"samples": 2, "s_per_frame": 0.375, "pre_s": 20.0, "tail_s": 2.0,
+                                    "seconds": 59.5})        # 20 + 0.375 * 100 + 2
+        self.assertEqual((one["stage"], one["frames_done"], one["frames_total"], one["attempt"]), ("score", 40, 100, 1))
+
     def test_validation_matches_legacy(self):
         legacy_cache = Path(tempfile.mkdtemp())
         legacy = PqJobs(legacy_cache, dict(self.roots), None)

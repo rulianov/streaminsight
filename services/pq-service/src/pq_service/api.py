@@ -252,6 +252,7 @@ def serve(cfg: Config, store: Any) -> int:
     if os.environ.get("PQ_AUTO_MIGRATE") == "1":
         log("migrate.done", schema_version=store.migrate())
     catalog = Catalog(cfg.roots_paths(), cfg.cache_exclude, store, cfg.results_dir)
+    catalog.threads = cfg.threads
     httpd = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), make_handler(catalog, store, cfg))
     httpd.daemon_threads = True
     reaper = Reaper(store, cfg)

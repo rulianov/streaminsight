@@ -26,6 +26,19 @@ class Heartbeat(threading.Thread):
         self.halt = threading.Event()
         self.cancelled = False
 
+    def live(self) -> dict[str, Any]:
+        """Cycle 28: stage/stage_started/frames_* of the monolith worker's `PROGRESS p stage done total` line, as
+        PqJobs._run stored them on the job. Missing or malformed values are left out (old monolith: progress only)."""
+        job, out = self.job, {}
+        stage = job.get("stage")
+        if isinstance(stage, str) and stage:
+            out["stage"] = stage
+        for key in ("stage_started", "frames_done", "frames_total"):
+            value = job.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and value >= 0:
+                out[key] = float(value) if key == "stage_started" else int(value)
+        return out
+
     def beat(self) -> None:
         if self.cancelled:
             self.adapter._kill()
@@ -33,7 +46,7 @@ class Heartbeat(threading.Thread):
         if self.job.get("status") != "running":      # finished: the run loop is saving the final state
             return
         try:
-            alive = self.store.heartbeat(self.job["id"], self.pod, float(self.job.get("progress") or 0.0))
+            alive = self.store.heartbeat(self.job["id"], self.pod, float(self.job.get("progress") or 0.0), self.live())
         except Exception as exc:  # DB hiccup: keep running; the reaper only acts after PQ_STALE_S
             log("heartbeat.error", level="warning", id=self.job["id"], error=str(exc))
             return
