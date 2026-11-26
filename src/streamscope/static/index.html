@@ -602,12 +602,9 @@
           <p id="admin-input-count" class="mono"></p>
         </div>
         <div class="admin-actions">
-          <button id="import-inputs" type="button" class="upl-btn" aria-controls="import-file"
-            ><svg class="btn-ico" aria-hidden="true" focusable="false"><use href="#i-upload"></use></svg
-            ><span>Import inputs…</span></button
-          >
-          <span class="muted-text" id="import-help"
-            >Choose an XLS or XLSX sheet. The changes are previewed and applied
+          <button id="import-inputs" type="button">↑ Import inputs</button>
+          <span class="muted-text"
+            >Upload an XLS or XLSX sheet. The changes are previewed and applied
             only after you confirm.</span
           >
         </div>
@@ -1272,17 +1269,16 @@
             >
               Compare picture quality
             </button>
-            <div class="upl" id="ts-upload">
-              <button type="button" class="primary upl-btn" id="ts-upload-btn" aria-controls="upload-file" aria-describedby="ts-upload-help">
-                <svg class="btn-ico" aria-hidden="true" focusable="false"><use href="#i-upload"></use></svg>
-                <span>Upload capture</span>
-              </button>
-              <input type="file" id="upload-file" class="upl-input" multiple hidden tabindex="-1" aria-hidden="true" />
-            </div>
+            <label class="upload"
+              >Upload TS<input
+                id="upload-file"
+                type="file"
+                accept=".ts,.mpg,.mpeg,.m2ts,.mts,.trp"
+            /></label>
           </div>
         </div>
-        <p class="upl-help" id="ts-upload-help">MPEG-TS files; analysis starts when the upload ends. You can also drop files here.</p>
         <div id="analyze-group" class="analyze-group hidden" role="group" aria-label="Group of the selected file"></div>
+        <div class="upload-progress" id="upload-progress"></div>
         <div class="analyzer">
           <aside>
             <h2>Analyses</h2>
@@ -1311,14 +1307,6 @@
             </p>
           </div>
           <div class="toolbar-actions pq-head-actions">
-            <button type="button" class="primary upl-btn" id="pq-upload-masters-btn" aria-controls="pq-upload-masters">
-              <svg class="btn-ico" aria-hidden="true" focusable="false"><use href="#i-upload"></use></svg>
-              <span>Upload masters</span>
-            </button>
-            <button type="button" class="upl-btn" id="pq-upload-encodes-btn" aria-controls="pq-upload-encodes">
-              <svg class="btn-ico" aria-hidden="true" focusable="false"><use href="#i-upload"></use></svg>
-              <span>Upload encodes</span>
-            </button>
             <div class="pq-menu-wrap">
               <button
                 type="button"
@@ -1327,19 +1315,29 @@
                 aria-expanded="false"
                 aria-controls="pq-add-menu"
               >
-                More ways to add ▾
+                Add files ▾
               </button>
               <div id="pq-add-menu" class="pq-menu" role="menu" hidden>
-                <button type="button" role="menuitem" id="pq-upload-inbox-btn" aria-controls="pq-upload-inbox">
-                  Upload to the inbox (role from subfolder)…
+                <button type="button" role="menuitem" data-upload="pq-references">
+                  Upload masters (references)…
+                </button>
+                <button type="button" role="menuitem" data-upload="pq-outputs">
+                  Upload encodes…
+                </button>
+                <button type="button" role="menuitem" data-upload="pq-inbox">
+                  Upload to the inbox…
                 </button>
                 <button type="button" role="menuitem" data-menu="copy-hint">
                   Copy large files to the server…
                 </button>
               </div>
-              <input type="file" id="pq-upload-masters" class="upl-input" multiple hidden tabindex="-1" aria-hidden="true" />
-              <input type="file" id="pq-upload-encodes" class="upl-input" multiple hidden tabindex="-1" aria-hidden="true" />
-              <input type="file" id="pq-upload-inbox" class="upl-input" multiple hidden tabindex="-1" aria-hidden="true" />
+              <input
+                type="file"
+                id="pq-upload-file"
+                multiple
+                hidden
+                accept=".mov,.mxf,.mp4,.m4v,.mkv,.avi,.y4m,.webm,.ts,.m2ts,.mts,.mpg,.mpeg,.trp,.264,.h264,.265,.hevc,.266,.vvc,.ivf,.obu"
+              />
             </div>
             <button type="button" id="pq-refresh" title="Reload the library and the comparisons">
               ↻ Refresh
@@ -1349,16 +1347,9 @@
             </button>
           </div>
         </div>
-        
+        <div id="pq-copy-hint" class="pq-hint hidden" role="status"></div>
+
         <section class="health-band" id="pq-library" aria-labelledby="pq-library-title">
-          <div class="upl-zone" id="pq-drop" data-zone="pq">
-            <p class="upl-zone-text">
-              <b class="upl-zone-drop">Drop video files here to add them to the library</b>
-              <b class="upl-zone-tap">Tap Upload masters or Upload encodes to choose files</b>
-            </p>
-            <p class="upl-help" id="pq-upload-help">Any video file (MXF, MOV, MP4, MKV, TS, raw H.264, HEVC, VVC…) up to 2 TB each. <span id="pq-role-help">Master = the original; encode = the version you want to score.</span></p>
-            <div id="pq-drop-role" class="upl-role" role="group" aria-label="Add the dropped files as" hidden></div>
-          </div>
           <div class="graph-head">
             <div>
               <h2 id="pq-library-title">Library</h2>
@@ -1859,26 +1850,7 @@
           class="hidden"
         ></video>
       </section>
-      <section id="upload-queue" class="upload-queue" aria-labelledby="upq-title" hidden>
-        <header class="upq-head">
-          <h2 id="upq-title">Uploads</h2>
-          <span class="upq-sum"></span>
-          <button type="button" class="upq-clear" hidden>Clear finished</button>
-          <button type="button" class="icon upq-min" aria-expanded="true" aria-controls="upq-list">
-            <span class="sr-only">Hide uploads</span><span aria-hidden="true">–</span>
-          </button>
-        </header>
-        <ul class="upq-list" id="upq-list"></ul>
-      </section>
-      <div id="upload-live" class="sr-only" role="status" aria-live="polite"></div>
-      <section id="upload-hint" class="upl-hint" role="region" aria-labelledby="upl-hint-title" tabindex="-1" hidden></section>
-      <svg hidden width="0" height="0" aria-hidden="true" focusable="false">
-        <symbol id="i-upload" viewBox="0 0 16 16"><path d="M8 11V3M4.5 6.5 8 3l3.5 3.5M3 13h10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-        <symbol id="i-pause" viewBox="0 0 16 16"><path d="M5 3v10M11 3v10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
-        <symbol id="i-play" viewBox="0 0 16 16"><path d="M5 3l8 5-8 5z" fill="currentColor"/></symbol>
-        <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
-        <symbol id="i-retry" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.8-3.8M13 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-      </svg>
+      <div id="upload-queue" class="upload-queue" hidden aria-live="polite" aria-label="Uploads"></div>
     </main>
 
     <dialog id="align-dialog">
@@ -1923,20 +1895,13 @@
             ×
           </button>
         </div>
-        <div class="import-file-line">
-          <span id="import-file-line" class="mono"></span>
-          <button id="import-choose" type="button">Choose another file</button>
-        </div>
-        <input
-          id="import-file"
-          class="upl-input"
-          type="file"
-          accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          hidden
-          tabindex="-1"
-          aria-hidden="true"
-        />
-        <p class="upl-help upl-zone-drop">Drop one .xls or .xlsx file</p>
+        <label
+          >Excel workbook<input
+            id="import-file"
+            type="file"
+            accept=".xls,.xlsx"
+            required
+        /></label>
         <p class="muted-text">
           Required columns: id, name, url. Expected bitrate is in bit/s; SRT
           latency is in ms. Unlisted inputs are kept. Each active input uses an
@@ -1949,7 +1914,8 @@
           Updated active inputs restart; stored history is kept.</label
         >
         <div class="dialog-actions">
-          <button id="import-apply" type="button" class="primary" disabled>
+          <button id="import-check" type="submit">Preview</button
+          ><button id="import-apply" type="button" class="primary" disabled>
             Apply import
           </button>
         </div>
@@ -3102,7 +3068,7 @@
         </div>
       </form>
     </dialog>
-    <div id="toast" role="status"></div>
+    <div id="toast"></div>
     <script src="/app.js"></script>
     <script src="/reports.js" defer></script>
   </body>

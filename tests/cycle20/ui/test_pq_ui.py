@@ -93,7 +93,7 @@ class Markup(unittest.TestCase):
         self.assertEqual(len(re.findall(r'role="tab" data-view="(frames|rq|cdf)"', QUALITY)), 3)
         self.assertIn('aria-haspopup="true"', QUALITY)
         self.assertIn('id="pq-add-menu" class="pq-menu" role="menu" hidden', QUALITY)
-        self.assertEqual(len(re.findall(r'role="menuitem"', QUALITY)), 2)  # cycle 32: masters/encodes are buttons, the menu keeps inbox + advice
+        self.assertEqual(len(re.findall(r'role="menuitem"', QUALITY)), 4)
 
     def test_meta_dialog_extended_fields(self):
         for needle in ('id="meta-more"', 'name="role"', 'name="tags"', 'id="meta-settings-rows"', 'id="meta-settings-add"',
@@ -110,7 +110,7 @@ class Markup(unittest.TestCase):
         self.assertLess(REPORT.index('value="letter"'), REPORT.index('value="a4"'))  # US Letter default (20.6)
 
     def test_ts_analyzer_compare_button(self):
-        toolbar = block('<section id="analysis" class="view">', '<p class="upl-help" id="ts-upload-help"')
+        toolbar = block('<section id="analysis" class="view">', '<div class="upload-progress"')
         self.assertIn('id="analyze-compare-pq"', toolbar)
         self.assertIn("$('#analyze-compare-pq').disabled = !file;", JS)
         self.assertIn('id="report-compare-pq"', JS)
@@ -135,7 +135,7 @@ class Wiring(unittest.TestCase):
         for needle in ("'/api/library?kind=pq'", "'/api/library/meta'", "'/api/library/meta/bulk'", "'/api/library/file'",
                        "`/api/pq/batches/${", "body.batch = PQ.appendTo.batch", "body.batch_name = ", "'/api/pq/reports/capabilities'",
                        "'/api/pq/report-templates'", "'/api/pq/reports'", "'/api/pq/reports/preview'", "/download?format=",
-                       "PQ.uploadMasters = UploadButton($('#pq-upload-masters-btn')"):  # cycle 32: uploads go through UploadButton
+                       "tusUpload(file, meta, target)"):
             self.assertIn(needle, PQ_JS, needle)
         self.assertIn("method: 'PUT'", PQ_JS)
 

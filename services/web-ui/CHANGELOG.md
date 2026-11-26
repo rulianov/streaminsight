@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.9.3
+- Upload screens are back to the 1.8 pattern (revert of the cycle 32 UI redesign, user request): choose the file, then a details dialog (name, description, tags, role) opens, and the upload starts when you click Upload. Group capture, the overview preview rotation (1.9.2) and the server-side content check are kept. Ships the monolith 0.22.3 static UI.
+
 ## 1.9.2
 - Overview previews: every eligible input card now gets its live frame (the refresh used to serve only the first four inputs in the list). Ships the monolith 0.22.2 static UI.
 
