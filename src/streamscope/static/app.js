@@ -63,9 +63,11 @@ const state = {
   streamSort: 'attention',
 };
 const thumbnailUrls = new Map(),
-  thumbnailBusy = new Set();
+  thumbnailBusy = new Set(),
+  thumbnailTried = new Map();
 let refreshPending = false;
-const THUMBNAIL_SLOTS = 4;
+const THUMBNAIL_SLOTS = 4,
+  THUMBNAIL_REFRESH_MS = 4000;
 const SCTE_PAGE_SIZE = 200;
 let sctePage = 0;
 
@@ -819,17 +821,26 @@ function renderStatus() {
 }
 async function refreshThumbnails() {
   if (document.hidden || !$('#overview').classList.contains('active')) return;
-  for (const s of state.streams) {
+  // Least recently tried first, so every card gets its turn (a fixed list order starved all but the first THUMBNAIL_SLOTS inputs).
+  const now = Date.now(),
+    due = state.streams
+      .filter(
+        (s) =>
+          s.thumbnail?.eligible &&
+          s.status !== 'disabled' &&
+          !thumbnailBusy.has(s.id) &&
+          now - (thumbnailTried.get(s.id) || 0) >= THUMBNAIL_REFRESH_MS,
+      )
+      .sort(
+        (a, b) =>
+          (thumbnailTried.get(a.id) || 0) - (thumbnailTried.get(b.id) || 0),
+      );
+  for (const s of due) {
     // At most THUMBNAIL_SLOTS previews in flight, each with a deadline, so they never take every browser connection to the server and
     // starve /api/status (cycle 23 U2).
     if (thumbnailBusy.size >= THUMBNAIL_SLOTS) break;
-    if (
-      !s.thumbnail?.eligible ||
-      s.status === 'disabled' ||
-      thumbnailBusy.has(s.id)
-    )
-      continue;
     thumbnailBusy.add(s.id);
+    thumbnailTried.set(s.id, now);
     const ctrl = new AbortController(),
       timer = setTimeout(() => ctrl.abort(), 15000);
     fetch(`/api/streams/${encodeURIComponent(s.id)}/thumbnail`, {

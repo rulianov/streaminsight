@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.9.2
+- Overview previews: every eligible input card now gets its live frame (the refresh used to serve only the first four inputs in the list). Ships the monolith 0.22.2 static UI.
+
 ## 1.9.1
 - Upload follow-up (cycle 32): TS Analyzer no longer scrolls sideways at 375 px, clearer "Not an MPEG-TS file" choice (Add to Picture quality only for video names), master/encode help line, "Resuming..." after Resume. Ships the monolith 0.22.1 static UI.
 
