@@ -1,0 +1,8 @@
+B6-A1-tunnel: n=1000 non200=0 p50=167.8 ms p90=227.1 p99=338.5 max=566.0 mean=180.2
+B6-A1-onhost (new connection each, python urllib): n=1000 p50=2.2 ms p99=2.4 max=34.4
+B6-B1-tunnel: n=1000 non200=0 p50=167.0 ms p90=206.1 p99=423.8 max=841.4 mean=179.9
+B6-B1-onhost (new connection each, python urllib): n=1000 p50=2.1 ms p99=2.8 max=37.8
+B6-A2-tunnel: n=1000 non200=0 p50=168.5 ms p90=203.2 p99=364.9 max=931.5 mean=180.7
+B6-A2-onhost (new connection each, python urllib): n=1000 p50=2.1 ms p99=2.5 max=150.9
+B6-B2-tunnel: n=1000 non200=0 p50=167.4 ms p90=209.5 p99=420.0 max=569.5 mean=179.9
+B6-B2-onhost (new connection each, python urllib): n=1000 p50=2.1 ms p99=2.7 max=57.4

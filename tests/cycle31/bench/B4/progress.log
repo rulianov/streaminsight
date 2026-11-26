@@ -1,0 +1,9 @@
+0 inputs -> /opt/si-c31/conf/config.json
+done B4-A1 {"info": {"wall_s": 2.011, "cpu_s": 0.203}, "frame_index": {"wall_s": 16.7, "cpu_s": 66.894}, "frame_grabs_50": {"wall_s": 11.64, "cpu_s": 48.81}, "proxy_960": {"wall_s": 46.126, "cpu_s": 380.131}, "captions": {"wall_s": 47.122, "cpu_s": 53.254}}
+0 inputs -> /opt/si-c31/conf/config.json
+done B4-B1 {"info": {"wall_s": 1.445, "cpu_s": 0.201}, "frame_index": {"wall_s": 16.366, "cpu_s": 71.183}, "frame_grabs_50": {"wall_s": 11.485, "cpu_s": 48.872}, "proxy_960": {"wall_s": 47.129, "cpu_s": 386.188}, "captions": {"wall_s": 48.133, "cpu_s": 53.944}}
+0 inputs -> /opt/si-c31/conf/config.json
+done B4-A2 {"info": {"wall_s": 1.973, "cpu_s": 0.211}, "frame_index": {"wall_s": 17.713, "cpu_s": 65.737}, "frame_grabs_50": {"wall_s": 11.341, "cpu_s": 48.264}, "proxy_960": {"wall_s": 46.124, "cpu_s": 379.786}, "captions": {"wall_s": 47.127, "cpu_s": 52.877}}
+0 inputs -> /opt/si-c31/conf/config.json
+done B4-B2 {"info": {"wall_s": 1.355, "cpu_s": 0.202}, "frame_index": {"wall_s": 15.677, "cpu_s": 68.51}, "frame_grabs_50": {"wall_s": 11.465, "cpu_s": 48.769}, "proxy_960": {"wall_s": 46.124, "cpu_s": 381.422}, "captions": {"wall_s": 48.124, "cpu_s": 53.756}}
+B4 ALL DONE

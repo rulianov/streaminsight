@@ -1,0 +1,202 @@
+{
+ "B5-A1": {
+  "label": "B5-A1",
+  "mode": "native",
+  "dt_s": 900.9,
+  "cpu_cores": 0.0095,
+  "cpu_user_cores": 0.0049,
+  "cpu_sys_cores": 0.0046,
+  "mem_mean_mb": 101.8,
+  "mem_max_mb": 102.9,
+  "mem_anon_t1_mb": 46.5,
+  "pids_t1": 81,
+  "udp_InErrors": 0,
+  "udp_RcvbufErrors": 0,
+  "udp_InDatagrams": 6,
+  "udp_NoPorts": 0,
+  "host_busy_cores": 0.43,
+  "foreign_busy_cores": 0.42,
+  "load_t0": [
+   "1.14",
+   "2.80",
+   "4.21"
+  ],
+  "load_t1": [
+   "0.38",
+   "0.56",
+   "1.86"
+  ],
+  "nic_rx_mbps": 0.0,
+  "nic_rx_drop": 0,
+  "nic_rx_errs": 0,
+  "runtime": {
+   "shim": {
+    "cpu_cores": 0.0155,
+    "rss_mb": 272.5,
+    "n": 31
+   },
+   "containerd": {
+    "cpu_cores": 0.0142,
+    "rss_mb": 111.8,
+    "n": 1
+   },
+   "dockerd": {
+    "cpu_cores": 0.0142,
+    "rss_mb": 286.8,
+    "n": 1
+   }
+  },
+  "foreign_containers_cpu_pct_t0": 46.0,
+  "foreign_containers_cpu_pct_t1": 8.1
+ },
+ "B5-A2": {
+  "label": "B5-A2",
+  "mode": "native",
+  "dt_s": 900.9,
+  "cpu_cores": 0.0099,
+  "cpu_user_cores": 0.0052,
+  "cpu_sys_cores": 0.0047,
+  "mem_mean_mb": 103.9,
+  "mem_max_mb": 105.0,
+  "mem_anon_t1_mb": 48.6,
+  "pids_t1": 81,
+  "udp_InErrors": 0,
+  "udp_RcvbufErrors": 0,
+  "udp_InDatagrams": 6,
+  "udp_NoPorts": 0,
+  "host_busy_cores": 0.43,
+  "foreign_busy_cores": 0.42,
+  "load_t0": [
+   "0.95",
+   "0.74",
+   "1.02"
+  ],
+  "load_t1": [
+   "0.55",
+   "0.45",
+   "0.63"
+  ],
+  "nic_rx_mbps": 0.0,
+  "nic_rx_drop": 0,
+  "nic_rx_errs": 0,
+  "runtime": {
+   "shim": {
+    "cpu_cores": 0.0149,
+    "rss_mb": 279.6,
+    "n": 31
+   },
+   "containerd": {
+    "cpu_cores": 0.0148,
+    "rss_mb": 105.5,
+    "n": 1
+   },
+   "dockerd": {
+    "cpu_cores": 0.0138,
+    "rss_mb": 287.9,
+    "n": 1
+   }
+  },
+  "foreign_containers_cpu_pct_t0": 38.7,
+  "foreign_containers_cpu_pct_t1": 17.1
+ },
+ "B5-B1": {
+  "label": "B5-B1",
+  "mode": "docker",
+  "dt_s": 901.0,
+  "cpu_cores": 0.0072,
+  "cpu_user_cores": 0.0058,
+  "cpu_sys_cores": 0.0013,
+  "mem_mean_mb": 103.9,
+  "mem_max_mb": 115.2,
+  "mem_anon_t1_mb": 46.4,
+  "pids_t1": 82,
+  "udp_InErrors": 0,
+  "udp_RcvbufErrors": 0,
+  "udp_InDatagrams": 9,
+  "udp_NoPorts": 0,
+  "host_busy_cores": 0.43,
+  "foreign_busy_cores": 0.42,
+  "load_t0": [
+   "0.63",
+   "0.63",
+   "1.74"
+  ],
+  "load_t1": [
+   "0.25",
+   "0.46",
+   "0.97"
+  ],
+  "nic_rx_mbps": 0.0,
+  "nic_rx_drop": 0,
+  "nic_rx_errs": 0,
+  "runtime": {
+   "shim": {
+    "cpu_cores": 0.0152,
+    "rss_mb": 290.9,
+    "n": 32
+   },
+   "containerd": {
+    "cpu_cores": 0.0151,
+    "rss_mb": 110.1,
+    "n": 1
+   },
+   "dockerd": {
+    "cpu_cores": 0.0148,
+    "rss_mb": 290.3,
+    "n": 1
+   }
+  },
+  "foreign_containers_cpu_pct_t0": 45.4,
+  "foreign_containers_cpu_pct_t1": 39.7
+ },
+ "B5-B2": {
+  "label": "B5-B2",
+  "mode": "docker",
+  "dt_s": 900.9,
+  "cpu_cores": 0.0072,
+  "cpu_user_cores": 0.0058,
+  "cpu_sys_cores": 0.0014,
+  "mem_mean_mb": 106.0,
+  "mem_max_mb": 114.1,
+  "mem_anon_t1_mb": 48.5,
+  "pids_t1": 82,
+  "udp_InErrors": 0,
+  "udp_RcvbufErrors": 0,
+  "udp_InDatagrams": 11,
+  "udp_NoPorts": 0,
+  "host_busy_cores": 0.43,
+  "foreign_busy_cores": 0.42,
+  "load_t0": [
+   "0.74",
+   "0.58",
+   "0.66"
+  ],
+  "load_t1": [
+   "0.91",
+   "0.86",
+   "0.69"
+  ],
+  "nic_rx_mbps": 0.0,
+  "nic_rx_drop": 0,
+  "nic_rx_errs": 0,
+  "runtime": {
+   "shim": {
+    "cpu_cores": 0.0153,
+    "rss_mb": 303.4,
+    "n": 32
+   },
+   "containerd": {
+    "cpu_cores": 0.0149,
+    "rss_mb": 106.6,
+    "n": 1
+   },
+   "dockerd": {
+    "cpu_cores": 0.0144,
+    "rss_mb": 287.8,
+    "n": 1
+   }
+  },
+  "foreign_containers_cpu_pct_t0": 38.1,
+  "foreign_containers_cpu_pct_t1": 20.0
+ }
+}

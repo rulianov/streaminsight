@@ -1,0 +1,551 @@
+{
+ "label": "B3cap-B2",
+ "mode": "docker",
+ "dur_s": 120,
+ "n_inputs": 14,
+ "ids": [
+  "p55007-1",
+  "p55005-1",
+  "p55011-1",
+  "p55003-1",
+  "p60001-1",
+  "p55001-1",
+  "p55008-1",
+  "p55006-1",
+  "p55009-1",
+  "p55012-1",
+  "p55004-1",
+  "p55002-1",
+  "p55010-1",
+  "p55013-1"
+ ],
+ "rows0": {
+  "p55007-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20017023.504352268
+  },
+  "p55005-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 19985098.008401953
+  },
+  "p55011-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 19982187.425252356
+  },
+  "p55003-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20015250.77938438
+  },
+  "p60001-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 31977367.414224602
+  },
+  "p55001-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 19986602.969115667
+  },
+  "p55008-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20012888.28032544
+  },
+  "p55006-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20014683.99110901
+  },
+  "p55009-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20017686.455935065
+  },
+  "p55012-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20017076.139254127
+  },
+  "p55004-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20016281.426431235
+  },
+  "p55002-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20016942.539590362
+  },
+  "p55010-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20016175.13800753
+  },
+  "p55013-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 49992077.00911174
+  }
+ },
+ "udp0": {
+  "InDatagrams": 714306476,
+  "NoPorts": 13649,
+  "InErrors": 0,
+  "OutDatagrams": 32588740,
+  "RcvbufErrors": 0,
+  "SndbufErrors": 0,
+  "InCsumErrors": 0,
+  "IgnoredMulti": 0,
+  "MemErrors": 0
+ },
+ "cpu0": 104391782,
+ "t0": 1795687199.7087893,
+ "start_calls_s": 0.453,
+ "start_results": {
+  "p55003-1": {
+   "path": "/opt/si-c31/data/captures/p55003-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p55008-1": {
+   "path": "/opt/si-c31/data/captures/p55008-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p60001-1": {
+   "path": "/opt/si-c31/data/captures/p60001-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p55009-1": {
+   "path": "/opt/si-c31/data/captures/p55009-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p55002-1": {
+   "path": "/opt/si-c31/data/captures/p55002-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p55013-1": {
+   "path": "/opt/si-c31/data/captures/p55013-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p55007-1": {
+   "path": "/opt/si-c31/data/captures/p55007-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p55005-1": {
+   "path": "/opt/si-c31/data/captures/p55005-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p55011-1": {
+   "path": "/opt/si-c31/data/captures/p55011-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p55012-1": {
+   "path": "/opt/si-c31/data/captures/p55012-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p55010-1": {
+   "path": "/opt/si-c31/data/captures/p55010-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p55001-1": {
+   "path": "/opt/si-c31/data/captures/p55001-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p55004-1": {
+   "path": "/opt/si-c31/data/captures/p55004-1-20261126-045959-0500-rec-120s.ts"
+  },
+  "p55006-1": {
+   "path": "/opt/si-c31/data/captures/p55006-1-20261126-045959-0500-rec-120s.ts"
+  }
+ },
+ "t1": 1795687323.286987,
+ "cpu1": 273279236,
+ "udp1": {
+  "InDatagrams": 718250396,
+  "NoPorts": 13649,
+  "InErrors": 0,
+  "OutDatagrams": 32753345,
+  "RcvbufErrors": 0,
+  "SndbufErrors": 0,
+  "InCsumErrors": 0,
+  "IgnoredMulti": 0,
+  "MemErrors": 0
+ },
+ "rows1": {
+  "p55007-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 19986357.00752563
+  },
+  "p55005-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 19984357.368928455
+  },
+  "p55011-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20016735.582918014
+  },
+  "p55003-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 19979764.946773473
+  },
+  "p60001-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 32007220.19310106
+  },
+  "p55001-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 19980513.785624687
+  },
+  "p55008-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 19985343.510865957
+  },
+  "p55006-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20015793.149193622
+  },
+  "p55009-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 19986230.734699078
+  },
+  "p55012-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20017594.898604583
+  },
+  "p55004-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 19986462.716668166
+  },
+  "p55002-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 20016728.72419666
+  },
+  "p55010-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 19982390.58629036
+  },
+  "p55013-1": {
+   "cc": 0,
+   "sync": 0,
+   "tei": 0,
+   "drops": 0,
+   "restarts": 0,
+   "reconnects": 0,
+   "recording": null,
+   "tdrops": 0,
+   "bps": 50025474.56964307
+  }
+ },
+ "files": {
+  "p55001-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 300007392,
+   "mb_s": 2.5
+  },
+  "p55002-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 300011528,
+   "mb_s": 2.5
+  },
+  "p55003-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 300007392,
+   "mb_s": 2.5
+  },
+  "p55004-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 300007392,
+   "mb_s": 2.5
+  },
+  "p55005-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 300007392,
+   "mb_s": 2.5
+  },
+  "p55006-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 300007392,
+   "mb_s": 2.5
+  },
+  "p55007-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 300007392,
+   "mb_s": 2.5
+  },
+  "p55008-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 300007392,
+   "mb_s": 2.5
+  },
+  "p55009-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 300023748,
+   "mb_s": 2.5
+  },
+  "p55010-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 300011528,
+   "mb_s": 2.5
+  },
+  "p55011-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 300007392,
+   "mb_s": 2.5
+  },
+  "p55012-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 300023748,
+   "mb_s": 2.5
+  },
+  "p55013-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 750014532,
+   "mb_s": 6.25
+  },
+  "p60001-1-20261126-045959-0500-rec-120s.ts": {
+   "bytes": 480010248,
+   "mb_s": 4.0
+  }
+ },
+ "total_bytes": 4830154468,
+ "total_mb_s": 40.251,
+ "scan": {
+  "p55001-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 1595784,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p55002-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 1595806,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p55003-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 1595784,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p55004-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 1595784,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p55005-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 1595784,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p55006-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 1595784,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p55007-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 1595784,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p55008-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 1595784,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p55009-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 1595871,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p55010-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 1595806,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p55011-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 1595784,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p55012-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 1595871,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p55013-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 3989439,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  },
+  "p60001-1-20261126-045959-0500-rec-120s.ts": {
+   "packets": 2553246,
+   "sync_bad": 0,
+   "tei": 0,
+   "cc_err": 0
+  }
+ }
+}

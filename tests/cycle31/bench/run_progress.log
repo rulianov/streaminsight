@@ -1,0 +1,74 @@
+2026-11-25T23:54:41-05:00 START B1a-A1 (native per=1 ports=)
+14 inputs -> /opt/si-c31/conf/config.json
+done B1a-A1
+2026-11-26T00:16:38-05:00 END B1a-A1
+2026-11-26T00:16:58-05:00 START B1a-B1 (docker per=1 ports=)
+14 inputs -> /opt/si-c31/conf/config.json
+done B1a-B1
+2026-11-26T00:38:31-05:00 END B1a-B1
+2026-11-26T00:38:51-05:00 START B1a-A2 (native per=1 ports=)
+14 inputs -> /opt/si-c31/conf/config.json
+done B1a-A2
+2026-11-26T01:00:19-05:00 END B1a-A2
+2026-11-26T01:00:39-05:00 START B1a-B2 (docker per=1 ports=)
+14 inputs -> /opt/si-c31/conf/config.json
+done B1a-B2
+2026-11-26T01:22:08-05:00 END B1a-B2
+2026-11-26T01:22:28-05:00 START B1c28-A1 (native per=2 ports=)
+28 inputs -> /opt/si-c31/conf/config.json
+done B1c28-A1
+2026-11-26T01:38:56-05:00 END B1c28-A1
+2026-11-26T01:39:16-05:00 START B1c28-B1 (docker per=2 ports=)
+28 inputs -> /opt/si-c31/conf/config.json
+done B1c28-B1
+2026-11-26T01:55:49-05:00 END B1c28-B1
+2026-11-26T01:56:09-05:00 START B1c28-A2 (native per=2 ports=)
+28 inputs -> /opt/si-c31/conf/config.json
+done B1c28-A2
+2026-11-26T02:12:38-05:00 END B1c28-A2
+2026-11-26T02:12:58-05:00 START B1c28-B2 (docker per=2 ports=)
+28 inputs -> /opt/si-c31/conf/config.json
+done B1c28-B2
+2026-11-26T02:29:29-05:00 END B1c28-B2
+2026-11-26T02:29:49-05:00 START B1c36-A1 (native per=3 ports=55007 55005 55011 55003 55001 55008 55006 55009 55012 55004 55002 55010)
+36 inputs -> /opt/si-c31/conf/config.json
+done B1c36-A1
+2026-11-26T02:46:15-05:00 END B1c36-A1
+2026-11-26T02:46:35-05:00 START B1c36-B1 (docker per=3 ports=55007 55005 55011 55003 55001 55008 55006 55009 55012 55004 55002 55010)
+36 inputs -> /opt/si-c31/conf/config.json
+done B1c36-B1
+2026-11-26T03:03:09-05:00 END B1c36-B1
+2026-11-26T03:03:29-05:00 START B1c36-A2 (native per=3 ports=55007 55005 55011 55003 55001 55008 55006 55009 55012 55004 55002 55010)
+36 inputs -> /opt/si-c31/conf/config.json
+done B1c36-A2
+2026-11-26T03:19:56-05:00 END B1c36-A2
+2026-11-26T03:20:16-05:00 START B1c36-B2 (docker per=3 ports=55007 55005 55011 55003 55001 55008 55006 55009 55012 55004 55002 55010)
+36 inputs -> /opt/si-c31/conf/config.json
+done B1c36-B2
+2026-11-26T03:36:48-05:00 END B1c36-B2
+2026-11-26T03:37:08-05:00 START B5-A1 (native per=0 ports=)
+0 inputs -> /opt/si-c31/conf/config.json
+done B5-A1
+2026-11-26T03:53:36-05:00 END B5-A1
+2026-11-26T03:53:56-05:00 START B5-B1 (docker per=0 ports=)
+0 inputs -> /opt/si-c31/conf/config.json
+done B5-B1
+2026-11-26T04:10:28-05:00 END B5-B1
+2026-11-26T04:10:48-05:00 START B5-A2 (native per=0 ports=)
+0 inputs -> /opt/si-c31/conf/config.json
+done B5-A2
+2026-11-26T04:27:14-05:00 END B5-A2
+2026-11-26T04:27:34-05:00 START B5-B2 (docker per=0 ports=)
+0 inputs -> /opt/si-c31/conf/config.json
+done B5-B2
+2026-11-26T04:44:04-05:00 END B5-B2
+2026-11-26T04:44:24-05:00 ALL DONE
+2026-11-26T06:32:25-05:00 START B1c36-A3 (native per=3 ports=55007 55005 55011 55003 55001 55008 55006 55009 55012 55004 55002 55010)
+36 inputs -> /opt/si-c31/conf/config.json
+done B1c36-A3
+2026-11-26T06:48:54-05:00 END B1c36-A3
+2026-11-26T06:49:14-05:00 START B1c36-B3 (docker per=3 ports=55007 55005 55011 55003 55001 55008 55006 55009 55012 55004 55002 55010)
+36 inputs -> /opt/si-c31/conf/config.json
+done B1c36-B3
+2026-11-26T07:05:46-05:00 END B1c36-B3
+2026-11-26T07:06:06-05:00 EXTRA DONE

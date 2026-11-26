@@ -1,0 +1,39 @@
+063fb4353871 supabase-rest
+1214daf9155c realtime-dev.supabase-realtime
+1d94d0f7f5c1 mpd-vsm-documentation
+22640a3a8c3b mpd-infra-documentation
+33dd08ed32fd supabase-analytics
+3c8f69c4bc19 supabase-edge-functions
+3d71fa20fe99 supabase-storage
+40f3860fd208 dazzling_galileo
+4614f4b76de0 nginx-vod
+4a633e284f5d supabase-db
+4c1156263560 semaphoreui_for_ansible_automation-semaphore-1
+504e267cba47 supabase-meta
+593971d46aca mso-deployer-doc
+62908f539bb4 semaphoreui
+735be3256dfb searxng
+7562c5abf5c7 mpd-abrsplicer-documentation
+8caddd479734 mpd-jitp-documentation
+95e51187fa20 supabase-kong
+98e4fc087107 supabase-imgproxy
+9ece4005d4e5 supabase-auth
+a0237abebc8a phpipam
+b5d7e3cc3ffd mpd-linear-vdcm-documentation
+c570f9b86a07 elastic_sinoussi
+de6b0500de54 mcp-searxng
+e0fc0ba34af4 supabase-vector
+eaba46b50853 supabase-studio
+ee90303ad36a mpd-lam-documentation
+eeb97c18a8e5 supabase-pooler
+---
+ee74cc127567245987769e145b159c0e  -
+64a6faee0896d7b0bf0ab950e5c7774d  -
+575d6a0ed9540b771115708d5b445a61  -
+39
+/dev/mapper/rl-root  882G  665G  173G  80% /
+containerd
+mpd
+rh
+60
+Enforcing
