@@ -31,10 +31,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # The same static FFmpeg build the native install runs (replaces the si-media-base build/symlinks), original mtime kept.
+RUN rm -f /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
 COPY --from=ffmpeg /ffmpeg /ffprobe /usr/local/bin/
 RUN test -n "${FFMPEG_MTIME}" || { echo "FFMPEG_MTIME build arg is required" >&2; exit 1; } \
  && chmod 0755 /usr/local/bin/ffmpeg /usr/local/bin/ffprobe \
- && test "$(stat -c %s /usr/local/bin/ffmpeg)" = "${FFMPEG_SIZE}" \
+ && test "$(stat -L -c %s /usr/local/bin/ffmpeg)" = "${FFMPEG_SIZE}" \
  && touch -d "@${FFMPEG_MTIME}" /usr/local/bin/ffmpeg /usr/local/bin/ffprobe \
  && /usr/local/bin/ffmpeg -version | head -1 | grep -F "${FFMPEG_BUILD}"
 

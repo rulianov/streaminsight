@@ -296,3 +296,23 @@ Release 1.8 follow-up (2026-11-26): web-ui 1.9.1 (chart 0.2.10, monolith 0.22.1 
 Release 1.8 follow-up 2 (2026-11-26): web-ui 1.9.2 (chart 0.2.11, monolith 0.22.2 static UI), `1.9.2-34c64c1`, digest sha256:816d184bedff72dc44593774f21709a807630b9a480df4e31c85531956377e59; helm revision 7 (rollback: `helm rollback web-ui 6 -n streaminsight-staging`). Overview previews rotate through all eligible inputs (the refresh used to serve only the first four). Lab and production monoliths (0.18.0) not updated.
 
 Release 1.8 follow-up 3 (2026-11-26, user request): the cycle 32 upload redesign UI is reverted (commits a46e437, a133c78) to the 1.8 pattern: choose the file, a details dialog (name, ID, description, role, tags) opens, and the upload starts on Upload / Upload and analyze. Kept: group capture, the overview preview rotation (1.9.2), the server-side content check (media-catalog 1.5.0, monolith uploads.py; it only runs for clients that use tus and rejects non-TS files on the TS target), tests/cycle32/test_upload_content.py. Removed: tests/cycle32/ui and the WP1 implementation notes (in git history of a46e437) (design doc docs/design/cycle32-upload-ux.md stays as history). web-ui 1.9.3 (chart 0.2.12, monolith 0.22.3 static UI), `1.9.3-af75523`, digest sha256:d0a76f16c480021dbb4adfdf5a0c3c88a482f22bdd7bf50ac6c68f45353043ea; helm revision 8 (rollback: `helm rollback web-ui 7 -n streaminsight-staging`). Lab monolith 192.0.2.159 upgraded 0.18.0 -> 0.22.2 -> 0.22.3 on 2026-11-26 (user request): wheels in `/tsanalyser/streaminsight-0222-release/` and `/tsanalyser/streaminsight-0223-release/` (0.22.3 sha256 `778afa66594d7ad0d94210955afa0066daa38494d76c715b87a6e4937657e956`), config backup `/tsanalyser/backups/streamscope-before-0.22.2-config`; rollback: `pip install --no-deps --no-index --force-reinstall /tsanalyser/streaminsight-0180-release/streamscope-0.18.0-py3-none-any.whl`, `systemctl restart streamscope`.
+
+## Release 1.8 follow-up 4 (PQ alignment excursion fix)
+
+2026-11-26. Monolith 0.22.4 baseline `eca1cd2` (prunes weakly supported short lag excursions, method framealign-v2.1). Built with Kaniko, pushed to ECR us-east-1, and deployed with `helm upgrade <svc> deploy/<svc> -n streaminsight-ingest --reset-then-reuse-values --wait --set image.tag=<tag>` (these three releases live in `streaminsight-ingest`, not `streaminsight-staging`; the PQ workers and report jobs use the same image).
+
+| Service | Version | Tag | Digest | Chart | Helm revision (was) |
+|---|---|---|---|---|---|
+| pq-service | 1.4.1 | `1.4.1-eca1cd2` | `sha256:95b9212329e5edede3d88e385a1072171d7ddcbfc78241f1c8d62177f170c591` | 0.4.2 | 4 (3) |
+| media-batch | 1.2.4 | `1.2.4-eca1cd2` | `sha256:8075bb439a29a479b198715f6cb3515645773c0e1cd2b181e4a4955b141e37bb` | 0.3.4 | 4 (3) |
+| media-inspector | 1.3.2 | `1.3.2-eca1cd2` | `sha256:9ea001437d797b9e752834488c9a63c262cbeec9d11aed1cdc5811251ac8514f` | 0.4.2 | 3 (2) |
+
+Rollback (previous images: pq-service `1.4.0-c9f48f5`, media-batch `1.2.3-c60947d`, media-inspector `1.3.1-75a61ce`):
+
+```
+helm rollback pq-service 3 -n streaminsight-ingest
+helm rollback media-batch 3 -n streaminsight-ingest
+helm rollback media-inspector 2 -n streaminsight-ingest
+```
+
+Smoke test: all api pods 1/1 Ready on the new images, `GET /api/pq/jobs` through the Gateway returns 200, no errors in the api pod logs.
