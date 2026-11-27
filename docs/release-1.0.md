@@ -316,3 +316,21 @@ helm rollback media-inspector 2 -n streaminsight-ingest
 ```
 
 Smoke test: all api pods 1/1 Ready on the new images, `GET /api/pq/jobs` through the Gateway returns 200, no errors in the api pod logs.
+
+## Release 1.8 follow-up 5 (PQ overlay warning, cycle 35)
+
+2026-11-26. Monolith 0.23.0 baseline `6b1f827` (fixed-overlay detection warning with a removable rectangle; re-run without the area). Built with Kaniko, pushed to ECR us-east-1, deployed with `helm upgrade <svc> deploy/<svc> --reset-then-reuse-values --wait --set image.tag=<tag>`.
+
+| Service | Version | Tag | Digest | Chart | Namespace | Helm revision (was) |
+|---|---|---|---|---|---|---|
+| pq-service | 1.5.0 | `1.5.0-6b1f827` | `sha256:0d623ba81be26ba0ed5c6e5b73f62ef9e2ea4ee7bbe85ce616865967aebb5a5a` | 0.5.0 | streaminsight-ingest | 5 (4) |
+| web-ui | 1.10.0 | `1.10.0-6b1f827` | `sha256:7d1c7e2840014669c2cbc995abe9a3baa4fe6f6b77915aa03cf54de15be25ff4` | 0.2.13 | streaminsight-staging | 9 (8) |
+
+Rollback (previous images: pq-service `1.4.1-eca1cd2`, web-ui `1.9.3-af75523`):
+
+```
+helm rollback pq-service 4 -n streaminsight-ingest
+helm rollback web-ui 8 -n streaminsight-staging
+```
+
+Smoke test: pq-api pods (2) and web-ui pods (2) 1/1 Ready on the new images, `GET /api/pq/jobs` through the Gateway returns 200, the UI index serves, the served app.js contains "Re-run without this area", no errors in the pod logs. No PQ jobs were submitted.
