@@ -47,6 +47,8 @@ LOW_SIMILARITY = 0.8
 AMBIGUOUS_MARGIN = 0.02  # normalised cost units (a one-picture offset on moving content costs ~1)
 AMBIGUOUS_RATIO = 1.2
 WEAK_RATIO = 1.3
+EXCURSION_RATIO = 2.0  # cycle 34: a short excursion that returns to the same lag needs this much evidence
+EXCURSION_S = 2.0
 NORM_WINDOW = 15  # pictures in the running median of the local picture step and match noise
 NORM_CAP = 3.0  # cap of the normalised mismatch (a picture never weighs more than one outside the reference)
 NORM_FLOOR = 1e-6
@@ -497,7 +499,7 @@ class Alignment:
     registration: dict[str, Any] | None
     segments: list[dict[str, Any]]
     rate_conversion: dict[str, Any] | None
-    method: str = "framealign-v2: active area, S+T features, windowed coarse search, Viterbi"
+    method: str = "framealign-v2.1: active area, S+T features, windowed coarse search, Viterbi, excursion guard"
     audio_offset_s: float | None = None
     windows: list[dict[str, Any]] = field(default_factory=list)
 
@@ -560,7 +562,8 @@ def _span_rate(times: np.ndarray) -> float:
     return float((hi - 1 - lo) / (times[hi - 1] - times[lo]))
 
 
-def _prune_weak_switches(path: np.ndarray, cost: np.ndarray, valid: np.ndarray, pinned: set[int]) -> np.ndarray:
+def _prune_weak_switches(path: np.ndarray, cost: np.ndarray, valid: np.ndarray, pinned: set[int],
+                         max_excursion: int = 0) -> np.ndarray:
     """Merge a segment into a neighbouring segment's lag when that lag matches it almost as well (relative evidence
     < WEAK_RATIO), weakest segment first; the first segment is tested too (a weak bias at the start must not shift
     every picture before the first real drop or repeat).
@@ -573,13 +576,13 @@ def _prune_weak_switches(path: np.ndarray, cost: np.ndarray, valid: np.ndarray, 
     """
     path = path.copy()
 
-    def weakness(lo: int, hi: int, own: int, other: int) -> float | None:
+    def weakness(lo: int, hi: int, own: int, other: int, ratio: float = WEAK_RATIO) -> float | None:
         """< 1 when lag `other` explains pictures lo..hi almost as well as their own lag."""
         both = valid[lo:hi, own] & valid[lo:hi, other]
         if both.sum() < max(1, (hi - lo) // 2):
             return None
         mine, alt = float(cost[lo:hi, own][both].mean()), float(cost[lo:hi, other][both].mean())
-        return alt / (WEAK_RATIO * mine + .05)
+        return alt / (ratio * mine + .05)
 
     for _ in range(64):
         cuts = np.flatnonzero(np.diff(path)) + 1
@@ -594,7 +597,10 @@ def _prune_weak_switches(path: np.ndarray, cost: np.ndarray, valid: np.ndarray, 
             for neighbour in (index - 1, index + 1):  # the first segment can be the weak one too
                 if not 0 <= neighbour < len(segments):
                     continue
-                value = weakness(lo, hi, path[lo], path[segments[neighbour][0]])
+                excursion = (0 < index < len(segments) - 1 and hi - lo <= max_excursion
+                             and path[segments[index - 1][0]] == path[segments[index + 1][0]])
+                value = weakness(lo, hi, path[lo], path[segments[neighbour][0]],
+                                 EXCURSION_RATIO if excursion else WEAK_RATIO)
                 if value is not None and value < 1 and (weakest is None or value < weakest[0]):
                     weakest = (value, index, neighbour)
         if weakest is None:
@@ -669,7 +675,7 @@ def _normalised_cost(b: Features, sims: np.ndarray) -> np.ndarray:
 
 
 def _solve(a: Features, b: Features, windows: list[dict[str, Any]], length_ref: int,
-           anchor_grid: list[tuple[int, int]], min_similarity: float) -> dict[str, Any] | None:
+           anchor_grid: list[tuple[int, int]], min_similarity: float, rate: float = 0.0) -> dict[str, Any] | None:
     good = [w for w in windows if w["similarity"] >= min_similarity]
     candidates = {w["lag"] + d for w in good for d in range(-6, 7)}
     for o, r in anchor_grid:
@@ -684,7 +690,8 @@ def _solve(a: Features, b: Features, windows: list[dict[str, Any]], length_ref: 
     norm = _normalised_cost(b, sims)
     cost = np.where(np.isnan(sims), OUTSIDE_COST, norm)
     cost = np.where(sims <= -1.5, FLAT_COST, cost)  # flat output picture: every lag looks the same
-    path = _prune_weak_switches(viterbi(cost, lags, pins), cost, np.isfinite(sims) & (sims > -1.5), set(pins))
+    path = _prune_weak_switches(viterbi(cost, lags, pins), cost, np.isfinite(sims) & (sims > -1.5), set(pins),
+                                int(round(EXCURSION_S * rate)))
     chosen = lags[path]
     # Phases and registration are compared on the absolute mismatch: the normalised cost is ~1 for the best lag of
     # any noisy pairing, so it cannot tell a better crop or phase from a worse one.
@@ -735,7 +742,7 @@ def align(ref: Signatures, out: Signatures, *, manual_offset_s: float | None = N
             o = int(np.argmin(np.abs(o_idx - int(out_frame))))
             r = int(np.argmin(np.abs(r_idx - int(ref_frame))))
             anchor_grid.append((o, r))
-        solved = _solve(a, b, windows, len(r_idx), anchor_grid, min_similarity)
+        solved = _solve(a, b, windows, len(r_idx), anchor_grid, min_similarity, rate)
         if solved is None:
             continue
         solved.update(phase=phase, r_idx=r_idx, o_idx=o_idx, sub=sub, a=a, b=b, anchor_grid=anchor_grid)
@@ -756,7 +763,7 @@ def align(ref: Signatures, out: Signatures, *, manual_offset_s: float | None = N
             box = _crop_box(*ref_active.shape[1:], reg["scale"], reg["dx"], reg["dy"])
             a2 = features(_crop(ref_active[r_idx], box))
             solved = _solve(a2, b, coarse(a2, b, rate, centre, radius), len(r_idx), best["anchor_grid"],
-                            min_similarity)
+                            min_similarity, rate)
             reg["applied"] = bool(solved and solved["mean_cost"] < best["mean_cost"] - .01)
             if reg["applied"]:
                 solved.update({k: best[k] for k in ("phase", "r_idx", "o_idx", "sub", "b", "anchor_grid")}, a=a2)

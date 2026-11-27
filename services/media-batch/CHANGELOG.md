@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.4 (cycle 34)
+- Fix (cycle 34, `docs/design/cycle34-pq-sync-rootcause.md`): a short, weakly supported lag excursion that returns to the same lag (false 3-picture repeat + drop on 30p-doubled, fine-detail content) is pruned (`framealign._prune_weak_switches`, `EXCURSION_RATIO`). Alignment method string `framealign-v2.1`. Needs monolith baseline 0.22.4.
+
 ## 1.2.3 (cycle 29)
 - Video Inspector auto-align: the picture rate is measured over windows of 120 pictures instead of the median of single 90 kHz tick intervals, which at 59.94 fps flipped between 59.92, 59.94 and 59.96 and made two 60000/1001 files look like different rates ("requires matching frame rates"). Same-rate files now agree to 1e-5; real rate differences still refuse.
 

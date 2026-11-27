@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.4.1 (cycle 34)
+- Fix (cycle 34, `docs/design/cycle34-pq-sync-rootcause.md`): a short, weakly supported lag excursion that returns to the same lag (false 3-picture repeat + drop on 30p-doubled, fine-detail content) is pruned (`framealign._prune_weak_switches`, `EXCURSION_RATIO`). Alignment method string `framealign-v2.1`. Needs monolith baseline 0.22.4.
+
 ## 1.4.0 (cycle 28)
 - Truthful comparison ETA (design `docs/design/cycle28-pq-eta.md`, W3). Additive job keys on `GET /api/pq/jobs` and `/api/pq/jobs/{id}`,
   absent when unknown: `stage`, `stage_started`, `frames_done`, `frames_total` (from the monolith worker's
