@@ -243,3 +243,18 @@ shows up instead of silently lowering VMAF.
   from scoring. The remaining 4 low pairs are scored and flagged.
 * Reference and output rates differ slightly (59.9197 and 59.9395 fps, measured from the median step). They are
   treated as an integer ratio of 1. This has no effect here.
+
+## 9. Result after the fix (2026-11-27)
+
+Deployed: monolith 0.22.5 (lab, wheel), pq-service 1.4.1, media-batch 1.2.4, media-inspector 1.3.2 (cluster, baseline eca1cd2),
+Docker image `streaminsight/streamscope:0.22.5-5bdaa81`. Same files re-run on the cluster as job 1795749745-c2ebc15d (method `framealign-v2.1`):
+
+| | before (1795675099-8ef2e911) | after |
+|---|---|---|
+| segments | -89 (0-93), -95 (94-2140), **-98 (2141-2151)**, -95 (2152-4546) | -89 (0-93), -95 (94-4546) |
+| events | 4 (incl. false 3 repeated + 3 missing) | 2 (95 unmatched at start, 6 repeated at 94) |
+| VMAF, 12 scored pictures 2050-2061 | mean 34.6 (16-78) | mean 84.7 (76-89) |
+| VMAF mean / harmonic / p5 | 90.36 / 81.94 / 71.64 | 90.49 / 82.33 / 71.77 |
+| PSNR-Y, SSIM | 26.392 dB, 0.9769 | 26.396 dB, 0.9770 |
+
+All other scored pictures are unchanged. `vmaf_min` stays 0.0 in both runs (a different picture, not in this stretch).
