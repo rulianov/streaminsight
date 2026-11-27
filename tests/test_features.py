@@ -979,6 +979,9 @@ class InspectorFrameTests(unittest.TestCase):
                     index["count"] - 1: True,
                 },
             )
+            deadline = time.time() + 15  # background cache writers may still hold temp files (slow CI builders)
+            while time.time() < deadline and any(p.name.startswith(".") for p in (cache / "frames").rglob("*")):
+                time.sleep(0.1)
             media._cache_prune(cache / "frames", limit=0)
             self.assertEqual(list((cache / "frames").iterdir()), [])
 

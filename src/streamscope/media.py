@@ -1159,8 +1159,11 @@ def _cache_prune(root: Path, limit: int = FRAME_CACHE_BYTES) -> None:
         for entry in os.scandir(root):
             if not entry.is_dir():
                 continue
-            size = sum(f.stat().st_size for f in os.scandir(entry.path) if f.is_file())
-            folders.append((entry.stat().st_mtime, size, entry.path))
+            try:
+                size = sum(f.stat().st_size for f in os.scandir(entry.path) if f.is_file())
+                folders.append((entry.stat().st_mtime, size, entry.path))
+            except FileNotFoundError:  # a background writer renamed or removed a temp file while we looked
+                continue
             total += size
         for _, size, folder in sorted(folders):
             if total <= limit:
