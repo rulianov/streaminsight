@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0 (cycle 35, DRAFT: the main session sets VERSION, chart and baseline)
+- Fixed-overlay warning and optional excluded areas (design `docs/design/cycle35-vmaf-low-range.md` 6.1, 6.2). Needs the monolith baseline with this change (0.23.0).
+  - New optional job field `exclude_regions` on `POST /api/pq/jobs`: up to 4 rectangles `{x, y, w, h}` (whole numbers, reference pixels), inside the reference picture and together at most 25 % of it; clear 400 errors otherwise. Stored in the job document, listed by `GET /api/pq/jobs[/{id}]`, absent when not set. Old clients are unchanged.
+  - New optional result keys, absent when empty: `overlay_regions` (up to 4 of `{x, y, w, h, share_of_error, coverage_pct, area_pct, samples}`, reference pixels; found by sampling 60 aligned pairs, no score or alignment changes), `excluded_regions`, `compare_excluded`; plus warnings "A fixed overlay was found in the output at ..." and "Scores exclude the area ...". The job `summary` gets `overlay_regions` / `excluded_regions` counts when present.
+  - Excluded areas are replaced by the reference picture in the output before libvmaf scoring (no upward bias from a black fill); alignment and the signature caches are not affected.
+  - No adapter or schema change: the job document is stored whole and the worker passes it to the monolith `_run`.
+
 ## 1.4.1 (cycle 34)
 - Fix (cycle 34, `docs/design/cycle34-pq-sync-rootcause.md`): a short, weakly supported lag excursion that returns to the same lag (false 3-picture repeat + drop on 30p-doubled, fine-detail content) is pruned (`framealign._prune_weak_switches`, `EXCURSION_RATIO`). Alignment method string `framealign-v2.1`. Needs monolith baseline 0.22.4.
 

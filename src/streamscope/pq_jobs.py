@@ -114,6 +114,48 @@ def _anchors(value: Any) -> list[dict[str, int]]:
     return sorted(result, key=lambda a: a["output_frame"])
 
 
+MAX_EXCLUDE_REGIONS = 4
+MAX_EXCLUDE_AREA = 0.25   # of the reference picture, all rectangles together
+MAX_PIXELS = 16384        # sanity bound when the frame size is not known
+
+
+def exclude_regions(value: Any, width: int | None = None, height: int | None = None) -> list[dict[str, int]]:
+    """Areas of the reference picture left out of scoring (cycle 35): [{x, y, w, h}] in reference pixels, whole numbers.
+
+    With the reference frame size known, each rectangle must lie inside it and together they may cover at most 25 %."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_EXCLUDE_REGIONS:
+        raise ValueError(f"exclude_regions must be a list of up to {MAX_EXCLUDE_REGIONS} rectangles {{x, y, w, h}}")
+    known = type(width) is int and type(height) is int and width > 0 and height > 0
+    result, area = [], 0
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("each excluded region needs x, y, w and h")
+        rect = {key: item.get(key) for key in ("x", "y", "w", "h")}
+        if any(type(v) is not int for v in rect.values()):
+            raise ValueError("excluded region x, y, w and h must be whole numbers of reference pixels")
+        if rect["x"] < 0 or rect["y"] < 0 or rect["w"] < 2 or rect["h"] < 2:
+            raise ValueError("an excluded region needs x and y >= 0 and a width and height of at least 2 pixels")
+        if rect["x"] + rect["w"] > (width if known else MAX_PIXELS) or rect["y"] + rect["h"] > (height if known else MAX_PIXELS):
+            raise ValueError("an excluded region lies outside the reference picture" +
+                             (f" ({width}x{height})" if known else ""))
+        area += rect["w"] * rect["h"]
+        result.append(rect)
+    if known and area > MAX_EXCLUDE_AREA * width * height:
+        raise ValueError(f"the excluded regions cover more than {int(MAX_EXCLUDE_AREA * 100)} % of the picture")
+    return sorted(result, key=lambda r: (r["y"], r["x"]))
+
+
+def _frame_size(manager: Any, side: dict[str, Any]) -> tuple[int | None, int | None]:
+    """Picture size of the chosen video stream (None, None when the probe has none: only basic checks then)."""
+    try:
+        stream = next(s for s in manager.probe(side["path"])["streams"] if s["index"] == side["stream"])
+        return int(stream["width"]), int(stream["height"])
+    except Exception:
+        return None, None
+
+
 # Comparison sets (cycle 20 D8). Per-side metadata snapshots (D9) are cleaned in _side (clean_meta_snapshot).
 JOB_ID_RE = re.compile(r"[0-9]{10}-[0-9a-f]{8}")
 MAX_BATCH_NAME = 120
@@ -167,6 +209,10 @@ def _summary_line(result: dict[str, Any]) -> dict[str, Any]:
         "output_format": f"{output['width']}x{output['height']}{'i' if output['interlaced'] else 'p'} "
                          f"{output['rate'] / (2 if output['interlaced'] else 1):.3f} fps {output['codec']}",
     }
+    if result.get("overlay_regions"):
+        line["overlay_regions"] = len(result["overlay_regions"])
+    if result.get("excluded_regions"):
+        line["excluded_regions"] = len(result["excluded_regions"])
     if output.get("selection"):
         line["service"] = mpts.label(output["selection"])
     return line
@@ -423,6 +469,7 @@ class PqJobs:
         if type(convert) is not bool:
             raise ValueError("allow_rate_conversion must be true or false")
         anchors = _anchors(data.get("anchors"))
+        excluded = exclude_regions(data.get("exclude_regions"), *_frame_size(self, reference))
         batch_name = clean_batch_name(data.get("batch_name"))
         batch = data.get("batch")
         if batch is not None and (not isinstance(batch, str) or not JOB_ID_RE.fullmatch(batch)):
@@ -440,6 +487,8 @@ class PqJobs:
                        "created": time.time(), "reference": reference, "output": output, "model": model,
                        "max_duration_s": duration, "manual_offset_s": offset, "extended": extended,
                        "allow_rate_conversion": convert, "anchors": anchors}
+                if excluded:
+                    job["exclude_regions"] = excluded
                 batch = batch or job["id"]
                 job.update(batch=batch, batch_name=batch_name)
                 self.jobs[job["id"]] = job
@@ -613,7 +662,8 @@ class PqJobs:
                   "max_duration_s": job["max_duration_s"], "manual_offset_s": job["manual_offset_s"],
                   "extended": job.get("extended", False),
                   "allow_rate_conversion": job.get("allow_rate_conversion", False),
-                  "anchors": job.get("anchors") or [], "cache_dir": str(self.cache_dir),
+                  "anchors": job.get("anchors") or [], "exclude_regions": job.get("exclude_regions") or [],
+                  "cache_dir": str(self.cache_dir),
                   "threads": self.threads, "work_dir": str(work),
                   "cache_job": {"holder": f"pq:{job['id']}", "pin_days": getattr(self, "cache_pin_days", 14),
                                 "reason": f"PQ comparison {job['id']}"}}

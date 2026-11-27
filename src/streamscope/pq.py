@@ -22,7 +22,7 @@ from typing import Any, Callable
 import numpy as np
 
 from . import framealign, media, mpts
-from .pq_jobs import MAX_SECONDS, MODELS, probe
+from .pq_jobs import MAX_SECONDS, MODELS, exclude_regions, probe
 
 METRICS = {"vmaf": "vmaf", "vmaf_neg": "vmaf_neg", "psnr_y": "psnr_y", "psnr_cb": "psnr_cb",
            "psnr_cr": "psnr_cr", "ssim": "float_ssim", "ms_ssim": "float_ms_ssim"}
@@ -92,6 +92,170 @@ def _filters(side: dict[str, Any], compare: dict[str, Any] | None) -> str:
     chain += [f"scale={compare['width']}:{compare['height']}:flags=bicubic:in_range={in_range}:out_range=limited",
               f"format={compare['pix_fmt']}", "setsar=1"]
     return ",".join(chain)
+
+
+# ---------------------------------------------------------------------------------------------- cycle 35
+# Fixed overlays (burned-in timecode, logo) that only one side has. docs/design/cycle35-vmaf-low-range.md 6.1, 6.2.
+OVERLAY_SAMPLES = 60       # aligned pairs inspected (evenly spread over the scored pictures)
+OVERLAY_MIN_SAMPLES = 8    # fewer pairs: no verdict
+OVERLAY_RATIO = 25.0       # a block is "far above" the picture's median block MSE at this multiple...
+OVERLAY_FLOOR = 16.0       # ...and above this MSE in 8-bit code values (RMS 4), so near-identical pairs stay quiet
+OVERLAY_PERSIST = 0.9      # of the sampled pictures
+OVERLAY_SHARE = 0.5        # the persistent blocks must hold this share of the total squared error
+OVERLAY_MIN_RECT_SHARE = 0.05
+OVERLAY_MAX_AREA = 0.25    # an area larger than this is not an overlay (and cannot be excluded)
+OVERLAY_MAX_REGIONS_FOUND = 4
+OVERLAY_PAD = 2            # compare pixels added around the refined rectangle
+
+
+def _plane_layout(width: int, height: int) -> list[tuple[int, int, int, int]]:
+    """(sample offset, plane width, plane height, subsampling) of the planes of a planar 4:2:0 picture."""
+    cw, ch = width // 2, height // 2
+    return [(0, width, height, 1), (width * height, cw, ch, 2), (width * height + cw * ch, cw, ch, 2)]
+
+
+def compare_rects(rects: list[dict[str, int]], ref: dict[str, Any], compare: dict[str, Any]) -> list[tuple[int, int, int, int]]:
+    """Reference-pixel rectangles as (x0, y0, x1, y1) in compare pixels: rounded outwards, even (4:2:0), clipped."""
+    sx, sy = compare["width"] / ref["width"], compare["height"] / ref["height"]
+    out = []
+    for r in rects:
+        x0 = max(0, int(r["x"] * sx) // 2 * 2)
+        y0 = max(0, int(r["y"] * sy) // 2 * 2)
+        x1 = min(compare["width"], -(-int(np.ceil((r["x"] + r["w"]) * sx)) // 2) * 2)
+        y1 = min(compare["height"], -(-int(np.ceil((r["y"] + r["h"]) * sy)) // 2) * 2)
+        if x1 > x0 and y1 > y0:
+            out.append((x0, y0, x1, y1))
+    return out
+
+
+def mask_output(output: bytes, reference: bytes, rects: list[tuple[int, int, int, int]], width: int, height: int,
+                bytes_per_sample: int) -> bytes:
+    """The output picture with `rects` copied from the reference picture (all planes): the area is identical on both
+    sides, so it adds no error and no bias towards a perfect score beyond the identical-area effect on the features."""
+    if not rects:
+        return output
+    buffer = bytearray(output)
+    for x0, y0, x1, y1 in rects:
+        for offset, plane_w, _plane_h, div in _plane_layout(width, height):
+            for row in range(y0 // div, y1 // div):
+                start = (offset + row * plane_w + x0 // div) * bytes_per_sample
+                end = (offset + row * plane_w + x1 // div) * bytes_per_sample
+                buffer[start:end] = reference[start:end]
+    return bytes(buffer)
+
+
+class OverlayProbe:
+    """Finds fixed areas where the output differs strongly from the reference on (almost) every picture.
+
+    Fed with raw aligned compare-size pairs (luma only is read). A block (picture height / 18) is persistent when its
+    mean squared error is far above the picture's median block error in at least 90 % of the sampled pairs; the
+    persistent blocks must hold most of the total squared error. Rectangles are refined to pixels from the summed
+    error map. Reads the frames only: it cannot change a score."""
+
+    def __init__(self, width: int, height: int, bytes_per_sample: int) -> None:
+        self.width, self.height, self.bps = width, height, bytes_per_sample
+        self.block = max(8, int(round(height / 18)))
+        self.rows, self.cols = height // self.block, width // self.block
+        self.dtype = np.dtype("<u2") if bytes_per_sample == 2 else np.dtype("u1")
+        self.scale = 0.25 if bytes_per_sample == 2 else 1.0   # squared errors in 8-bit code values
+        self.sse = np.zeros((height, width), np.float32)
+        self.block_mse: list[np.ndarray] = []
+
+    def add(self, reference: bytes, output: bytes) -> None:
+        count = self.width * self.height
+        a = np.frombuffer(reference, self.dtype, count).reshape(self.height, self.width).astype(np.float32)
+        b = np.frombuffer(output, self.dtype, count).reshape(self.height, self.width).astype(np.float32)
+        diff = (a - b) * self.scale
+        diff *= diff
+        self.sse += diff
+        used = diff[:self.rows * self.block, :self.cols * self.block]
+        self.block_mse.append(used.reshape(self.rows, self.block, self.cols, self.block).mean(axis=(1, 3)))
+
+    @staticmethod
+    def _components(mask: np.ndarray) -> list[list[tuple[int, int]]]:
+        seen, found = np.zeros_like(mask, bool), []
+        for r0, c0 in zip(*np.nonzero(mask)):
+            if seen[r0, c0]:
+                continue
+            stack, cells = [(int(r0), int(c0))], []
+            seen[r0, c0] = True
+            while stack:
+                r, c = stack.pop()
+                cells.append((r, c))
+                for nr, nc in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)):
+                    if 0 <= nr < mask.shape[0] and 0 <= nc < mask.shape[1] and mask[nr, nc] and not seen[nr, nc]:
+                        seen[nr, nc] = True
+                        stack.append((nr, nc))
+            found.append(cells)
+        return found
+
+    def _span(self, profile: np.ndarray, floor: float) -> tuple[int, int] | None:
+        hot = np.nonzero(profile > max(0.02 * float(profile.max()), floor))[0]
+        return (int(hot[0]), int(hot[-1]) + 1) if len(hot) else None
+
+    def regions(self) -> list[dict[str, Any]]:
+        """[{x, y, w, h, share_of_error, coverage_pct, area_pct, samples}] in compare pixels, strongest first."""
+        n = len(self.block_mse)
+        total = float(self.sse.sum())
+        if n < OVERLAY_MIN_SAMPLES or total <= 0 or not self.rows or not self.cols:
+            return []
+        mse = np.stack(self.block_mse)
+        median = np.median(mse.reshape(n, -1), axis=1)
+        far = mse > np.maximum(OVERLAY_RATIO * median, OVERLAY_FLOOR)[:, None, None]
+        persistence = far.mean(axis=0)
+        persistent = persistence >= OVERLAY_PERSIST
+        if not persistent.any():
+            return []
+        bs = self.block
+        block_sse = self.sse[:self.rows * bs, :self.cols * bs].reshape(self.rows, bs, self.cols, bs).sum(axis=(1, 3))
+        if float(block_sse[persistent].sum()) / total < OVERLAY_SHARE:
+            return []
+        base = float(np.median(self.sse))   # typical per-pixel error summed over the samples
+        found = []
+        for cells in self._components(persistent):
+            rs, cs = [r for r, _ in cells], [c for _, c in cells]
+            y0, y1 = max(0, (min(rs) - 1) * bs), min(self.height, (max(rs) + 2) * bs)
+            x0, x1 = max(0, (min(cs) - 1) * bs), min(self.width, (max(cs) + 2) * bs)
+            window = self.sse[y0:y1, x0:x1]
+            rows = self._span(window.sum(axis=1), base * 4 * window.shape[1])
+            if rows is None:
+                continue
+            cols = self._span(window[rows[0]:rows[1]].sum(axis=0), base * 4 * (rows[1] - rows[0]))
+            if cols is None:
+                continue
+            ry0, ry1 = max(0, y0 + rows[0] - OVERLAY_PAD), min(self.height, y0 + rows[1] + OVERLAY_PAD)
+            rx0, rx1 = max(0, x0 + cols[0] - OVERLAY_PAD), min(self.width, x0 + cols[1] + OVERLAY_PAD)
+            share = float(self.sse[ry0:ry1, rx0:rx1].sum()) / total
+            if share < OVERLAY_MIN_RECT_SHARE:
+                continue
+            found.append({"x": rx0, "y": ry0, "w": rx1 - rx0, "h": ry1 - ry0, "share_of_error": share,
+                          "coverage_pct": float(np.mean([persistence[r, c] for r, c in cells])) * 100,
+                          "area_pct": (rx1 - rx0) * (ry1 - ry0) * 100 / (self.width * self.height), "samples": n})
+        found.sort(key=lambda item: -item["share_of_error"])
+        found = found[:OVERLAY_MAX_REGIONS_FOUND]
+        if sum(item["area_pct"] for item in found) > OVERLAY_MAX_AREA * 100:
+            return []
+        return found
+
+
+
+def overlay_regions(found: list[dict[str, Any]], ref: dict[str, Any], compare: dict[str, Any]) -> list[dict[str, Any]]:
+    """Detected rectangles in reference pixel coordinates (rounded outwards), numbers rounded for the result file."""
+    sx, sy = ref["width"] / compare["width"], ref["height"] / compare["height"]
+    result = []
+    for item in found:
+        x0, y0 = int(np.floor(item["x"] * sx)), int(np.floor(item["y"] * sy))
+        x1 = min(ref["width"], int(np.ceil((item["x"] + item["w"]) * sx)))
+        y1 = min(ref["height"], int(np.ceil((item["y"] + item["h"]) * sy)))
+        result.append({"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0,
+                       "share_of_error": round(item["share_of_error"], 4),
+                       "coverage_pct": round(item["coverage_pct"], 1),
+                       "area_pct": round(item["area_pct"], 2), "samples": item["samples"]})
+    return result
+
+
+def _region_text(r: dict[str, Any]) -> str:
+    return f"x={r['x']}, y={r['y']}, {r['w']}x{r['h']}"
 
 
 def _decoder(side: dict[str, Any], compare: dict[str, Any] | None, loglevel: str = "error") -> list[str]:
@@ -167,7 +331,9 @@ def _vmaf_filter(model: dict[str, Any], threads: int, log: Path, extended: bool 
 
 def measure(ref: dict[str, Any], dis: dict[str, Any], pairs: list[tuple[int, int]], compare: dict[str, Any],
             model: dict[str, Any], threads: int, work: Path, progress: Callable[[float], None],
-            extended: bool = False, report: Callable[[str, int, int], None] | None = None) -> dict[str, list]:
+            extended: bool = False, report: Callable[[str, int, int], None] | None = None,
+            exclude: list[tuple[int, int, int, int]] | None = None,
+            overlay: OverlayProbe | None = None) -> dict[str, list]:
     """Decode both sides at the comparison size and stream the aligned pairs into libvmaf through FIFOs."""
     width, height, pix = compare["width"], compare["height"], compare["pix_fmt"]
     frame_bytes = width * height * 3 // 2 * (2 if pix.endswith("le") else 1)
@@ -223,6 +389,9 @@ def measure(ref: dict[str, Any], dis: dict[str, Any], pairs: list[tuple[int, int
             raise ValueError(f"the {name} decoder ended early, so pictures would be mis-paired. {tail(name)}")
         return data
 
+    bps = 2 if pix.endswith("le") else 1
+    sample_at = (set(int(i) for i in np.linspace(0, len(pairs) - 1, min(len(pairs), OVERLAY_SAMPLES)))
+                 if overlay and pairs else set())
     cache: OrderedDict[int, bytes] = OrderedDict()
     limit = max(4, REF_BUFFER_BYTES // frame_bytes)
     ref_read = dis_read = -1
@@ -238,7 +407,10 @@ def measure(ref: dict[str, Any], dis: dict[str, Any], pairs: list[tuple[int, int
                 ref_read += 1
                 while len(cache) > limit:
                     cache.popitem(last=False)
-            put("output", dis_frame)
+            scored = mask_output(dis_frame, cache[ref_index], exclude, width, height, bps) if exclude else dis_frame
+            if number in sample_at:
+                overlay.add(cache[ref_index], scored)
+            put("output", scored)
             put("reference", cache[ref_index])
             now = time.monotonic()
             if number == 0 or now - last_report >= PROGRESS_INTERVAL_S:  # cycle 28 D: by time, not every 25 pairs
@@ -372,6 +544,8 @@ def run(params: dict[str, Any], progress: Callable[[float], None]) -> dict[str, 
     ref = _side({**params["reference"], "max_seconds": MAX_SECONDS}, "reference")
     dis = _side({**params["output"], "max_seconds": params.get("max_duration_s", MAX_SECONDS)}, "output")
     compare, warnings = compare_settings(ref, dis, model)
+    excluded = exclude_regions(params.get("exclude_regions"), ref["width"], ref["height"])
+    masks = compare_rects(excluded, ref, compare)
     cache_dir = Path(params["cache_dir"]) if params.get("cache_dir") else None
     # cycle 28 B: the worker's progress callable may carry .detail(stage, done, total); plain callables still work
     detail = getattr(progress, "detail", None) or (lambda stage, done, total: None)
@@ -423,9 +597,20 @@ def run(params: dict[str, Any], progress: Callable[[float], None]) -> dict[str, 
         warnings.append(f"{alignment['low_pairs']} picture pair(s) match with low confidence (similarity < 0.8); "
                         "they are scored and marked in the chart")
     detail("score", 0, len(kept))
+    probe_overlay = OverlayProbe(compare["width"], compare["height"], 2 if compare["pix_fmt"].endswith("le") else 1)
     with tempfile.TemporaryDirectory(dir=params.get("work_dir")) as work:
         scores = measure(ref, dis, kept, compare, model, threads, Path(work), lambda v: progress(.45 + v * .55),
-                         extended, detail if getattr(progress, "detail", None) else None)
+                         extended, detail if getattr(progress, "detail", None) else None, masks, probe_overlay)
+    overlays = overlay_regions(probe_overlay.regions(), ref, compare)
+    for item in overlays:
+        warnings.append(f"A fixed overlay was found in the output at {_region_text(item)} (reference pixels): it differs "
+                        f"strongly from the reference on {item['coverage_pct']:.0f} % of the sampled pictures and holds "
+                        f"{item['share_of_error'] * 100:.0f} % of the picture error (for example a burned-in timecode, logo "
+                        "or watermark). It is scored as delivered; re-run without this area to score the encode alone.")
+    if excluded:
+        warnings.append("Scores exclude the area " + "; ".join(_region_text(r) for r in excluded) + " (reference pixels): "
+                        "the output picture there is replaced by the reference picture before scoring, so it adds no error. "
+                        "Scores are not comparable with comparisons that include the area.")
     # Monotonic timelines (PTS resets rebased), absolute pts_time and field numbers per pair.
     dis_times = dis["times"] - dis["times"][0]
     ref_times = ref["times"] - ref["times"][0]
@@ -470,6 +655,8 @@ def run(params: dict[str, Any], progress: Callable[[float], None]) -> dict[str, 
         "compare": {**compare, "frames": len(kept), "threads": threads, "extended": extended,
                     "vmaf_filter": _vmaf_filter(model, threads, Path("libvmaf.json"), extended)},
         "alignment": alignment, "warnings": warnings,
+        **({"overlay_regions": overlays} if overlays else {}),
+        **({"excluded_regions": excluded, "compare_excluded": [{"x": a, "y": b, "w": c - a, "h": d - b} for a, b, c, d in masks]} if excluded else {}),
         "summary": {name: summary(values, harmonic=name.startswith("vmaf")) for name, values in scores.items()},
         "frames": frames,
     }

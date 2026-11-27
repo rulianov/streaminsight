@@ -5495,6 +5495,8 @@ class FrameStage {
     this.wrap = root.querySelector('.stage-wrap');
     this.msg = root.querySelector('.stage-msg');
     this.mode = 'split';
+    this.rects = []; // [{x, y, w, h, kind}] outlines in picture pixels (cycle 35: overlay found / area excluded)
+    this.rectsWidth = 0; // picture width the rectangles are given for (0: the canvas size)
     this.split = 0.5;
     this.opacity = 0.5;
     this.gain = 4;
@@ -5600,8 +5602,24 @@ class FrameStage {
       this.divider(half, H);
     }
     x.restore();
+    this.outlines(mode === 'sbs' ? W : cw, H, mode === 'sbs');
     this.fit();
     return true;
+  }
+  outlines(W, H, twice) {
+    if (!this.rects.length) return;
+    const x = this.ctx,
+      k = W / (this.rectsWidth || W),
+      lw = Math.max(2, W / 640);
+    x.save();
+    x.lineWidth = lw;
+    x.setLineDash([lw * 4, lw * 3]);
+    for (const r of this.rects)
+      for (const dx of twice ? [0, W] : [0]) {
+        x.strokeStyle = r.kind === 'excluded' ? '#9fb4c8' : '#f0b35a';
+        x.strokeRect(dx + r.x * k - lw / 2, r.y * k - lw / 2, r.w * k + lw, r.h * k + lw);
+      }
+    x.restore();
   }
   divider(xpos, H) {
     const x = this.ctx;
@@ -10123,7 +10141,7 @@ function renderPqSets() {
             const delta = j.status === 'complete' && s.best != null && sm.vmaf != null ? (s.best - sm.vmaf < 0.005 ? (s.done.length > 1 ? '<span class="chip-status chip-ok">best</span>' : '') : `−${fmtNum(s.best - sm.vmaf, 2)}`) : '';
             const status =
               j.status === 'complete'
-                ? `complete${sm.events ? ` · <span class="pq-warn">${sm.events} sync event${sm.events === 1 ? '' : 's'}</span>` : ''}${sm.warnings ? ` · <span class="pq-warn">${sm.warnings} warning${sm.warnings === 1 ? '' : 's'}</span>` : ''}`
+                ? `complete${sm.events ? ` · <span class="pq-warn">${sm.events} sync event${sm.events === 1 ? '' : 's'}</span>` : ''}${sm.warnings ? ` · <span class="pq-warn">${sm.warnings} warning${sm.warnings === 1 ? '' : 's'}</span>` : ''}${sm.overlay_regions ? ' · <span class="pq-warn" title="A fixed overlay was found in the encode">overlay</span>' : ''}${sm.excluded_regions ? ' · <span title="Scores exclude an area of the picture">area excluded</span>' : ''}`
                 : j.status === 'running'
                   ? `<div class="pq-run" data-progress="${esc(j.id)}"><span class="pq-bar" role="progressbar" aria-label="Progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(j.progress * 100)}"><i style="width:${Math.round(j.progress * 100)}%"></i></span><span class="pq-run-text">${pqRunText(j)}</span></div>`
                   : j.status === 'queued'
@@ -10217,7 +10235,7 @@ function pqPickedButtons() {
 function pqSetOf(key) {
   return pqSets().find((s) => s.key === key);
 }
-async function pqRerun(job) {
+function pqJobBody(job, exclude = job.exclude_regions) {
   const side = (x) => ({path: x.path, stream: x.stream, scan: x.scan, ...(x.meta ? {meta: x.meta} : {}),
     ...(x.selection ? {selection: x.selection, ...(x.selection.service_id != null ? {program: x.selection.service_id} : {}),
       ...(x.selection.video_pid != null ? {video_pid: x.selection.video_pid} : {}), ...(x.selection.audio_pid != null ? {audio_pid: x.selection.audio_pid} : {})} : {})});
@@ -10225,10 +10243,21 @@ async function pqRerun(job) {
   if (job.manual_offset_s != null) body.manual_offset_s = job.manual_offset_s;
   if (job.allow_rate_conversion) body.allow_rate_conversion = true;
   if (job.anchors?.length) body.anchors = job.anchors;
+  if (exclude?.length) body.exclude_regions = exclude.map(({x, y, w, h}) => ({x, y, w, h}));
+  return body;
+}
+async function pqRerun(job) {
+  const body = pqJobBody(job);
   if (job.batch) body.batch = job.batch;
   else body.batch_name = job.batch_name || '';
   await api('/api/pq/jobs', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   await api(`/api/pq/jobs/${encodeURIComponent(job.id)}`, {method: 'DELETE'});
+}
+/* Cycle 35: the same comparison again with other excluded areas, as a new set; the first result stays for comparison. */
+async function pqRerunExcluding(job, regions) {
+  const body = pqJobBody(job, regions);
+  body.batch_name = `${pqSideName(job.output)}: ${regions.length ? 'without ' + regions.map(pqRect).join(' and ') : 'whole picture'}`.slice(0, 120);
+  await api('/api/pq/jobs', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
 }
 function pqAppend(s) {
   const j = s.first,
@@ -10387,6 +10416,52 @@ function pqBitrate(row) {
 }
 const pqRate = (bps) => (bps == null ? '—' : bps >= 1e6 ? fmtNum(bps / 1e6, bps >= 1e7 ? 1 : 2) + ' Mb/s' : Math.round(bps / 1e3) + ' kb/s');
 const pqRowName = (row) => pqSideName(row.job?.output || row.r.output);
+const pqRect = (r) => `${r.x},${r.y},${r.w}×${r.h}`;
+/* Cycle 35 (docs/design/cycle35-vmaf-low-range.md 6.1, 6.2): a fixed area where the encode differs from the reference on
+   every picture (burned-in timecode, logo) is warned about; the user may score again without it. Default stays "as delivered". */
+function pqOverlayNotice(row) {
+  const {r} = row,
+    found = r.overlay_regions || [],
+    excluded = r.excluded_regions || [],
+    name = esc(pqRowName(row)),
+    can = !!row.job && excluded.length < 4;
+  if (!found.length && !excluded.length) return '';
+  return `<div class="pq-overlay" data-job="${esc(row.id)}" role="group" aria-label="Fixed overlay in ${name}">
+${found.map((o, i) => `<div class="pq-overlay-warn"><p><span class="pq-overlay-tag">overlay</span> <b>A fixed overlay was found in the output at x=${o.x}, y=${o.y}, ${o.w}×${o.h}</b> (${name}). It differs from the reference on ${fmtNum(o.coverage_pct, 0)} % of the sampled pictures and holds ${fmtNum(o.share_of_error * 100, 0)} % of the picture error, for example a burned-in timecode, logo or watermark. The scores count it, because it is in what was delivered. If it is not what you want to judge, score the encode without that area.</p>
+<p class="pq-overlay-acts"><button type="button" data-ovl="exclude" data-i="${i}"${can ? '' : ' disabled'}>Re-run without this area</button><button type="button" data-ovl="show" aria-pressed="${PqViewer.outlines}">${PqViewer.outlines ? 'Hide outline on frame' : 'Show on frame'}</button></p></div>`).join('')}
+${excluded.length ? `<p class="pq-overlay-excl">Scores exclude ${excluded.length === 1 ? 'this area' : 'these areas'} (reference pixels; the encode is replaced by the reference there): ${excluded.map((o, i) => `<span class="chip-status pq-excl-chip">Excluded: ${esc(pqRect(o))} <button type="button" data-ovl="remove" data-i="${i}" aria-label="Remove excluded area ${esc(pqRect(o))} and run again"${row.job ? '' : ' disabled'}>×</button></span>`).join(' ')} <small class="muted-text">Not comparable with scores that include the area.</small></p>` : ''}
+</div>`;
+}
+async function pqOverlayAction(button) {
+  const row = PQ.rows.find((x) => x.id === button.closest('[data-job]').dataset.job),
+    i = +button.dataset.i,
+    act = button.dataset.ovl,
+    r = row.r;
+  try {
+    if (act === 'show') {
+      PqViewer.outlines = !PqViewer.outlines;
+      if (PqViewer.outlines) {
+        PqViewer.id = row.id;
+        $('#pqv-output').value = row.id;
+        if (PqViewer.i == null) PqViewer.select(row.id, Math.floor(r.frames.t.length / 2));
+        $('#pq-viewer').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+      }
+      PqViewer.render();
+      $$('#pq-details [data-ovl="show"]').forEach((b) => {
+        b.textContent = PqViewer.outlines ? 'Hide outline on frame' : 'Show on frame';
+        b.setAttribute('aria-pressed', String(PqViewer.outlines));
+      });
+      return;
+    }
+    const kept = (r.excluded_regions || []).filter((_, k) => act !== 'remove' || k !== i),
+      regions = act === 'exclude' ? [...kept, r.overlay_regions[i]] : kept;
+    await pqRerunExcluding(row.job, regions.map(({x, y, w, h}) => ({x, y, w, h})));
+    toast(act === 'exclude' ? 'Comparison queued without that area' : 'Comparison queued with the area included');
+    await loadPqJobs();
+  } catch (x) {
+    toast(x.message);
+  }
+}
 function renderPqResults() {
   const rows = PQ.rows,
     first = rows[0].r,
@@ -10407,7 +10482,7 @@ function renderPqResults() {
   $('#pq-result-note').textContent = `${rows.length} encode${rows.length === 1 ? '' : 's'} · reference ${refs.length === 1 ? pqSideName(rows[0].job?.reference || first.reference) : `${refs.length} different references`} · ${models.length === 1 ? first.model_label : 'different viewing models: scores are not comparable'} · compared at ${first.compare.width}×${first.compare.height} ${first.compare.bit_depth}-bit`;
   $('#pq-legend').innerHTML = rows.map((row) => `<label title="${esc(row.r.output.name)}"><i${swatch(row.color)}></i>${esc(pqRowName(row))}</label>`).join('');
   const best = Math.max(...rows.map(({r}) => r.summary.vmaf.mean));
-  $('#pq-details').innerHTML = `<div class="table-wrap"><table class="pq-summary"><thead><tr><th class="num">#</th><th>Encode</th><th>Format</th><th class="num" title="File size × 8 / duration">Bitrate</th><th class="num">Pictures</th><th class="num">VMAF mean</th><th class="num" title="Distance to the best mean VMAF">Δ best</th><th class="num">Harmonic</th><th class="num">1%</th><th class="num">5%</th><th class="num">Min</th><th class="num">VMAF NEG</th><th class="num">PSNR Y / Cb / Cr</th><th class="num">SSIM</th><th class="num">MS-SSIM</th><th class="num">Offset</th></tr></thead><tbody>${rows
+  $('#pq-details').innerHTML = `${rows.map(pqOverlayNotice).join('')}<div class="table-wrap"><table class="pq-summary"><thead><tr><th class="num">#</th><th>Encode</th><th>Format</th><th class="num" title="File size × 8 / duration">Bitrate</th><th class="num">Pictures</th><th class="num">VMAF mean</th><th class="num" title="Distance to the best mean VMAF">Δ best</th><th class="num">Harmonic</th><th class="num">1%</th><th class="num">5%</th><th class="num">Min</th><th class="num">VMAF NEG</th><th class="num">PSNR Y / Cb / Cr</th><th class="num">SSIM</th><th class="num">MS-SSIM</th><th class="num">Offset</th></tr></thead><tbody>${rows
     .map((row, i) => {
       const {r, color} = row,
         s = r.summary,
@@ -10432,6 +10507,7 @@ ${r.warnings.map((w) => `<p class="pq-warn">⚠ ${esc(w)}</p>`).join('')}
 <p class="pq-detail-actions"><button type="button" data-csv="${esc(row.id)}">Download CSV</button>${pqTsOk(r.output.path) ? `<button type="button" data-ts="${esc(r.output.path)}">Transport analysis</button>` : `<button type="button" disabled title="${esc(pqTsReason(r.output.path))}">Transport analysis</button>`}</p></details>`;
     })
     .join('')}`;
+  $$('#pq-details [data-ovl]').forEach((b) => (b.onclick = () => pqOverlayAction(b)));
   $$('#pq-details [data-csv]').forEach((b) => (b.onclick = () => (location.href = `/api/pq/jobs/${encodeURIComponent(b.dataset.csv)}/csv`)));
   $$('#pq-details [data-ts]').forEach((b) => (b.onclick = () => pqTransport(b.dataset.ts)));
   PqViewer.sync();
@@ -10993,7 +11069,12 @@ const PqViewer = {
     };
     next();
   },
+  outlines: true, // outline the overlay found and the excluded areas on the frame (cycle 35)
   render() {
+    const result = this.row()?.r;
+    this.stage.rects = this.outlines && result ? [...(result.overlay_regions || []).map((o) => ({...o, kind: 'found'})),
+      ...(result.excluded_regions || []).map((o) => ({...o, kind: 'excluded'}))] : [];
+    this.stage.rectsWidth = result?.reference?.width || 0;
     const drawn = this.stage.draw(this.images.a, this.images.b);
     if (!drawn && this.i == null) this.stage.message('No pair selected yet');
     this.renderBadges();

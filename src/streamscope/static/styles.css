@@ -3836,6 +3836,45 @@ button.link {
 .pq-warn {
   color: var(--warn-ink);
 }
+/* cycle 35: fixed overlay found in the encode / areas excluded from the scores */
+.pq-overlay {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+  color: var(--warn-ink);
+  padding: 8px 12px;
+  margin: 0 0 12px;
+}
+.pq-overlay p {
+  margin: 4px 0;
+  line-height: 1.5;
+}
+.pq-overlay-tag {
+  font: 700 11px var(--mono);
+  text-transform: uppercase;
+  border: 1px solid var(--warn-border);
+  border-radius: 3px;
+  padding: 1px 6px;
+  color: var(--warn-ink2);
+}
+.pq-overlay-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pq-excl-chip {
+  color: var(--warn-ink);
+  border: 1px solid var(--warn-border);
+  white-space: nowrap;
+}
+.pq-excl-chip button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 0 2px;
+  cursor: pointer;
+}
 .pq-dot {
   display: inline-block;
   width: 10px;

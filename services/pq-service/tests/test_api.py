@@ -21,6 +21,9 @@ from .fakes import RESULT, fake_probe
 from .helpers import job_doc, make_store, store_kinds
 
 
+EXCLUDE_RECT = {"x": 100, "y": 200, "w": 120, "h": 40}
+
+
 class ApiBase:
     kind = ""
 
@@ -404,6 +407,35 @@ class ApiBase:
                             ({}, "old is required")):
             self.assertEqual(self.j("POST", "/v1/relocate", body)[:2], (400, {"error": error}))
         self.assertEqual(self.j("POST", "/v1/relocate/check", {})[:2], (400, {"error": "path is required"}))
+
+
+    # cycle 35: optional exclude_regions (rectangles in reference pixels; the fake stream is 480x270)
+    def test_exclude_regions_old_clients_unchanged(self):
+        status, docs, _ = self.post_jobs()
+        self.assertEqual(status, 202)
+        self.assertNotIn("exclude_regions", docs[0])
+
+    def test_exclude_regions_field_stored_listed_and_cleaned(self):
+        status, docs, _ = self.post_jobs(exclude_regions=[{**EXCLUDE_RECT, "junk": 1}])
+        self.assertEqual(status, 202)
+        self.assertEqual(docs[0]["exclude_regions"], [EXCLUDE_RECT])
+        self.assertEqual(self.j("GET", f"/api/pq/jobs/{docs[0]['id']}")[1]["exclude_regions"], [EXCLUDE_RECT])
+        self.assertEqual(self.j("GET", "/api/pq/jobs")[1][0]["exclude_regions"], [EXCLUDE_RECT])
+
+    def test_exclude_regions_claimed_job_keeps_the_field_for_the_worker(self):
+        _, docs, _ = self.post_jobs(exclude_regions=[EXCLUDE_RECT])
+        claimed = self.store.claim("pod-x")
+        self.assertEqual(claimed["exclude_regions"], [EXCLUDE_RECT])
+
+    def test_exclude_regions_validation_errors(self):
+        for value, text in [([{"x": 400, "y": 0, "w": 200, "h": 10}], "outside the reference picture (480x270)"),
+                            ([{"x": 0, "y": 0, "w": 480, "h": 100}], "more than 25 %"),
+                            ([{"x": 1.5, "y": 0, "w": 20, "h": 20}], "whole numbers"),
+                            ("x", "up to 4")]:
+            with self.subTest(value=value):
+                status, body, _ = self.post_jobs(exclude_regions=value)
+                self.assertEqual(status, 400)
+                self.assertIn(text, body["error"])
 
 
 for _kind in store_kinds():

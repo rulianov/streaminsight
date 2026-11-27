@@ -65,7 +65,7 @@ class Wiring(unittest.TestCase):
         self.assertIn("path: item.path, stream: item.stream, scan: item.scan, meta: pqSnapshot(item.path)", body)
 
     def test_rerun_echoes_the_selection(self):
-        rerun = JS[JS.index("async function pqRerun(job) {"):JS.index("function pqAppend(s) {")]
+        rerun = JS[JS.index("function pqJobBody(job"):JS.index("function pqAppend(s) {")]
         for key in ("selection: x.selection", "program: x.selection.service_id", "video_pid: x.selection.video_pid"):
             self.assertIn(key, rerun)
 
