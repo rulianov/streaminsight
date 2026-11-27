@@ -38,7 +38,7 @@ persistence:
   accessMode: ReadWriteOnce
   mountPath: /var/lib/streamscope
 
-# --- Media volume ("Step A" of cycle 5, docs/cycle5-media-catalog.md 4.3) ---------------------------------------------------
+# --- Media volume ("Step A" of cycle 5, docs/design/cycle5-media-catalog.md 4.3) ---------------------------------------------------
 # Default OFF: nothing changes until it is run. With media.claimName set (to `si-media`, created by
 # deploy/media-catalog/storage/si-media.yaml, whose init Job must have completed first), each entry of media.subPaths is mounted from that
 # NFS RWX PVC over the SAME absolute path inside the data mount (<persistence.mountPath>/<subPath>), so every `path` string, capture_meta
@@ -105,5 +105,5 @@ route:
 
 # Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
 # Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
-# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+# node-level credentials, or mirrored images). See docs/install-guide-k8s.md section 4.1.
 imagePullSecrets: []

@@ -134,7 +134,7 @@ def scatter(bus: Bus, group_id: str, op: str, args: dict[str, Any] | None = None
 class NatsBus:
     """nats-py behind a synchronous call: the HTTP handlers are threads.
 
-    1.1.0 (finding F-G1, docs/cycle12-probe-worker.md section 7): a client that is not connected (closed, reconnecting, nothing reachable
+    1.1.0 (finding F-G1, docs/design/cycle12-probe-worker.md section 7): a client that is not connected (closed, reconnecting, nothing reachable
     yet) answers BusUnavailable at once instead of buffering the request until its timeout, and a request that timed out is followed by
     one PING/PONG round trip (`flush(1 s)`): if that fails the bus is down (503), otherwise the probe is slow (400 timeout).
     The connection is made, and retried every second, in the background (nats-py raises when the server is unreachable at start), and `ping_interval=10` / `max_outstanding_pings=2` mark a

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two analysis detail documents (docs/cycle6-ts-analysis.md 7.4).
+"""Compare two analysis detail documents (docs/design/cycle6-ts-analysis.md 7.4).
 usage: report_cmp.py A.json B.json [--ignore PATH]... [--roundtrip]
 PATH is slash separated with * for every list element, e.g. result/alarms/*/timestamp. Volatile fields (always ignored):
   id, ts, result/alarms/*/timestamp, result/scte35/*/timestamp.

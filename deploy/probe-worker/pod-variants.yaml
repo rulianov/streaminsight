@@ -1,4 +1,4 @@
-# Patches applied by the renderer on top of pod-template.yaml (docs/cycle12-probe-worker.md sections 5, 6.1, 9.2). Placeholders as in the template.
+# Patches applied by the renderer on top of pod-template.yaml (docs/design/cycle12-probe-worker.md sections 5, 6.1, 9.2). Placeholders as in the template.
 #
 # multicast-host: `udp://` / `rtp://` with a Class D host. hostNetwork so the pod joins the group on the node's media NIC (bond0);
 #   NO containerPort (with hostNetwork it would become a hostPort and the scheduler's NodePorts filter would refuse a second pod on the same

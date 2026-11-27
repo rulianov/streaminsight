@@ -1,5 +1,5 @@
 """Cycle 11 chart checks that need no cluster: `helm lint`, `helm template` renderings and the route / RBAC / security invariants of
-docs/cycle11-source-registry.md sections 7 and 9.
+docs/design/cycle11-source-registry.md sections 7 and 9.
 
     python -m unittest tests.cycle11.test_charts        (from the repository root; needs helm and PyYAML)
 """

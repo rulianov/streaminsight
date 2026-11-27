@@ -1,7 +1,7 @@
 """Everything that talks HTTP to other services: legacy-core (importer, metadata write-through, delete delegation), the
 gateway's /api/analyze and the in-use checkers. Plain http.client, one short connection per call.
 
-Bridge until cycle 12 (docs/cycle5-media-catalog.md 2.4): the catalog never reads legacy-core's SQLite; it polls legacy's own
+Bridge until cycle 12 (docs/design/cycle5-media-catalog.md 2.4): the catalog never reads legacy-core's SQLite; it polls legacy's own
 GET /api/files and writes its own metadata changes through to POST /api/capture/meta (best effort, retried 1/5/30 s).
 1.2.0 (cycle 20 W1c): legacy-core >= 0.16.0 lists the extended metadata (`role` in its `meta` objects, detected per importer
 run); then the importer copies the extended columns too and the write-through uses PUT /api/library/meta with every editable

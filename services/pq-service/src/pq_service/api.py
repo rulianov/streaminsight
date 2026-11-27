@@ -123,7 +123,7 @@ def make_handler(catalog: Catalog, store: Any, cfg: Config,
                     "Cache-Control": "no-store"})
             elif re.fullmatch(rf"/api/pq/jobs/{JOB_ID_PATH}", path):
                 self._json(catalog.get(path.rsplit("/", 1)[-1]))
-            # ---- cycle 20 W6: reports (docs/cycle20-w6-report-api.md)
+            # ---- cycle 20 W6: reports (docs/design/cycle20-w6-report-api.md)
             elif path == "/api/pq/reports/capabilities":
                 self._json(reports.capabilities())
             elif path == "/api/pq/report-templates":

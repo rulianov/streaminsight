@@ -1,5 +1,5 @@
-# Cycle 10, design: docs/cycle10-notification-service.md, notes: docs/cycle10-implementation.md. Install with `-n streaminsight-staging`.
-# PREREQUISITES (main session / deployer, docs/cycle10-shared-snippets.md): EVENTS subject si.v1.health.>, CNPG role `notify` + deploy/notification-service/db-init.sh,
+# Cycle 10, design: docs/design/cycle10-notification-service.md, notes: archive/cycles-0-25:docs/cycle10-implementation.md. Install with `-n streaminsight-staging`.
+# PREREQUISITES (main session / deployer, archive/cycles-0-25:docs/cycle10-shared-snippets.md): EVENTS subject si.v1.health.>, CNPG role `notify` + deploy/notification-service/db-init.sh,
 # NATS permissions, alarm-service publishRecorded=true, release legacy-bridge-events / legacy-bridge-status (cluster-test stage).
 image:
   # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/notification-service   (required)
@@ -111,5 +111,5 @@ import:
 
 # Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
 # Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
-# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+# node-level credentials, or mirrored images). See docs/install-guide-k8s.md section 4.1.
 imagePullSecrets: []

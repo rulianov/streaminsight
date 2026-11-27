@@ -2,7 +2,7 @@
 
 `last_seq` lives in PostgreSQL in the same transaction as the rows (applier.Applier), so the database is the only cursor: ordered consumers
 use AckPolicy.NONE, a restart resubscribes from last_seq + 1, and redelivery is harmless (seq <= last_seq is skipped, every insert is
-`ON CONFLICT DO NOTHING` or guarded). Design: docs/cycle9-metrics-service.md section 2.3.
+`ON CONFLICT DO NOTHING` or guarded). Design: docs/design/cycle9-metrics-service.md section 2.3.
 """
 from __future__ import annotations
 

@@ -3,7 +3,7 @@ info:
   title: probe-gateway
   version: 1.2.0
   description: >
-    Per-source commands of the monolith (legacy paths: same status codes, JSON bytes and error texts, docs/cycle11-source-registry.md section 1.2)
+    Per-source commands of the monolith (legacy paths: same status codes, JSON bytes and error texts, docs/design/cycle11-source-registry.md section 1.2)
     routed per LiveSource engine: `legacy` (default; all sources in cycle 11) is relayed verbatim from legacy-core, `probe` is answered over NATS
     (api/probe-cmd.schema.json). Responses carry X-Served-By: probe-gateway, X-SI-Pod and X-SI-Upstream: legacy-core | history | probe.
     /bitrates, /srt and /series are forwarded to PG_HISTORY_URL (legacy-core now, metrics-service after cycle 9). No authentication (plan 12.1).
@@ -29,7 +29,7 @@ paths:
         mode=record -> 202 (main member's recording state + `group`), anything else -> 201 {path, analysis_id, group} (one window snapshot
         per member). All or nothing: when any member fails, the others are stopped and deleted and the answer is 400
         `<input>: <error>; nothing was recorded`. A probe without the group verbs gives 400 `<input> runs an older probe that cannot record in a
-        group; update probe-worker`. Planner errors (docs/cycle30-multi-capture.md 6.3) are 400. Without `companions` nothing changes.
+        group; update probe-worker`. Planner errors (docs/design/cycle30-multi-capture.md 6.3) are 400. Without `companions` nothing changes.
   /api/capture/capabilities:
     get:
       summary: Group capture capabilities (cycle 30)

@@ -1,6 +1,6 @@
 """Pod-addressed control subject (1.1.0): `si.v1.probe.ctl.<pod_uid>.set_active`, core NATS request-reply.
 
-Why not a `cmd.<source_id>.set_active` verb (docs/cycle13-source-controller.md 10): command subjects are subscribed ONLY by the active pod and are
+Why not a `cmd.<source_id>.set_active` verb (docs/design/cycle13-source-controller.md 10): command subjects are subscribed ONLY by the active pod and are
 addressed by source, so they can neither reach an inactive new pod nor choose between the two pods of one source. The control subject is
 addressed by pod uid, subscribed by every pod from start, and published only by the source-controller. `api/probe-cmd.schema.json` (byte-equal
 to the probe-gateway copy) is deliberately untouched: the gateway never forwards this verb. Contract: `api/probe-ctl.schema.json`.

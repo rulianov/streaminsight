@@ -1,4 +1,4 @@
-# Pins for the image build (pip install -c constraints.txt). Same legacy-core freeze as media-batch and media-inspector (docs/cycle3-media-batch.md section 2.1; docs/cycle5-media-catalog.md 2.1).
+# Pins for the image build (pip install -c constraints.txt). Same legacy-core freeze as media-batch and media-inspector (docs/design/cycle3-media-batch.md section 2.1; docs/design/cycle5-media-catalog.md 2.1).
 #
 # Everything below equals the pip freeze of the deployed legacy-core image
 # (123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-core@sha256:1ec8db8e8e32b2db1395ad15b2a7dfdf8d9b52d86fb2c4904665e7da5f184704,

@@ -1,4 +1,4 @@
-"""Alarm counts per 15 minutes for live-stream reports (cycle 22 W5, design docs/cycle22-live-stream-reports.md 4.3 and 5.2).
+"""Alarm counts per 15 minutes for live-stream reports (cycle 22 W5, design docs/design/cycle22-live-stream-reports.md 4.3 and 5.2).
 
 `GET /v1/alarms/counts?sources=a,b&from=&to=[&reasons=1]` -> `{"step": 900, "rows": [[source, bucket, code, priority, n], ...],
 "reasons": [[ts, source, code, message], ...]}`: the monolith rollup's `SELECT CAST(ts/900 AS INTEGER)*900, code, priority, COUNT(*)

@@ -1,4 +1,4 @@
-"""Environment configuration (the same image serves the API and the migrate Job). See docs/cycle5-media-catalog.md 2.2."""
+"""Environment configuration (the same image serves the API and the migrate Job). See docs/design/cycle5-media-catalog.md 2.2."""
 from __future__ import annotations
 
 import json

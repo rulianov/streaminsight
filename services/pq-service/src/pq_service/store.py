@@ -322,7 +322,7 @@ class PgStore:
                 "WHERE id=%s AND worker=%s AND status='running'", (job_id, pod)).rowcount == 1
 
     # ------------------------------------------------------------------ reports (cycle 20 W6)
-    # Report docs follow docs/cycle20-w6-report-api.md 3.3; the table columns mirror `jobs`.
+    # Report docs follow docs/design/cycle20-w6-report-api.md 3.3; the table columns mirror `jobs`.
     def templates(self) -> list[dict[str, Any]]:
         with self._conn() as conn:
             return [r[0] for r in conn.execute("SELECT doc FROM report_templates ORDER BY lower(name), id").fetchall()]

@@ -1,3 +1,0 @@
-{"200": 720}
-PASS: load: 720 requests, non-2xx = 0
--- load: 1 passed, 0 failed

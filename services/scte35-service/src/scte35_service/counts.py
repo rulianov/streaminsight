@@ -1,4 +1,4 @@
-"""SCTE-35 counts per 15 minutes for live-stream reports (cycle 22 W5, design docs/cycle22-live-stream-reports.md 4.3 and 5.2).
+"""SCTE-35 counts per 15 minutes for live-stream reports (cycle 22 W5, design docs/design/cycle22-live-stream-reports.md 4.3 and 5.2).
 
 `GET /v1/scte35/counts?sources=a,b&from=&to=` -> `{"step": 900, "rows": [[source, bucket, command, n], ...]}`: the monolith rollup's
 `SELECT CAST(ts/900 AS INTEGER)*900, command, COUNT(*) FROM scte35 WHERE stream_id=? AND ts>=? AND ts<? GROUP BY b, command`

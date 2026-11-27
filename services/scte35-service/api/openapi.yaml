@@ -3,7 +3,7 @@ info:
   title: scte35-service
   version: 1.1.0
   description: >
-    Legacy paths of the monolith (same JSON bytes, status codes and error texts; docs/cycle8-scte35-service.md section 1) plus the additive /v1 API.
+    Legacy paths of the monolith (same JSON bytes, status codes and error texts; docs/design/cycle8-scte35-service.md section 1) plus the additive /v1 API.
     Every response carries X-Served-By: scte35-service; answers forwarded to legacy-core while the database is down (SC_LEGACY_FALLBACK=true,
     GET /api/scte35* only) also carry X-SI-Upstream: legacy-core and X-SI-Partial: scte35-native (the answer lacks the native rows and covers the
     whole legacy history instead of the bridge window). There is no authentication (plan 12.1).

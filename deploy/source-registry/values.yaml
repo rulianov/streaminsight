@@ -1,7 +1,7 @@
-# Cycle 11, design: docs/cycle11-source-registry.md. Install with `-n streaminsight-staging`; the follower, its Role and the Roles of the API
+# Cycle 11, design: docs/design/cycle11-source-registry.md. Install with `-n streaminsight-staging`; the follower, its Role and the Roles of the API
 # live in `ingestNamespace` (streaminsight-ingest) and are templated with explicit namespaces.
 # PREREQUISITE (main session, serial): the LiveSource CRD and the ValidatingAdmissionPolicy si-source-secrets-guard are installed from
-# deploy/platform/ (docs/cycle11-shared-snippets.md). This chart never installs them (Helm does not upgrade or delete CRDs).
+# deploy/platform/ (archive/cycles-0-25:docs/cycle11-shared-snippets.md). This chart never installs them (Helm does not upgrade or delete CRDs).
 image:
   # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-registry   (required)
   repository: ""
@@ -104,5 +104,5 @@ route:
 
 # Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
 # Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
-# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+# node-level credentials, or mirrored images). See docs/install-guide-k8s.md section 4.1.
 imagePullSecrets: []

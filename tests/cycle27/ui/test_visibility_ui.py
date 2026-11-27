@@ -1,4 +1,4 @@
-"""Cycle 27 W2 UI (docs/cycle27-file-visibility.md section 4): offline checks of loadFiles, the delete button, the PQ TS
+"""Cycle 27 W2 UI (docs/design/cycle27-file-visibility.md section 4): offline checks of loadFiles, the delete button, the PQ TS
 button and pqTransport. The option rendering is executed with node against stubbed globals.
 
 Run: python3 -m pytest tests/cycle27/ui

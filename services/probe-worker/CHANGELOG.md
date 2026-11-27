@@ -37,7 +37,7 @@
 - Default behaviour (env unset, no file:// url) is unchanged; the 1.1.0 tests pass untouched.
 
 ## 1.1.0
-- Additive for the cycle 13 source-controller (`docs/cycle13-source-controller.md` 4.3, 10). 1.0.x behaviour is unchanged when nothing addresses the new
+- Additive for the cycle 13 source-controller (`docs/design/cycle13-source-controller.md` 4.3, 10). 1.0.x behaviour is unchanged when nothing addresses the new
   paths: a pod without the `active` annotation file keeps `PROBE_ACTIVE`, and the KV value only gains one key.
 - KV state gains `cgroup {memory_current, inactive_file, memory_max, oom_kill}` (cgroup v2, null when unreadable; `PROBE_CGROUP_ROOT` for tests). The operator
   derives the working set (`memory_current - inactive_file`, the kubelet's definition) and sees OOM kills from it. `api/events/state.kv.schema.json` updated.
@@ -49,7 +49,7 @@
 - `Bus.subscribe_commands` is idempotent; the duplicate-responder retry loop stands down when the pod was set inactive meanwhile.
 
 ## 1.0.0
-- First release (migration cycle 12), design `docs/cycle12-probe-worker.md`, baseline `1eab3b9` (v0.14.0): one pod per live source.
+- First release (migration cycle 12), design `docs/design/cycle12-probe-worker.md`, baseline `1eab3b9` (v0.14.0): one pod per live source.
 - Runs the **unmodified** `streamscope` supervisor (`receiver.ProcessWorker`) and child (`receiver._receiver_main` -> `monitor.StreamWorker`):
   heartbeat, receive-loop watchdog, restart back-off and `RECEIVER_RESTART`, recordings, triggers, thumbnails, SRT/RIST tools behave as in legacy-core.
   New seams only: `ProbeStore` (NATS instead of SQLite), `analyze_async` (ts-analysis `POST /v1/analyses`), capture metadata

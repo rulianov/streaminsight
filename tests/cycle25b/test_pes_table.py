@@ -1,4 +1,4 @@
-"""Cycle 25: PES timing table and checks on synthetic transport streams (see docs/cycle25-pts-dts-analysis.md)."""
+"""Cycle 25: PES timing table and checks on synthetic transport streams (see docs/design/cycle25-pts-dts-analysis.md)."""
 from __future__ import annotations
 
 import json

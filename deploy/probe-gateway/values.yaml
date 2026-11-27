@@ -1,5 +1,5 @@
-# Cycle 11, design: docs/cycle11-source-registry.md section 5. Install with `-n streaminsight-staging`; the Role that lets it read LiveSources
-# lives in `ingestNamespace`. PREREQUISITE (main session): the LiveSource CRD (docs/cycle11-shared-snippets.md).
+# Cycle 11, design: docs/design/cycle11-source-registry.md section 5. Install with `-n streaminsight-staging`; the Role that lets it read LiveSources
+# lives in `ingestNamespace`. PREREQUISITE (main session): the LiveSource CRD (archive/cycles-0-25:docs/cycle11-shared-snippets.md).
 image:
   # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-gateway   (required)
   repository: ""
@@ -71,5 +71,5 @@ route:
 
 # Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
 # Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
-# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+# node-level credentials, or mirrored images). See docs/install-guide-k8s.md section 4.1.
 imagePullSecrets: []

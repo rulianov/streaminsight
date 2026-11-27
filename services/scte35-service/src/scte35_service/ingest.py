@@ -2,7 +2,7 @@
 
 `last_seq` lives in PostgreSQL, in the same transaction as the rows (store.apply_batch), so the database is the only cursor:
 ordered consumers use AckPolicy.NONE, a restart resubscribes from last_seq + 1, and redelivery is harmless (seq <= last_seq is
-skipped; the (id, ts) upsert and the event_uuid insert are no-ops). Design: docs/cycle8-scte35-service.md section 5.
+skipped; the (id, ts) upsert and the event_uuid insert are no-ops). Design: docs/design/cycle8-scte35-service.md section 5.
 """
 from __future__ import annotations
 

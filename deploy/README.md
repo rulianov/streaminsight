@@ -5,14 +5,20 @@ migration of the `streamscope` monolith). The architecture, service list and ext
 in [`docs/migration-plan.md`](../docs/migration-plan.md); this file covers prerequisites and the
 deploy procedure only.
 
-> **For a cluster other than the reference k3s lab, start with [`docs/deployment-guide.md`](../docs/deployment-guide.md)**: it lists every site value
-> (`deploy/platform/site.env`, `deploy/site/`), the install order and the checks. This file is the per-cycle reference of the reference cluster.
+> **Installing?** Use [`docs/install-guide-k8s.md`](../docs/install-guide-k8s.md) (clean install, legacy-free profile, release 1.5):
+> prerequisites, site values (`deploy/platform/site.env`, `deploy/site/`), image access, install order and checks. For the monolith as a
+> Docker container see [`docs/install-guide-docker.md`](../docs/install-guide-docker.md). This file is the **per-service reference**: what each
+> chart deploys, its settings, and the cycle-by-cycle notes of how it was introduced (history: sections are written in the order the cycles ran,
+> and statements about "not yet applied" or "until cycle N" describe that moment, not today).
 > The release set is in [`docs/release-1.0.md`](../docs/release-1.0.md). Through the gateway the application health check is **`/api/health`**
 > (`/healthz` is a pod liveness path that the gateway does not serve: it returns 404). The Gateway listener is bound to a hostname
 > (`GATEWAY_HOSTNAME` in `deploy/platform/site.env`, reference `streaminsight.example.org`): use that name or send it as the Host header.
 >
-> **Status.** Cycle 0 files are written (not yet applied to the cluster; see "Cycle 0 runbook" at the end). The `deploy/<name>/` charts and
-> `deploy/platform/` manifests described below are created cycle by cycle (cycle 1 `deploy/web-ui` and cycle 2 `deploy/pq-service` are written, not yet applied). Sections marked *(planned)* describe the intended layout from the plan.
+> **Current state (2026-11-26).** The reference cluster has cycles 0 to 33 deployed with the legacy-free profile (no `legacy-core`, no
+> `legacy-bridge`), release 1.5 manifest `deploy/release/release-1.5.env` (it carries the tags of releases 1.5 to 1.8). Design documents are
+> in `docs/design/`; per-cycle implementation notes, test results and deploy notes were removed and live in the git tag `archive/cycles-0-25`
+> (`git show archive/cycles-0-25:docs/<file>`). Sections below that mention `legacy-core` or the strangler routes describe the retired legacy
+> profile (`deploy/si-release.sh` still supports it).
 
 ## 1. Environments
 
@@ -41,7 +47,7 @@ deploy procedure only.
 
 ### 2.2 Cluster node settings
 
-Status as of 2026-11-01. Re-check these before every cycle.
+Status as of 2026-11-01 (reference cluster; for a new cluster see `docs/install-guide-k8s.md` section 3.2). Re-check these before changing the node.
 
 | # | Requirement | Status | Check |
 |---|---|---|---|
@@ -211,7 +217,7 @@ tests/cycle1/run-all.sh
 Picture-quality comparisons (`/api/pq/*`): `pq-api` Deployment (2 replicas) plus `pq-worker`, a KEDA ScaledJob that starts one
 Kubernetes Job per queued comparison (max 1 at a time). Queue and job state live in PostgreSQL database `pq`; result files on
 an NFS RWX PVC; media is read from legacy-core's PVC `legacy-core-data`, mounted read-only at the same path. Namespace
-`streaminsight-ingest` (AppArmor Unconfined, so cancel can kill the comparison's process group). Design: `docs/cycle2-pq-service.md`.
+`streaminsight-ingest` (AppArmor Unconfined, so cancel can kill the comparison's process group). Design: `docs/design/cycle2-pq-service.md`.
 
 ```bash
 aws ecr create-repository --repository-name streaminsight/pq-service --image-tag-mutability IMMUTABLE --region us-east-1
@@ -237,7 +243,7 @@ job status (`GET /api/media/jobs/{key}`) and audio levels (`GET|POST /api/audio`
 ScaledJobs from one image: `media-batch-worker` (align + captions, max 1 at a time, as the monolith's `Semaphore(1)`) and `media-batch-audio`
 (max 2 at a time; the monolith is unbounded). Queue and job state live in PostgreSQL database `mediabatch`; results and caches are files on an NFS
 RWX PVC `media-batch-data` (20Gi) with the monolith's layout; media is read from legacy-core's PVC `legacy-core-data`, mounted read-only at the
-same path. Namespace `streaminsight-ingest` (AppArmor Unconfined on the workers only). Design: `docs/cycle3-media-batch.md`.
+same path. Namespace `streaminsight-ingest` (AppArmor Unconfined on the workers only). Design: `docs/design/cycle3-media-batch.md`.
 
 ```bash
 aws ecr create-repository --repository-name streaminsight/media-batch --image-tag-mutability IMMUTABLE --region us-east-1
@@ -274,7 +280,7 @@ KEDA ScaledJob `media-inspector-proxy` (playback proxies, max 4 at a time; the m
 lives in PostgreSQL database `mediainspector` (table `proxy_jobs`); indexes, HDR data and proxy MP4s are files on the NFS RWX PVC
 `media-inspector-cache` (40Gi) with the monolith's layout, and `cache/frames` is a per-pod `emptyDir` mounted over the share. Media is read from
 legacy-core's PVC `legacy-core-data`, mounted read-only at the same path. Namespace `streaminsight-ingest`; **API and proxy worker are AppArmor
-Unconfined** (they signal their own ffmpeg children). Design: `docs/cycle4-media-inspector.md`.
+Unconfined** (they signal their own ffmpeg children). Design: `docs/design/cycle4-media-inspector.md`.
 
 ```bash
 aws ecr create-repository --repository-name streaminsight/media-inspector --image-tag-mutability IMMUTABLE --region us-east-1
@@ -319,7 +325,7 @@ interim `DELETE /api/database` facade. `ts-analysis-api` Deployment (HPA 2..4, P
 (tables `analyses` and `outbox`); reports are stored as `text`, byte-exact as legacy. Service IDs start at 1,000,000: `GET /api/analyses` merges
 legacy-core's rows and requests for lower IDs are forwarded to legacy-core. File SCTE-35 events are published to the NATS JetStream stream `EVENTS`.
 Media is read-only from legacy-core's PVC (today) or `si-media` (after cycle 5 Step A). Namespace `streaminsight-ingest`; **the worker is AppArmor
-Unconfined, the API is not**. Design: `docs/cycle6-ts-analysis.md`.
+Unconfined, the API is not**. Design: `docs/design/cycle6-ts-analysis.md`.
 
 ```bash
 aws ecr create-repository --repository-name streaminsight/ts-analysis --image-tag-mutability IMMUTABLE --region us-east-1
@@ -369,7 +375,7 @@ tests/cycle6/run-all.sh
 The media library: `GET /api/files`, `GET /api/capture/download` (Range), `POST /api/capture/meta`, `DELETE /api/capture`, `POST /api/upload`
 (raw body, 50 GiB cap) and the additive `/v1/files*` and resumable **tus 1.0.0** `/v1/uploads*`. `media-catalog-api` Deployment (HPA 2..4, PDB
 `minAvailable: 1`, default AppArmor profile). `capture_meta` lives in PostgreSQL database `catalog` (role `catalog`, Secret `media-catalog-db`).
-Namespace `streaminsight-ingest`. Design: `docs/cycle5-media-catalog.md`.
+Namespace `streaminsight-ingest`. Design: `docs/design/cycle5-media-catalog.md`.
 
 **Step A, the storage move, comes first.** Media stops living on `legacy-core-data` (local-path, 23 GB free on the root disk): the NFS RWX PVC
 **`si-media`** (500Gi) becomes authoritative for `captures/`, `uploads/`, `pq/` and `.staging/`. legacy-core mounts its subdirectories over the **same
@@ -458,7 +464,7 @@ Two independently deployable services. **legacy-bridge** (`streaminsight-ingest`
 legacy-core node, PVC `legacy-core-data` mounted `readOnly`, `file:...?mode=ro`, a fresh connection per pass, never `immutable=1`) and publishes `si.v1.alarm.raised` to `EVENTS`.
 **alarm-service** (`streaminsight-staging`: `alarm-service-api` 2..6 pods with HPA and PDB, `alarm-service-ingest` 1 pod) owns PostgreSQL database `alarms` and serves `GET /api/alarms/list|summary|timeline|facets`,
 `GET /api/alarms` (byte-identical JSON to the monolith) plus the additive `/v1/alarms` API (ack, report). Window: **no backfill**; the bridge's `window_start_ts` (first start) is the oldest alarm the service
-holds. Design: `docs/cycle7-bridge-alarms.md`; implementation notes: `docs/cycle7-implementation-notes.md`.
+holds. Design: `docs/design/cycle7-bridge-alarms.md`; implementation notes: `archive/cycles-0-25:docs/cycle7-implementation-notes.md`.
 
 ```bash
 aws ecr create-repository --repository-name streaminsight/alarm-service --image-tag-mutability IMMUTABLE --region us-east-1
@@ -468,7 +474,7 @@ deploy/platform/install.sh                                # or only the nats-str
 kubectl -n streaminsight-data run nats-check --rm -i --restart=Never --image=natsio/nats-box:0.20.0 -- nats --server nats://nats:4222 stream info EVENTS -j   # si.v1.alarm.>, max_bytes 805306368
 # 2. database: role + Database CR in si-pg, Secret alarm-service-db in streaminsight-staging (no password is printed)
 DB=alarms ROLE=alarms APP_SECRET=alarm-service-db COMMENT=alarm-service ING_NS=streaminsight-staging deploy/alarm-service/db-init.sh
-# 3. spike T0 (docs/cycle7-implementation-notes.md section 5): read-only WAL access on the live legacy database. STOP if it fails.
+# 3. spike T0 (archive/cycles-0-25:docs/cycle7-implementation-notes.md section 5): read-only WAL access on the live legacy database. STOP if it fails.
 # 4. images
 services/alarm-service/prepare-context.sh                 # baseline 1eab3b9 streamscope + alarm_service -> build-context/alarm-service
 deploy/kaniko/build.sh alarm-service build-context/alarm-service 1.0.0-<sha7>
@@ -525,8 +531,8 @@ Two independently deployable services and one platform change. **source-registry
 PVC `legacy-core-data` mounted `readOnly`, uid 0 with all capabilities dropped). **probe-gateway** (`streaminsight-staging`, 2..6 pods) routes the per-source commands (`GET|HEAD /api/streams/{id}/thumbnail|pidstats|bitrates|srt|series`,
 `POST /api/capture`, `/api/capture/stop`, `POST|DELETE /api/capture/trigger`) to legacy-core, or per source to a probe pod over NATS. **In this cycle legacy-core stays authoritative**: the registry runs in *mirror
 mode* (every mutation is forwarded verbatim to legacy-core, whose answer is returned; the follower mirrors legacy's `config.json` into `LiveSource` CRs and passphrase Secrets), and every source has engine `legacy`, so the
-gateway proxies to legacy-core. Platform: the CRD `livesources.streaminsight.io` and the ValidatingAdmissionPolicy `si-source-secrets-guard` (main session, `deploy/platform/install.sh`). Design: `docs/cycle11-source-registry.md`;
-implementation notes: `docs/cycle11-implementation-notes.md`.
+gateway proxies to legacy-core. Platform: the CRD `livesources.streaminsight.io` and the ValidatingAdmissionPolicy `si-source-secrets-guard` (main session, `deploy/platform/install.sh`). Design: `docs/design/cycle11-source-registry.md`;
+implementation notes: `archive/cycles-0-25:docs/cycle11-implementation-notes.md`.
 
 ```bash
 aws ecr create-repository --repository-name streaminsight/source-registry --image-tag-mutability IMMUTABLE --region us-east-1
@@ -586,7 +592,7 @@ helm upgrade probe-gateway deploy/probe-gateway -n streaminsight-staging --reset
 **scte35-service** (`streaminsight-staging`: `scte35-service-api` 2..6 pods with HPA and PDB, `scte35-service-ingest` 1 pod) owns PostgreSQL database `scte35` and serves `GET /api/scte35` and
 `GET /api/scte35/facets` (byte-identical JSON to the monolith) plus the additive `/v1/scte35` API. It consumes `si.v1.scte35.>` from `EVENTS`: legacy rows from a second bridge release
 **legacy-bridge-scte35** (`streaminsight-ingest`, image legacy-bridge 1.1.0, read-only SQLite tail of table `scte35`) and file-analysis events from ts-analysis. Legacy window: **no backfill**
-(the scte35 bridge's first start); native events: everything still retained in `EVENTS`. Design: `docs/cycle8-scte35-service.md`.
+(the scte35 bridge's first start); native events: everything still retained in `EVENTS`. Design: `docs/design/cycle8-scte35-service.md`.
 
 ```bash
 aws ecr create-repository --repository-name streaminsight/scte35-service --image-tag-mutability IMMUTABLE --region us-east-1
@@ -623,7 +629,7 @@ helm upgrade scte35-service deploy/scte35-service -n streaminsight-staging --res
 
 ### 5.10 Cycle 12: probe-worker (one source per pod, shadow mode)
 
-Design `docs/cycle12-probe-worker.md`, notes `docs/cycle12-implementation-notes.md`. Probe pods are created by the test fixture in this cycle (the operator comes in
+Design `docs/design/cycle12-probe-worker.md`, notes `archive/cycles-0-25:docs/cycle12-implementation-notes.md`. Probe pods are created by the test fixture in this cycle (the operator comes in
 cycle 13). legacy-core is not touched. probe-gateway 1.1.0 and media-catalog 1.1.0 are patch releases of earlier services (F-G1 fix, `GET /v1/in-use`, optional `source`).
 
 ```sh
@@ -697,7 +703,7 @@ dedicated privileged namespace `streaminsight-build` (`NAMESPACE`, default there
 `metrics-service-partitions` (*/15)) owns PostgreSQL database `metrics` (`samples_1s` hourly partitions, raw 8 days; `samples_1m`, `pid_1m`, `srt_1m` daily, 30 days). It serves
 `GET /api/streams/{id}/bitrates|srt|series` (through probe-gateway `config.historyUrl`) and `GET /api/metrics` byte-identically to the monolith, plus `/v1/metrics/*`.
 It consumes TELEMETRY: legacy rows from a third bridge release **legacy-bridge-metrics** (`streaminsight-ingest`, legacy-bridge 1.2.0, `ts`-tail of `metrics`, `pid_metrics`,
-`srt_metrics`) and probe samples (shadow and inactive ones are skipped). **No backfill.** Design: `docs/cycle9-metrics-service.md`.
+`srt_metrics`) and probe samples (shadow and inactive ones are skipped). **No backfill.** Design: `docs/design/cycle9-metrics-service.md`.
 
 ```bash
 aws ecr create-repository --repository-name streaminsight/metrics-service --image-tag-mutability IMMUTABLE --region us-east-1

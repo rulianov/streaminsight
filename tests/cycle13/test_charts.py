@@ -1,4 +1,4 @@
-"""Cycle 13 chart checks that need no cluster: `helm lint`, `helm template`, the RBAC / security invariants of docs/cycle13-source-controller.md section 7,
+"""Cycle 13 chart checks that need no cluster: `helm lint`, `helm template`, the RBAC / security invariants of docs/design/cycle13-source-controller.md section 7,
 and that the rendered config.json is accepted by the operator's own Config parser (a typo in values.yaml would otherwise stop the operator at start).
 
     python -m unittest tests.cycle13.test_charts        (from the repository root; needs helm, PyYAML and the source-controller package on PYTHONPATH)

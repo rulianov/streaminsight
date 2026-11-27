@@ -1,2 +1,0 @@
-[{"subject": "si.v1.health.c15.shadow.event", "msg_id": "health-service/events/11", "env": {"schema": "si.health.event", "v": 1, "id": "e685f9f4-d485-533b-9f32-2e92f0da7707", "ts": 1794268061.5098307, "source_id": "kernel", "producer": "health-service@1.0.1", "data": {"origin": "health-service", "severity": "critical", "source": "kernel", "code": "KERNEL_UDP_DROPS", "message": "c15-udp: Kernel dropped 500 UDP datagrams: socket receive buffer full (host-wide RcvbufErrors)", "node": "c15-udp"}}, "at": 1794268049.2935913}]
--- listen: 0 passed, 0 failed

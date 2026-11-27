@@ -1,6 +1,6 @@
 """May this process send signals? Probed once, at import.
 
-The containerd default AppArmor profile on the k3s node refuses kill(2) with EPERM (docs/cycle13-deploy-notes.md), so an
+The containerd default AppArmor profile on the k3s node refuses kill(2) with EPERM (archive/cycles-0-25:docs/cycle13-deploy-notes.md), so an
 in-image test pod without `appArmorProfile: Unconfined` cannot signal its children (nor, depending on the profile, itself).
 Tests that need it are skipped with the probe's reason instead of failing on PermissionError. Where signals work (a
 developer machine, an Unconfined pod) they run as before. The same file is copied into every service that needs it.

@@ -10,7 +10,7 @@
 - `POST /v1/admin/purge` also clears the report rows of the scope and says so under the new key `report_aggregates_deleted` (`deleted` unchanged).
 
 ## 1.1.2
-G10 (a) second round, evidence in docs/cycle14-fix-tg10.md section 2b.
+G10 (a) second round, evidence in docs/design/cycle14-fix-tg10.md section 2b.
 - Every 503 is counted and timed, whatever its path: `http_503_total`, timing `http_503_seconds` (from the start of the handler to the response), and
   `http_503_by_reason_total{reason=inflight|pool|upstream|db|readyz}`. (1.1.1 only timed the pool timeout, so the shed-at-once 503s were invisible in `busy_503_seconds`.)
 - Every response carries `X-SI-Handler-Ms` (handler time) and `X-SI-Accept-Delay-Ms` (accept() to handler thread running); a client's total minus the handler time is what happened outside it.
@@ -20,7 +20,7 @@ G10 (a) second round, evidence in docs/cycle14-fix-tg10.md section 2b.
 - No behaviour, API or schema change. Chart 0.2.2.
 
 ## 1.1.1
-Cycle 14 fix round (G8 writer lag, G10 caps); evidence and deployer steps in docs/cycle14-fix-tg10.md.
+Cycle 14 fix round (G8 writer lag, G10 caps); evidence and deployer steps in docs/design/cycle14-fix-tg10.md.
 - Writer (G8): status, resync poll, partition maintenance and anti-entropy (digest scans, the 5 s bridge request, `consumer_info`) run in their own
   **housekeeping thread** (`MS_HOUSEKEEPING_THREAD`, default true) instead of between two batches on the ingest thread; a failure there is logged and counted
   (`housekeeping_errors_total`) and never stops ingest. Partition DDL is serialised by a lock (two threads create partitions now).
@@ -54,7 +54,7 @@ Cycle 14 fix round (G8 writer lag, G10 caps); evidence and deployer steps in doc
   times in a row is applied op by op, the op that still fails is parked in the new table `dead_letter` (payload, error, attempts), counted
   (`dead_letter_total`, `dead_letter_rows`) and the cursor moves past it. Connectivity errors are never counted. `/v1/metrics/stats` shows
   `ingest.dead_letter {count, last_seq}` and `ingest.status` is `degraded` while dead letters exist (data was lost: anti-entropy re-repairs sync parts, other ops are in the table).
-- D2 (low): a pinned test (integer stored-fill `t` at the stored/live junction, byte equal with the baseline, also through the legacy adapter). Not reproduced locally, see docs/cycle9-implementation.md.
+- D2 (low): a pinned test (integer stored-fill `t` at the stored/live junction, byte equal with the baseline, also through the legacy adapter). Not reproduced locally, see archive/cycles-0-25:docs/cycle9-implementation.md.
 - Schema: additive `dead_letter` table (`CREATE TABLE IF NOT EXISTS`, applied by the migrate Job; schema_version unchanged).
 
 ## 1.0.0

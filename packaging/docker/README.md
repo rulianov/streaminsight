@@ -1,8 +1,10 @@
 # StreamInsight monolith (streamscope) on Docker
 
+Operator guide (clean install, verification, uninstall, limits): [`docs/install-guide-docker.md`](../../docs/install-guide-docker.md). This file is the packaging reference.
+
 One container, host networking, data on bind mounts at the same paths as the native install. Design:
-`docs/cycle31-monolith-docker.md`; implementation notes and the list of what is still unverified:
-`docs/cycle31-w2w3-implementation.md`. Everything below needs Docker Engine >= 24.0.6 with compose v2 and root.
+`docs/design/cycle31-monolith-docker.md`; implementation notes and the list of what is still unverified:
+`archive/cycles-0-25:docs/cycle31-w2w3-implementation.md`. Everything below needs Docker Engine >= 24.0.6 with compose v2 and root.
 
 The container healthcheck calls `GET /api/healthz`, which arrives with W1 (code change C1). Until the image contains W1, the
 container never becomes `healthy` and `install`/`upgrade` report a failed health wait.
@@ -93,7 +95,7 @@ restart, no native unit handling. Override with `SI_PREFIX`, `SI_HOME`, `SI_CONF
 4. The healthcheck reads `SI_HTTP_PORT`; the app itself listens on `http_port` of the config, so keep both equal (preflight warns).
 5. Preflight refuses a first install when the HTTP port is already taken, and warns when firewalld is active (open the port yourself).
 
-## Benchmark prerequisites (A/B native vs container, docs/cycle31-monolith-docker.md 2.4)
+## Benchmark prerequisites (A/B native vs container, docs/design/cycle31-monolith-docker.md 2.4)
 
 - A Docker host that is not shared with other busy workloads (the test host above carries about 25 unrelated containers: usable for
   functional gates, NOT for the timing pass criteria), same CPU/RAM shape as the lab, NIC on the media VLAN for multicast.

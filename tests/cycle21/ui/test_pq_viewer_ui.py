@@ -1,4 +1,4 @@
-"""Cycle 21 W4 (docs/cycle21-alignment-viewer-inspector.md 3.1, 3.3): the PQ frame viewer, plus the cycle 20 integration
+"""Cycle 21 W4 (docs/design/cycle21-alignment-viewer-inspector.md 3.1, 3.3): the PQ frame viewer, plus the cycle 20 integration
 fixes found against the real W6/W9 backends. Offline: markup, wiring, styles, viewer helpers in node, the W6 section
 contract, the inbox in the frame API roots, and the committed browser shots.
 

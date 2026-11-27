@@ -1,4 +1,4 @@
-# Namespace: streaminsight-ingest (PSA privileged). Cycle 2, design: docs/cycle2-pq-service.md
+# Namespace: streaminsight-ingest (PSA privileged). Cycle 2, design: docs/design/cycle2-pq-service.md
 image:
   # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/pq-service   (required)
   repository: ""
@@ -115,5 +115,5 @@ route:
 
 # Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
 # Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
-# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+# node-level credentials, or mirrored images). See docs/install-guide-k8s.md section 4.1.
 imagePullSecrets: []

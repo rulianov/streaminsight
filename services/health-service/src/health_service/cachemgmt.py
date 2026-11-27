@@ -1,5 +1,5 @@
 """Cycle 24: the monolith's media-cache API (`/api/cache*`, Admin > Maintenance "Media cache") as an orchestration over the
-cache owners (docs/cycle24-media-cache-cleaning.md 3.8), like `DELETE /api/database` in maintenance.py.
+cache owners (docs/design/cycle24-media-cache-cleaning.md 3.8), like `DELETE /api/database` in maintenance.py.
 
 Owners (config `HS_CACHE_OWNERS`): media-inspector (proxies, indexes, probes; frames per pod), media-batch (indexes,
 audio, signatures, alignment results), pq-service (PQ results only, no cache). Each owner keeps its catalog, leases and

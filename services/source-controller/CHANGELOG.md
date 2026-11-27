@@ -40,7 +40,7 @@
 - Chart (F-5): the operator pod is no longer AppArmor Unconfined by default (PodSecurity baseline rejects it); probe pods keep Unconfined through `config.apparmorUnconfined`.
 
 ## 1.0.0
-- First release (migration cycle 13), design `docs/cycle13-source-controller.md`, implementation notes `docs/cycle13-implementation-notes.md`.
+- First release (migration cycle 13), design `docs/design/cycle13-source-controller.md`, implementation notes `archive/cycles-0-25:docs/cycle13-implementation-notes.md`.
 - Reconciles `LiveSource` -> one probe Pod (classes `cni`, `multicast-host`, `listener-host`) from the cycle 12 template and variants, unchanged.
   kopf is used only to receive watch events (no finalizers, no diff-base annotations, nothing persisted); one level-triggered work queue keyed by CR
   name, 8 workers, at most one reconcile per CR in flight; informer caches, no GET per reconcile; resync every 10 min with jitter.

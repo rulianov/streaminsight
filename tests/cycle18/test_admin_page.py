@@ -1,4 +1,4 @@
-"""Cycle 18 (docs/cycle18-admin-page.md, work stream A): offline checks of the Admin page markup, wiring and styles, plus the committed
+"""Cycle 18 (docs/design/cycle18-admin-page.md, work stream A): offline checks of the Admin page markup, wiring and styles, plus the committed
 browser screenshots. stdlib only; node is optional (skips without it).
 
 Run: python3 -m unittest discover -s tests/cycle18 -t tests -v"""
@@ -297,9 +297,9 @@ class Docs(unittest.TestCase):
     def test_ui_theme_doc_names_the_new_location(self):
         self.assertIn("**Admin > This browser**", (ROOT / "docs/ui-theme.md").read_text())
 
-    def test_implementation_doc_explains_adding_a_section(self):
-        doc = (ROOT / "docs/cycle18-implementation.md").read_text()
-        self.assertIn("## Adding an Admin sub-section", doc)
+    def test_design_doc_exists(self):
+        doc = (ROOT / "docs/design/cycle18-admin-page.md").read_text()
+        self.assertIn("Admin", doc)
 
 
 class Screenshots(unittest.TestCase):

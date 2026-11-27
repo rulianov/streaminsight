@@ -1,4 +1,4 @@
-"""Cycle 23 W5 (docs/cycle23-e2e-audit.md): presentation polish. U4 b-d (zone labels on tables and chart axes, *_utc CSV columns,
+"""Cycle 23 W5 (docs/design/cycle23-e2e-audit.md): presentation polish. U4 b-d (zone labels on tables and chart axes, *_utc CSV columns,
 capture names with the UTC offset; a) server_time_zone in /api/health), U8 (input names), U10 (Splice PTS unit), X1-X5 (tab ARIA,
 control names, one h1, non-colour cues, SCTE-35 Decode first). The display zone itself is cycle 18 B (tests/cycle18/test_time_zone.py).
 

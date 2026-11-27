@@ -1,5 +1,5 @@
-# Cycle 13, design: docs/cycle13-source-controller.md. Install with `-n streaminsight-staging`; the Role, the pods and the LiveSources live in
-# `ingestNamespace`. PREREQUISITES (main session, serial, docs/cycle13-shared-snippets.md): the LiveSource CRD status additions, the ProbeRollout
+# Cycle 13, design: docs/design/cycle13-source-controller.md. Install with `-n streaminsight-staging`; the Role, the pods and the LiveSources live in
+# `ingestNamespace`. PREREQUISITES (main session, serial, archive/cycles-0-25:docs/cycle13-shared-snippets.md): the LiveSource CRD status additions, the ProbeRollout
 # CRD, PriorityClass si-probe, probe-worker 1.1.0 deployed (KV `cgroup` fields, set_active) and the NATS permissions. This chart never installs CRDs.
 image:
   # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-controller   (required)
@@ -32,7 +32,7 @@ tmpSize: 32Mi
 # --- ConfigMap source-controller-config (config.json). Every key is optional and has the design default (services/source-controller/src/source_controller/config.py);
 # an unknown key stops the operator at start. Camel case, nested by topic.
 config:
-  model:                         # cycle 12 refit, docs/cycle12-shadow-final.md section 5; bump `version` with any constant: every pod is re-sized in place
+  model:                         # cycle 12 refit, archive/cycles-0-25:docs/cycle12-shadow-final.md section 5; bump `version` with any constant: every pod is re-sized in place
     version: "c13-1"
     cpuBaseMilli: 75
     cpuPerMbpsMilli: 9
@@ -143,5 +143,5 @@ vap:
 
 # Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
 # Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
-# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+# node-level credentials, or mirrored images). See docs/install-guide-k8s.md section 4.1.
 imagePullSecrets: []

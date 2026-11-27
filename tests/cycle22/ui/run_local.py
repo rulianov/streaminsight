@@ -1,6 +1,6 @@
 """Runs the real monolith on 127.0.0.1:18022 with several days of synthetic history (tests/cycle22/synth.py) and an email
 destination pointing at a local SMTP sink (127.0.0.1:1025, see smtp_sink.py), for the Reports checks
-(docs/cycle22-implementation.md).
+(archive/cycles-0-25:docs/cycle22-implementation.md).
 
     PYTHONPATH=src:tests python3 tests/cycle22/ui/run_local.py WORKDIR [--days 5]
 

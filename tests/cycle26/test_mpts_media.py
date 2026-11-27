@@ -1,4 +1,4 @@
-"""Cycle 26 tests with real FFmpeg (docs/cycle26-pq-mpts.md section 12): probe, jobs, parity with SPTS, PID mapping
+"""Cycle 26 tests with real FFmpeg (docs/design/cycle26-pq-mpts.md section 12): probe, jobs, parity with SPTS, PID mapping
 of byte slices, deep probe, reports and old documents. Fixtures come from make_mpts.py (about 20 s to build).
 
 Run: PYTHONPATH=src python -m pytest tests/cycle26

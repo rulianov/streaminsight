@@ -47,7 +47,7 @@
     or untested cycle. Check the dependencies in docs/migration-plan.md
     first; never start a cycle before the cycles it depends on are done.
   - Each parallel cycle works in its own git worktree and branch, touching only its own
-    `services/<name>/`, `deploy/<name>/`, `tests/cycleN/` and `docs/cycleN-*.md`.
+    `services/<name>/`, `deploy/<name>/`, `tests/cycleN/` and `docs/design/cycleN-*.md`.
     Shared files (deploy/README.md, deploy/platform/*, docs/migration-plan.md, this file)
     are edited only by the main session when merging, never by parallel agents.
   - Deploy and cluster tests run one cycle at a time (single node: shared PostgreSQL,

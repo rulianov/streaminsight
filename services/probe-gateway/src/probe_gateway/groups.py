@@ -1,6 +1,6 @@
-"""Cycle 30 WP4: multi-stream (companion) capture over NATS (docs/cycle30-multi-capture.md sections 5 and 6).
+"""Cycle 30 WP4: multi-stream (companion) capture over NATS (docs/design/cycle30-multi-capture.md sections 5 and 6).
 
-The coordinator of the monolith (MonitorManager.start_capture_group & co, docs/cycle30-wp1-implementation.md) re-done for the cluster with
+The coordinator of the monolith (MonitorManager.start_capture_group & co, archive/cycles-0-25:docs/cycle30-wp1-implementation.md) re-done for the cluster with
 the very same planner (`streamscope.capturegroup`): plan -> parallel fan-out of one command per member -> all or nothing (rollback) ->
 the response document of 6.2. Stop and disarm by group id are scatter-gather requests on core NATS (5.4); the gateway keeps no state.
 

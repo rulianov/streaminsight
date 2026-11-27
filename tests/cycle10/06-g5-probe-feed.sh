@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # G5 (needs cycle 13 PASS): probe feed. Scripted variant on the scratch bucket: a scratch LiveSource with record=probe + engine=probe fed by probe-shaped entries (engine_hint=probe,
 # active, not shadow, published_at). Entry stops -> "restarting" -> Input down after the delay; resumes -> restored; flipping the record annotation both ways causes no spurious transition.
-# The variant with the REAL cycle 13 fixture source (stop its in-cluster generator, delete the probe pod) is run by the tester on the main-like release; see docs/cycle10-implementation.md.
+# The variant with the REAL cycle 13 fixture source (stop its in-cluster generator, delete the probe pod) is run by the tester on the main-like release; see archive/cycles-0-25:docs/cycle10-implementation.md.
 source "$(dirname "$0")/common.sh"
 mkcr() { cat <<YAML | KC apply -f - >/dev/null
 apiVersion: streaminsight.io/v1alpha1

@@ -1,6 +1,6 @@
 """Static checks of the email destination UI (index.html, app.js, styles.css, notifications-guide.html) plus the committed browser screenshots.
 
-The live behaviour was driven in a real browser against the real monolith (tests/cycle17/ui/run_local.py, README in docs/cycle17-stream-a.md); the shots are in
+The live behaviour was driven in a real browser against the real monolith (tests/cycle17/ui/run_local.py, README in docs/design/cycle17-stream-a.md); the shots are in
 tests/cycle17/ui/shots/. Run: PYTHONPATH=src:tests python3 -m unittest cycle17.ui.test_ui_email"""
 import re
 import shutil

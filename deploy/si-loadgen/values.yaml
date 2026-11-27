@@ -1,4 +1,4 @@
-# Cycle 14 benchmark infrastructure (design docs/cycle14-scale-benchmark.md 3). Install ONLY with `-n si-c14-bench` after platform/ (approval A1):
+# Cycle 14 benchmark infrastructure (design docs/design/cycle14-scale-benchmark.md 3). Install ONLY with `-n si-c14-bench` after platform/ (approval A1):
 #   helm upgrade --install si-c14 deploy/si-loadgen -n si-c14-bench --set images.loadgen=<ecr>/streaminsight/si-loadgen:<tag> ... (tests/cycle14/05-setup.sh)
 images:
   loadgen: ""                    # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-loadgen:<semver>-<sha7>      (required)

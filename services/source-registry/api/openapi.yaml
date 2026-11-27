@@ -3,7 +3,7 @@ info:
   title: source-registry
   version: 1.0.1
   description: >
-    Input configuration of the monolith (legacy paths: same JSON bytes, status codes and error texts, docs/cycle11-source-registry.md section 1) plus
+    Input configuration of the monolith (legacy paths: same JSON bytes, status codes and error texts, docs/design/cycle11-source-registry.md section 1) plus
     the additive /v1/sources API (additive-only rules of plan 4.4). Every response carries X-Served-By: source-registry and X-SI-Pod; in mirror
     mode mutations also carry X-SI-Mirror: synced | pending (the CRs show legacy's new state / not yet) and reads of /v1/sources carry
     synced | stale. There is no authentication (plan 12.1). A passphrase is never returned: `passphrase_set` tells whether one is saved; sending

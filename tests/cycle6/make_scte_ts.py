@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""S1, the synthetic SCTE-35 reference stream (docs/cycle6-ts-analysis.md 7.1). Stdlib only; needs ffmpeg on PATH.
+"""S1, the synthetic SCTE-35 reference stream (docs/design/cycle6-ts-analysis.md 7.1). Stdlib only; needs ffmpeg on PATH.
 Run inside legacy-core:  kubectl exec -i deploy/legacy-core -c legacy-core -- python - OUT [SECONDS=30] < make_scte_ts.py
   1. ffmpeg: testsrc2 1080i25 H.264 (-streamid 0:256) + AC-3 stereo (-streamid 1:257), MPEG-TS
   2. the packets of ffmpeg's own PAT/PMT are dropped; our PAT (PMT PID 0x30) and the PMT of tests/test_analyzer.py (video 0x100 = PCR PID,

@@ -3,7 +3,7 @@ file and the Kaniko Job, static assertions on the Dockerfile, config parsing and
 
     python3 -m unittest discover -s tests/cycle31 -t .        (from the repository root; PyYAML optional, falls back to ruby)
 
-Nothing here builds an image or contacts a host. What only a Docker host can verify is listed in docs/cycle31-w2w3-implementation.md.
+Nothing here builds an image or contacts a host. What only a Docker host can verify is listed in archive/cycles-0-25:docs/cycle31-w2w3-implementation.md.
 """
 from __future__ import annotations
 

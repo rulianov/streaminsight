@@ -1,4 +1,4 @@
-# Namespace: streaminsight-ingest (PSA privileged). Cycle 4, design: docs/cycle4-media-inspector.md
+# Namespace: streaminsight-ingest (PSA privileged). Cycle 4, design: docs/design/cycle4-media-inspector.md
 image:
   # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-inspector   (required)
   repository: ""
@@ -42,7 +42,7 @@ pqUrl: http://pq-api.streaminsight-ingest.svc.cluster.local
 # --- Cache -------------------------------------------------------------------------------------------------------
 # NFS RWX PVC owned by media-inspector, legacy layout under cache/: index/, hdr/, proxy/ (<key>.mp4, <key>.json).
 # Cycle 24: managed by the cache cleaner (catalog + leases in the media-inspector schema, one leader-elected cleaner):
-# per-class budgets, free-space watermarks, leases for playback/builds, rebuild on demand (docs/cycle24-*).
+# per-class budgets, free-space watermarks, leases for playback/builds, rebuild on demand (docs/design/cycle24-media-cache-cleaning.md).
 # cache/frames is NOT on the PVC: a per-pod emptyDir is mounted over it (nested mount) so the frame cache (small files)
 # stays on local disk. The kubelet creates cache/frames on the share at first start.
 data:
@@ -59,12 +59,12 @@ frames:
 cacheManagement:
   enabled: true               # false: no catalog/cleaner (pre-cycle 24 behaviour; proxies grow without bound)
   # Defaults until an admin saves settings (Admin > Maintenance > Media cache, stored in the database). Same keys as the
-  # monolith's config.json "cache" (docs/cycle24-implementation.md); sizes may be % of the volume.
+  # monolith's config.json "cache" (archive/cycles-0-25:docs/cycle24-implementation.md); sizes may be % of the volume.
   defaults: {}
 
 # --- Frame affinity -------------------------------------------------------------------------------------------------
 # A replica forwards GET /api/media/frame|index one hop to the replica that owns (path, stream) (rendezvous hashing over the
-# ready peers of the headless Service). Off = every replica serves everything (hit rate drops). See docs/cycle4-media-inspector.md.
+# ready peers of the headless Service). Off = every replica serves everything (hit rate drops). See docs/design/cycle4-media-inspector.md.
 affinity:
   enabled: true
   peersDns: ""                # default media-inspector-peers.<release namespace>.svc.cluster.local
@@ -140,5 +140,5 @@ route:
 
 # Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
 # Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
-# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+# node-level credentials, or mirrored images). See docs/install-guide-k8s.md section 4.1.
 imagePullSecrets: []

@@ -1,4 +1,4 @@
-"""Cycle 24 UI (docs/cycle24-media-cache-cleaning.md 3.6): Admin > Maintenance "Media cache" card, preview and results
+"""Cycle 24 UI (docs/design/cycle24-media-cache-cleaning.md 3.6): Admin > Maintenance "Media cache" card, preview and results
 dialogs, the Health disk band "Manage" link, the Inspector "Keep in cache" toggle and the proxy rebuild on 404.
 Offline checks of markup, wiring and styles, plus the committed light/dark shots (tests/cycle24/ui/shoot_all.sh against
 tests/cycle24/ui/run_local.py + prepare_state.py: real monolith, real ffmpeg, no stubs).

@@ -1,5 +1,5 @@
-# Cycle 15, design: docs/cycle15-health-service.md section 3, notes: docs/cycle15-implementation.md. Install with `-n streaminsight-ingest` (PSA privileged: hostNetwork + hostPath).
-# PREREQUISITES (main session, docs/cycle15-shared-snippets.md): KV bucket NODE_STATE (history 1, TTL 60 s, max value 256 KiB, max bucket 16 MiB), PriorityClass si-probe.
+# Cycle 15, design: docs/design/cycle15-health-service.md section 3, notes: archive/cycles-0-25:docs/cycle15-implementation.md. Install with `-n streaminsight-ingest` (PSA privileged: hostNetwork + hostPath).
+# PREREQUISITES (main session, archive/cycles-0-25:docs/cycle15-shared-snippets.md): KV bucket NODE_STATE (history 1, TTL 60 s, max value 256 KiB, max bucket 16 MiB), PriorityClass si-probe.
 image:
   # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/node-agent   (required)
   repository: ""
@@ -49,5 +49,5 @@ networkPolicy:
 
 # Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
 # Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
-# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+# node-level credentials, or mirrored images). See docs/install-guide-k8s.md section 4.1.
 imagePullSecrets: []

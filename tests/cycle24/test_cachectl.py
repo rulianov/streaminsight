@@ -1,4 +1,4 @@
-"""Cycle 24 W1: cachectl (catalog, leases, pins, policy, scan allowlist, trash, races). docs/cycle24-media-cache-cleaning.md 6.
+"""Cycle 24 W1: cachectl (catalog, leases, pins, policy, scan allowlist, trash, races). docs/design/cycle24-media-cache-cleaning.md 6.
 
     PYTHONPATH=src python -m pytest tests/cycle24/test_cachectl.py
     C24_RACE_S=60 ... -k race          # the design's 60 s race (default 8 s)

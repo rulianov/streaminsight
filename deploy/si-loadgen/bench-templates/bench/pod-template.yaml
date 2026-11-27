@@ -1,4 +1,4 @@
-# The per-source probe Pod (docs/cycle12-probe-worker.md section 9.2). NOT a Helm template: tests/cycle12/fixture/fixture.py renders it (cycle 12) and
+# The per-source probe Pod (docs/design/cycle12-probe-worker.md section 9.2). NOT a Helm template: tests/cycle12/fixture/fixture.py renders it (cycle 12) and
 # the cycle 13 operator reuses it unchanged, so the probe sees the same annotations, env and mounts either way.
 #
 # Placeholders are the strings @NAME@ ... (replaced as whole values). This file is the `cni` base: normal pod network, memory ring, no passphrase.

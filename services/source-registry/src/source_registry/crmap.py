@@ -50,7 +50,7 @@ PUBLIC_KEYS = tuple(k for k in FIELD_ORDER if k != "passphrase")
 # Stands for a SAVED passphrase during validation (design 2.1 PLACEHOLDER; never written anywhere, never shown). It must be an exact `str`
 # (link_settings checks `type(...) is str`) that passes PASSPHRASE_RE and the SRT (10-79) and RIST (1-128) length rules. Design 2.1 uses
 # ten asterisks; a per-process random 10-character token does the same job without being confusable with a user's real value
-# (a passphrase that IS ten asterisks must stay a real value). Deviation D5, see docs/cycle11-implementation-notes.md.
+# (a passphrase that IS ten asterisks must stay a real value). Deviation D5, see archive/cycles-0-25:docs/cycle11-implementation-notes.md.
 PLACEHOLDER = secrets.token_hex(5)
 
 

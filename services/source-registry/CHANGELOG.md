@@ -31,4 +31,4 @@
 - Additive `/v1/sources` API (list, get, put, enabled, delete, export, import, apply, mirror state) and the history-delete fan-out
   `DELETE /v1/sources/{id}/history` (legacy-core first, then every `REG_HISTORY_OWNERS` entry).
 - Documented deviations from the monolith: D1-D3b (inputs the CRD cannot hold are refused with a clear text), D5 (the placeholder of a saved
-  passphrase is a per-process random token), see `docs/cycle11-implementation-notes.md`.
+  passphrase is a per-process random token), see `archive/cycles-0-25:docs/cycle11-implementation-notes.md`.

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "si.telemetry.sample v1 (probe-worker)",
-  "description": "One 1 Hz sample of one live source. Subject si.v1.telemetry.sample.<source_id> (stream TELEMETRY). Header Nats-Msg-Id = probe/<cr-name>/<boot>/s/<seq>, header Si-Shadow = true|false. `row` is exactly what legacy Store.metric persists (fixed columns + NETWORK_COLUMNS, each sample.get(c, network.get(c))): a metrics writer inserts it unchanged. `srt` is the point Store.srt_metric aggregates per minute (no separate si.v1.telemetry.srt message from probes). Counters are cumulative since receiver start, as legacy stores them. Consumers skip shadow messages and dedupe by (source_id, ts) with `active` (docs/cycle12-probe-worker.md 3.1).",
+  "description": "One 1 Hz sample of one live source. Subject si.v1.telemetry.sample.<source_id> (stream TELEMETRY). Header Nats-Msg-Id = probe/<cr-name>/<boot>/s/<seq>, header Si-Shadow = true|false. `row` is exactly what legacy Store.metric persists (fixed columns + NETWORK_COLUMNS, each sample.get(c, network.get(c))): a metrics writer inserts it unchanged. `srt` is the point Store.srt_metric aggregates per minute (no separate si.v1.telemetry.srt message from probes). Counters are cumulative since receiver start, as legacy stores them. Consumers skip shadow messages and dedupe by (source_id, ts) with `active` (docs/design/cycle12-probe-worker.md 3.1).",
   "type": "object",
   "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"],
   "properties": {

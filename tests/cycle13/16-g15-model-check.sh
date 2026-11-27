@@ -9,5 +9,5 @@ done
 check "model.version is set" bash -c "echo '$cfg' | jq -e '.model.version|length>0'"
 check "status.sizing.modelVersion equals the ConfigMap's on every CR with a pod" bash -c "v=\$(echo '$cfg' | jq -r .model.version); [[ \$(kubectl -n $ING_NS get livesource -o json | jq --arg v \$v '[.items[]|select(.status.sizing!=null)|select(.status.sizing.modelVersion!=\$v)]|length') -eq 0 ]]"
 python3 "$CDIR/g15_check.py" --samples "${SAMPLES:-120}" --interval "${INTERVAL:-30}" --only-real | tee "$LOCAL/g15.txt"
-[[ "$(grep -c '^FAIL' "$LOCAL/g15.txt")" -eq 0 ]] && ok "every real source within 20 % of the observed p95 / mean and peak <= 70 % of the limit" || bad "model does not fit; refit the constants (docs/cycle12-shadow-final.md method) and bump model.version"
+[[ "$(grep -c '^FAIL' "$LOCAL/g15.txt")" -eq 0 ]] && ok "every real source within 20 % of the observed p95 / mean and peak <= 70 % of the limit" || bad "model does not fit; refit the constants (archive/cycles-0-25:docs/cycle12-shadow-final.md method) and bump model.version"
 finish

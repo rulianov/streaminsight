@@ -1,7 +1,7 @@
 # Changelog
 
 ## 1.4.0 (cycle 28)
-- Truthful comparison ETA (design `docs/cycle28-pq-eta.md`, W3). Additive job keys on `GET /api/pq/jobs` and `/api/pq/jobs/{id}`,
+- Truthful comparison ETA (design `docs/design/cycle28-pq-eta.md`, W3). Additive job keys on `GET /api/pq/jobs` and `/api/pq/jobs/{id}`,
   absent when unknown: `stage`, `stage_started`, `frames_done`, `frames_total` (from the monolith worker's
   `PROGRESS p stage done total` line), `attempt` (1-based claim count) and `eta_hint`
   (`{samples, s_per_frame, pre_s, tail_s[, seconds]}`, same as the monolith's `pq_jobs.eta_hint` (W2): medians over the last 20
@@ -37,7 +37,7 @@
   `PqJobs` unbound); no code change was needed for that.
 
 ### also in 1.1.0: cycle 20 W6, planned 1.1.0 part 2: PQ reports; version and BASELINE are set by the main session
-- Report API (contract `docs/cycle20-w6-report-api.md`): `GET /api/pq/reports/capabilities`,
+- Report API (contract `docs/design/cycle20-w6-report-api.md`): `GET /api/pq/reports/capabilities`,
   `GET|POST /api/pq/report-templates`, `PUT|DELETE /api/pq/report-templates/{id}`, `GET|POST /api/pq/reports`,
   `GET|PUT|DELETE /api/pq/reports/{id}` (PUT = pin), `GET /api/pq/reports/{id}/download?format=`,
   `POST /api/pq/reports/preview`. Same shapes and error texts as the monolith (`streamscope.pq_reports`).

@@ -24,7 +24,7 @@
 #   RWX_CLASS=nfs                              ReadWriteMany StorageClass (si-media, pq results, media-batch data, media-inspector cache)
 #   REPORT_CLASS=$RWX_CLASS                    class of report-service's 5Gi RWX claim `report-service-files` (namespace streaminsight-staging: a static PV for it needs claimRef there)
 #   FAST_CLASS=local-path                      fast ReadWriteOnce class for legacy-core's SQLite volume (never NFS)
-#   SI_MEDIA_SIZE=500Gi  SI_MEDIA_VOLUME=      size of si-media; SI_MEDIA_VOLUME=<pv name> binds it to that existing PV (docs/quickstart-ecr.md)
+#   SI_MEDIA_SIZE=500Gi  SI_MEDIA_VOLUME=      size of si-media; SI_MEDIA_VOLUME=<pv name> binds it to that existing PV (docs/install-guide-k8s.md section 3.4)
 #   APPARMOR_UNCONFINED=true                   k3s on Ubuntu 26.04 value; false on clusters without the containerd AppArmor denial
 #   AWS_REGION=us-east-1  ECR_REGISTRY=<host>  used by pull-secret only
 set -euo pipefail
@@ -49,7 +49,7 @@ run() { if ((DRY)); then printf '+'; printf ' %q' "$@"; echo; else "$@"; fi; }
 tag_of() { local v="TAG_${1//-/_}"; echo "${!v:?no tag for $1 in $MANIFEST}"; }
 
 # release | chart dir | namespace | image repository | db-init (y/n) | extra helm args (install only, space separated)
-# Order = dependency order of docs/deployment-guide.md 5.7-5.12. Routes stay OFF; turn them on one at a time (guide 5.13).
+# Order = dependency order of docs/install-guide-k8s.md section 6 (history: archive/cycles-0-25:docs/deployment-guide.md 5.7-5.13). Routes stay OFF unless the profile enables them.
 TABLE=(
 "legacy-core|legacy-core|$ING|legacy-core|n|--set media.claimName=si-media --set persistence.storageClassName=$FAST_CLASS"
 "web-ui|web-ui|$STG|web-ui|n|--set route.enabled=false"
@@ -75,7 +75,7 @@ TABLE=(
 "health-service|health-service|$ING|health-service|y|-f deploy/site/health-service.values.yaml"
 )
 if [[ "$PROFILE" == legacy-free ]]; then
-# Cycle 16 (docs/cycle16-legacy-retirement.md 1.1): D1/D2 not installed; D3,D6-D15,D22 values below. Routes ON: there is no other upstream.
+# Cycle 16 (docs/design/cycle16-legacy-retirement.md 1.1): D1/D2 not installed; D3,D6-D15,D22 values below. Routes ON: there is no other upstream.
 HIST="http://metrics-service-api.$STG.svc.cluster.local"; NOLEG='--set-string config.legacyUrl= --set config.legacyFallback=false --set config.antiEntropySeconds=0'
 TABLE=(
 "web-ui|web-ui|$STG|web-ui|n|--set route.enabled=true"

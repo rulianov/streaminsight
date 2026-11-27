@@ -89,6 +89,18 @@ StreamInsight targets a dedicated Linux server. There is no fixed input count li
 
 ## Installation
 
+Choose the target:
+
+| Target | Guide |
+|---|---|
+| Kubernetes (microservice form, legacy-free, release 1.5) | [`docs/install-guide-k8s.md`](docs/install-guide-k8s.md) |
+| Docker Compose (the monolith as one container on a dedicated host) | [`docs/install-guide-docker.md`](docs/install-guide-docker.md) |
+| Native systemd (the monolith, below) | this section |
+
+The index of all documents is [`docs/README.md`](docs/README.md).
+
+### Native install
+
 These steps install StreamInsight as a systemd service. Run them as root on the server. Adjust `DATA` once; every later step uses it.
 
 ### 1. Install prerequisites
@@ -272,6 +284,8 @@ systemctl start streamscope
 Upgrading Python (for example 3.11 to 3.12): `rm -rf /opt/streamscope/venv`, create it again with the new interpreter, and run steps 3 to 6 of Installation.
 
 ## Container
+
+For a supported, installable Docker Compose deployment (image, `si-docker.sh`, migration from native, upgrade, backup) use [`docs/install-guide-docker.md`](docs/install-guide-docker.md). The plain `docker build` below is for local trials only.
 
 Multicast reception normally requires host networking:
 

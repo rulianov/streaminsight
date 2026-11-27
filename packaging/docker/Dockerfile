@@ -1,5 +1,5 @@
 # StreamInsight monolith (streamscope) as one container for a dedicated Docker host (cycle 31, W2).
-# Design: docs/cycle31-monolith-docker.md section 3.2. Built by Kaniko in the k3s cluster (packaging/docker/kaniko/build.sh);
+# Design: docs/design/cycle31-monolith-docker.md section 3.2. Built by Kaniko in the k3s cluster (packaging/docker/kaniko/build.sh);
 # NOT build-tested here (no Docker host was available when this was written): the first Kaniko build is the test.
 #
 # Build context: produced by packaging/docker/prepare-context.sh (pyproject.toml src tests packaging/upload-servers

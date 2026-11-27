@@ -1,5 +1,5 @@
 """Cycle 24: media-batch owns index/, audio/ (probe class) and align/ (signatures) on its PVC, plus the results in
-media-jobs/ (never cleaned automatically) (docs/cycle24-media-cache-cleaning.md 3.8).
+media-jobs/ (never cleaned automatically) (docs/design/cycle24-media-cache-cleaning.md 3.8).
 
 * Catalog and leases in the media-batch schema (tables cache_*, created by `migrate`); one leader-elected cleaner in
   the API deployment; alignment job pods lease the indexes/signatures they read (streamscope.worker job scope).

@@ -6,7 +6,7 @@
   counted (`bridge_detail_errors_total`) and never fails the pass.
 
 ## 1.3.0
-- Migration cycle 10 (docs/cycle10-notification-service.md section 3). Two more releases of the same image; the alarms, scte35 and metrics releases are NOT upgraded by this cycle.
+- Migration cycle 10 (docs/design/cycle10-notification-service.md section 3). Two more releases of the same image; the alarms, scte35 and metrics releases are NOT upgraded by this cycle.
 - Table spec `events` (`BRIDGE_TABLES=events`, release `legacy-bridge-events`): legacy `events` rows (host health: SERVICE_START, HIGH_CPU, DISK_LOW, ... and `*_OK`)
   become `si.v1.health.event` (`api/events/health.event.schema.json`, Nats-Msg-Id `legacy-core/events/<id>/<repr(ts)>`, source_id = the row's `source`). Live tail from the first
   start (no backfill), KV key `events`, no sync / anti-entropy. The generic tailer is unchanged.

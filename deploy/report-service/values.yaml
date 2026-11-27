@@ -1,5 +1,5 @@
-# Cycle 22 (W5), design: docs/cycle22-live-stream-reports.md, notes: docs/cycle22-services.md. Install with `-n streaminsight-staging`.
-# PREREQUISITES (main session / deployer, docs/cycle22-services.md "Shared-file edits"): CNPG role + database `report` (deploy/report-service/db-init.sh),
+# Cycle 22 (W5), design: docs/design/cycle22-live-stream-reports.md, notes: docs/design/cycle22-services.md. Install with `-n streaminsight-staging`.
+# PREREQUISITES (main session / deployer, docs/design/cycle22-services.md "Shared-file edits"): CNPG role + database `report` (deploy/report-service/db-init.sh),
 # metrics-service >= 1.2.0, alarm-service >= 1.2.0, scte35-service >= 1.1.0, health-service >= 1.1.0, notification-service >= 1.2.0. An older owner
 # makes its report section empty with a data note (never a failed report).
 image:

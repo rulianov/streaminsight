@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sourced by the cycle 14 (scale benchmark) cluster gates. WRITTEN, NOT RUN by the coder: nothing here may be applied to a cluster without the user's approval of the packets
-# A1..A7 (docs/cycle14-scale-benchmark.md 2.3). Every script that changes anything calls `approve <ID> "<what>"` first; without `C14_APPROVED_<ID>=yes` in the environment it exits 3
+# A1..A7 (docs/design/cycle14-scale-benchmark.md 2.3). Every script that changes anything calls `approve <ID> "<what>"` first; without `C14_APPROVED_<ID>=yes` in the environment it exits 3
 # BEFORE any kubectl/helm/ssh call. Read-only scripts (00-g0-preconditions.sh, 99-cleanup.sh without --execute) need no approval.
 # bash 3.2 / BSD userland compatible (macOS workstation). The kubeconfig is only ever passed by path (--kubeconfig), never read, printed or copied. No loop runs on the workstation:
 # measurement and safety loops are in-cluster (si-loadgen guard / driver / reaper); the workstation starts them and reads results.
@@ -33,7 +33,7 @@ wait_for() {      # wait_for <seconds> <description> <command...>: poll every 2 
 approve() {
   local id="$1" var; var="C14_APPROVED_$1"
   if [ "${!var:-}" != "yes" ]; then
-    echo "REFUSED: $(basename "$0") needs approval $id ($2). Set $var=yes ONLY after the user approved packet $id in docs/cycle14-scale-benchmark.md 2.3." >&2
+    echo "REFUSED: $(basename "$0") needs approval $id ($2). Set $var=yes ONLY after the user approved packet $id in docs/design/cycle14-scale-benchmark.md 2.3." >&2
     exit 3
   fi
 }

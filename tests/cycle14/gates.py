@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cycle 14 gate evaluation (design docs/cycle14-scale-benchmark.md section 9). PURE: each gate takes the measured figures (a dict, read from the collector's summary JSON by the
+"""Cycle 14 gate evaluation (design docs/design/cycle14-scale-benchmark.md section 9). PURE: each gate takes the measured figures (a dict, read from the collector's summary JSON by the
 shell scripts) and returns a list of (passed, text) checks. The thresholds are the design's; a missing figure is a FAIL with the text "not measured" (never a silent pass),
 except where the design says the criterion is skipped without its approval (the script then does not call the gate).
 

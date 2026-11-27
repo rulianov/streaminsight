@@ -1,6 +1,6 @@
 """Table specs: the tailer is generic; a table is added by values plus a row-to-envelope mapping.
-1.0.0 wired `alarms`; 1.1.0 (cycle 8) adds `scte35` (design docs/cycle8-scte35-service.md section 4); 1.3.0 (cycle 10) adds `events` (host health,
-docs/cycle10-notification-service.md section 3). Still one table per process."""
+1.0.0 wired `alarms`; 1.1.0 (cycle 8) adds `scte35` (design docs/design/cycle8-scte35-service.md section 4); 1.3.0 (cycle 10) adds `events` (host health,
+docs/design/cycle10-notification-service.md section 3). Still one table per process."""
 from __future__ import annotations
 
 import json

@@ -1,4 +1,4 @@
-# Pins for the image build (pip install -c constraints.txt); same pins as alarm-service and scte35-service (same baseline streamscope and driver pins). Design: docs/cycle9-metrics-service.md.
+# Pins for the image build (pip install -c constraints.txt); same pins as alarm-service and scte35-service (same baseline streamscope and driver pins). Design: docs/design/cycle9-metrics-service.md.
 #
 # Everything below equals the pip freeze of the deployed legacy-core image
 # (123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-core@sha256:1ec8db8e8e32b2db1395ad15b2a7dfdf8d9b52d86fb2c4904665e7da5f184704,

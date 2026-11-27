@@ -1,5 +1,5 @@
 """Telemetry synthesizer (stage T): probe-shaped `si.telemetry.sample` messages for N sources at 1 Hz into the BENCH NATS (never the shared one: the guard checks the URL).
-Shape = docs/cycle12-probe-worker.md 3.1 as in tests/cycle9/d_synth.py; ts = send time so the writer lag is applied_at - ts. Msg-Id probe/<source>/<boot>/s/<seq> as the real probe (a shared id makes JetStream drop every source but one)."""
+Shape = docs/design/cycle12-probe-worker.md 3.1 as in tests/cycle9/d_synth.py; ts = send time so the writer lag is applied_at - ts. Msg-Id probe/<source>/<boot>/s/<seq> as the real probe (a shared id makes JetStream drop every source but one)."""
 from __future__ import annotations
 
 import json

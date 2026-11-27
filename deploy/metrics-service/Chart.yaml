@@ -4,4 +4,4 @@ description: StreamInsight metrics service (metrics-service-api Deployment, metr
 type: application
 version: 0.3.0
 appVersion: "1.2.0"
-# Namespace: streaminsight-staging (default AppArmor, no PVC). Cycle 9, design: docs/cycle9-metrics-service.md
+# Namespace: streaminsight-staging (default AppArmor, no PVC). Cycle 9, design: docs/design/cycle9-metrics-service.md

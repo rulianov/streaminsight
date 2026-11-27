@@ -59,7 +59,7 @@ How it fits together: clients reach the Gateway, whose listener is bound to one 
 
 | Item | Reference value | Requirement |
 |---|---|---|
-| Kubernetes | v1.36.5+k3s1 | 1.30 or newer (ValidatingAdmissionPolicy GA, `docs/deployment-guide.md` 2.1); older untested |
+| Kubernetes | v1.36.5+k3s1 | 1.30 or newer (ValidatingAdmissionPolicy GA, `archive/cycles-0-25:docs/deployment-guide.md` 2.1); older untested |
 | Helm client | v4.3.1 | `--reset-then-reuse-values` needs Helm 3.14 or newer; Helm 3 untested |
 | kubectl client | v1.37.2 | within one minor of the server |
 | Workstation tools | | `bash`, `curl`, `jq`, `openssl` (db-init scripts), `python3` (`si-release.sh status`, `fix-nfs-csidriver.sh`), `aws` CLI v2 with an existing profile (ECR), `git` |
@@ -76,15 +76,15 @@ No minimum size was measured for the legacy-free install. The numbers below are 
 
 | Item | Number | Source |
 |---|---|---|
-| Reference node | 88 CPU, 64 GB RAM, root disk 54 GB with about 37 GB free | `docs/deployment-guide.md` 2.7, `deploy/platform/README-storage.md` |
-| Fixed pods at 13 sources (strangler install, includes legacy-core 2 CPU / 4 GiB request and 14 probe pods) | staging about 2.6 CPU / 4 GiB; ingest about 11.5 CPU / 15 GiB; data about 0.5 CPU / 1 GiB (sum of requests) | `docs/deployment-guide.md` 2.7. Legacy-free was not measured |
+| Reference node | 88 CPU, 64 GB RAM, root disk 54 GB with about 37 GB free | `archive/cycles-0-25:docs/deployment-guide.md` 2.7, `deploy/platform/README-storage.md` |
+| Fixed pods at 13 sources (strangler install, includes legacy-core 2 CPU / 4 GiB request and 14 probe pods) | staging about 2.6 CPU / 4 GiB; ingest about 11.5 CPU / 15 GiB; data about 0.5 CPU / 1 GiB (sum of requests) | `archive/cycles-0-25:docs/deployment-guide.md` 2.7. Legacy-free was not measured |
 | One probe pod | CPU request = 75 m + 9 m x Mb/s; memory request = 75 MiB + 1.06 x (captureSeconds x Mb/s / 8) + 10 MiB; memory limit = request + 512 MiB; example 20 Mb/s with a 60 s ring: 255 m CPU / 244 MiB request, 756 MiB limit; no CPU limit | `deploy/source-controller/values.yaml` (`config.model`) |
 | Media link | about 20 Mb/s per input, 235 inputs about 4.7 Gb/s | `deploy/README.md` 2.3 |
 | Burst jobs (KEDA, idle when no work) | pq-worker request 6 CPU / 6 Gi, limit 16 Gi (max 1 at a time); media-batch worker 2 CPU / 1 Gi (limit 4 Gi), audio 1 CPU / 512 Mi; media-inspector proxy 4 CPU / 1 Gi (max 4); ts-analysis worker 1 CPU / 1 Gi (limit 4 Gi, max 4) | chart `values.yaml` of each service, `docs/release-1.0.md` release 1.6 |
 | media-inspector API | 2 to 4 replicas (HPA), request 2 CPU / 2 Gi each | `deploy/media-inspector/values.yaml` |
 | Root-disk budget for PostgreSQL and NATS (node-local class) | about 22 GB usable for up to about 100-120 sources; PostgreSQL 8Gi data + 2Gi WAL, NATS 4Gi (JetStream `maxSize` 3500Mi); local-path enforces no quota | `deploy/platform/README-storage.md`, `docs/migration-plan.md` 6.4 |
 | RWX volumes (defaults) | `si-media` 500Gi, `media-batch-data` 20Gi, `media-inspector-cache` 40Gi, `pq-service-results` 10Gi, `report-service-files` 5Gi; optional `pg-dumps` 20Gi | chart values, `deploy/media-catalog/storage/si-media.yaml` |
-| PostgreSQL | `max_connections` 100 (peak seen 43 in the strangler install); notification, health, report, alarm and metrics services cap their pools; other DB services do not | `docs/deployment-guide.md` 8.1 |
+| PostgreSQL | `max_connections` 100 (peak seen 43 in the strangler install); notification, health, report, alarm and metrics services cap their pools; other DB services do not | `archive/cycles-0-25:docs/deployment-guide.md` 8.1 |
 
 Observed footprint of the 18-release legacy-free install on two 72-CPU workers (RKE2 test, no probes besides two SRT inputs at 20 Mb/s): 59 pods in total, and no CPU or memory pressure on those nodes. This is one observation on large nodes, not a minimum.
 
@@ -114,10 +114,10 @@ Node-pinned components and why:
 | Component | Pinning | Why |
 |---|---|---|
 | Multicast probe pods | `hostNetwork`, nodeSelector `streaminsight.io/multicast=true` and `streaminsight.io/if-media=<LiveSource.spec.interface>` (condition `NoMulticastNode` when no node matches) | the pod network does not carry multicast; the node must receive the group on that NIC (IGMP join, link speed) |
-| Listener probe pods (SRT/RIST listener, unicast UDP) | nodeSelector hostname plus `streaminsight.io/listener=true`, ports 20000-29999 per node | clients connect to `<node ip>:<port>`. Untested on a real node (`docs/deployment-guide.md` 2.4) |
+| Listener probe pods (SRT/RIST listener, unicast UDP) | nodeSelector hostname plus `streaminsight.io/listener=true`, ports 20000-29999 per node | clients connect to `<node ip>:<port>`. Untested on a real node (`archive/cycles-0-25:docs/deployment-guide.md` 2.4) |
 | SRT/RIST caller probe pods (class `cni`) | no node selector. The pod template is baked into the probe-worker/source-controller image and mounts hostPath `/var/lib/streaminsight/thumbnail-slots` (type `Directory`) on whatever node the scheduler picks | outbound only. The path is not a chart value: `probe-worker` `nodePrep.hostDir` changes only the DaemonSet. DaemonSet `probe-worker-node` creates the directory only on nodes labelled `streaminsight.io/multicast=true` or `streaminsight.io/probe=true`, so every node that may run a probe needs one of those labels AND the default path. Confirmed on two workers: probes landed on both. A site that redirects the path (as the RKE2 test did, with an admission policy) must do it for the probe pods too |
 | node-agent | DaemonSet on every node, host port 9479 | samples that node; reads `nodeDisks` hostPaths and cgroups |
-| PostgreSQL, NATS | PV of `local-path` (RWO, node-local) | fsync latency: NFS p99 67-75 ms against 0.4 ms local (`docs/deployment-guide.md` 2.3) |
+| PostgreSQL, NATS | PV of `local-path` (RWO, node-local) | fsync latency: NFS p99 67-75 ms against 0.4 ms local (`archive/cycles-0-25:docs/deployment-guide.md` 2.3) |
 | Everything on `si-media`, `media-*`, `pq-*`, `report-*` claims | not pinned | RWX NFS |
 
 What changes on multi-node: keep the RWX class for media (no hostPath for state; verified: pods on two nodes with different uids wrote to the same RWX claim); move PostgreSQL and NATS to replicated instances (recipe above); set `relocate.enabled=true` on the source-controller (chart default `false`, "true with >= 2 nodes"; the operator accepted it in the RKE2 test, but relocation itself was not exercised). The charts have preferred pod anti-affinity only for notification-service, health-service, report-service and source-controller; all other Deployments have none. Observed on two workers: every 2-replica Deployment still ended up with one pod on each worker (default scheduler spread), which is not a guarantee.
@@ -202,7 +202,7 @@ kubectl --kubeconfig=$KUBECONFIG get node <NODE> -o jsonpath='{.status.allocatab
 
 Expected: `250`. `ssh <node> sysctl net.core.rmem_max` expected: `net.core.rmem_max = 134217728`.
 
-AppArmor check (k3s on Ubuntu 26.04 reference only): `dmesg | grep -c 'apparmor="DENIED" operation="signal"'` on the node. The reference node needs `appArmorProfile: Unconfined` for PostgreSQL, Kaniko, probes, and the PQ/media workers (`docs/deployment-guide.md` 0.2 A). If the count is 0 on your nodes, install with `APPARMOR_UNCONFINED=false` (section 5) and see the defect about incomplete propagation (section 14, D6).
+AppArmor check (k3s on Ubuntu 26.04 reference only): `dmesg | grep -c 'apparmor="DENIED" operation="signal"'` on the node. The reference node needs `appArmorProfile: Unconfined` for PostgreSQL, Kaniko, probes, and the PQ/media workers (`archive/cycles-0-25:docs/deployment-guide.md` 0.2 A). If the count is 0 on your nodes, install with `APPARMOR_UNCONFINED=false` (section 5) and see the defect about incomplete propagation (section 14, D6).
 
 Hosts without AppArmor (RHEL, Rocky, Alma; check `cat /sys/module/apparmor/parameters/enabled`): the kubelet rejects every pod that asks for `appArmorProfile: RuntimeDefault` (`Cannot enforce AppArmor: AppArmor is not enabled on the host`, pod status `AppArmor`). The `node-agent` chart hardcodes `RuntimeDefault` (`deploy/node-agent/templates/daemonset.yaml`, line 62), so `helm install node-agent --wait` hangs for the whole timeout (5 min). In the RKE2 test the node-agent release still took 257 s, against 14 minutes for all 18 releases. Pods with `Unconfined` start normally (ts-analysis worker Jobs and media-inspector ran on Rocky), and so did probe pods with the profile omitted (source-controller `config.apparmorUnconfined=false`). There is no values override for node-agent: `APPARMOR_UNCONFINED=false` does not reach it. Options until the chart is fixed (section 14, D16): a mutating admission policy that removes the field from the node-agent pods in `streaminsight-ingest` (what the test did), or edit the chart as proposed in D16 (not tested, verify).
 
@@ -239,7 +239,38 @@ Keep exactly one default StorageClass. k3s re-applies a `local-path` default, so
 kubectl --kubeconfig=$KUBECONFIG patch sc local-path -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
 ```
 
-Using your own PVs (a disk, a specific export): `docs/quickstart-ecr.md` section 4 (static PV with a `claimRef`, class name no provisioner serves, then `RWX_CLASS=<class> SI_MEDIA_VOLUME=<pv> deploy/si-release.sh media-storage`). Not tried on this cluster.
+Using your own PVs (a disk, a specific export): pre-create the PV and point it at the claim. Dynamic provisioning is the default; binding rules for a static PV: its `storageClassName`, access mode and the namespace/name in `claimRef` must match the claim, and its capacity must be at least the claim's size (or lower the size in the values). The claims the install creates:
+
+| Claim | Namespace | Mode | Default size | Set the class / size with | Holds |
+|---|---|---|---|---|---|
+| `si-media` | streaminsight-ingest | RWX | 500Gi | `RWX_CLASS`, `SI_MEDIA_SIZE` (`SI_MEDIA_VOLUME` binds by PV name) | captures, uploads, PQ files |
+| `pq-service-results` | streaminsight-ingest | RWX | 10Gi | `results.storageClassName`, `results.size` | PQ results |
+| `media-batch-data` | streaminsight-ingest | RWX | 20Gi | `data.storageClassName`, `data.size` | alignment, captions, audio cache |
+| `media-inspector-cache` | streaminsight-ingest | RWX | 40Gi | `data.storageClassName`, `data.size` | proxies, indexes, signatures |
+| PostgreSQL `si-pg` data/WAL, NATS | streaminsight-data | RWO | 8Gi+2Gi, 4Gi | `FAST_STORAGE_CLASS` in `deploy/platform/site.env` | database and JetStream |
+
+Example: an NFS export for `si-media`, bound only to that claim (a static PV with a class name no provisioner serves):
+
+```yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata: { name: si-media-pv }
+spec:
+  capacity: { storage: 2Ti }
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain          # Retain keeps your data when the claim is deleted
+  storageClassName: si-static
+  mountOptions: [nfsvers=4.1]
+  nfs: { server: 10.0.0.10, path: /exports/streaminsight }
+  claimRef: { namespace: streaminsight-ingest, name: si-media }
+```
+
+```bash
+kubectl --kubeconfig=$KUBECONFIG apply -f si-media-pv.yaml
+RWX_CLASS=si-static SI_MEDIA_VOLUME=si-media-pv deploy/si-release.sh media-storage
+```
+
+For the three chart-created RWX claims use one PV each (`claimRef.name` = `pq-service-results`, `media-batch-data`, `media-inspector-cache`, same class) and run `install` with `RWX_CLASS=si-static`. The share must let uid 65534 and the service users write (NFS: export so that root-squash maps to 65534, or `0777`). SQLite-backed volumes and PostgreSQL stay on fast local or block storage, never NFS. A claim that stays `Pending` means a binding rule is off: `kubectl -n streaminsight-ingest describe pvc <name>` names the reason. The charts have no "use this existing claim" switch for created claims, so pre-binding through the PV is the supported way. Standard Kubernetes binding; not tried on the reference cluster (UNVERIFIED).
 
 ### 3.5 Gateway API and controller
 
@@ -302,13 +333,40 @@ sed -e 's|__ECR_REGISTRY__|<acct>.dkr.ecr.us-east-1.amazonaws.com|' -e 's|__AWS_
 
 ### 4.2 Path B: mirror to your own registry
 
-Copy the exact tags of the manifest (`deploy/release/release-1.5.env`) plus the two upload-server images (`media-ingest-sftp`, `media-ingest-smb`, tag in `deploy/site/media-ingest.values.yaml`) with `crane copy` or `skopeo copy --all` (the script is in `docs/deployment-guide.md` 4.2; it reads running pods, so for an empty cluster generate the list from the manifest instead). Then:
+Copy the exact tags of the manifest (`deploy/release/release-1.5.env`) plus the two upload-server images (`media-ingest-sftp`, `media-ingest-smb`, tag in `deploy/site/media-ingest.values.yaml`). The source needs read access to ECR (`ecr:GetAuthorizationToken`, `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer`). The list is generated from the manifest, so it also works for an empty cluster. The repository name equals the release name with `_` replaced by `-` (UNVERIFIED for every service: check `images.txt` against ECR before copying).
+
+```bash
+#!/usr/bin/env bash
+# mirror-streaminsight-images.sh  (changes nothing on any cluster)
+set -euo pipefail
+. deploy/release/release-1.5.env
+SRC_REG=${REG_DEFAULT%/streaminsight}                      # <acct>.dkr.ecr.us-east-1.amazonaws.com
+DST_REG=${DST_REG:?e.g. registry.example.com/streaminsight} # your registry prefix, no trailing slash
+: > images.txt
+for v in $(compgen -A variable TAG_); do
+  svc=${v#TAG_}; echo "${REG_DEFAULT}/${svc//_/-}:${!v}" >> images.txt
+done
+# the two upload servers (tag from deploy/site/media-ingest.values.yaml)
+echo "${REG_DEFAULT}/media-ingest-sftp:1.0.0-7d187c7" >> images.txt
+echo "${REG_DEFAULT}/media-ingest-smb:1.0.0-7d187c7"  >> images.txt
+sort -u -o images.txt images.txt; cat images.txt
+
+# 2a. crane
+aws ecr get-login-password --region us-east-1 | crane auth login "$SRC_REG" -u AWS --password-stdin
+# crane auth login <your registry> ...   (your own login here)
+while read -r img; do crane copy "$img" "${DST_REG}/${img#${REG_DEFAULT}/}"; done < images.txt
+# 2b. or skopeo (all architectures, keeps digests)
+# SRC_CREDS="AWS:$(aws ecr get-login-password --region us-east-1)"
+# while read -r img; do skopeo copy --all --src-creds "$SRC_CREDS" "docker://$img" "docker://${DST_REG}/${img#${REG_DEFAULT}/}"; done < images.txt
+```
+
+Offline or air-gapped site: copy to a directory or archive instead and carry it across: `skopeo copy --all "docker://$img" "dir:<path>/<name>"` on the connected host, then `skopeo copy --all "dir:<path>/<name>" "docker://${DST_REG}/<name>:<tag>"` inside (UNVERIFIED; the commands are standard skopeo). `si-media-base` is only needed when you build images (4.3). Destination repositories need not be immutable. Then:
 
 ```bash
 REG=registry.example.com/streaminsight PULL_SECRET=<your secret or empty> deploy/si-release.sh plan
 ```
 
-and edit the two image repositories in `deploy/site/media-ingest.values.yaml`.
+and edit the two image repositories in `deploy/site/media-ingest.values.yaml`. Images of running probes are replaced through source-controller `probeImage` (section 10.2).
 
 ### 4.3 Path C: build with Kaniko in the cluster
 
@@ -630,7 +688,7 @@ Notes that apply to manual and scripted installs:
 
 ## 7. First run
 
-The application has **no login and no accounts**: anyone who can open the UI can change configuration (`docs/cycle18-admin-page.md`, recommendation "no application login"). The "Admin" tab is a settings page, not an access boundary. Restrict access at the network level. There is no admin account to create.
+The application has **no login and no accounts**: anyone who can open the UI can change configuration (`docs/design/cycle18-admin-page.md`, recommendation "no application login"). The "Admin" tab is a settings page, not an access boundary. Restrict access at the network level. There is no admin account to create.
 
 Open `http://$GW_HOST/` (DNS or `/etc/hosts` pointing at the Gateway address). Plain `http://<ip>/` returns the controller's 404 because the listener is bound to the hostname. Without DNS:
 
@@ -656,7 +714,7 @@ si_curl -s http://$GW/v1/notifications/settings | jq .timezone
 si_curl -s -X POST http://$GW/v1/notifications/settings -H 'Content-Type: application/json' -d '{"timezone":"zone:Europe/Paris"}'
 ```
 
-`timezone.effective` is the IANA name the other components follow (health-service re-reads it every 5 minutes). The UI itself does not yet read the setting; PQ report times use `report.timezone` of pq-service (default UTC). Source: `docs/deployment-guide.md` 6.2. Verified in the RKE2 test: `POST` of `{"timezone":"zone:Europe/Paris"}` returned 200 with effective `Europe/Paris`; resetting to `server` gave `America/New_York`.
+`timezone.effective` is the IANA name the other components follow (health-service re-reads it every 5 minutes). The UI itself does not yet read the setting; PQ report times use `report.timezone` of pq-service (default UTC). Source: `archive/cycles-0-25:docs/deployment-guide.md` 6.2. Verified in the RKE2 test: `POST` of `{"timezone":"zone:Europe/Paris"}` returned 200 with effective `Europe/Paris`; resetting to `server` gave `America/New_York`.
 
 ### 7.2 Import inputs from an XLSX (or add them one by one)
 
@@ -676,11 +734,11 @@ The XLSX import was not run in the RKE2 test (UNVERIFIED); the test added two SR
 
 Import in the UI: Admin > Inputs > Import inputs, choose the file (max 2 MiB), review the preview (rows and actions), confirm the import (the API needs `confirmation: "IMPORT"`). API equivalent: `POST /api/inputs/import` with the raw workbook as the body returns a preview with a `revision`; then `POST /api/inputs/apply` with JSON `{"rows": [...], "confirmation": "IMPORT", "revision": "<revision>"}` (1 to 1000 rows). In this profile the source-registry (primary mode) creates each input as a `LiveSource` with `engine=probe` and `record=probe`; the probe pod starts within seconds. Inputs that are recording or have an armed trigger are refused on update.
 
-The workbook carries no passphrases. For each SRT/RIST source with a passphrase, edit the input in the UI (Overview > input > edit) or `POST /api/streams` with the passphrase; the registry stores it in a Secret named like the `LiveSource` (`ls-<slug>-<hash>`, label `streaminsight.io/component=source-passphrase`). Required fields of `POST /api/streams`: `name`, `url` (scheme `udp://`, `rtp://`, `srt://` or `rist://`); optional `id`, `interface`, `enabled`, `expected_bitrate_bps`, `bitrate_tolerance_percent`, `capture_seconds` (`docs/deployment-guide.md` 6.3).
+The workbook carries no passphrases. For each SRT/RIST source with a passphrase, edit the input in the UI (Overview > input > edit) or `POST /api/streams` with the passphrase; the registry stores it in a Secret named like the `LiveSource` (`ls-<slug>-<hash>`, label `streaminsight.io/component=source-passphrase`). Required fields of `POST /api/streams`: `name`, `url` (scheme `udp://`, `rtp://`, `srt://` or `rist://`); optional `id`, `interface`, `enabled`, `expected_bitrate_bps`, `bitrate_tolerance_percent`, `capture_seconds` (`archive/cycles-0-25:docs/deployment-guide.md` 6.3).
 
 For a multicast input `interface` must equal the value of the node label `streaminsight.io/if-media`.
 
-There is no importer for a monolith `config.json` as a file, and none for remote ingest sources, upload-server accounts or PQ report templates (`docs/cycle16-legacy-retirement.md` 6.3, question 2): re-enter those in the UI. Import of a monolith `notifications.json` exists as a one-shot Helm option (`import.enabled=true`, `import.fileSecret=<Secret you create>`, `deploy/notification-service/values.yaml`); it was designed, and not run by this guide.
+There is no importer for a monolith `config.json` as a file, and none for remote ingest sources, upload-server accounts or PQ report templates (`docs/design/cycle16-legacy-retirement.md` 6.3, question 2): re-enter those in the UI. Import of a monolith `notifications.json` exists as a one-shot Helm option (`import.enabled=true`, `import.fileSecret=<Secret you create>`, `deploy/notification-service/values.yaml`); it was designed, and not run by this guide.
 
 Check:
 
@@ -688,7 +746,7 @@ Check:
 kubectl --kubeconfig=$KUBECONFIG -n streaminsight-ingest get livesources
 ```
 
-Expected: one row per input, `ENGINE probe`, phase Running once the pod runs; `kubectl ... get pods -l app.kubernetes.io/name=probe-worker` shows one pod per enabled source (label as in `docs/deployment-guide.md` 6.3). A source with no matching node shows condition `NoMulticastNode` (`kubectl ... describe livesource <name>`).
+Expected: one row per input, `ENGINE probe`, phase Running once the pod runs; `kubectl ... get pods -l app.kubernetes.io/name=probe-worker` shows one pod per enabled source (label as in `archive/cycles-0-25:docs/deployment-guide.md` 6.3). A source with no matching node shows condition `NoMulticastNode` (`kubectl ... describe livesource <name>`).
 
 ### 7.3 Notification settings
 
@@ -730,13 +788,13 @@ The query parameter is `path=`, not `name=`. Library files (uploads included) ar
 
 ### 7.5 Group capture with two inputs
 
-UI: Capture dialog of the main input > Add companion stream > pick the second input (optionally a label such as Source or Output) > Start. Both inputs record from one shared start instant into two files with the same stamp and a group suffix `-g<6 hex>`; the Group captures strip has one Stop all button. API: add `"companions":[{"stream_id":"<second id>","label":"Output"}]` to the capture body above. Stop with `group_id` (`docs/cycle30-multi-capture.md`):
+UI: Capture dialog of the main input > Add companion stream > pick the second input (optionally a label such as Source or Output) > Start. Both inputs record from one shared start instant into two files with the same stamp and a group suffix `-g<6 hex>`; the Group captures strip has one Stop all button. API: add `"companions":[{"stream_id":"<second id>","label":"Output"}]` to the capture body above. Stop with `group_id` (`docs/design/cycle30-multi-capture.md`):
 
 ```bash
 si_curl -s -X POST http://$GW/api/capture/stop -H 'Content-Type: application/json' -d '{"stream_id":"<main id>","group_id":"<gid>"}'
 ```
 
-Limits: companions must be existing, enabled inputs; at most 4 members; one recording per input. Measured on the lab cluster with two 10 Mb/s multicast inputs for 60 s: start skew 0.2 ms, equal file sizes (`docs/cycle30-cluster-results.md`).
+Limits: companions must be existing, enabled inputs; at most 4 members; one recording per input. Measured on the lab cluster with two 10 Mb/s multicast inputs for 60 s: start skew 0.2 ms, equal file sizes (`docs/design/cycle30-cluster-results.md`).
 
 ### 7.6 Upload with the details dialog
 
@@ -773,10 +831,10 @@ Failure drills. Only own pods were deleted; no drain, cordon or taint. The numbe
 
 | Drill | Command | Expected / documented | Measured (RKE2 test) |
 |---|---|---|---|
-| Delete one probe pod | `kubectl --kubeconfig=$KUBECONFIG -n streaminsight-ingest delete pod <probe pod>` | the operator recreates it; the recording or trigger of that source ends, other sources are unaffected (`docs/cycle30-multi-capture.md`); `terminationGracePeriodSeconds` 90 | replacement pod Ready 3.8 s (make-before-break: a new pod with the suffix `-b`; the LiveSource stayed Running); the source status showed `running` at 3.9 s, but the status can be stale for up to its TTL, so this bounds the pod, not the telemetry. Another run placed the replacement on the other worker: probes move between nodes |
+| Delete one probe pod | `kubectl --kubeconfig=$KUBECONFIG -n streaminsight-ingest delete pod <probe pod>` | the operator recreates it; the recording or trigger of that source ends, other sources are unaffected (`docs/design/cycle30-multi-capture.md`); `terminationGracePeriodSeconds` 90 | replacement pod Ready 3.8 s (make-before-break: a new pod with the suffix `-b`; the LiveSource stayed Running); the source status showed `running` at 3.9 s, but the status can be stale for up to its TTL, so this bounds the pod, not the telemetry. Another run placed the replacement on the other worker: probes move between nodes |
 | Probe image change for all probes | section 10.2 | about 95 s paced for all probe pods (`docs/release-1.0.md` release 1.7); rollout is 5 % at a time (`maxUnavailablePercent`); 1,000 sources rolled in 2.76 min on fake pods | not measured on multiple nodes |
 | Leader pod of source-controller deleted | `kubectl ... delete pod <Lease holder>` | takeover target <= 20 s | other replica took the Lease in 3.0 s; Deployment 2/2 again in 4.3 s |
-| Leader pod of notification-service deleted | same | hand-over 8-17 s (`docs/deployment-guide.md` 5.12, 7.2) | other replica became leader in 8.2 s; 2/2 in 8.4 s |
+| Leader pod of notification-service deleted | same | hand-over 8-17 s (`archive/cycles-0-25:docs/deployment-guide.md` 5.12, 7.2) | other replica became leader in 8.2 s; 2/2 in 8.4 s |
 | Leader pod of health-service deleted | same | hand-over 8-17 s | not measured in the RKE2 test (single node only) |
 | Drain a node | `kubectl --kubeconfig=$KUBECONFIG drain <node> --ignore-daemonsets --delete-emptydir-data` | PDBs exist for several services (`minAvailable: 1`); multicast probes of that node cannot move to a node without the labels; with node-local PVs PostgreSQL and NATS stay down | **not measured** |
 | Loss of a whole node | power off or isolate the node | with the 2-node recipe: if it is the node with two of three NATS members, JetStream loses quorum; PostgreSQL has one instance left | **not measured** |
@@ -839,7 +897,7 @@ PROFILE=legacy-free deploy/si-release.sh --dry-run upgrade pq-service
 PROFILE=legacy-free deploy/si-release.sh upgrade pq-service web-ui
 ```
 
-`upgrade` runs `helm upgrade <rel> deploy/<chart> -n <ns> --reset-then-reuse-values --set image.repository=... --set image.tag=<manifest tag> [pull secret] --wait`. Without names it upgrades all 18. It does not run `db-init.sh` and does not re-apply `-f` site files (they were stored with the first install). Never use plain `--reuse-values` (a key added to a chart since the last release then renders empty; `docs/deployment-guide.md` 0.2 B).
+`upgrade` runs `helm upgrade <rel> deploy/<chart> -n <ns> --reset-then-reuse-values --set image.repository=... --set image.tag=<manifest tag> [pull secret] --wait`. Without names it upgrades all 18. It does not run `db-init.sh` and does not re-apply `-f` site files (they were stored with the first install). Never use plain `--reuse-values` (a key added to a chart since the last release then renders empty; `archive/cycles-0-25:docs/deployment-guide.md` 0.2 B).
 
 Order when releases depend on each other: platform first (CRDs with `kubectl apply --server-side`, NATS streams with `kubectl --kubeconfig=$KUBECONFIG apply -f deploy/platform/nats/streams.yaml` after deleting the finished bootstrap Job), then the data owner, then consumers. Migrations run as the pre-upgrade hook and are additive and idempotent (N-1 rule).
 
@@ -925,7 +983,7 @@ Restore NFS data from the storage backup, and make sure `si-media-init` has run 
 
 ## 11. Uninstall and clean up
 
-There is no uninstall command in `si-release.sh` (D10). Reverse order, derived from `docs/deployment-guide.md` 7.5 and adapted to the legacy-free profile; this sequence was run on the RKE2 test cluster with the additions marked below and returned the cluster to its baseline (empty diff of cluster-scoped objects, pods, workloads, Helm releases, node spec and labels, namespace labels). It was not run on k3s. Timing of that order: LiveSource delete to no probe pods 5 s, 18 `helm uninstall` 29 s, Database and Cluster delete 5 s, namespace delete 49 s. Take backups first (10.3).
+There is no uninstall command in `si-release.sh` (D10). Reverse order, derived from `archive/cycles-0-25:docs/deployment-guide.md` 7.5 and adapted to the legacy-free profile; this sequence was run on the RKE2 test cluster with the additions marked below and returned the cluster to its baseline (empty diff of cluster-scoped objects, pods, workloads, Helm releases, node spec and labels, namespace labels). It was not run on k3s. Timing of that order: LiveSource delete to no probe pods 5 s, 18 `helm uninstall` 29 s, Database and Cluster delete 5 s, namespace delete 49 s. Take backups first (10.3).
 
 1. Remove the sources while the operator still runs, so it deletes the probe pods:
 
@@ -1046,7 +1104,7 @@ What stays after a full clean-up: node sysctl (`/etc/sysctl.d/90-streaminsight.c
 | PostgreSQL crash loop: `could not signal for checkpoint: Permission denied`, `apparmor="DENIED"` in `dmesg` | containerd default AppArmor profile (k3s, Ubuntu 26.04) | keep `podSecurityContext.appArmorProfile: Unconfined` (`APPARMOR_UNCONFINED=true`); not storage |
 | Non-root pods cannot write on NFS (`cache.mkdir`, `Permission denied`) | class lacks `mountPermissions: "0777"`, or `si-media-init` did not run before the pods started | fix the class; delete and re-apply the Job: `deploy/si-release.sh media-storage` (harmless to re-run) |
 | PVC `Pending` | no default or wrong class, RWX provisioner missing | `kubectl --kubeconfig=$KUBECONFIG get sc` (one default); describe the PVC; CSI driver pods in `kube-system` |
-| pod events mention fsGroup | with `fsGroupPolicy: None` the kubelet does not apply `fsGroup` on NFS; probe pods use `fsGroupChangePolicy: OnRootMismatch` so a large `si-media` is not walked at every start (`docs/cycle12-implementation-notes.md` D8) | no action unless the pod stays in `Init` (then see the `applyFSGroup failed` row). I found no documented harmless fsGroup warning (section 13) |
+| pod events mention fsGroup | with `fsGroupPolicy: None` the kubelet does not apply `fsGroup` on NFS; probe pods use `fsGroupChangePolicy: OnRootMismatch` so a large `si-media` is not walked at every start (`archive/cycles-0-25:docs/cycle12-implementation-notes.md` D8) | no action unless the pod stays in `Init` (then see the `applyFSGroup failed` row). I found no documented harmless fsGroup warning (section 13) |
 | Warnings `would violate PodSecurity "restricted"` at install | staging has warn/audit `restricted`; warn only | ignore; enforcement is `baseline` |
 | `LiveSource` never gets a pod, condition `NoMulticastNode` | no ready node with `streaminsight.io/multicast=true` and `streaminsight.io/if-media=<interface>` | `kubectl --kubeconfig=$KUBECONFIG -n streaminsight-ingest describe livesource <name>`; labels (3.2) |
 | Probe pod Pending (any class) | `max-pods` too low (about 110), CPU, or `si-probe` preemption | `kubectl ... describe pod`; `allocatable.pods` |
@@ -1102,7 +1160,7 @@ The test needed fixtures that a real site replaces: a mutating admission policy 
 - **AppArmor**: `Unconfined` on a host that has AppArmor was not tested on the RKE2 cluster (AppArmor is off there).
 - **Environment**: alternative Gateway controllers (HTTPRoute method matching), Helm 3, Kubernetes older than 1.30, CNIs other than k3s kube-router and canal, EKS-style storage and AppArmor off by default (EKS expected, unverified), a kubelet image credential provider on a new cluster, the barman-cloud example.
 - **Not confirmed**: the minimum node size of the legacy-free install; the exact HTTP status of every route in section 9 row 9 (nine paths were checked); the cause of the empty `/api/interfaces` list; the label of probe pods; whether `kubectl ... get proberollout` prints the rollout columns on a clean install; the `docs/cycle30` API field `group_id` on stop against your build.
-- **Documented, not run**: Notification request bodies (`docs/deployment-guide.md` 6.1 notes: rule `priorities` format and re-POST token behaviour); one-shot `notifications.json` import on a clean install; the recommended edit path for the four tracked site files (`deploy/site/*.values.yaml`) in a repository clone.
+- **Documented, not run**: Notification request bodies (`archive/cycles-0-25:docs/deployment-guide.md` 6.1 notes: rule `priorities` format and re-POST token behaviour); one-shot `notifications.json` import on a clean install; the recommended edit path for the four tracked site files (`deploy/site/*.values.yaml`) in a repository clone.
 - A documented "fsGroup warning" that is harmless: not found in the repository; the row in section 12 describes the known fsGroup behaviours only.
 
 ---
@@ -1117,13 +1175,13 @@ Merged list from writing this guide (D1 to D15) and from the RKE2 test (D16 to D
 | D2 | wrong default | `deploy/platform/cnpg/cluster.yaml` and `create-role-secrets.sh` (`ROLES`); `db-init.sh` (test log S7) | Managed roles and Secrets cover ten roles; the legacy-free profile also needs `ingest` (media-ingest) and `report` (report-service). They are added by `db-init.sh` with `kubectl patch`. The test confirmed 10 Secrets after the platform step and 12 at the end. | Re-running `install.sh` after the services are installed re-applies `cluster.yaml` and may drop `ingest` and `report` from `spec.managed.roles` (client-side apply replaces the list; not exercised, verify). Fix proposed: list all 12 in both files. |
 | D3 | wrong default | `deploy/release/release-1.5.env` and `deploy/site/media-ingest.values.yaml` | The upload-server images (`media-ingest-sftp`, `media-ingest-smb`, tag `1.0.0-7d187c7`) and their ECR repository are hard-coded in a site file, not in the manifest, and are not reached by `REG`. | A mirror or a pinned manifest silently misses them. `pull-secret` is applied to them only through `imagePullSecrets` of the chart. |
 | D4 | wrong default | `deploy/platform/cnpg/backup/pgdump-cronjobs.yaml.tmpl` | Dumps ten databases ("the ten service databases"); omits `ingest` and `report`. | Backups of media-ingest and report-service data are missing. |
-| D5 | doc only | `docs/deployment-guide.md`, `docs/quickstart-ecr.md`, `deploy/README.md`, `deploy/platform/install.sh` final message, `deploy/media-catalog/storage/si-media.yaml` comments | Still describe the strangler install (legacy-core, five bridges, release 1.4, routes enabled one at a time, "must finish before legacy-core"). The quickstart never mentions `PROFILE=legacy-free`. `install.sh` ends with "docs/deployment-guide.md section 5.6 onward", which leads to legacy-core. `deploy/README.md` still says "Cycle 0 files are written (not yet applied)" and contains a nested ```` ```markdown ```` block with a duplicated section 5.11. | An operator following them installs the wrong profile. `docs/cycle16-legacy-retirement.md` section 4.2 already says they must be rewritten. |
+| D5 | doc only | `archive/cycles-0-25:docs/deployment-guide.md`, `archive/cycles-0-25:docs/quickstart-ecr.md`, `deploy/README.md`, `deploy/platform/install.sh` final message, `deploy/media-catalog/storage/si-media.yaml` comments | Still describe the strangler install (legacy-core, five bridges, release 1.4, routes enabled one at a time, "must finish before legacy-core"). The quickstart never mentions `PROFILE=legacy-free`. `install.sh` ends with "archive/cycles-0-25:docs/deployment-guide.md section 5.6 onward", which leads to legacy-core. `deploy/README.md` still says "Cycle 0 files are written (not yet applied)" and contains a nested ```` ```markdown ```` block with a duplicated section 5.11. | An operator following them installs the wrong profile. `docs/design/cycle16-legacy-retirement.md` section 4.2 already says they must be rewritten. |
 | D6 | wrong default | `deploy/si-release.sh` (`APPARMOR_UNCONFINED`) | The variable only sets `probe-worker appArmorUnconfined`. Defaults stay `true` for pq-service, media-batch worker, media-inspector api and worker, ts-analysis worker and the operator's `config.apparmorUnconfined` (probe pods). `deploy/platform/install.sh` reads its own copy from `versions.env`. | On a cluster without the AppArmor denial, `APPARMOR_UNCONFINED=false` is not enough: those releases need `--set ...appArmorUnconfined=false` by hand (inferred from `values.yaml`, verify). The RKE2 test set `config.apparmorUnconfined=false` on source-controller by hand; the other releases ran with `Unconfined` on Rocky. |
 | D7 | wrong default | `deploy/platform/site.env` | `GATEWAY_HOSTNAME` defaults to the reference name `streaminsight.example.org`. | If the operator forgets to set it, the Gateway listener is bound to a foreign hostname and every route answers only that name. |
-| D8 | wrong default | charts `pq-service`, `media-batch`, `media-inspector`, `ts-analysis` (`legacy.claimName: legacy-core-data`); `ts-analysis`, `alarm-service`, `scte35-service`, `metrics-service`, `source-registry`, `probe-gateway` (`legacyUrl` defaults) | Chart defaults still reference legacy-core (planned change D16 of `docs/cycle16-legacy-retirement.md` not done). | A manual `helm install` without the flags of section 6.4 leaves pods Pending on a PVC that does not exist or points at a service that does not exist. The script supplies the flags. |
+| D8 | wrong default | charts `pq-service`, `media-batch`, `media-inspector`, `ts-analysis` (`legacy.claimName: legacy-core-data`); `ts-analysis`, `alarm-service`, `scte35-service`, `metrics-service`, `source-registry`, `probe-gateway` (`legacyUrl` defaults) | Chart defaults still reference legacy-core (planned change D16 of `docs/design/cycle16-legacy-retirement.md` not done). | A manual `helm install` without the flags of section 6.4 leaves pods Pending on a PVC that does not exist or points at a service that does not exist. The script supplies the flags. |
 | D9 | doc only | `deploy/release/release-1.5.env` header and `docs/release-1.0.md` | The manifest named "release 1.5" holds the tags of releases 1.5 to 1.8 (web-ui 1.9.3, probe-gateway 1.4.1, media-catalog 1.5.0, probe-worker 1.4.0, ...). `docs/release-1.0.md` release 1.5 still lists probe-gateway 1.3.0, media-catalog 1.3.0. There is no `release-1.8.env`. | Digest lookups and rollback tags in the document do not match the manifest. |
-| D10 | doc only | `docs/cycle16-legacy-retirement.md` ("`si-release.sh` uninstall") and `deploy/si-release.sh` | The document refers to an uninstall command; the script has none (`plan`, `pull-secret`, `media-storage`, `install`, `upgrade`, `status`). | The uninstall in section 11 is manual. It was run and checked on the RKE2 cluster. |
-| D11 | doc only | `docs/cycle16-legacy-retirement.md` 3.2 step 4 | Says the registry writes passphrases to Secret `si-source-<id>`; code (`services/source-registry/src/source_registry/crmap.py`) names it `ls-<slug>-<hash>`, as `docs/deployment-guide.md` says. | Documentation inconsistency. |
+| D10 | doc only | `docs/design/cycle16-legacy-retirement.md` ("`si-release.sh` uninstall") and `deploy/si-release.sh` | The document refers to an uninstall command; the script has none (`plan`, `pull-secret`, `media-storage`, `install`, `upgrade`, `status`). | The uninstall in section 11 is manual. It was run and checked on the RKE2 cluster. |
+| D11 | doc only | `docs/design/cycle16-legacy-retirement.md` 3.2 step 4 | Says the registry writes passphrases to Secret `si-source-<id>`; code (`services/source-registry/src/source_registry/crmap.py`) names it `ls-<slug>-<hash>`, as `archive/cycles-0-25:docs/deployment-guide.md` says. | Documentation inconsistency. |
 | D12 | doc only | `deploy/si-release.sh` `plan`/`--dry-run` | Printed commands contain `--kubeconfig <path>`; the script header says the kubeconfig is "never printed" (only the path is printed, not the contents). | Redact paths when sharing the output. |
 | D13 | blocks install (non-k3s clusters without the Gateway API CRDs); wrong default (two default classes) | `deploy/platform/install.sh` | `NFS_DEFAULT_CLASS=true` marks the new class default but nothing removes the `local-path` default annotation (k3s re-applies it); `deploy/README.md` troubleshooting says "exactly one default". `install.sh --dry-run` still reads the cluster (CRD check). Gateway API CRDs and non-k3s controllers have no manifest in the repository. | Two default classes (cycle 16 cluster inspection noted the regression); install fails on non-k3s clusters until the operator installs the Gateway API CRDs. |
 | D14 | wrong default | `deploy/platform/nats/streams.yaml`, `nats/values.yaml`, `cnpg/cluster.yaml` (test log S2c) | Replica counts are hard-coded (`--replicas 1`, `num_replicas 1`, `cluster.enabled: false`, `instances: 1`); `site.env` has no multi-node switch. | A multi-node install needs manual edits of platform files. The edits are now tested (section 2.3). Proposed: `PG_INSTANCES`, `NATS_REPLICAS` and `STREAM_REPLICAS` in `site.env`, which patch `cluster.yaml` (`spec.instances`, `spec.affinity`) and `streams.yaml`. |

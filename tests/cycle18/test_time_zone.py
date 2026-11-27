@@ -1,4 +1,4 @@
-"""Cycle 18 work stream B (docs/cycle18-admin-page.md section 4): per-browser display time zone. Offline checks of the Admin control,
+"""Cycle 18 work stream B (docs/design/cycle18-admin-page.md section 4): per-browser display time zone. Offline checks of the Admin control,
 the wiring in app.js and, with node, the REAL zone helpers extracted from app.js (round trips across DST, the header label).
 
 Run: PYTHONPATH=src python3 -m unittest discover -s tests/cycle18 -t tests -v"""

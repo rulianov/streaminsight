@@ -1,8 +1,0 @@
-  leader source-controller-79df96f7f4-5thrj
-PASS: two operator pods exist
-  standby holds the Lease after 34.7 s
-FAIL: Lease taken within 20 s
-PASS: si_leader 1 on the new leader
-PASS: 0 probe container restarts
-PASS: all 13 real CRs still Running
--- 10-g9-leader-failover.sh: 4 passed, 1 failed

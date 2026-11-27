@@ -6,7 +6,7 @@
 #
 # Site values (hostname, class names, NFS, ...) are in deploy/platform/site.env and can be overridden from the environment.
 # k3s specifics (Traefik HelmChartConfig, kube-system rollout) run only when the k3s HelmChartConfig CRD exists; on any other
-# cluster install your Gateway controller first (see docs/deployment-guide.md section 5.2) and this script only creates the Gateway.
+# cluster install your Gateway controller first (see docs/install-guide-k8s.md section 3.5) and this script only creates the Gateway.
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${KUBECONFIG:?export KUBECONFIG=<path to the kubeconfig> first}"
@@ -122,4 +122,4 @@ fi
 echo ">> KEDA"
 helm_install keda kedacore https://kedacore.github.io/charts keda "$KEDA_CHART_VERSION" keda keda/values.yaml
 
-echo "done. Next: docs/deployment-guide.md section 5.6 (si-media) onward, or tests/cycle0/run-all.sh"
+echo "done. Next: docs/install-guide-k8s.md section 6, or tests/cycle0/run-all.sh"

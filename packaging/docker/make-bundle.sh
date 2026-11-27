@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the offline customer bundle on a Docker host (docs/cycle31-monolith-docker.md 3.5):
+# Build the offline customer bundle on a Docker host (docs/design/cycle31-monolith-docker.md 3.5):
 #   streaminsight-docker-<tag>.tar.gz = image.tar.gz (docker save), compose.yaml, env.example, si-docker.sh, host/, upload-servers/,
 #   tag.txt, image-id.txt, README.md, SHA256SUMS.   si-docker.sh install --bundle <dir> loads it and verifies image-id.txt.
 # Usage: [DRY_RUN=1] packaging/docker/make-bundle.sh <tag> [out-dir]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the cycle 10 cluster gates in order (one cycle at a time on the single node). WRITTEN, NOT RUN by the coder. Needs NT_IMAGE for scratch.sh. SKIP="g6 g12" leaves gates out.
-# G4 (b) (24 h shadow on the real staging feed) and the G5 variant with the real cycle 13 fixture source are run by the tester by hand (docs/cycle10-implementation.md).
+# G4 (b) (24 h shadow on the real staging feed) and the G5 variant with the real cycle 13 fixture source are run by the tester by hand (archive/cycles-0-25:docs/cycle10-implementation.md).
 cd "$(dirname "$0")"
 SKIP="${SKIP:-}"; RC=0
 run() { local n="$1" f="$2"; [[ " $SKIP " == *" $n "* ]] && { echo "== skip $n"; return; }; echo "== $n: $f"; bash "$f"; local rc=$?; echo "== $n exit $rc"; RC=$((RC+rc)); }

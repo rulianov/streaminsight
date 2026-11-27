@@ -1,6 +1,6 @@
 """The legacy-shaped `/api/health` pieces (design 7.1), built from the node sample, the pod accounting and the composed streams. Keys and JSON types
 equal the monolith's `HealthSampler.collect()` / `MonitorManager.health()` at every level; value-semantics changes (marked S in the design) are listed in
-docs/cycle15-implementation.md. Pure functions plus two small samplers (own process, PVC disks)."""
+archive/cycles-0-25:docs/cycle15-implementation.md. Pure functions plus two small samplers (own process, PVC disks)."""
 from __future__ import annotations
 
 import threading

@@ -1,4 +1,4 @@
-"""Tables, columns and partition helpers (design docs/cycle9-metrics-service.md section 2). Pure; the SQL runs in store.py.
+"""Tables, columns and partition helpers (design docs/design/cycle9-metrics-service.md section 2). Pure; the SQL runs in store.py.
 
 Types reproduce SQLite affinity on output: REAL -> float8 (an integer value comes back as 0.0), INTEGER -> int8.
 """

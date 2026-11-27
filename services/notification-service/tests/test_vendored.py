@@ -43,7 +43,7 @@ class Vendored(unittest.TestCase):
         vendored = definitions(VENDORED)
         for name in ("render", "normalise", "normalise_channel", "public_channel", "instance", "http_request", "_when", "_duration", "_short", "_hint",
                      "ALARMS", "HEALTH", "STYLE", "ORDER", "DEFAULTS", "TELEGRAM_TOKEN", "STARTUP_GRACE_S", "SIGNAL_LOSS_S", "RESTORE_AFTER_S", "DeliveryError",
-                     # cycle 17 (email), the names listed in docs/cycle17-stream-a.md
+                     # cycle 17 (email), the names listed in docs/design/cycle17-stream-a.md
                      "SECRET_FIELDS", "EMAIL_TRANSPORTS", "SMTP_SECURITY", "SMTP_PORTS", "SMTP_DEFAULT_PORT", "EMAIL_ADDR", "MAIL_HOST", "GUID", "EMAIL_CTRL",
                      "MAX_RECIPIENTS", "EMAIL_ROWS", "MAX_CA_PEM", "SMTP_TIMEOUT_S", "GRAPH_LOGIN", "GRAPH_API", "GRAPH_SCOPE", "EMAIL_TINT", "EMAIL_WORD",
                      "DEFAULT_SUBJECT_PREFIX", "_GRAPH_TOKENS", "_GRAPH_LOCK",

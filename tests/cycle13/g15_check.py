@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""G15 check of the resource model against the live fleet (design 11 G15, refit of docs/cycle12-shadow-final.md): run on the workstation,
+"""G15 check of the resource model against the live fleet (design 11 G15, refit of archive/cycles-0-25:docs/cycle12-shadow-final.md): run on the workstation,
     python tests/cycle13/g15_check.py --samples 120 --interval 30
 
 Samples (kubectl, default kubeconfig): per probe pod the CPU of `kubectl top` and the working set from the pod's KV cgroup fields (probe-worker 1.1.0; falls back to `kubectl top` memory),

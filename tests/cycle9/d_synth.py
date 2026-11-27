@@ -1,7 +1,7 @@
 """Synthetic telemetry for the SCRATCH NATS (never the shared TELEMETRY stream), run in si9-drv.
     d_synth.py load <nats-url> --sources 2000 --seconds 2100 [--rate 1.0] [--prefix synth-]    probe-shaped samples, shadow=false, active=true, spread evenly over each second
     d_synth.py cases <nats-url>                                                                 the G8 cases (shadow, inactive, redelivery, overlap, out of range) on source c9-case
-Sample shape = docs/cycle12-probe-worker.md 3.1 (row = the 9 fixed columns + NETWORK_COLUMNS). The generator keeps every message's ts = send time, so the writer lag is
+Sample shape = docs/design/cycle12-probe-worker.md 3.1 (row = the 9 fixed columns + NETWORK_COLUMNS). The generator keeps every message's ts = send time, so the writer lag is
 measured as applied_at - ts. Msg-Id probe/synth/<boot>/s/<seq>.  Stream TELEMETRY has a 2 min duplicate window."""
 import asyncio
 import json

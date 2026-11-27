@@ -1,7 +1,7 @@
 """Cycle 28 W1: replay test of the PQ time estimate (PqEta in app.js), run in Node without a browser.
 
 Series of (time, job doc) polled every 2 s are generated here from the recorded shape of real jobs
-(docs/cycle28-pq-eta.md section 2): the pipeline progress weights of pq.py (signatures .00-.40, align .40-.45,
+(docs/design/cycle28-pq-eta.md section 2): the pipeline progress weights of pq.py (signatures .00-.40, align .40-.45,
 scoring .45-1.0 in steps of 25 pairs), a scoring speed that drifts a few percent and a 30 s tail after the last pair.
 Every series is replayed twice: as an OLD service (progress/started only) and as a NEW one (stage, stage_started,
 frames_done, frames_total, attempt, eta_hint).

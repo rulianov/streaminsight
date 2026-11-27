@@ -1,4 +1,4 @@
-"""Cycle 24: pq-service and the media cache (docs/cycle24-media-cache-cleaning.md 3.8).
+"""Cycle 24: pq-service and the media cache (docs/design/cycle24-media-cache-cleaning.md 3.8).
 
 * Signature cache (PQ_SIG_CACHE_DIR). A comparison job leases the signatures it reads and pins them for
   PQ_CACHE_PIN_DAYS when it completes (streamscope.worker job scope, `cache_job` parameter of PqJobs._run):

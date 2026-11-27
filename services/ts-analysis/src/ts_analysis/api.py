@@ -1,7 +1,7 @@
 """ts-analysis API: the analysis routes of the monolith (app.py), same shapes, status codes and error texts.
 
 The handler SUBCLASSES the unmodified streamscope ApiHandler and reuses _psi_export, _send, _json, _request_json, _query
-unchanged. Branches for the routed paths are copied from do_GET/do_POST/do_DELETE (line references in docs/cycle6-ts-analysis.md
+unchanged. Branches for the routed paths are copied from do_GET/do_POST/do_DELETE (line references in docs/design/cycle6-ts-analysis.md
 section 1). Analyses with an ID below TA_ID_BASE belong to legacy-core: they are merged into the list and forwarded.
 """
 from __future__ import annotations

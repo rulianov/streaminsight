@@ -14,7 +14,7 @@
 - `notify_vendored.py` regenerated from main c3edee3 (`build_message(..., attachments=())`); the AST identity test passes.
 
 ## 1.1.0
-Email destinations (cycle 17, design `docs/email-notification-design.md`, monolith streamscope 0.15.0). Additive API, new channel type; every 1.0.x settings row and event is read unchanged.
+Email destinations (cycle 17, design `docs/design/email-notification-design.md`, monolith streamscope 0.15.0). Additive API, new channel type; every 1.0.x settings row and event is read unchanged.
 - New destination type `email`: plain SMTP (STARTTLS, TLS or none; account sign-in or relay by address) or Microsoft 365 through Graph `sendMail` (application permission `Mail.Send`).
   HTML + text mails, a subject that names the worst severity and the inputs, one mail per grouped batch, no link unless `public_url` is set. Rendering and transports are the monolith's
   functions, vendored byte for byte (`tools/vendor_notify.py` now copies 97 definitions, baseline `d4a0425`); the replay-parity test compares email payloads with the monolith's `Notifier`.

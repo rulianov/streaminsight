@@ -1,4 +1,4 @@
-"""Guard decision engine (design docs/cycle14-scale-benchmark.md section 7). Pure: a stream of 5 s samples in, a decision out; no I/O, injected clock.
+"""Guard decision engine (design docs/design/cycle14-scale-benchmark.md section 7). Pure: a stream of 5 s samples in, a decision out; no I/O, injected clock.
 
 A sample is a flat dict of measures (missing key = not measured = ignored, never a pass or a fail by itself; the guard loop reports unmeasured keys as a warning).
   HOLD  : the driver stops adding load and keeps the step; it resumes after the condition has been clear for `resume_clear_s` (120 s). At most 2 HOLDs per stage,

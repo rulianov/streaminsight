@@ -4,7 +4,7 @@ A writer PROCESS runs the legacy write pattern on a WAL database (inserts at ~20
 max id (rowid reuse), delete of a whole stream, and a clean-all). The bridge's tail + anti-entropy run in this process through
 `mode=ro` connections. A dictionary model applies the published messages with the alarm-service semantics. At the end the model must
 equal the database. It proves the tail/reset/sync logic under real concurrent WAL writes; it does NOT prove the read-only
-*mount* behaviour (-shm/-wal on a read-only PVC), which is the cluster step of T0 (design 8.1, docs/cycle7-implementation-notes.md).
+*mount* behaviour (-shm/-wal on a read-only PVC), which is the cluster step of T0 (design 8.1, archive/cycles-0-25:docs/cycle7-implementation-notes.md).
 
     python tests/cycle7/t0_local_wal_stress.py [seconds=20]
 """

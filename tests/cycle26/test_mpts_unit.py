@@ -1,4 +1,4 @@
-"""Cycle 26 unit tests (docs/cycle26-pq-mpts.md): discovery, selection resolution, decoder arguments, bitrate and
+"""Cycle 26 unit tests (docs/design/cycle26-pq-mpts.md): discovery, selection resolution, decoder arguments, bitrate and
 labels on canned ffprobe JSON. No FFmpeg needed.
 
 Run: PYTHONPATH=src python -m pytest tests/cycle26

@@ -1,4 +1,4 @@
-"""Cycle 32 WP2: the server checks upload content (monolith tus, design docs/cycle32-upload-ux.md sections 5 and 8)."""
+"""Cycle 32 WP2: the server checks upload content (monolith tus, design docs/design/cycle32-upload-ux.md sections 5 and 8)."""
 import base64
 import json
 import random

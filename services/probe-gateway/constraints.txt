@@ -1,4 +1,4 @@
-# Pins for the image build (pip install -c constraints.txt). Design: docs/cycle6-ts-analysis.md section 2.1 (recipe: docs/cycle3-media-batch.md 2.1).
+# Pins for the image build (pip install -c constraints.txt). Design: docs/design/cycle6-ts-analysis.md section 2.1 (recipe: docs/design/cycle3-media-batch.md 2.1).
 #
 # Everything below equals the pip freeze of the deployed legacy-core image
 # (123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/legacy-core@sha256:1ec8db8e8e32b2db1395ad15b2a7dfdf8d9b52d86fb2c4904665e7da5f184704,
@@ -21,7 +21,7 @@ psycopg-binary==3.2.13
 nats-py==2.16.0
 #
 # Cycle 11: Kubernetes client for the LiveSource informer / server-side apply (resolved 2026-11-03 on Python 3.15; the image build on 3.12
-# is the first real check, see docs/cycle11-implementation-notes.md).
+# is the first real check, see archive/cycles-0-25:docs/cycle11-implementation-notes.md).
 kubernetes==37.0.1
 aiohttp==3.14.5
 aiohttp-retry==2.9.1

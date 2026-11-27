@@ -2,7 +2,7 @@
 # G10: flip legacy <-> probe on the fixture source (scratch `c13-g10`, synthetic generator). engine=probe -> the gateway routes to the probe within 1 s, thumbnail / pidstats / capture answered,
 # same pod uid and restartCount; back to legacy within 1 s. With shadow=false: the flip creates the pod (gateway "receiver is starting" until Running), the flip back deletes it after
 # flipBackGrace, deferred while a recording runs. REAL=1 repeats the engine flip on the real `la` and `SPORTS1-VVC` ONE AT A TIME (user decision 14.1 #3: approved; revert on trouble; the
-# 2 h limit and preconditions of docs/cycle12-probe-worker.md 8.4 apply). Commands go through the probe-gateway Service via the API-server proxy (the workstation cannot reach ClusterIPs).
+# 2 h limit and preconditions of docs/design/cycle12-probe-worker.md 8.4 apply). Commands go through the probe-gateway Service via the API-server proxy (the workstation cannot reach ClusterIPs).
 source "$(dirname "$0")/common.sh"; trap cleanup_scratch EXIT
 gw() { KI exec si13-drv -- env G_URL="http://probe-gateway.$STG_NS.svc" python /work/d_gw.py "$@"; }      # gw <source-id> [path...] -> GW <path> <status> <X-SI-Upstream> <bytes> <ms>
 tools_up || { bad tools; finish; exit 1; }

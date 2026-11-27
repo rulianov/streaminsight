@@ -1,4 +1,4 @@
-"""Cycle 20 W2 + W7a (docs/cycle20-pq-library-ingest-reports.md 1.2, 2.4, 3, 7.4): offline checks of the Picture quality page markup,
+"""Cycle 20 W2 + W7a (docs/design/cycle20-pq-library-ingest-reports.md 1.2, 2.4, 3, 7.4): offline checks of the Picture quality page markup,
 wiring, styles and the committed browser shots. stdlib only; node is optional (the helper checks skip without it).
 
 Run: python3 -m unittest discover -s tests/cycle20/ui -t tests -v
@@ -74,7 +74,7 @@ class Markup(unittest.TestCase):
         self.assertIn('id="pq-estimate" aria-live="polite"', QUALITY)
 
     def test_viewer_mount_point_after_legend(self):
-        """Cycle 21 W4 mounts its PQ viewer here (docs/cycle21-alignment-viewer-inspector.md section 6)."""
+        """Cycle 21 W4 mounts its PQ viewer here (docs/design/cycle21-alignment-viewer-inspector.md section 6)."""
         self.assertRegex(QUALITY, r'<div class="legend" id="pq-legend"></div>\s*<div id="pq-viewer"[ >]')
         self.assertIn('<canvas id="pq-chart" height="300"', QUALITY)
 

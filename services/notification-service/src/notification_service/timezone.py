@@ -2,7 +2,7 @@
   utc            UTC
   server         NT_SERVER_TIMEZONE (default America/New_York): parity with the monolith, which prints the server's local zone
   zone:<IANA>    any IANA zone (validated with zoneinfo; the user's own zone)
-The effective IANA name is what the UI and every other service should read (docs/cycle10-implementation.md, "Timezone for the UI")."""
+The effective IANA name is what the UI and every other service should read (archive/cycles-0-25:docs/cycle10-implementation.md, "Timezone for the UI")."""
 from __future__ import annotations
 
 import datetime as dt

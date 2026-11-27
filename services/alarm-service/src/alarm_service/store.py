@@ -3,7 +3,7 @@
 
 One short-lived connection per operation (autocommit; explicit transactions where several statements must be atomic).
 1.1.0: with `pool_max` > 0 the connections come from ONE bounded psycopg_pool pool per process instead (hard cap per pod, design
-docs/cycle14-scale-benchmark.md 11.2); `pool_max` = 0 keeps the 1.0.x connection-per-operation behaviour (unit tests, tools).
+docs/design/cycle14-scale-benchmark.md 11.2); `pool_max` = 0 keeps the 1.0.x connection-per-operation behaviour (unit tests, tools).
 """
 from __future__ import annotations
 

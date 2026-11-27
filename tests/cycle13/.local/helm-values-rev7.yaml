@@ -1,5 +1,0 @@
-image:
-  repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/source-controller
-  tag: 1.0.2-994eac5
-probeImage: 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker:1.1.0-e077ac8
-replicaCount: 2

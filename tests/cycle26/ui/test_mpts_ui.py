@@ -1,6 +1,6 @@
-"""Cycle 26 UI (docs/cycle26-pq-mpts.md section 7): offline checks of the PQ form markup and wiring for MPTS files
+"""Cycle 26 UI (docs/design/cycle26-pq-mpts.md section 7): offline checks of the PQ form markup and wiring for MPTS files
 (service select, PID/audio selects, same-file encodes, labels in the job list). The behaviour was also driven in a real
-browser against tests/cycle24/ui/run_local.py (see docs/cycle26-implementation.md).
+browser against tests/cycle24/ui/run_local.py (see archive/cycles-0-25:docs/cycle26-implementation.md).
 
 Run: python3 -m pytest tests/cycle26/ui
 """

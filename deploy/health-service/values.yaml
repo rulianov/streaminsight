@@ -1,5 +1,5 @@
-# Cycle 15, design: docs/cycle15-health-service.md, notes: docs/cycle15-implementation.md. Install with `-n streaminsight-ingest` (it mounts the media PVCs read-only; the pod
-# itself is restricted-compatible). PREREQUISITES (main session / deployer, docs/cycle15-shared-snippets.md): KV NODE_STATE, CNPG role+database `health` +
+# Cycle 15, design: docs/design/cycle15-health-service.md, notes: archive/cycles-0-25:docs/cycle15-implementation.md. Install with `-n streaminsight-ingest` (it mounts the media PVCs read-only; the pod
+# itself is restricted-compatible). PREREQUISITES (main session / deployer, archive/cycles-0-25:docs/cycle15-shared-snippets.md): KV NODE_STATE, CNPG role+database `health` +
 # deploy/health-service/db-init.sh, node-agent running, ts-analysis 1.2.0 (the clean-database fan-out needs POST /v1/admin/purge there).
 image:
   # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/health-service   (required)
@@ -161,5 +161,5 @@ dbRoute:
 
 # Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
 # Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
-# node-level credentials, or mirrored images). See docs/deployment-guide.md section 4.3.
+# node-level credentials, or mirrored images). See docs/install-guide-k8s.md section 4.1.
 imagePullSecrets: []

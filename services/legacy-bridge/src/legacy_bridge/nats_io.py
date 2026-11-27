@@ -1,6 +1,6 @@
 """Synchronous facade over nats-py (own event loop thread): JetStream publish with PubAck wait, the KV state store, and the
 core request-reply subscription for resync requests. NOT exercised against a real nats-server by the unit tests (the fake
-in tests/fake_nats.py proves the publish wiring only): spike/gate steps in docs/cycle7-bridge-alarms.md section 8 cover the rest."""
+in tests/fake_nats.py proves the publish wiring only): spike/gate steps in docs/design/cycle7-bridge-alarms.md section 8 cover the rest."""
 from __future__ import annotations
 
 import asyncio

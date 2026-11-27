@@ -1,6 +1,6 @@
 """1.3.0 (cycle 10), `BRIDGE_TABLES=status`: poll legacy-core `GET /api/status` every 2 s and keep one KV entry per source in bucket SOURCE_STATE (key = the LiveSource
 CR name, `engine_hint: legacy`), plus a heartbeat `{polled_at, ok, count, error}` at SI_LEGACY_BRIDGE/status that is written on every poll, also a failed one.
-Consumers: notification-service (input-down watch), later source-controller and health. Design: docs/cycle10-notification-service.md sections 3 and 4.
+Consumers: notification-service (input-down watch), later source-controller and health. Design: docs/design/cycle10-notification-service.md sections 3 and 4.
 
 * A source whose CR carries `streaminsight.io/record=probe` (with `engine=probe`) is SKIPPED: its probe pod writes that key (state.kv.schema.json). The CR list is read every
   10 s with a read-only Role; consumers also filter by `engine_hint`, so the up-to-10-second window around a flip is harmless. Until the first successful CR list nothing is

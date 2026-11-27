@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the NATS messages of one analysis (docs/cycle6 7.7).
+"""Check the NATS messages of one analysis (docs/design/cycle6-ts-analysis.md 7.7).
 usage: events_check.py DUMP.jsonl ANALYSIS_ID DETAIL.json   (DUMP from nats_tool.py dump 'si.v1.>')
  - scte35.event messages of the analysis: count == len(result.scte35) (0 for a failed analysis), data.event == result.scte35[i] exactly
    (including timestamp), source_id == file:<name>, Nats-Msg-Id == ts-analysis/<id>/scte35/<i>, envelope id == uuid5(NAMESPACE_URL, msg id),

@@ -1,4 +1,4 @@
-# Pinned Python dependencies of the monolith image (versions from the lab venv, docs/cycle31-monolith-docker.md 6.1).
+# Pinned Python dependencies of the monolith image (versions from the lab venv, docs/design/cycle31-monolith-docker.md 6.1).
 # Only the pins the design names are listed. Before the first tagged build, complete this file from the lab venv
 # (read-only: `ssh root@192.0.2.159 /opt/streamscope/venv/bin/pip freeze`); a constraints file only restricts, so unlisted
 # packages still resolve normally until then.

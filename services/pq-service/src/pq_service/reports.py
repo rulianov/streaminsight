@@ -1,6 +1,6 @@
 """PQ reports in pq-service (cycle 20 W6): API side (`ReportCatalog`) and the `report-worker` Job.
 
-Same contract as the monolith (docs/cycle20-w6-report-api.md). Validation, rendering and file layout come from the
+Same contract as the monolith (docs/design/cycle20-w6-report-api.md). Validation, rendering and file layout come from the
 monolith modules `streamscope.pq_report` / `streamscope.pq_reports` (shared helpers and `produce()`); only storage
 differs: templates and the report queue are PostgreSQL tables, files live in `PQ_RESULTS_DIR/reports/<id>/`.
 Live metadata comes from media-catalog (`PQ_CATALOG_URL`), thumbnails from media-inspector (`PQ_INSPECTOR_URL`).

@@ -1,7 +1,7 @@
 # Site values
 
 Everything in this repository that is specific to the reference cluster (k3s, one node `tsanalyzer`, `192.0.2.105`) and must be
-reviewed before installing on another cluster. The same table, with context, is at the top of `docs/deployment-guide.md`.
+reviewed before installing on another cluster. The same table, with context, is at the top of `docs/install-guide-k8s.md` section 3.6.
 
 Two substitution points:
 

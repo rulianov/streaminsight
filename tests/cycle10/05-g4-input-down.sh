@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # G4 (a): the scripted scratch feed. Down after input_down_after_s (+ <= 4 s), restored after 5 s of good packets, frozen while the bridge feed is stale, no grace after a take-over.
-# G4 (b) (24 h shadow on the real staging feed against an offline replay of the monolith's _watch_inputs) is specified in docs/cycle10-implementation.md and NOT scripted here.
+# G4 (b) (24 h shadow on the real staging feed against an offline replay of the monolith's _watch_inputs) is specified in archive/cycles-0-25:docs/cycle10-implementation.md and NOT scripted here.
 source "$(dirname "$0")/common.sh"
 cat <<YAML | KC apply -f - >/dev/null
 apiVersion: streaminsight.io/v1alpha1

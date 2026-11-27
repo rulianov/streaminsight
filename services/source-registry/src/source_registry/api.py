@@ -1,7 +1,7 @@
 """source-registry API: the input CRUD, import/export and history-delete fan-out of the monolith (app.py), plus the additive /v1/sources.
 
 The handler SUBCLASSES the unmodified streamscope `ApiHandler` and reuses `_send`, `_json`, `_query`, `_static` unchanged. Branches are
-copied from do_GET/do_POST/do_DELETE (line references in docs/cycle11-source-registry.md section 1).
+copied from do_GET/do_POST/do_DELETE (line references in docs/design/cycle11-source-registry.md section 1).
 
 mirror mode (default): every mutation is forwarded verbatim to legacy-core and legacy's answer is returned; the follower projects
 legacy's file into the CRs. The registry never writes a CR here. The unmodified legacy methods also run on a per-request

@@ -4,4 +4,4 @@ description: "StreamInsight legacy bridge (Deployment legacy-bridge): tails lega
 type: application
 version: 0.5.0
 appVersion: "1.4.0"
-# Namespace: streaminsight-ingest (the namespace-scoped legacy-core-data PVC lives there). Cycle 7, design: docs/cycle7-bridge-alarms.md; cycle 8 (scte35 table, nameOverride): docs/cycle8-scte35-service.md; cycle 9 (ts-tail mode, third release legacy-bridge-metrics): docs/cycle9-metrics-service.md; cycle 10 (events table, status mode, releases legacy-bridge-events and legacy-bridge-status): docs/cycle10-notification-service.md
+# Namespace: streaminsight-ingest (the namespace-scoped legacy-core-data PVC lives there). Cycle 7, design: docs/design/cycle7-bridge-alarms.md; cycle 8 (scte35 table, nameOverride): docs/design/cycle8-scte35-service.md; cycle 9 (ts-tail mode, third release legacy-bridge-metrics): docs/design/cycle9-metrics-service.md; cycle 10 (events table, status mode, releases legacy-bridge-events and legacy-bridge-status): docs/design/cycle10-notification-service.md

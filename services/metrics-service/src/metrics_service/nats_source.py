@@ -1,6 +1,6 @@
 """nats-py wiring for the ingest: an ordered JetStream consumer started from a stream sequence, a stream-info probe and the core
 request used by anti-entropy. Synchronous facade over a private event-loop thread (as the outbox publisher in ts-analysis).
-NOT exercised against a real nats-server by the unit tests: the tester's gates G8, G9 and G12 (docs/cycle9-metrics-service.md section 8) cover it."""
+NOT exercised against a real nats-server by the unit tests: the tester's gates G8, G9 and G12 (docs/design/cycle9-metrics-service.md section 8) cover it."""
 from __future__ import annotations
 
 import asyncio
@@ -93,7 +93,7 @@ class NatsSource:
         return out
 
     def queue_size(self) -> int:
-        """Messages received from JetStream and not yet taken by the ingest loop (the local buffer; unbounded, see docs/cycle14-fix-tg10.md)."""
+        """Messages received from JetStream and not yet taken by the ingest loop (the local buffer; unbounded, see docs/design/cycle14-fix-tg10.md)."""
         return self.q.qsize()
 
     def pending(self) -> int:

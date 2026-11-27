@@ -533,7 +533,7 @@ class NatsBusTests(unittest.TestCase):
 
 
 class BusDownTests(unittest.TestCase):
-    """F-G1 (docs/cycle12-probe-worker.md section 7): 503 when the bus is down, 400 only when the probe is slow."""
+    """F-G1 (docs/design/cycle12-probe-worker.md section 7): 503 when the bus is down, 400 only when the probe is slow."""
 
     def bus(self, behaviour, **attrs):
         conn = NatsBusTests.Conn(behaviour)

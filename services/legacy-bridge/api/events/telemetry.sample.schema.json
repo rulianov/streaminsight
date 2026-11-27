@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "si.telemetry.sample v1 (legacy-bridge 1.2.0)",
-  "description": "One row of legacy's metrics table. Subject si.v1.telemetry.sample.<stream token> (stream TELEMETRY; token `_` when the id contains '.', '*', '>' or whitespace, the real id is source_id). Nats-Msg-Id legacy-core/metrics/<stream>/<repr(ts)>. `row` holds the 24 columns of the table without stream_id, in table order. Same shape family as the probe sample (docs/cycle12-probe-worker.md 3.1) with origin legacy.",
+  "description": "One row of legacy's metrics table. Subject si.v1.telemetry.sample.<stream token> (stream TELEMETRY; token `_` when the id contains '.', '*', '>' or whitespace, the real id is source_id). Nats-Msg-Id legacy-core/metrics/<stream>/<repr(ts)>. `row` holds the 24 columns of the table without stream_id, in table order. Same shape family as the probe sample (docs/design/cycle12-probe-worker.md 3.1) with origin legacy.",
   "type": "object",
   "required": [
     "schema",

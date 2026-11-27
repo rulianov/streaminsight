@@ -1,4 +1,4 @@
-# StreamInsight monolith on one dedicated host (cycle 31, docs/cycle31-monolith-docker.md 3.3).
+# StreamInsight monolith on one dedicated host (cycle 31, docs/design/cycle31-monolith-docker.md 3.3).
 # Settings come from .env next to this file (see env.example). Extra bind mounts for directories outside SI_DATA
 # (media_dirs, capture_dir elsewhere, ...) are rendered by `si-docker.sh install` into compose.override.yaml.
 # Test hosts: .env sets SI_PREFIX/SI_PROJECT (container, project and journald tag names), SI_CONF_DIR, SI_DATA, SI_HTTP_PORT.

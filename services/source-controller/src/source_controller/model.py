@@ -1,4 +1,4 @@
-"""The sizing model (design 4.1, refit constants of docs/cycle12-shadow-final.md section 5). Pure functions, no I/O.
+"""The sizing model (design 4.1, refit constants of archive/cycles-0-25:docs/cycle12-shadow-final.md section 5). Pure functions, no I/O.
 
     mbps            = bucket(bitrate)            5 Mb/s steps with 2 % slack: 20.0015 Mb/s -> 20, 38.2 -> 40
     CPU request     = 75 m + 9 m x mbps          no CPU limit (plan 5.4)

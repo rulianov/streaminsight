@@ -3,7 +3,7 @@ info:
   title: report-service
   version: 1.0.0
   description: >
-    Live-stream reports (cycle 22, design docs/cycle22-live-stream-reports.md 5.1/5.2). The legacy paths /api/reports/* answer exactly as the
+    Live-stream reports (cycle 22, design docs/design/cycle22-live-stream-reports.md 5.1/5.2). The legacy paths /api/reports/* answer exactly as the
     monolith's (same validation, JSON shapes, status codes and error texts: the code is the monolith's streamscope.reporting.api.ReportService);
     the same resources are also served under /v1/reports/*. POST bodies must be application/json (400 "send report requests as
     application/json" otherwise). Every response carries X-Served-By: report-service. There is no authentication (plan 12.1).

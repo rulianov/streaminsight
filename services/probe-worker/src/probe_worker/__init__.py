@@ -1,4 +1,4 @@
-"""probe-worker: one live source per pod (docs/cycle12-probe-worker.md)."""
+"""probe-worker: one live source per pod (docs/design/cycle12-probe-worker.md)."""
 from __future__ import annotations
 
 

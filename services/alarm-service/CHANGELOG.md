@@ -6,11 +6,11 @@
   only) snapshots the counts hourly before the prune, so reports cover 400 days (AL_COUNTS_RETENTION_DAYS) while alarm rows stay 30 days.
 
 ## 1.1.2
-Same observability and budget changes as metrics-service 1.1.2 (docs/cycle14-fix-tg10.md section 2b): `http_503_total`, `http_503_seconds`, `http_503_by_reason_total{reason}`,
+Same observability and budget changes as metrics-service 1.1.2 (docs/design/cycle14-fix-tg10.md section 2b): `http_503_total`, `http_503_seconds`, `http_503_by_reason_total{reason}`,
 headers `X-SI-Handler-Ms` / `X-SI-Accept-Delay-Ms`, wait budget starting at accept(), /readyz ready while the pool is busy. Chart 0.2.2.
 
 ## 1.1.1
-Cycle 14 fix round (G10 caps); evidence and deployer steps in docs/cycle14-fix-tg10.md.
+Cycle 14 fix round (G10 caps); evidence and deployer steps in docs/design/cycle14-fix-tg10.md.
 - Pool (G10 b): `AL_DB_POOL_MAX_IDLE_S` (new, default 30; the pool used a fixed 120). psycopg_pool closes ONE idle connection per max_idle tick, so 3 -> 1 takes 2-3 ticks
   (up to 6 min at 120 s, more than the 150 s the gate waits).
 - API (G10 a, hardening; the 1.1.0 figures already passed): a request's TOTAL wait for a pool connection is bounded by `AL_DB_POOL_TIMEOUT_S`; `AL_HTTP_BACKLOG` (128)

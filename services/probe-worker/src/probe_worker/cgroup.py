@@ -1,4 +1,4 @@
-"""cgroup v2 memory counters of this container (1.1.0, docs/cycle13-source-controller.md 4.3).
+"""cgroup v2 memory counters of this container (1.1.0, docs/design/cycle13-source-controller.md 4.3).
 
 The operator sizes a pod from the container working set exactly as the kubelet defines it: `memory.current - inactive_file`. Reading it here
 (2 s resolution, no metrics-server) lets the safety trigger fire before the limit; `oom_kill` lets the operator see an OOM kill whose

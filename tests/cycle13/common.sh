@@ -3,7 +3,7 @@
 #   KI = streaminsight-ingest (LiveSources, probe pods)   KS = streaminsight-staging (operator, Lease)   SC = the leader's metrics through the API server proxy
 # Scratch objects are LiveSources named c13-* (engine=probe, so the cycle 11 follower never touches them), generators c13-gen-* and placeholder pods c13-fill-*.
 # Everything that loops runs IN the cluster (tools pod si13-drv: probe-worker image with python, nats-py, ffmpeg, srt tools).
-# SAFETY (user decisions 14.1 of docs/cycle13-source-controller.md): legacy-core and the production monolith (192.0.2.159) are never changed; the 13 real CRs are only touched by the
+# SAFETY (user decisions 14.1 of docs/design/cycle13-source-controller.md): legacy-core and the production monolith (192.0.2.159) are never changed; the 13 real CRs are only touched by the
 # annotation flips of G10/G11 (one source at a time, restored afterwards); the cluster-scoped objects are the ones the main session installed; placeholders of G6b are removed by `trap`.
 set -uo pipefail
 ING_NS="${ING_NS:-streaminsight-ingest}"; STG_NS="${STG_NS:-streaminsight-staging}"; DATA_NS="${DATA_NS:-streaminsight-data}"
@@ -171,6 +171,6 @@ cleanup_scratch() {
   KI delete configmap c13-gen-script --ignore-not-found >/dev/null 2>&1
 }
 
-# Helpers are used inside `bash -c "..."` by wait_for / check: export them (and the namespaces) so the child shell sees them (F-4 of docs/cycle13-test-results.md).
+# Helpers are used inside `bash -c "..."` by wait_for / check: export them (and the namespaces) so the child shell sees them (F-4 of archive/cycles-0-25:docs/cycle13-test-results.md).
 export ING_NS STG_NS DATA_NS NODE_NAME NODE_SSH LOCAL CDIR
 export -f K KI KS cr_json phase live_pods npods active_pod pod_uid restarts spec_res applied_res sizing cond cgroup_max pod_running cr_running leader_pod op_pods metrics_raw metric probe_image

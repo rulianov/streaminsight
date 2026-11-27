@@ -1,4 +1,4 @@
-"""media-ingest configuration from the environment (chart: deploy/media-ingest, design docs/cycle20 6.7 and 6A.7)."""
+"""media-ingest configuration from the environment (chart: deploy/media-ingest, design docs/design/cycle20-pq-library-ingest-reports.md 6.7 and 6A.7)."""
 from __future__ import annotations
 
 import json

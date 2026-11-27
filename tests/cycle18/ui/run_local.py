@@ -1,5 +1,5 @@
 """Runs the real monolith on 127.0.0.1:18018 with an empty database and two disabled fake inputs, for the Admin page checks
-(docs/cycle18-implementation.md).
+(archive/cycles-0-25:docs/cycle18-implementation.md).
 
     PYTHONPATH=src python3 tests/cycle18/ui/run_local.py [workdir]
 

@@ -1,7 +1,7 @@
 # pq-service
 
 Picture-quality (VMAF/PSNR/SSIM) comparison service extracted from the streamscope monolith in migration
-cycle 2. Design: [`docs/cycle2-pq-service.md`](../../docs/cycle2-pq-service.md). Chart: `deploy/pq-service/`.
+cycle 2. Design: [`docs/design/cycle2-pq-service.md`](../../docs/design/cycle2-pq-service.md). Chart: `deploy/pq-service/`.
 
 ## How it reuses the monolith
 
@@ -31,12 +31,12 @@ shared cache: hits are reused, writes are skipped; empty = per-pod cache in `PQ_
 
 Reports (cycle 20 W6): `PQ_CATALOG_URL` (media-catalog, live metadata, 2 s), `PQ_INSPECTOR_URL` (media-inspector,
 worst-segment thumbnails), `PQ_REPORTS_MAX_BYTES` (5 GiB), `PQ_MAX_REPORTS` (200), `PQ_REPORT_TZ` (UTC). API contract:
-[`docs/cycle20-w6-report-api.md`](../../docs/cycle20-w6-report-api.md).
+[`docs/design/cycle20-w6-report-api.md`](../../docs/design/cycle20-w6-report-api.md).
 
 Comparison sets (cycle 20 W4): `PUT /api/pq/batches/{batch}` `{name}`, `DELETE /api/pq/batches/{batch}`, and the
 internal in-use check `GET /v1/in-use?path=` -> `{in_use, reason, jobs}` (media-catalog `CAT_INUSE_URLS`).
 
-MPTS (cycle 26, [`docs/cycle26-pq-mpts.md`](../../docs/cycle26-pq-mpts.md)): all logic is in the baseline (`streamscope.mpts`, `pq_jobs`), so the
+MPTS (cycle 26, [`docs/design/cycle26-pq-mpts.md`](../../docs/design/cycle26-pq-mpts.md)): all logic is in the baseline (`streamscope.mpts`, `pq_jobs`), so the
 routes are unchanged and only gain optional fields (additive; an unknown request key is ignored, as before):
 
 | Route | Change |

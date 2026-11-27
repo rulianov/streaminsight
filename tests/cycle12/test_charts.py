@@ -1,5 +1,5 @@
 """Cycle 12 chart checks that need no cluster: `helm lint`, `helm template` renderings and the security / contract invariants of
-docs/cycle12-probe-worker.md section 9.
+docs/design/cycle12-probe-worker.md section 9.
 
     python -m unittest tests.cycle12.test_charts        (from the repository root; needs helm and PyYAML; PYTHONPATH must contain src for streamscope
                                                          and services/probe-worker/src for the settings parser)

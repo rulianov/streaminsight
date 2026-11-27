@@ -1,4 +1,4 @@
-"""1.2.0 (cycle 9): the ts-tail mode for `metrics`, `pid_metrics` and `srt_metrics` (design docs/cycle9-metrics-service.md 3.2, 3.3).
+"""1.2.0 (cycle 9): the ts-tail mode for `metrics`, `pid_metrics` and `srt_metrics` (design docs/design/cycle9-metrics-service.md 3.2, 3.3).
 
 These tables have no usable rowid: legacy never deletes by id, VACUUM may renumber rowids, and `pid_metrics` has several rows per instant.
 They are tailed BY `ts` PER STREAM instead: `WHERE stream_id=? AND ts > cursor[stream] ORDER BY ts`. The alarms/scte35 tailer (tailer.py)

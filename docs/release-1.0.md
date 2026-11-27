@@ -2,11 +2,11 @@
 
 State as deployed on the reference cluster (k3s, `tsanalyzer`) on **2026-11-15**. The Helm part was verified with `helm list -A` on that
 day; the image tags are the ones the release table of the release manager lists. Digests are copied from the cycle deploy notes
-(`docs/cycle*-deploy-notes.md`, written when the image was built); a dash means no digest is recorded in the repository: read it from
+(`git show archive/cycles-0-25:docs/cycle*-deploy-notes.md`, written when the image was built); a dash means no digest is recorded in the repository: read it from
 ECR (`aws ecr describe-images --repository-name streaminsight/<service> --image-ids imageTag=<tag>`) before you publish the manifest.
 The `<sha7>` suffix of a tag is a commit of this repository (`git show <sha7>`), the commit the image was built from.
 
-Install with `docs/deployment-guide.md`; mirror exactly these tags (guide section 4).
+Install with `docs/install-guide-k8s.md`; mirror exactly these tags (guide section 4.2).
 
 ## 1. Application releases
 
@@ -78,7 +78,7 @@ combination, and also all five on `1.3.0-e4a44be`, are **UNVERIFIED** on a clean
 | M2 | media-inspector | chart `appVersion` 1.0.1, `VERSION` 1.0.2, deployed image `1.0.2-8465bcf` (migration plan cycle 4 says 1.0.2) | same decision (chart 0.1.1, appVersion 1.0.2) |
 | M3 | source-controller | the cluster runs chart 0.1.0 / app 1.0.5 (image `1.0.5-9cf1043`); git `HEAD` has chart **0.2.0 / app 1.1.0** (`VERSION` 1.1.0, cycle 14, `testInputs`, e2e metrics), never deployed. Chart 0.1.0 is commit `eb37b5b` | release 1.0 is 1.0.5: either tag that commit's chart as the release chart or deploy 1.1.0 and re-test (the guide installs by image tag and `probeImage`, so HEAD chart 0.2.0 with image 1.0.5 is also UNVERIFIED) |
 | M4 | probe-worker | released chart 0.1.0 / app 1.1.0 / image `1.1.0-e077ac8`; git `HEAD` `services/probe-worker/VERSION` is **1.2.0** (cycle 14, not rolled out). Chart `HEAD` appVersion is still 1.1.0 | keep 1.1.0 for the release; do not rebuild probe-worker from HEAD |
-| M5 | alarm-service, metrics-service | `docs/deployment-guide.md` of 2026-11-14 listed `1.0.0-6ac7878` / `1.0.1-c6721b1`; the release table of 2026-11-15 is 1.1.2-362b37d for both (chart 0.2.3). The guide was updated to the release table here | none (resolved by this document) |
+| M5 | alarm-service, metrics-service | `archive/cycles-0-25:docs/deployment-guide.md` of 2026-11-14 listed `1.0.0-6ac7878` / `1.0.1-c6721b1`; the release table of 2026-11-15 is 1.1.2-362b37d for both (chart 0.2.3). The guide was updated to the release table here | none (resolved by this document) |
 | M6 | legacy-bridge | five releases on four tags and four chart versions (section 2) | see section 2 |
 | M7 | chart contents | the charts in this branch gained `imagePullSecrets` (default `[]`, rendering is byte-identical to before when unset) without a chart version bump, so chart `0.x.y` in the table above is not byte-identical to the chart that was deployed | bump all chart patch versions for the tag, or accept the additive change |
 | M8 | image digests | most digests are missing in the repository | read them from ECR when freezing the manifest |
@@ -110,8 +110,8 @@ from 1.0 would keep the old list, so pass the list or install fresh.
 
 ## Release 1.1 (2026-11-18): email notification channel (cycle 17)
 
-Design: `docs/email-notification-design.md` (decisions in `docs/email-notification-open-questions.md`); code notes `docs/cycle17-stream-a.md` (monolith) and
-`docs/cycle17-stream-b.md` (service). Email destinations: plain SMTP (25/465/587/2525/1025, STARTTLS default) and Microsoft Graph (Microsoft 365); no EWS,
+Design: `docs/design/email-notification-design.md` (decisions in `docs/design/email-notification-open-questions.md`); code notes `docs/design/cycle17-stream-a.md` (monolith) and
+`docs/design/cycle17-stream-b.md` (service). Email destinations: plain SMTP (25/465/587/2525/1025, STARTTLS default) and Microsoft Graph (Microsoft 365); no EWS,
 no SMTP OAuth2, no IMAP. At most one email per minute per destination. Built by Kaniko from commit `d4a0425` (ECR 123456789012, us-east-1):
 
 | Component | Chart | App | Image tag | Digest |
@@ -209,7 +209,7 @@ is timing-sensitive on a busy node (0.34 s vs 0.05 s).
 ## Release 1.4 (2026-11-24): PES timing table (cycle 25), PQ MPTS service/PID selection (cycle 26)
 
 Lab monolith: 0.18.0 (2026-11-24 ~06:40 UTC); backup `/tsanalyser/backups/streamscope-before-0.18.0-*` (config.json, pip freeze); release dir `/tsanalyser/streaminsight-0180-release/` (wheel sha256 79c5b897...). Rollback: reinstall `/tsanalyser/streaminsight-0173-release/streamscope-0.17.3-py3-none-any.whl`.
-Designs: `docs/cycle25-pts-dts-analysis.md`, `docs/cycle26-pq-mpts.md`; implementation notes `docs/cycle25-implementation.md`, `docs/cycle26-implementation.md`. BASELINE 59a07b5 for all seven services below
+Designs: `docs/design/cycle25-pts-dts-analysis.md`, `docs/design/cycle26-pq-mpts.md`; implementation notes `archive/cycles-0-25:docs/cycle25-implementation.md`, `archive/cycles-0-25:docs/cycle26-implementation.md`. BASELINE 59a07b5 for all seven services below
 (ts-analysis moved from d8d1c6d, so cluster analyses now use analyzer_version 6). Kaniko builds as in Release 1.3 (legacy-core needs the `BASE_IMAGE` build arg). Nothing deployed to the cluster; cluster test T12 of cycle 26 not run.
 
 | Component | Chart | App | Image tag | Digest | In-image tests |
@@ -238,7 +238,7 @@ Built with Kaniko from commit 9c7ae90, baseline 59a07b5. In-image check is the i
 | probe-gateway | 0.3.0 | 1.3.0 | probe-gateway: 1.3.0-59a07b5 | sha256:4a0608b08f9c72d7703320643c1135a93cb4344b47543da0818be422698f7fab |
 | media-catalog | 0.3.0 | 1.3.0 | media-catalog: 1.3.0-59a07b5 | sha256:4f9317f9524e5a51a4841bae3687937f6c86bf57d077daa0c7a8d3c9988c8584 |
 
-Install: `PROFILE=legacy-free deploy/si-release.sh install` (manifest `deploy/release/release-1.5.env`; no legacy-core, no bridges, routes on, source-registry primary, media-ingest and report-service included). Design: `docs/cycle16-legacy-retirement.md`. Requires the CRD change in `deploy/source-registry/platform/livesources-crd.yaml` (status.restartHandledAt) to be applied by the platform step. Not run against a cluster yet.
+Install: `PROFILE=legacy-free deploy/si-release.sh install` (manifest `deploy/release/release-1.5.env`; no legacy-core, no bridges, routes on, source-registry primary, media-ingest and report-service included). Design: `docs/design/cycle16-legacy-retirement.md`. Requires the CRD change in `deploy/source-registry/platform/livesources-crd.yaml` (status.restartHandledAt) to be applied by the platform step. Not run against a cluster yet.
 
 ## Release 1.6 (2026-11-25): cycles 27-28 (file visibility, PQ time estimate), on the legacy-free install
 
@@ -295,4 +295,4 @@ Release 1.8 follow-up (2026-11-26): web-ui 1.9.1 (chart 0.2.10, monolith 0.22.1 
 
 Release 1.8 follow-up 2 (2026-11-26): web-ui 1.9.2 (chart 0.2.11, monolith 0.22.2 static UI), `1.9.2-34c64c1`, digest sha256:816d184bedff72dc44593774f21709a807630b9a480df4e31c85531956377e59; helm revision 7 (rollback: `helm rollback web-ui 6 -n streaminsight-staging`). Overview previews rotate through all eligible inputs (the refresh used to serve only the first four). Lab and production monoliths (0.18.0) not updated.
 
-Release 1.8 follow-up 3 (2026-11-26, user request): the cycle 32 upload redesign UI is reverted (commits a46e437, a133c78) to the 1.8 pattern: choose the file, a details dialog (name, ID, description, role, tags) opens, and the upload starts on Upload / Upload and analyze. Kept: group capture, the overview preview rotation (1.9.2), the server-side content check (media-catalog 1.5.0, monolith uploads.py; it only runs for clients that use tus and rejects non-TS files on the TS target), tests/cycle32/test_upload_content.py. Removed: tests/cycle32/ui and docs/cycle32-wp1-implementation.md (design doc docs/cycle32-upload-ux.md stays as history). web-ui 1.9.3 (chart 0.2.12, monolith 0.22.3 static UI), `1.9.3-af75523`, digest sha256:d0a76f16c480021dbb4adfdf5a0c3c88a482f22bdd7bf50ac6c68f45353043ea; helm revision 8 (rollback: `helm rollback web-ui 7 -n streaminsight-staging`). Lab monolith 192.0.2.159 upgraded 0.18.0 -> 0.22.2 -> 0.22.3 on 2026-11-26 (user request): wheels in `/tsanalyser/streaminsight-0222-release/` and `/tsanalyser/streaminsight-0223-release/` (0.22.3 sha256 `778afa66594d7ad0d94210955afa0066daa38494d76c715b87a6e4937657e956`), config backup `/tsanalyser/backups/streamscope-before-0.22.2-config`; rollback: `pip install --no-deps --no-index --force-reinstall /tsanalyser/streaminsight-0180-release/streamscope-0.18.0-py3-none-any.whl`, `systemctl restart streamscope`.
+Release 1.8 follow-up 3 (2026-11-26, user request): the cycle 32 upload redesign UI is reverted (commits a46e437, a133c78) to the 1.8 pattern: choose the file, a details dialog (name, ID, description, role, tags) opens, and the upload starts on Upload / Upload and analyze. Kept: group capture, the overview preview rotation (1.9.2), the server-side content check (media-catalog 1.5.0, monolith uploads.py; it only runs for clients that use tus and rejects non-TS files on the TS target), tests/cycle32/test_upload_content.py. Removed: tests/cycle32/ui and the WP1 implementation notes (in git history of a46e437) (design doc docs/design/cycle32-upload-ux.md stays as history). web-ui 1.9.3 (chart 0.2.12, monolith 0.22.3 static UI), `1.9.3-af75523`, digest sha256:d0a76f16c480021dbb4adfdf5a0c3c88a482f22bdd7bf50ac6c68f45353043ea; helm revision 8 (rollback: `helm rollback web-ui 7 -n streaminsight-staging`). Lab monolith 192.0.2.159 upgraded 0.18.0 -> 0.22.2 -> 0.22.3 on 2026-11-26 (user request): wheels in `/tsanalyser/streaminsight-0222-release/` and `/tsanalyser/streaminsight-0223-release/` (0.22.3 sha256 `778afa66594d7ad0d94210955afa0066daa38494d76c715b87a6e4937657e956`), config backup `/tsanalyser/backups/streamscope-before-0.22.2-config`; rollback: `pip install --no-deps --no-index --force-reinstall /tsanalyser/streaminsight-0180-release/streamscope-0.18.0-py3-none-any.whl`, `systemctl restart streamscope`.

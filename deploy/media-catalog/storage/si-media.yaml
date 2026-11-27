@@ -1,4 +1,4 @@
-# "Step A" storage (docs/cycle5-media-catalog.md 4.3): the NFS RWX PVC `si-media` that holds every capture and upload, and the Job that
+# "Step A" storage (docs/design/cycle5-media-catalog.md 4.3): the NFS RWX PVC `si-media` that holds every capture and upload, and the Job that
 # creates its folder layout. Applied with kubectl BEFORE legacy-core mounts it; it is NOT part of any Helm release:
 #
 #   kubectl --kubeconfig=<k3s.yaml> apply -f deploy/media-catalog/storage/si-media.yaml

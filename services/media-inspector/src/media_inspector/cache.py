@@ -1,5 +1,5 @@
 """Cycle 24: media-inspector owns the shared cache classes index/, hdr/ (probe) and proxy/ on its RWX PVC, and each pod
-its frames emptyDir (docs/cycle24-media-cache-cleaning.md 3.8).
+its frames emptyDir (docs/design/cycle24-media-cache-cleaning.md 3.8).
 
 * Catalog and leases: PostgreSQL, tables cache_* in MI_DB_SCHEMA (created by `migrate`); the frames of a pod in a
   SQLite catalog on the pod's emptyDir (local disk, never NFS).

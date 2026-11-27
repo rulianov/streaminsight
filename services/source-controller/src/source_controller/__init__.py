@@ -1,4 +1,4 @@
-"""source-controller: the LiveSource operator (docs/cycle13-source-controller.md)."""
+"""source-controller: the LiveSource operator (docs/design/cycle13-source-controller.md)."""
 from __future__ import annotations
 
 

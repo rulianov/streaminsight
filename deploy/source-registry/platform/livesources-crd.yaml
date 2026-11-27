@@ -1,4 +1,4 @@
-# DRAFT of deploy/platform/crds/livesources.streaminsight.io.yaml (cycle 11, docs/cycle11-source-registry.md section 3.1).
+# DRAFT of deploy/platform/crds/livesources.streaminsight.io.yaml (cycle 11, docs/design/cycle11-source-registry.md section 3.1).
 # Installed serially by the main session with `kubectl apply --server-side -f`; NOT part of any Helm chart (Helm never upgrades or deletes
 # CRDs, and deleting a CRD deletes every CR). The schema checks types and structure only, never legacy's business ranges.
 apiVersion: apiextensions.k8s.io/v1

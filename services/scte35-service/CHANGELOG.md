@@ -12,7 +12,7 @@
   `(ts DESC, id)`, `(stream_id, ts DESC, id)` and `(command, ts DESC, id)` indexes the monolith gained in this cycle.
 
 ## 1.0.2
-- Latency fix for cycle 8 finding F10 (P p95 1.70 x L p95 on identical data; docs/cycle8-fixes.md, section "Latency fix 1.0.2"). Response bytes, status
+- Latency fix for cycle 8 finding F10 (P p95 1.70 x L p95 on identical data; docs/design/cycle8-fixes.md, section "Latency fix 1.0.2"). Response bytes, status
   codes and headers are unchanged (parity test over 1,231 request pairs). (1) The read paths of the API (`/api/scte35`, `/api/scte35/facets`, `/v1`
   events, event, facets) use a small pool of persistent PostgreSQL connections instead of a TCP connect, authentication and `search_path` start-up per
   request (`SC_DB_POOL`, default 4 idle connections per pod, 0 = old behaviour; idle connections expire after `SC_DB_POOL_MAX_IDLE_S`, default 120; TCP
@@ -24,7 +24,7 @@
   one send() with TCP_NODELAY. Chart 0.1.2 passes `SC_DB_POOL` and `SC_ENCODE_CACHE_MB` (`config.dbPool`, `config.encodeCacheMb`).
 
 ## 1.0.1
-- Cycle 8 fixes (docs/cycle8-fixes.md). F1: an `ON CONFLICT (event_uuid)` hit whose stored row differs (data, stream_id, ts, path) is counted in
+- Cycle 8 fixes (docs/design/cycle8-fixes.md). F1: an `ON CONFLICT (event_uuid)` hit whose stored row differs (data, stream_id, ts, path) is counted in
   `scte35_ingest_conflicting_duplicates_total` and logged as `ingest.conflicting_duplicate` (warning); an identical redelivery stays a silent no-op
   (`rows_noop_total`). F3: `/v1/scte35/stats` `ingest_lag_s` grows with the age of a stale ingest status; `scte35_ingest_lag_seconds` no longer freezes
   while the ingest cannot fetch or apply. F4: `native_gap_messages_total` is now an estimate of the native share of the evicted range (filter share of the

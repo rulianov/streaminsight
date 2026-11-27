@@ -1,4 +1,4 @@
-"""Cycle 30 WP2 UI (docs/cycle30-multi-capture.md section 7, docs/cycle30-wp2-implementation.md): offline checks of the
+"""Cycle 30 WP2 UI (docs/design/cycle30-multi-capture.md section 7, archive/cycles-0-25:docs/cycle30-wp2-implementation.md): offline checks of the
 multi-stream capture dialog, the Group captures strip, the group views of the file lists, and the markup/CSS.
 
 There is no browser in the unit-test environment: the pure model of static/app.js (the C30-MODEL block and the

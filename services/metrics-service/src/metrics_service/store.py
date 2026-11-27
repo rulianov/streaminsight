@@ -5,7 +5,7 @@ order SQLite takes it (index order); integer sums are cast to bigint (PostgreSQL
 
 Reads use a small pool of persistent connections (as scte35-service 1.0.2); writes and DDL use their own connections.
 1.1.0: with `pool_max` > 0 EVERY connection of the process (reads, writes, DDL, the applier's persistent session) comes from one bounded
-psycopg_pool pool (hard cap per pod, design docs/cycle14-scale-benchmark.md 11.2); `pool_max` = 0 keeps the 1.0.x behaviour.
+psycopg_pool pool (hard cap per pod, design docs/design/cycle14-scale-benchmark.md 11.2); `pool_max` = 0 keeps the 1.0.x behaviour.
 """
 from __future__ import annotations
 

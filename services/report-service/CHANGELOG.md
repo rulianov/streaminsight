@@ -9,4 +9,4 @@
   health-service (events, host CPU/memory) and source-registry (names, enabled); report mails through notification-service
   `POST /v1/notifications/deliver`.
 - Scheduler in the holder of a PostgreSQL lease; a run is claimed (unique index) before any work, so a period is never sent twice.
-- Golden parity with the monolith on a shared synthetic history (tests/test_parity_monolith.py). Design: docs/cycle22-services.md.
+- Golden parity with the monolith on a shared synthetic history (tests/test_parity_monolith.py). Design: docs/design/cycle22-services.md.

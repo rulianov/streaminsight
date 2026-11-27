@@ -1,1 +1,0 @@
-[{"subject": "si.v1.health.event", "ts": 1794353700.5021746, "code": "NIC_DOWN", "source": "network", "origin": "legacy", "node": null, "message": "Interface vethb976e343 is down", "msg_id": "legacy-core/events/58/1794353700.5021746"}]

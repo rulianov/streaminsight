@@ -1,10 +1,10 @@
-"""Resumable uploads: tus 1.0.0 (core + creation + expiration + termination), design docs/cycle5-media-catalog.md 2.6.
+"""Resumable uploads: tus 1.0.0 (core + creation + expiration + termination), design docs/design/cycle5-media-catalog.md 2.6.
 
 State: PostgreSQL `uploads` (session, lease, status). Data: `<staging>/<uuid>.part` on the same NFS export as `uploads/`, so
 finishing is one atomic rename. The authoritative offset is `os.fstat` of a freshly opened part file, never the database:
 a hard-killed pod leaves the bytes the kernel flushed, and the next HEAD reports exactly those.
 
-1.2.0 (cycle 20 W1c, design docs/cycle20-pq-library-ingest-reports.md section 5): the monolith's targets and rules
+1.2.0 (cycle 20 W1c, design docs/design/cycle20-pq-library-ingest-reports.md section 5): the monolith's targets and rules
 (`streamscope.uploads.TusUploads.create`): `Upload-Metadata` keys `target` (uploads | pq-references | pq-outputs | pq-inbox),
 `role`, `tags` and `settings` (JSON), PQ video extensions and refuse-on-collision for the PQ targets, `Tus-Max-Size` per target,
 free-space reserve and optional quotas checked at creation and every GiB written. Finishing goes through the monolith's

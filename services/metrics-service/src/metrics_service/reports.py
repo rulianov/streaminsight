@@ -1,9 +1,9 @@
-"""Report aggregates (cycle 22 W4, design docs/cycle22-live-stream-reports.md 4.3 and 5.2): `report_15m` and `report_intervals`
+"""Report aggregates (cycle 22 W4, design docs/design/cycle22-live-stream-reports.md 4.3 and 5.2): `report_15m` and `report_intervals`
 computed from `samples_1s` (+ `srt_1m`) with the vendored monolith `state.py` (report_state.py), and the read side for report-service.
 
 The rollup mirrors the monolith's `streamscope/reporting/rollup.py` (live quarter hours with a per-source cursor written in the same
 transaction as the window; a resumable newest-first backfill of the raw rows already stored; retention), with these differences
-(docs/cycle22-services.md):
+(docs/design/cycle22-services.md):
 
 * it runs inside the `rollup` CronJob (every 5 min, after the 1-minute rollup, within the job's budget) instead of a thread;
 * metrics-service does not know whether a source is enabled, so the time after a source's last sample is always `unknown`

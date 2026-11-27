@@ -1,7 +1,7 @@
 """The two facts the gateway needs about a LiveSource: its object name (derived from the source id) and its engine annotation.
 
 Copy of the relevant functions of source_registry.crmap (no shared library exists yet; libs/si-common is planned). The name derivation is
-part of the CRD contract (docs/cycle11-source-registry.md section 3.1) and the unit tests of both services pin the same vectors.
+part of the CRD contract (docs/design/cycle11-source-registry.md section 3.1) and the unit tests of both services pin the same vectors.
 """
 from __future__ import annotations
 

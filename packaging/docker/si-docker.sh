@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # StreamInsight monolith (streamscope) on Docker: install, migrate from the native systemd install, upgrade, rollback, backup, restore.
-# Design: docs/cycle31-monolith-docker.md section 4; operator guide: packaging/docker/README.md.
+# Design: docs/design/cycle31-monolith-docker.md section 4; operator guide: packaging/docker/README.md.
 #
 #   si-docker.sh [--dry-run] [--yes] [--test] <command> [args]
 #   --test  isolated test mode for a shared host: prefix si-c31- (SI_PREFIX), home /opt/si-c31, own conf/data dirs under it,
@@ -20,7 +20,7 @@
 #   upload-helper [args]           run packaging/upload-servers/install.sh (SFTP/SMB/NFS upload servers stay native on the host)
 #   verify-bundle <dir>            check SHA256SUMS of an offline bundle
 #   offline-bundle <tag> [outdir]  build the offline bundle (needs Docker + registry access; wraps make-bundle.sh)
-#   bench-prep                     prepare the native-vs-container A/B benchmark (docs/cycle31-monolith-docker.md 2.4)
+#   bench-prep                     prepare the native-vs-container A/B benchmark (docs/design/cycle31-monolith-docker.md 2.4)
 #   bench-switch native|docker     stop the other mode and start the named one (one mode at a time)
 #   test-cleanup [--purge-data]    remove only objects carrying this prefix/label (containers, recorded images, SI_HOME files)
 #   derive-binds [config.json]     print the bind-mount set derived from a config as JSON (used by tests; needs only python3)

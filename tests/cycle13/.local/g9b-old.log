@@ -1,6 +1,0 @@
-{"ts": 1794059751.025, "level": "info", "event": "standby", "identity": "source-controller-6cdffd4fd8-crxjr"}
-{"ts": 1794060519.511, "level": "info", "event": "leader", "identity": "source-controller-6cdffd4fd8-crxjr"}
-{"ts": 1794060519.697, "level": "info", "event": "primed", "crs": 13, "pods": 13, "nodes": 1}
-{"ts": 1794060520.098, "level": "info", "event": "nats.connected"}
-{"ts": 1794060520.111, "level": "info", "event": "kv.watching", "bucket": "SOURCE_STATE_SHADOW"}
-{"ts": 1794060520.111, "level": "info", "event": "kv.watching", "bucket": "SOURCE_STATE"}

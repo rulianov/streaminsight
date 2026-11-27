@@ -3,7 +3,7 @@ info:
   title: alarm-service
   version: 1.0.0
   description: >
-    Legacy paths of the monolith (same JSON bytes, status codes and error texts; docs/cycle7-bridge-alarms.md section 1) plus the additive /v1 API.
+    Legacy paths of the monolith (same JSON bytes, status codes and error texts; docs/design/cycle7-bridge-alarms.md section 1) plus the additive /v1 API.
     Every response carries X-Served-By: alarm-service; answers forwarded to legacy-core while the database is down (AL_LEGACY_FALLBACK=true,
     GET /api/alarms* only) also carry X-SI-Upstream: legacy-core. There is no authentication (plan 12.1).
     Ownership of `acknowledged`: the monolith has no ack (no code path writes the column, no endpoint, no UI control). The flag in every

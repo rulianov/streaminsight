@@ -1,4 +1,4 @@
-"""Gated `file://` loopback test input (cycle 14, design docs/cycle14-scale-benchmark.md 4.3).
+"""Gated `file://` loopback test input (cycle 14, design docs/design/cycle14-scale-benchmark.md 4.3).
 
 A LiveSource whose url is `file:///opt/si-loadgen/ts/20.ts?realtime=1&mbps=20` is accepted ONLY when `PROBE_TEST_INPUTS=1` (the bench settings ConfigMap sets it;
 the production ConfigMap never does) AND the pacer binary exists (`PROBE_TEST_PACER`, present only in the `-bench` image). The supervisor then starts the pacer

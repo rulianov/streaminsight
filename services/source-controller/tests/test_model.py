@@ -1,4 +1,4 @@
-"""Sizing model: bucket rounding, the refit constants, caps, the floor rules (design 4.1, docs/cycle12-shadow-final.md section 5)."""
+"""Sizing model: bucket rounding, the refit constants, caps, the floor rules (design 4.1, archive/cycles-0-25:docs/cycle12-shadow-final.md section 5)."""
 from __future__ import annotations
 
 import unittest
@@ -30,7 +30,7 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(r.request // MIB, 125)                                  # ceil(75 + 39.75 + 10)
 
     def test_the_refit_covers_the_24h_peak_of_all_13_sources(self):
-        # docs/cycle12-shadow-final.md: requests 75m + 9m x Mb/s, 75 Mi + 1.06 x ring + 10 Mi x tool; tsn 525m vs a 501 m peak sample
+        # archive/cycles-0-25:docs/cycle12-shadow-final.md: requests 75m + 9m x Mb/s, 75 Mi + 1.06 x ring + 10 Mi x tool; tsn 525m vs a 501 m peak sample
         self.assertGreaterEqual(resources_for(UDP, 50).cpu_m, 501)
 
     def test_disk_ring_keeps_only_the_index_in_memory(self):

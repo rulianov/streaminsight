@@ -4,5 +4,5 @@ description: StreamInsight media-ingest (remote file sources, resumable imports,
 type: application
 version: 0.1.0
 appVersion: "1.0.0"
-# Namespace: streaminsight-ingest. Cycle 20 W5/W9, design: docs/cycle20-pq-library-ingest-reports.md 6.7 and 6A.7,
-# implementation: docs/cycle20-w5-w9-implementation.md
+# Namespace: streaminsight-ingest. Cycle 20 W5/W9, design: docs/design/cycle20-pq-library-ingest-reports.md 6.7 and 6A.7,
+# implementation: archive/cycles-0-25:docs/cycle20-w5-w9-implementation.md

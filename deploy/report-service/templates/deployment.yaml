@@ -1,4 +1,4 @@
-{{- if gt (int .Values.database.poolMax) 5 }}{{ fail "database.poolMax above 5 per pod breaks the role budget (docs/cycle22-services.md)" }}{{ end -}}
+{{- if gt (int .Values.database.poolMax) 5 }}{{ fail "database.poolMax above 5 per pod breaks the role budget (docs/design/cycle22-services.md)" }}{{ end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
