@@ -4,7 +4,7 @@
 # Usage: services/media-inspector/prepare-context.sh [OUT_DIR]   (default: build-context/media-inspector)
 # Then:  deploy/kaniko/build.sh media-inspector build-context/media-inspector "$(cat services/media-inspector/VERSION)-$(git rev-parse --short=7 HEAD)"
 set -euo pipefail
-BASELINE="${BASELINE:-75a61ce}"
+BASELINE="${BASELINE:-eca1cd2}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SVC="$ROOT/services/media-inspector"
 OUT="${1:-$ROOT/build-context/media-inspector}"
