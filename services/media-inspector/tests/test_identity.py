@@ -49,7 +49,7 @@ BASELINE_DIGESTS = {
     "ProxyManager.request": ("a150c2091d4d6f71348fa0f7acbad2f16006348a1537a939bd78a7ba2aeb09f9", media.ProxyManager.request),
     "ProxyManager.status": ("1bee20033a84ce341b355b6f4db8d56f3b82679911276d57aa3da32ea2dc2f9b", media.ProxyManager.status),
     "ProxyManager.path_for": ("264dce49df3de6b056e99529b1c719dc50c33cf7a64a716b31efc3f9b708f24e", media.ProxyManager.path_for),
-    "ProxyManager._build": ("86c9fb424243f8a6d644b9208ddb33a9e67a8abb7d19cba423fe4a2ee2bb6630", media.ProxyManager._build),
+    "ProxyManager._build": ("b81fe09c5f2fdb5d707c99b07b57fd2c9f43b2f029a7e86765ee388bc8ebe37a", media.ProxyManager._build),  # reviewed for cycle 37: the ffmpeg run moved to media.run_progress (stderr drain, stall stop); same job fields and errors
     # cycle 21 W2 + W9: PQ references/outputs/inbox (Files supplies settings["pq_dir"] from MI_PQ_DIR)
     "MonitorManager.resolve_media": ("b9cdafa5bf473e7a8af718a5b47914529b8c51153ef594aff2a01f4b030794e2", MonitorManager.resolve_media),
 }

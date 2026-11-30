@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from collections import deque
 import time
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ IONICE = shutil.which("ionice")
 CPUS = os.cpu_count() or 2
 # Per-job decoder threads and concurrent jobs scale with the host but leave most cores to the receivers.
 DECODE_THREADS = max(2, min(8, CPUS // 4))
+PROXY_STALL_S = 600.0  # a proxy encode that prints nothing for this long is stopped (it would otherwise hold the job forever)
 DECODE_CONCURRENCY = max(2, min(6, CPUS // 5))
 # Frames decoded per request; neighbours are cached so stepping does not decode again.
 FRAME_WINDOW = {"jpg": 24, "png": 12}
@@ -1883,6 +1885,58 @@ def _proxy_map(item: dict[str, Any], by_pid: bool) -> str:
     return f"0:i:{item['pid']}" if by_pid and type(item.get("pid")) is int else f"0:{item['index']}"
 
 
+
+def run_progress(command: list[str], on_progress: Any, every: Any, stall_s: float | None = None) -> tuple[int | None, str, bool]:
+    """Run ffmpeg with `-progress pipe:1`; (exit code, last stderr line, stalled).
+
+    stderr is drained on its own thread: a full 64 KB stderr pipe (decoder warnings on a damaged capture) used to block
+    ffmpeg for good while the half-written temp file aged past the cache cleaner's 1 h limit and was trashed under the
+    running job. A process that prints nothing for `stall_s` is killed. `every()` runs about every 5 s and returns
+    (ok, why); not ok kills the process and returns exit code None with `why` in place of the stderr line."""
+    stall_s = PROXY_STALL_S if stall_s is None else stall_s
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert process.stdout is not None and process.stderr is not None
+    err_tail: deque[str] = deque(maxlen=20)
+    last_output = [time.monotonic()]
+    stalled = [False]
+    done = threading.Event()
+
+    def drain_stderr() -> None:
+        for raw in process.stderr:  # type: ignore[union-attr]
+            if raw.strip():
+                err_tail.append(raw.strip())
+
+    def watchdog() -> None:
+        while not done.wait(min(15.0, max(0.05, stall_s / 4))) and process.poll() is None:
+            if time.monotonic() - last_output[0] > stall_s:
+                stalled[0] = True
+                process.kill()
+                return
+
+    threading.Thread(target=drain_stderr, daemon=True).start()
+    threading.Thread(target=watchdog, daemon=True).start()
+    stopped = ""
+    checked = time.monotonic()
+    for line in process.stdout:
+        last_output[0] = time.monotonic()
+        if line.startswith("out_time_us="):
+            try:
+                on_progress(int(line.split("=")[1]) / 1e6)
+            except ValueError:
+                pass
+        if time.monotonic() - checked > 5:
+            checked = time.monotonic()
+            ok, why = every()
+            if not ok:
+                stopped = why
+                process.kill()
+    code = process.wait()
+    done.set()
+    process.stdout.close()
+    if stopped:
+        return None, stopped, False
+    return code, (err_tail[-1] if err_tail else ""), stalled[0]
+
 class ProxyManager:
     """Builds browser-playable MP4 proxies in the background."""
 
@@ -2039,38 +2093,24 @@ class ProxyManager:
                 "-nostats",
                 str(temporary),
             ]
-            process = subprocess.Popen(
-                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-            )
-            assert process.stdout is not None
+            def progress(seconds: float) -> None:
+                job["progress"] = min(seconds / duration, 0.99)
+
             duration = info["duration"] or 1
             stopped = ""
-            checked = time.monotonic()
-            for line in process.stdout:
-                if line.startswith("out_time_us="):
-                    try:
-                        job["progress"] = min(
-                            int(line.split("=")[1]) / 1e6 / duration, 0.99
-                        )
-                    except ValueError:
-                        pass
-                if time.monotonic() - checked > 5:
-                    checked = time.monotonic()
-                    cachectl.use(root, entry, "build", holder, must_exist=False)  # renew the build lease
-                    ok, why = cachectl.writes_allowed(root, "proxy")
-                    if not ok:  # the disk filled up meanwhile: stop before captures and the database suffer
-                        stopped = why
-                        process.kill()
-            stderr = process.stderr.read() if process.stderr else ""
+            code, err_last, stalled = run_progress(
+                command, progress,
+                lambda: (cachectl.use(root, entry, "build", holder, must_exist=False),  # renew the build lease
+                         cachectl.writes_allowed(root, "proxy"))[1],
+            )
+            if code is None:
+                stopped = err_last
             if stopped:
-                process.wait()
                 raise NoSpace(f"proxy stopped: {stopped}")
-            if process.wait():
-                raise ValueError(
-                    stderr.strip().splitlines()[-1]
-                    if stderr.strip()
-                    else "proxy encode failed"
-                )
+            if stalled:
+                raise ValueError(f"proxy encode made no progress for {int(PROXY_STALL_S)} s and was stopped")
+            if code:
+                raise ValueError(err_last or "proxy encode failed")
             proxy = probe(temporary)
             proxy_video = next(s for s in proxy["streams"] if s["type"] == "video")
             meta = {

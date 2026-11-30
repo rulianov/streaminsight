@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.3 (cycle 37)
+- Playback proxy builds no longer hang: ffmpeg's stderr is read while its progress is read (a full 64 KB stderr pipe on a damaged capture blocked it for good; the half-written temp file then aged past the cache cleaner's 1 h limit and was trashed under the running job), and a build that prints nothing for 10 minutes is stopped and reported as failed. Ships monolith 0.24.1.
+
 ## 1.3.2 (cycle 34)
 - Fix (cycle 34, `docs/design/cycle34-pq-sync-rootcause.md`): a short, weakly supported lag excursion that returns to the same lag (false 3-picture repeat + drop on 30p-doubled, fine-detail content) is pruned (`framealign._prune_weak_switches`, `EXCURSION_RATIO`). Alignment method string `framealign-v2.1`. Needs monolith baseline 0.22.4.
 
