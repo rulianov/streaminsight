@@ -4,7 +4,7 @@
 # Usage: services/media-catalog/prepare-context.sh [OUT_DIR]   (default: build-context/media-catalog)
 # Then:  deploy/kaniko/build.sh media-catalog build-context/media-catalog "$(cat services/media-catalog/VERSION)-$(git rev-parse --short=7 HEAD)"
 set -euo pipefail
-BASELINE="${BASELINE:-ae0f650}"
+BASELINE="${BASELINE:-a31a7d2}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SVC="$ROOT/services/media-catalog"
 OUT="${1:-$ROOT/build-context/media-catalog}"

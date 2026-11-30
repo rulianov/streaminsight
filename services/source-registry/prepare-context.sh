@@ -4,7 +4,7 @@
 # Usage: services/source-registry/prepare-context.sh [OUT_DIR]   (default: build-context/source-registry)
 # Then:  deploy/kaniko/build.sh source-registry build-context/source-registry "$(cat services/source-registry/VERSION)-$(git rev-parse --short=7 HEAD)"
 set -euo pipefail
-BASELINE="${BASELINE:-59a07b5}"
+BASELINE="${BASELINE:-76def3f}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SVC="$ROOT/services/source-registry"
 OUT="${1:-$ROOT/build-context/source-registry}"

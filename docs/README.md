@@ -42,3 +42,7 @@ Cycle numbers refer to the migration plan.
 - [design/cycle31-benchmark-results.md](design/cycle31-benchmark-results.md): Docker against native, SRT only; defects P1 to P7.
 - [design/cycle32-browser-results.md](design/cycle32-browser-results.md): browser pass of the lab cluster.
 - [install-guide-test-log.md](install-guide-test-log.md): the Kubernetes install guide followed on an RKE2 cluster.
+
+## Note on commit ids
+
+This repository's history was rewritten before publication: site addresses, account ids, customer and stream names and e-mail addresses were replaced, and one test fixture (thumbnails of third-party footage) was dropped. Every commit id therefore differs from the one the released images were built from. The sha suffix in an image tag (for example `ts-analysis:1.5.0-5bad555`) names the commit in the original history; the same commit is `6690979` here. The `BASELINE` pins in `services/*/prepare-context.sh` point at the rewritten commits, so a rebuild from this repository differs from the released image only by those replacements. Image tags in `deploy/release/*.env` are unchanged.

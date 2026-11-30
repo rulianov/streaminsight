@@ -8,7 +8,7 @@
 #   deploy/kaniko/build.sh media-ingest-sftp build-context/media-ingest-sftp 1.0.0-<sha7>
 #   deploy/kaniko/build.sh media-ingest-smb  build-context/media-ingest-smb  1.0.0-<sha7>
 set -euo pipefail
-BASELINE="${BASELINE:-d8d1c6d}"
+BASELINE="${BASELINE:-c6cd10f}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SVC="$ROOT/services/media-ingest"
 OUT="${1:-$ROOT/build-context/media-ingest}"

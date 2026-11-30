@@ -4,7 +4,7 @@
 # Usage: services/scte35-service/prepare-context.sh [OUT_DIR]   (default: build-context/scte35-service)
 # Then:  deploy/kaniko/build.sh scte35-service build-context/scte35-service "$(cat services/scte35-service/VERSION)-$(git rev-parse --short=7 HEAD)"
 set -euo pipefail
-BASELINE="${BASELINE:-d8d1c6d}"
+BASELINE="${BASELINE:-c6cd10f}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SVC="$ROOT/services/scte35-service"
 OUT="${1:-$ROOT/build-context/scte35-service}"

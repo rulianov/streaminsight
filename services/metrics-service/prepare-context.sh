@@ -4,7 +4,7 @@
 # Usage: services/metrics-service/prepare-context.sh [OUT_DIR]   (default: build-context/metrics-service)
 # Then:  deploy/kaniko/build.sh metrics-service build-context/metrics-service "$(cat services/metrics-service/VERSION)-$(git rev-parse --short=7 HEAD)"
 set -euo pipefail
-BASELINE="${BASELINE:-d8d1c6d}"
+BASELINE="${BASELINE:-c6cd10f}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 SVC="$ROOT/services/metrics-service"
 OUT="${1:-$ROOT/build-context/metrics-service}"

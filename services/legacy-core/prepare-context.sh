@@ -5,7 +5,7 @@
 # BASELINE defaults to 59a07b5 (monolith 0.18.0); older: 0.14.1 b9bad56 only from the ui-theme-icon commit on;
 # pass BASELINE=1eab3b9 to rebuild the old 0.14.0 image. The resolved short sha goes into the image label.
 set -euo pipefail
-BASELINE="${BASELINE:-59a07b5}"
+BASELINE="${BASELINE:-76def3f}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 OUT="${1:-$ROOT/build-context/legacy-core}"
 git -C "$ROOT" cat-file -e "${BASELINE}^{commit}" || { echo "baseline $BASELINE not found" >&2; exit 1; }
