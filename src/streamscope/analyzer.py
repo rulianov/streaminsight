@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
 import time
+from array import array
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 from dataclasses import asdict, dataclass, field
@@ -24,6 +26,10 @@ __all__ = ["Alarm", "TsAnalyzer", "H264Scanner", "Mpeg2Scanner", "analyze_file",
 TS_PACKET_SIZE = 188
 PCR_WRAP = (1 << 33) * 300
 NULL_PID = 0x1FFF
+BITRATE_BUCKETS = 600
+BITRATE_TOP_PIDS = 16
+BITRATE_KINDS = [("video", "Video"), ("audio", "Audio"), ("data", "Data / subtitles"), ("scte35", "SCTE-35"),
+                 ("psi", "PSI/SI"), ("pcr", "PCR-only PIDs"), ("null", "Null (stuffing)"), ("unreferenced", "Unreferenced")]
 SI_PIDS = {0x00, 0x01, 0x02, 0x10, 0x11, 0x12, 0x13, 0x14, 0x1FFB}
 MAX_SECTIONS_PER_PID = 200
 RESERVED_PIDS = {0x00: "PAT", 0x01: "CAT", 0x02: "TSDT", 0x10: "NIT", 0x11: "SDT/BAT", 0x12: "EIT",
@@ -318,6 +324,12 @@ class TsAnalyzer:
         self.pes_records: dict[int, list[list[Any]]] = defaultdict(list)
         self.pes_open: dict[int, list[Any]] = {}
         self._pcr_error_cache: list[tuple[int, int, float]] | None = None
+        # Offline: 1 s bitrate windows delimited by main-PCR packets. marks[k] = (packet index, PCR, kind) with kind 0 =
+        # first PCR, 1 = a window of >= 1 s closed here, 2 = a window cut short by a PCR discontinuity (or the capture end);
+        # window k-1..k holds the packets (marks[k-1].index, marks[k].index]. _win_cum[pid][k] = packets of pid up to mark k.
+        self._win_marks: list[tuple[int, int, int]] = []
+        self._win_cum: dict[int, array] = {}
+        self._win_cache: tuple[int, list[tuple[int, float, dict[int, int]]]] | None = None
         self.pes: dict[int, dict[str, Any]] = defaultdict(lambda: {
             "count": 0, "last_pts": None, "last_dts": None, "pts_steps": Counter(), "dts_non_increasing": 0,
             "dts_pcr_min_s": None, "dts_pcr_max_s": None, "first_pts": None, "last_pts_at": None, "max_pts_gap_s": 0.0,
@@ -534,7 +546,53 @@ class TsAnalyzer:
                 self.first_pcr = (index, pcr)
             if self.keep_history:
                 self.pcr_samples.append((index, pcr))
+                self._window_mark(index, pcr, step)
             self._check_repetition()
+
+    def _window_mark(self, index: int, pcr: int, step: int | None, final: bool = False) -> None:
+        marks = self._win_marks
+        if not marks:
+            if not final:
+                self._win_snapshot(index, pcr, 0)
+            return
+        if final:
+            if index > marks[-1][0]:
+                self._win_snapshot(index, marks[-1][1], 2)
+            return
+        if step is None:
+            return
+        if step == 0 or step > 27_000_000:   # same split as _pcr_segments: windows never span a splice or loop
+            self._win_snapshot(index, pcr, 2)
+        elif (pcr - marks[-1][1]) % PCR_WRAP >= 27_000_000:
+            self._win_snapshot(index, pcr, 1)
+
+    def _win_snapshot(self, index: int, pcr: int, kind: int) -> None:
+        count = len(self._win_marks)
+        cum = self._win_cum
+        for pid, packets in self.pid_packets.items():
+            series = cum.get(pid)
+            if series is None:
+                series = cum[pid] = array("Q", bytes(8 * count))
+            series.append(packets)
+        self._win_marks.append((index, pcr, kind))
+
+    def _windows(self) -> list[tuple[int, float, dict[int, int]]]:
+        """Complete 1 s windows: (first packet index, seconds on the PCR clock, packets per PID); absent PIDs are omitted."""
+        marks = self._win_marks
+        if self._win_cache and self._win_cache[0] == len(marks):
+            return self._win_cache[1]
+        windows = []
+        for k in range(1, len(marks)):
+            if marks[k][2] != 1:
+                continue
+            counts = {}
+            for pid, series in self._win_cum.items():
+                delta = series[k] - series[k - 1]
+                if delta:
+                    counts[pid] = delta
+            windows.append((marks[k - 1][0], ((marks[k][1] - marks[k - 1][1]) % PCR_WRAP) / 27_000_000, counts))
+        self._win_cache = (len(marks), windows)
+        return windows
 
     def _check_repetition(self) -> None:
         now = self.analysis_time()
@@ -781,6 +839,8 @@ class TsAnalyzer:
             self.error_first[code] = self.stream_time() or 0.0
 
     def finish(self) -> None:
+        if self.keep_history and self.last_main_pcr and self._win_marks:
+            self._window_mark(self.last_main_pcr[0], self.last_main_pcr[1], None, final=True)   # tail: not a complete window
         referenced = set(self.streams) | set(self.pmt_pids) | {self.pcr_pid}
         for pid in self.streams:
             if not self.pid_packets.get(pid) and self.streams[pid]["kind"] != "scte35":
@@ -943,8 +1003,39 @@ class TsAnalyzer:
                  "first_stream_time_s": self.error_first.get(code)}
                 for code, (priority, description) in described.items()]
 
+    def _window_range(self, counts_of: Any) -> tuple[int, int] | None:
+        """Min and max b/s over the complete windows of `counts_of(window counts)`; None without a complete window."""
+        low = high = None
+        for _, seconds, counts in self._windows():
+            rate = counts_of(counts) * TS_PACKET_SIZE * 8 / seconds
+            low = rate if low is None else min(low, rate)
+            high = rate if high is None else max(high, rate)
+        return None if low is None else (round(low), round(high))
+
+    def ts_bitrate_range(self) -> tuple[int, int] | None:
+        return self._window_range(lambda counts: sum(counts.values()))
+
+    def _pid_ranges(self) -> dict[int, tuple[int, int]]:
+        windows = self._windows()
+        if not windows:
+            return {}
+        low: dict[int, float] = {}
+        high: dict[int, float] = {}
+        seen: Counter[int] = Counter()
+        for _, seconds, counts in windows:
+            for pid, count in counts.items():
+                rate = count * TS_PACKET_SIZE * 8 / seconds
+                seen[pid] += 1
+                if pid not in low or rate < low[pid]:
+                    low[pid] = rate
+                if rate > high.get(pid, 0):
+                    high[pid] = rate
+        return {pid: (round(0 if seen[pid] < len(windows) else low[pid]), round(high[pid])) for pid in low}
+
     def pid_table(self) -> list[dict[str, Any]]:
         duration = self.duration_s()
+        ranges = self._pid_ranges()
+        have_windows = bool(self._windows())
         rows = []
         for pid in sorted(set(self.pid_packets) | set(self.streams) | set(self.pmt_pids)):
             count = self.pid_packets.get(pid, 0)
@@ -963,6 +1054,8 @@ class TsAnalyzer:
                 "program_number": stream.get("program_number") if stream else self.pmt_pids.get(pid),
                 "packets": count, "percent": round(count * 100 / max(self.packets, 1), 3),
                 "bitrate_bps": round(count * TS_PACKET_SIZE * 8 / duration) if duration else None,
+                "bitrate_min_bps": ranges.get(pid, (0, 0))[0] if have_windows else None,
+                "bitrate_max_bps": ranges.get(pid, (0, 0))[1] if have_windows else None,
                 "cc_errors": self.cc_errors.get(pid, 0), "scrambled_packets": self.pid_scrambled.get(pid, 0),
                 "pcr": pid in self.last_pcr, "first_packet": self.pid_first.get(pid),
             })
@@ -1049,7 +1142,100 @@ class TsAnalyzer:
                     series.update({"pid": pid, "name": stream["stream_type_name"], "kind": stream["kind"],
                                    "stream_type": stream["stream_type"], **(hints or {}).get(pid, {})})
                     result["buffers"].append(series)
+        bitrate = self.bitrate_series(locate)
+        if bitrate:
+            result["bitrate"] = bitrate
         return result
+
+    # ------------------------------------------------------------ bitrate by component
+    def _component(self, pid: int) -> str:
+        stream = self.streams.get(pid)
+        if stream:
+            return stream["kind"]
+        if pid == NULL_PID:
+            return "null"
+        if pid in SI_PIDS or pid in self.pmt_pids:
+            return "psi"
+        if any(pmt.get("pcr_pid") == pid for pmt in self.pmts.values()):
+            return "pcr"
+        return "unreferenced"
+
+    def _program_of(self, pid: int) -> int | None:
+        stream = self.streams.get(pid)
+        if stream:
+            return stream.get("program_number")
+        if pid in self.pmt_pids:
+            return self.pmt_pids[pid]
+        for number, pmt in self.pmts.items():
+            if pmt.get("pcr_pid") == pid:
+                return number
+        return None
+
+    def bitrate_series(self, locate: Any, max_buckets: int = BITRATE_BUCKETS) -> dict[str, Any] | None:
+        """Bitrate per component in 1 s PCR windows (see docs/design/cycle36-ts-bitrate-components.md)."""
+        windows = self._windows()
+        duration = self.duration_s()
+        if not self._win_marks:
+            return None
+        xs: list[float] = []
+        for index, seconds, _ in windows:
+            seg = locate(index)
+            if seg:
+                xs.append(seg["offset"] + _interp(seg["idx"], seg["t27"], index) / 27_000_000)
+            else:
+                xs.append(xs[-1] + windows[len(xs) - 1][1] if xs else 0.0)
+        step = max(1, -(-len(windows) // max_buckets))
+        starts = list(range(0, len(windows), step))
+        bits = TS_PACKET_SIZE * 8
+
+        def series(members: set[int] | None, pids: list[int]) -> dict[str, Any]:
+            per = [sum(c.get(p, 0) for p in pids) if members is not None else sum(c.values()) for _, _, c in windows]
+            rates = [n * bits / w[1] for n, w in zip(per, windows)]
+            out: dict[str, Any] = {"mean": [round(sum(per[a:a + step]) * bits / sum(w[1] for w in windows[a:a + step]))
+                                            for a in starts]}
+            if step > 1:
+                out["min"] = [round(min(rates[a:a + step])) for a in starts]
+                out["max"] = [round(max(rates[a:a + step])) for a in starts]
+            out["min_bps"] = round(min(rates)) if rates else None
+            out["max_bps"] = round(max(rates)) if rates else None
+            total = sum(self.pid_packets.get(p, 0) for p in pids) if members is not None else self.packets
+            out["avg_bps"] = (round(self.ts_bitrate() or 0) if members is None else round(total * bits / duration)) if duration else None
+            return out
+
+        present = sorted(pid for pid, n in self.pid_packets.items() if n)
+        rows = {row["pid"]: row for row in self.pid_table()}
+        order = sorted(present, key=lambda pid: (-self.pid_packets[pid], pid))
+        kinds = []
+        for key, label in BITRATE_KINDS:
+            pids = [pid for pid in present if self._component(pid) == key]
+            if pids:
+                kinds.append({"key": key, "label": label, "pids": pids, **series(set(pids), pids)})
+        programs = []
+        numbers = sorted(set(self.pmt_pids.values()))
+        if len(numbers) >= 2:
+            for number in numbers:
+                pids = [pid for pid in present if self._program_of(pid) == number]
+                if pids:
+                    programs.append({"key": f"p{number}", "program_number": number, "label": f"Program {number}",
+                                     "pids": pids, **series(set(pids), pids)})
+            shared = [pid for pid in present if self._program_of(pid) not in numbers]
+            if shared:
+                programs.append({"key": "shared", "program_number": None, "label": "Shared", "pids": shared,
+                                 **series(set(shared), shared)})
+        top, rest = order[:BITRATE_TOP_PIDS], order[BITRATE_TOP_PIDS:]
+        pid_rows = []
+        for pid in top:
+            row = rows.get(pid, {})
+            item = {"pid": pid, "name": row.get("name", ""), "kind": row.get("kind", "unknown"), **series({pid}, [pid])}
+            pid_rows.append(item)
+        return {
+            "window_s": 1.0, "windows": len(windows),
+            "partial_windows": sum(1 for _, _, kind in self._win_marks if kind == 2),
+            "covered_s": round(sum(w[1] for w in windows), 3), "pcr_pid": self.pcr_pid, "step": step,
+            "x": [round(xs[a], 3) for a in starts],
+            "ts": series(None, []), "kinds": kinds, "programs": programs, "pids": pid_rows,
+            "other": {"pids": rest, **series(set(rest), rest)} if rest else None,
+        }
 
     def _buffer_series(self, pid: int, records: list[list[Any]], clock: list[dict[str, Any]], locate: Any,
                        max_points: int) -> dict[str, Any] | None:
@@ -2263,6 +2449,8 @@ def analyze_file(path: str | Path, progress: Callable[[float], None] | None = No
         "size": size,
         "duration_s": analyzer.duration_s(),
         "ts_bitrate_bps": analyzer.ts_bitrate(),
+        "ts_bitrate_min_bps": (analyzer.ts_bitrate_range() or (None, None))[0],
+        "ts_bitrate_max_bps": (analyzer.ts_bitrate_range() or (None, None))[1],
         "pcr_count": analyzer.pcr_count,
         "pcr_interval_max_ms": analyzer.pcr_interval_max_ms,
         "pcr_over_40ms": analyzer.pcr_over_40ms,
@@ -2282,7 +2470,7 @@ def analyze_file(path: str | Path, progress: Callable[[float], None] | None = No
         "graphs": graphs,
         "ffprobe": probe,
         "pes_table": pes_table,
-        "analyzer_version": 6,
+        "analyzer_version": 7,
     })
     if progress:
         progress(1.0)
