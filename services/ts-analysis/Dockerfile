@@ -18,6 +18,6 @@ RUN pip install --no-cache-dir -c constraints.txt . \
 USER 10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM
-LABEL org.opencontainers.image.title="ts-analysis" streaminsight.baseline="75a61ce"
+LABEL org.opencontainers.image.title="ts-analysis" streaminsight.baseline="5bad555"
 ENTRYPOINT ["python", "-m", "ts_analysis"]
 CMD ["api"]

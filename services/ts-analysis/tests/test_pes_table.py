@@ -95,7 +95,7 @@ class WorkerParity(unittest.TestCase):
         ts = write_pes_ts(tmp / "pes.ts")
         direct = json.loads(json.dumps(analyze_file(ts), default=str))
         via_child = run_job("analyze", {"path": str(ts)})
-        self.assertEqual(via_child["analyzer_version"], 6)
+        self.assertGreaterEqual(via_child["analyzer_version"], 6)
         self.assertEqual(via_child["timing_issues"], direct["timing_issues"])
         for pid in (VIDEO, AUDIO):
             a, b = pestable.table(via_child, pid), pestable.table(direct, pid)

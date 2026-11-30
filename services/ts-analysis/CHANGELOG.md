@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.5.0 (cycle 36)
+- Analyses carry per-PID bitrate minimum and maximum over complete 1 s PCR windows (`pids[].bitrate_min_bps`/`bitrate_max_bps`, `ts_bitrate_min_bps`/`ts_bitrate_max_bps`) and `graphs.bitrate` (bitrate by kind, PID and program over time, at most 600 buckets); `analyzer_version` 7. Older stored analyses are unchanged and open with a re-analyze hint. Baseline moves to the cycle 36 commit.
+
 ## 1.4.2 (cycle 29)
 - An analysis of a PQ reference or output now carries the title and description saved under Picture quality (`capture` from the library: `/api/files` does not list the pq/ roots). Captures and uploads keep the `/api/files` details unchanged; an old catalog without `/api/library` behaves as before.
 

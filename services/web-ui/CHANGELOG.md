@@ -1,6 +1,9 @@
 # Changelog
 
-## 1.10.0 (cycle 35, DRAFT: the main session sets VERSION and the chart)
+## 1.11.0 (cycle 36)
+- Analysis Graphs tab: "Bitrate by component" (by kind stacked, by PID with log scale, by program for MPTS) with a Min/Avg/Max summary table; PID tab: Min/Avg/Max bitrate columns and a TS total row. Older analyses show "—" and a re-analyze hint. Ships the monolith 0.24.0 static UI.
+
+## 1.10.0 (cycle 35)
 - Picture quality results: a warning banner "A fixed overlay was found in the output at x, y, w x h" when the encode has a fixed area that differs from the reference on every picture (burned-in timecode, logo), with "Re-run without this area" (new comparison set, the first result is kept), "Show on frame" (outline on the frame viewer) and, on results that exclude an area, "Excluded: x,y,w x h" chips with a remove button that scores again with the area included. The comparison list marks "overlay" / "area excluded". Failed comparisons re-run with their own excluded areas. Ships the monolith 0.23.0 static UI; needs pq-service 1.5.0 for the new API field.
 
 ## 1.9.3
