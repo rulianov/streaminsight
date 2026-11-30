@@ -11,3 +11,13 @@ build/
 *.egg-info/
 build-context/
 tests/cycle14/.local/
+chat.json
+ecr-access/
+.claude/
+build-context/
+*.pem
+*.key
+*.pass
+.env
+kube_config*
+k3s.yaml
