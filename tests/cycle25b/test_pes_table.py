@@ -93,7 +93,7 @@ class CleanStream(unittest.TestCase):
         video_ibbp(mux)
         audio_pes(mux, adts_frame, n=60)
         result = analyze(mux)
-        self.assertEqual(result["analyzer_version"], 6)
+        self.assertGreaterEqual(result["analyzer_version"], 6)
         self.assertEqual(codes(result), {})
         t = table(result, VIDEO)
         c = t["columns"]

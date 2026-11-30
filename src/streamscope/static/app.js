@@ -59,6 +59,8 @@ const state = {
   files: [],
   report: null,
   reportTab: 'summary',
+  bitrateView: 'kind',
+  bitrateLog: false,
   streamFilter: 'all',
   streamSort: 'attention',
 };
@@ -3587,6 +3589,18 @@ const Chart = {
     g.font = '11px monospace';
     const series = spec.series.filter((s) => !spec.hidden.has(s.name)),
       allX = spec.series.flatMap((s) => s.x);
+    // cycle 36: stacked areas are rebuilt here from the visible series, so hiding one in the legend restacks the rest.
+    const stackOf = new Map();
+    if (spec.stacked) {
+      let acc = null;
+      for (const s of series) {
+        if (s.overlay || !s.y) continue;
+        const base = acc || s.y.map(() => 0);
+        const top = s.y.map((v, i) => base[i] + (v || 0));
+        stackOf.set(s, { base, top });
+        acc = top;
+      }
+    }
     if (!allX.length) {
       g.fillStyle = chartAxis();
       g.fillText('No data', 12, 30);
@@ -3596,17 +3610,25 @@ const Chart = {
     if (x1 <= x0) x1 = x0 + 1;
     const inRange = (s) =>
       s.x.map((xv, i) => i).filter((i) => s.x[i] >= x0 && s.x[i] <= x1);
-    const values = series
+    let values = series
       .flatMap((s) =>
         inRange(s)
-          .flatMap((i) => [s.y?.[i], s.lo?.[i], s.hi?.[i]])
+          .flatMap((i) => (stackOf.has(s) ? [stackOf.get(s).top[i], stackOf.get(s).base[i]] : [s.y?.[i], s.lo?.[i], s.hi?.[i]]))
           .filter((v) => v != null),
       )
       .concat((spec.hlines || []).map((l) => l.y));
+    // cycle 36: log10 axis; values <= 0 are drawn on the axis floor (one decade-half below the smallest positive value).
+    let logFloor = 0;
+    if (spec.log) {
+      const pos = values.filter((v) => v > 0);
+      logFloor = Math.floor(pos.length ? Math.log10(Math.min(...pos)) : 0) - 0.5;
+      values = values.map((v) => (v > 0 ? Math.log10(v) : logFloor));
+    }
+    const ytr = spec.log ? (v) => (v > 0 ? Math.log10(v) : logFloor) : (v) => v;
     const clamp = spec.clampY || [-Infinity, Infinity];
     let lo = Math.max(Math.min(...(values.length ? values : [0])), clamp[0]),
       hi = Math.min(Math.max(...(values.length ? values : [1])), clamp[1]);
-    if (spec.zeroBase) lo = Math.min(lo, 0);
+    if (spec.zeroBase && !spec.log) lo = Math.min(lo, 0);
     if (hi - lo < 1e-9) {
       hi += 1;
       lo -= 1;
@@ -3614,6 +3636,7 @@ const Chart = {
     const pad = (hi - lo) * 0.06;
     hi += pad;
     if (!spec.zeroBase || lo < 0) lo -= pad;
+    if (spec.log) lo = logFloor;
     const L = 78,
       R = 10,
       T = 8,
@@ -3621,20 +3644,22 @@ const Chart = {
       px = (v) => L + ((w - L - R) * (v - x0)) / (x1 - x0),
       py = (v) =>
         T +
-        (h - T - B) * (1 - (Math.min(Math.max(v, lo), hi) - lo) / (hi - lo));
+        (h - T - B) * (1 - (Math.min(Math.max(ytr(v), lo), hi) - lo) / (hi - lo));
     c._geom = { L, R, w, x0, x1 };
     const fmtY = spec.fmtY || ((v) => fmtNum(v, 1)),
       span = x1 - x0;
     g.strokeStyle = chartGrid();
     g.fillStyle = chartAxis();
-    for (let i = 0; i <= 4; i++) {
-      const v = lo + ((hi - lo) * i) / 4,
-        y = py(v);
+    const yTicks = spec.log
+      ? [lo, ...Array.from({ length: Math.max(0, Math.floor(hi) - Math.ceil(lo + 0.5) + 1) }, (_, k) => Math.ceil(lo + 0.5) + k)]
+      : [0, 1, 2, 3, 4].map((i) => lo + ((hi - lo) * i) / 4);
+    for (const t of yTicks) {
+      const y = h - B - ((h - T - B) * (t - lo)) / (hi - lo);
       g.beginPath();
       g.moveTo(L, y);
       g.lineTo(w - R, y);
       g.stroke();
-      g.fillText(fmtY(v), 2, y + 4);
+      g.fillText(spec.log ? (t <= logFloor + 1e-9 ? fmtY(0) : fmtY(10 ** t)) : fmtY(t), 2, y + 4);
     }
     for (let i = 0; i <= 4; i++) {
       const t = x0 + (span * i) / 4;
@@ -3658,6 +3683,21 @@ const Chart = {
     for (const s of series) {
       const idx = inRange(s);
       if (!idx.length) continue;
+      if (stackOf.has(s)) {
+        const { base, top } = stackOf.get(s);
+        g.fillStyle = tc(s.color) + 'bb';
+        g.beginPath();
+        idx.forEach((i, k) => (k ? g.lineTo(px(s.x[i]), py(top[i])) : g.moveTo(px(s.x[i]), py(top[i]))));
+        for (let k = idx.length - 1; k >= 0; k--) g.lineTo(px(s.x[idx[k]]), py(base[idx[k]]));
+        g.closePath();
+        g.fill();
+        g.strokeStyle = tc(s.color);
+        g.lineWidth = 1;
+        g.beginPath();
+        idx.forEach((i, k) => (k ? g.lineTo(px(s.x[i]), py(top[i])) : g.moveTo(px(s.x[i]), py(top[i]))));
+        g.stroke();
+        continue;
+      }
       if (s.lo && s.hi) {
         g.fillStyle = tc(s.color) + '33';
         g.beginPath();
@@ -3706,6 +3746,7 @@ const Chart = {
           ? spec.fmtX(hover.x, span, true)
           : `t = ${this.fmtTime(hover.x, span)}${span >= 30 ? ` (${hover.x.toFixed(1)} s)` : ''}`,
       ];
+      let total = 0;
       for (const s of series) {
         let best = null;
         s.x.forEach((xv, i) => {
@@ -3717,11 +3758,15 @@ const Chart = {
         });
         if (best == null) continue;
         rows.push(
-          s.lo && s.hi
-            ? `${s.name}: ${fmtY(s.lo[best])} \u2026 ${fmtY(s.hi[best])}`
-            : `${s.name}: ${fmtY(s.y[best])}`,
+          s.lo && s.hi && s.y
+            ? `${s.name}: ${fmtY(s.y[best])} (${fmtY(s.lo[best])} \u2026 ${fmtY(s.hi[best])})`
+            : s.lo && s.hi
+              ? `${s.name}: ${fmtY(s.lo[best])} \u2026 ${fmtY(s.hi[best])}`
+              : `${s.name}: ${fmtY(s.y[best])}`,
         );
+        if (spec.total && !s.overlay) total += s.y?.[best] || 0;
       }
+      if (spec.total) rows.push(`${spec.total}: ${fmtY(total)}`);
       const width = Math.max(...rows.map((r) => g.measureText(r).width)) + 12,
         left =
           px(hover.x) + 10 + width > w
@@ -3737,6 +3782,108 @@ const Chart = {
 window.addEventListener('resize', () =>
   Chart.specs.forEach((_, id) => Chart.render(id)),
 );
+
+/* cycle 36: bitrate by component (Graphs tab) */
+const BITRATE_KIND_COLORS = {
+  video: '#285ea8', audio: '#167b5b', data: '#c17a16', scte35: '#c33d32',
+  psi: '#7b4fb0', pcr: '#157b91', null: '#9aa6ad', unreferenced: '#a0447a',
+};
+const BITRATE_VIEWS = [['kind', 'By kind'], ['pid', 'By PID'], ['program', 'By program']];
+const BITRATE_PID_SHOWN = 8;
+const bitrateViews = (b) => BITRATE_VIEWS.filter(([k]) => k !== 'program' || (b.programs || []).length >= 2);
+const bitratePidName = (p) => `PID ${p.pid} (${hex(p.pid)})${p.name ? ' ' + p.name : ''}`;
+function bitrateList(pids) {
+  const list = (pids || []).map((p) => hex(p));
+  return list.length > 6 ? `${list.slice(0, 6).join(', ')} +${list.length - 6}` : list.join(', ');
+}
+// The plotted components of one view: series for Chart (own value per point), and the rows of the table below the chart.
+function bitrateModel(b, view) {
+  const x = b.x || [],
+    withBand = (item) => (b.step > 1 && item.min && item.max ? { lo: item.min, hi: item.max } : {}),
+    share = (item) => (b.ts?.avg_bps && item.avg_bps != null ? (item.avg_bps * 100) / b.ts.avg_bps : null),
+    row = (label, pids, item, color) => ({ label, pids, min: item.min_bps, avg: item.avg_bps, max: item.max_bps, share: share(item), color });
+  const model = { view, stacked: false, log: false, hidden: [], series: [], rows: [] };
+  if (view === 'pid') {
+    const items = (b.pids || []).map((p) => ({ ...p, label: bitratePidName(p), pidsText: String(p.pid) }));
+    if (b.other) items.push({ ...b.other, label: 'Other PIDs', pidsText: `${b.other.pids.length} PIDs`, color: '#9aa6ad' });
+    items.forEach((item, i) => {
+      item.color = item.color || COLORS[i % COLORS.length];
+      model.series.push({ name: item.label, x, y: item.mean, color: item.color, width: 1.5, ...withBand(item) });
+      model.rows.push(row(item.label, item.pidsText, item, item.color));
+    });
+    model.hidden = items.slice(BITRATE_PID_SHOWN).map((item) => item.label);
+    model.log = true;
+    return model;
+  }
+  const groups = view === 'program' ? b.programs || [] : b.kinds || [];
+  model.stacked = true;
+  groups.forEach((item, i) => {
+    const color =
+      view === 'program'
+        ? item.key === 'shared' ? '#9aa6ad' : COLORS[i % COLORS.length]
+        : BITRATE_KIND_COLORS[item.key] || COLORS[i % COLORS.length];
+    model.series.push({ name: item.label, x, y: item.mean, color });
+    model.rows.push(row(item.label, bitrateList(item.pids), item, color));
+  });
+  model.series.push({ name: 'TS total', x, y: b.ts.mean, color: '#17202a', width: 1.2, overlay: true });
+  return model;
+}
+function bitrateTable(b, model) {
+  const cell = (v) => `<td class="num">${fmtRate(v)}</td>`,
+    line = (r) =>
+      `<tr><td><i class="br-swatch"${swatch(r.color)}></i>${esc(r.label)}</td><td class="mono wrap">${esc(r.pids)}</td>${cell(r.min)}<td class="num"><b>${fmtRate(r.avg)}</b></td>${cell(r.max)}<td class="num">${r.share != null ? fmtNum(r.share, 1) + ' %' : '—'}</td></tr>`;
+  const total = {
+    label: 'TS total', pids: `${(b.kinds || []).reduce((n, k) => n + k.pids.length, 0)} PIDs`,
+    min: b.ts.min_bps, avg: b.ts.avg_bps, max: b.ts.max_bps, share: b.ts.avg_bps ? 100 : null, color: '#17202a',
+  };
+  return `<div class="table-wrap"><table class="bitrate-table"><thead><tr><th>Component</th><th>PIDs</th><th class="num">Min</th><th class="num">Avg</th><th class="num">Max</th><th class="num">Share of TS</th></tr></thead><tbody>${model.rows.map(line).join('')}${line(total)}</tbody></table></div>`;
+}
+function bitrateSection(r) {
+  const b = r.graphs.bitrate;
+  if (!b) return '<p class="hint-text">This analysis predates component bitrates. Press Re-analyze to build them.</p>';
+  const views = bitrateViews(b);
+  if (!views.some(([k]) => k === state.bitrateView)) state.bitrateView = 'kind';
+  return `<div class="bitrate-section"><h3>Bitrate by component</h3>
+<div class="bitrate-controls"><div class="segmented" role="group" aria-label="Bitrate view">${views.map(([k, v]) => `<button type="button" data-bview="${k}" class="${state.bitrateView === k ? 'active' : ''}" aria-pressed="${state.bitrateView === k}">${v}</button>`).join('')}</div>
+<label class="br-log"><input type="checkbox" id="g-br-log" ${state.bitrateLog ? 'checked' : ''}> Log scale</label></div>
+${Chart.card('g-br', 'Bitrate by component', 'each point is a 1 s window (or the mean of several, with the minimum to maximum band in By PID)')}
+<div id="g-br-table"></div>
+<p class="hint-text">1 s windows on the PCR clock of PID ${b.pcr_pid ?? '—'}; a component absent in a window counts 0. The first packets before the first PCR and after the last are not in any window. ${b.partial_windows ? `${b.partial_windows} window(s) cut short by a PCR discontinuity or the end of the capture are left out. ` : ''}Min and Max cover the whole capture (${b.windows} windows, ${fmtSec(b.covered_s)}), not the zoomed range; Avg is total bits over the duration.</p></div>`;
+}
+function drawBitrate(r) {
+  const b = r.graphs?.bitrate;
+  if (!b) return;
+  const model = bitrateModel(b, state.bitrateView);
+  $$('#report-body [data-bview]').forEach((btn) => {
+    btn.onclick = () => {
+      state.bitrateView = btn.dataset.bview;
+      $$('#report-body [data-bview]').forEach((o) => {
+        o.classList.toggle('active', o === btn);
+        o.setAttribute('aria-pressed', String(o === btn));
+      });
+      drawBitrate(r);
+    };
+  });
+  const log = $('#g-br-log');
+  if (log) {
+    log.parentElement.hidden = !model.log;
+    log.onchange = () => {
+      state.bitrateLog = log.checked;
+      drawBitrate(r);
+    };
+  }
+  $('#g-br-table').innerHTML = bitrateTable(b, model);
+  Chart.draw('g-br', {
+    series: model.series,
+    stacked: model.stacked,
+    log: model.log && !!state.bitrateLog,
+    total: 'Total (visible)',
+    zeroBase: true,
+    fmtY: fmtRate,
+    hidden: new Set(model.hidden),
+  });
+}
+/* end cycle 36 bitrate */
 
 const REPORT_TABS = [
   ['summary', 'Summary'],
@@ -4017,8 +4164,14 @@ ${pmt.streams.map((s) => `<tr><td class="num">${s.pid} (${hex(s.pid)})</td><td c
         name: '',
         kind: '',
       }));
-    return `<div class="table-wrap"><table><thead><tr><th class="num">PID</th><th>Hex</th><th>Content</th><th>Kind</th><th>Program</th><th class="num">Packets</th><th class="num">%</th><th class="num">Bitrate</th><th class="num">CC errors</th><th class="num">Scrambled</th><th>PCR</th></tr></thead><tbody>
-${rows.map((p) => `<tr><td class="num">${p.pid}</td><td class="mono">${esc(p.pid_hex)}</td><td>${esc(p.name)}${p.advertised && !p.observed ? ' ' + pill('advertised; no packets captured', 'muted-pill') : ''}</td><td>${esc(p.kind)}</td><td>${p.program_number ?? '—'}</td><td class="num">${p.packets.toLocaleString()}</td><td class="num">${fmtNum(p.percent, 2)}</td><td class="num">${fmtRate(p.bitrate_bps)}</td><td class="num">${p.cc_errors ? pill(p.cc_errors, 'bad') : 0}</td><td class="num">${p.scrambled_packets || 0}</td><td>${p.pcr ? pill('PCR', 'ok') : ''}</td></tr>`).join('')}</tbody></table></div>`;
+    // cycle 36: Min/Avg/Max over 1 s windows; results before analyzer version 7 only have Avg (the old Bitrate column).
+    const old = (r.analyzer_version || 0) < 7,
+      none = old ? 'Re-analyze to compute 1 s minimum and maximum' : 'No complete 1 s window in this capture',
+      rate = (v) => (v == null ? `<td class="num" title="${none}">—</td>` : `<td class="num">${fmtRate(v)}</td>`),
+      cells = (min, avg, max) => `${rate(min)}<td class="num"><b>${fmtRate(avg)}</b></td>${rate(max)}`;
+    const total = `<tr class="ts-total"><td class="num">—</td><td class="mono">—</td><td><b>TS total</b></td><td>—</td><td>—</td><td class="num">${(r.packets ?? 0).toLocaleString()}</td><td class="num">100.00</td>${cells(r.ts_bitrate_min_bps, r.ts_bitrate_bps, r.ts_bitrate_max_bps)}<td class="num">—</td><td class="num">—</td><td></td></tr>`;
+    return `${old && r.pids ? '<p class="hint-text">This analysis predates 1 s minimum and maximum bitrates. Press Re-analyze to compute them; Avg is shown as before.</p>' : ''}<div class="table-wrap"><table class="pid-table"><thead><tr><th rowspan="2" class="num">PID</th><th rowspan="2">Hex</th><th rowspan="2">Content</th><th rowspan="2">Kind</th><th rowspan="2">Program</th><th rowspan="2" class="num">Packets</th><th rowspan="2" class="num">%</th><th colspan="3" class="num grp" title="Bitrate over 1 s windows on the PCR clock; Avg is total bits over the duration">Bitrate (1 s windows)</th><th rowspan="2" class="num">CC errors</th><th rowspan="2" class="num">Scrambled</th><th rowspan="2">PCR</th></tr><tr><th class="num">Min</th><th class="num">Avg</th><th class="num">Max</th></tr></thead><tbody>
+${r.pids ? total : ''}${rows.map((p) => `<tr><td class="num">${p.pid}</td><td class="mono">${esc(p.pid_hex)}</td><td>${esc(p.name)}${p.advertised && !p.observed ? ' ' + pill('advertised; no packets captured', 'muted-pill') : ''}</td><td>${esc(p.kind)}</td><td>${p.program_number ?? '—'}</td><td class="num">${p.packets.toLocaleString()}</td><td class="num">${fmtNum(p.percent, 2)}</td>${cells(p.bitrate_min_bps, p.bitrate_bps, p.bitrate_max_bps)}<td class="num">${p.cc_errors ? pill(p.cc_errors, 'bad') : 0}</td><td class="num">${p.scrambled_packets || 0}</td><td>${p.pcr ? pill('PCR', 'ok') : ''}</td></tr>`).join('')}</tbody></table></div>`;
   },
   timing(r) {
     const acc = r.pcr_accuracy || {},
@@ -4273,6 +4426,7 @@ ${events.map((e, i) => scteRow(scteSummary(e), { name: 'file' }, i, ` <button da
       kpi = (k, v, bad) =>
         `<div class="kpi"><span>${k}</span><strong style="${bad ? 'color:var(--red)' : ''}">${esc(v)}</strong></div>`;
     let html = `<p class="hint-text">Times are stream time from the PCR clock (${fmtSec(g.duration_s)} in total). ${acc.applicable ? '' : '<b>PCR accuracy is not applicable here:</b> the stream has no null packets, so it is variable bitrate and the constant-rate model does not hold. '}Decoder buffer figures use a byte-accurate model of the elementary stream buffer: bytes received by the PCR time of each decode minus the access units already removed.</p>`;
+    html += bitrateSection(r);
     html += Chart.card(
       'g-acc',
       'PCR accuracy',
@@ -4383,6 +4537,7 @@ const REPORT_AFTER = {
     if (!g || !g.duration_s) return;
     const acc = g.pcr_accuracy,
       int = g.pcr_interval;
+    drawBitrate(r);
     Chart.draw('g-acc', {
       series: [
         {

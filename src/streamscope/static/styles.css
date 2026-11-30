@@ -5446,3 +5446,50 @@ select optgroup option {
   .analyze-group button { flex: 1 1 100%; }
   #toast { left: 12px; right: 12px; max-width: none; }
 }
+
+/* cycle 36: bitrate by component, PID tab Min/Avg/Max */
+.bitrate-section {
+  margin-bottom: 18px;
+}
+.bitrate-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 6px 0 10px;
+}
+.bitrate-controls .br-log {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+.bitrate-controls .br-log[hidden] {
+  display: none;
+}
+.bitrate-table {
+  margin-top: 4px;
+}
+.br-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  border-radius: 2px;
+  vertical-align: baseline;
+}
+.pid-table th.grp {
+  text-align: center;
+  border-bottom: 1px solid var(--line);
+}
+.pid-table thead tr:nth-child(2) th {
+  top: 30px;
+}
+.pid-table tr.ts-total td {
+  background: var(--th-bg);
+  border-bottom: 2px solid var(--line);
+}

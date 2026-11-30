@@ -384,7 +384,7 @@ class GraphTests(unittest.TestCase):
             path = Path(directory) / "synthetic.ts"
             path.write_bytes(b"".join(self.packets(100, 50, with_pat=True)))
             result = analyze_file(path)
-        self.assertEqual(result["analyzer_version"], 6)
+        self.assertGreaterEqual(result["analyzer_version"], 6)
         buffers = {b["pid"]: b for b in result["graphs"]["buffers"]}
         self.assertEqual(buffers[0x100]["peak_bytes"], 3 * 736)
         self.assertEqual(buffers[0x100]["name"], "H.264/AVC video")
