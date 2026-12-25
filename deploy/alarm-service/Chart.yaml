@@ -2,6 +2,6 @@ apiVersion: v2
 name: alarm-service
 description: StreamInsight alarm service (alarm-service-api Deployment + alarm-service-ingest Deployment), strangler step for /api/alarms* and the additive /v1/alarms API; fed by legacy-bridge events from NATS JetStream
 type: application
-version: 2.0.0
-appVersion: "2.0.0"
+version: 2.1.0
+appVersion: "2.1.0"
 # Namespace: streaminsight-staging (default AppArmor, no PVC). Cycle 7, design: docs/design/cycle7-bridge-alarms.md

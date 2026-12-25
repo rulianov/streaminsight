@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "media-ingest"
-version = "2.0.0"
+version = "2.1.0"
 description = "StreamInsight media-ingest: remote file sources (SFTP, FTP/FTPS, SMB, mounted folders), resumable imports and the optional SFTP/FTPS/SMB upload servers, over the unmodified streamscope code"
 requires-python = ">=3.11"
 # streamscope (the cycle 20 baseline) is installed from the build context before this package.

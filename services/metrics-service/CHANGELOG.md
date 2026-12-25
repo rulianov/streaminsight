@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.0
+- `/bitrates` and `/series` accept `format=columns` (with `step`, `fields`); long windows read the 1-minute roll-ups. Answers without the new parameters are unchanged.
+
 ## 2.0.0
 - First release under the one product version. Built from the repository's current `src/` (no pinned commit). The shared code moves from 0.16.0.
 

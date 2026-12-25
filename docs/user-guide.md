@@ -26,9 +26,18 @@ Install `ccextractor`, `ffmpeg`/`ffprobe`, and optionally `tesseract` plus langu
 
 Clock display defaults to the browser's locale preference; the header also offers saved 12-hour and 24-hour overrides for systems whose clock preference is not exposed by the browser. Times use the browser's local timezone.
 
-Overview and SRT graphs support presets, explicit From/To windows (up to 30 days), and dragging horizontally to zoom. Reset zoom returns to the previous preset. The axis always shows the requested interval, with the recorded coverage reported separately; missing history is not fabricated. SRT legend buttons isolate a metric and rescale its Y-axis; **All** restores the other metrics.
+### The Timeline (Overview and Alarms)
 
-The bitrate graph uses the input's live 1 s history (TS and per-PID) for windows within the last hour. If the input was restarted inside the window (edit, disable/enable, receiver restart), the earlier part is filled from the stored 1 s TS totals and labelled; per-PID lines resume at the restart. Longer windows use 1-minute buckets: the TS line is the bucket average and a shaded band shows the per-bucket minimum and maximum, so a short outage remains visible as a drop to 0. The TS total is not smoothed. While an SRT input waits to reconnect, 0 b/s is recorded every second instead of leaving a gap.
+One view with four tracks over a shared time axis: **Alarms** (a bar for as long as an alarm was reported), **Bitrate** (TS total with its min-max band, and PIDs), **Network & clock** (one metric with its limit) and **SCTE-35** (when there are events). Overview shows the chosen input; Alarms shows the inputs and types picked in the filters, and you click an input's name to see its bitrate and network tracks. Both pages share the time window and the pinned time.
+
+- **Read any moment**: point at the graphs and the panel beside them (below them on narrow screens) shows the exact time, the TS and PID bitrates, the network value, the alarms and SCTE-35 events at that time. **Click** to pin the time; exact 1 s values and the alarm messages load for it (where they are still stored). **Esc** or **Pinned ✕** removes the pin.
+- **Choose the window**: presets from 5 minutes to 30 days, **Custom…** for From/To, drag across the graphs to zoom, **Back** or double-click to return. Shift+drag, dragging the time axis, or the small history strip below moves the window. ⌘/Ctrl+wheel and pinch zoom. **Live** follows the present; any zoom into the past or a pin pauses it.
+- **Keyboard** (with the Timeline focused): ← → move the crosshair (Shift: faster), Home/End, Enter pins, + and − zoom, PageUp/PageDown move, N and P go to the next and previous alarm, L toggles Live, Backspace goes back.
+- The list beside the graph shows or hides PIDs (the seven largest are shown at first). **0-based / Fit / Log** sets the bitrate axis. **Table** shows the window as numbers. A hatched area means nothing was recorded; values are never filled in.
+
+The SRT/RIST link window keeps its own From/To controls; drag across its charts to zoom, and both charts share one crosshair.
+
+For windows within the last hour, bitrate comes from the input's live 1 s history (TS and per-PID). If the input was restarted inside the window, the earlier part is filled from the stored 1 s TS totals and PIDs use 1-minute averages. Longer windows use time buckets: the line is the bucket average and the band shows its minimum and maximum, so a short outage stays visible. While an SRT input waits to reconnect, 0 b/s is recorded every second.
 
 SRT history is now stored as minute summaries under the configured retention policy, including RTT minimum/maximum and packet counters. Historical RTT and counter summaries apply to the selected window; live health verdicts remain labeled separately. SRT data recorded before this feature cannot be recovered. Alarm durations accept minutes, hours or days and retain legacy saved filters.
 
@@ -41,7 +50,7 @@ Thumbnail generation decodes references before selecting keyframes, rather than 
 - SRT inputs, caller or listener, with AES-128/192/256 encryption, through `srt-live-transmit` (libsrt link statistics: RTT, loss, retransmissions, unrecovered packets, latency recommendation) or FFmpeg, received byte-for-byte without re-multiplexing, with configurable latency and automatic reconnection
 - RIST inputs (main profile), caller or listener, with AES-128/256 encryption, through `ristreceiver` (librist link statistics: RTT, loss before and after retransmission, NACK rounds, buffer headroom, link quality), received byte-for-byte, with configurable buffer and automatic reconnection
 - Three alarm priorities, per-PID alarms and alarm history with filters by input, priority group, alarm type and PID
-- Live bitrate graphs for the whole TS and every PID (1 s resolution for the last hour, 1 min averages for 30 days, log scale, per-PID toggles)
+- One timeline for alarms, TS and per-PID bitrate, network metrics and SCTE-35: point at any moment to read every value (1 s resolution for the last hour, history for 30 days)
 - Stream-wall dashboard with fleet health, aggregate bitrate/PID counts, search, attention/disabled filters, sortable feeds, edit/enable/disable/capture actions and per-input detail view
 - Live JPEG thumbnails for a confirmed single-program, single-video transport stream (SPTS); multiple-program streams and feeds without exactly one video show why a preview is unavailable. Thumbnails refresh on a 1 s dashboard poll, use a shared low-priority decoder pool sized from CPU count (one to four jobs), and are not captured from MPTS to avoid showing the wrong service
 - Live IP/network metrics per second: MDI Delay Factor and Media Loss Rate (RFC 4445), packet inter-arrival jitter and max gap, RTP loss / reordering / duplicates and RFC 3550 jitter, TS packet loss estimated from continuity counters for plain UDP
@@ -468,19 +477,18 @@ Errors that belong to a PID (CC, transport error, PCR repetition and discontinui
 - **Alarm types**: open the picker to tick whole priority groups (P1, P2, P3) or individual types; quick buttons select All, P1 only or P1 + P2, and a search box finds a type. A ticked priority group also includes types that appear later. Counts are for the selected time range.
 - **PID**: shows only alarms raised for that PID.
 - Active filters are shown as chips under the filter bar; click a chip's x to remove it, or **Clear all filters**.
-- Click a report row to show only that input, type and PID; click a timeline legend entry to show only that type (click again for all).
+- Click a report row to show only that input, type and PID; click a row in the Timeline's readout or table to inspect a moment.
 
 The report groups alarms per input, type and PID. The tab badge counts P1 alarms in the last hour. Alarms are not acknowledged; they are kept for the retention period.
 
 ### Comparing inputs
 
-When two or more inputs are picked, the alarm timeline offers:
+When two or more inputs are picked (or none, meaning all):
 
-- **Layout: per-input lanes** (default) — one strip per input on a shared time axis, still coloured by alarm type or priority. Each lane label has the input's fixed colour (by configuration order) and its alarm count; click it to hide/show the lane, Shift+click to show only that input. **Y scale** is shared (fair comparison) or per lane (quiet inputs stay readable). **Combined** stacks all inputs in one chart; **Colour by: input** then colours bars by input.
-- **Highlight shared alarm time** shades every time bucket in which at least two of the shown inputs alarmed, so common upstream events stand out from single-path problems. The hover tooltip lists the inputs alarming in that bucket.
+- The Timeline has one row per input; open a row to see its alarm types, click the name to show that input's bitrate and network tracks.
 - An **Input comparison** table: P1/P2/P3 and total counts, alarms per hour, most frequent type, shared-time buckets, first and last alarm per input.
 
-Input colour swatches are also shown in the report and alarm log. The selection, layout, scale and highlight setting are remembered in the browser.
+Input colour swatches are also shown in the report and alarm log. The selection is remembered in the browser.
 
 ## Notifications (Microsoft Teams, Slack, Telegram)
 

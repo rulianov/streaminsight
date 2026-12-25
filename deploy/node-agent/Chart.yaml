@@ -2,5 +2,5 @@ apiVersion: v2
 name: node-agent
 description: StreamInsight node-agent (cycle 15). A DaemonSet that samples the node every 5 s (CPU, memory, swap, load, UDP / softnet / OOM counters, NICs, node disks, per-pod cgroup totals) and publishes the raw values to the JetStream KV bucket NODE_STATE. hostNetwork, read-only hostPath only for /sys/fs/cgroup and the node disk directories, non-root, read-only root filesystem, no capabilities, no ServiceAccount token, no API access. Namespace streaminsight-ingest (PSA privileged).
 type: application
-version: 2.0.0
-appVersion: "2.0.0"
+version: 2.1.0
+appVersion: "2.1.0"

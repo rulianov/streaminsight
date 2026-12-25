@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.0
+- One Timeline on Overview and Alarms replaces the alarm, bitrate and network graphs: shared time window, crosshair and pinned time with a readout of every value, zoom/pan by mouse, touch and keyboard, table view. The SRT/RIST charts use the same drawing code. New file `timeline.js` (in `route.exactPaths`; upgrade without `--reuse-values`).
+
 ## 2.0.0
 - First release under the one product version. Built from the repository's current `src/` (no pinned commit).
 

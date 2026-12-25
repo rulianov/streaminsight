@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: source-registry
-  version: 2.0.0
+  version: 2.1.0
   description: >
     Input configuration of the monolith (legacy paths: same JSON bytes, status codes and error texts, docs/design/cycle11-source-registry.md section 1) plus
     the additive /v1/sources API (additive-only rules of plan 4.4). Every response carries X-Served-By: source-registry and X-SI-Pod; in mirror

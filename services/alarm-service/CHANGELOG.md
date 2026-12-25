@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.0
+- `GET /api/alarms/spans` (alarm bars). The alarm summary of long ranges is several times faster. No schema change.
+
 ## 2.0.0
 - First release under the one product version. Built from the repository's current `src/` (no pinned commit). The shared code moves from 0.16.0.
 

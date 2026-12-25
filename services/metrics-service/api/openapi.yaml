@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: metrics-service
-  version: 2.0.0
+  version: 2.1.0
   description: >
     Legacy paths: same status codes, JSON bytes and error texts as the monolith (docs/design/cycle9-metrics-service.md section 1). The three /api/streams/{id}/...
     paths are reached through probe-gateway (config.historyUrl) and by direct Service calls; /api/metrics and /v1/metrics through the gateway route

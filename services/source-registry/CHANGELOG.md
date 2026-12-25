@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.0
+- Fix: two writes at the same time in one pod could remove a source; writes to the primary store are now serialised (a waiting write gets 503 after 20 s).
+
 ## 2.0.0
 - First release under the one product version. Built from the repository's current `src/` (no pinned commit).
 

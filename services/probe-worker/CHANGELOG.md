@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.0
+- `bitrate_history` accepts `step` and condenses before replying.
+
 ## 2.0.0
 - First release under the one product version. Built from the repository's current `src/` (no pinned commit).
 

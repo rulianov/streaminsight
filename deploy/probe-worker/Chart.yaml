@@ -2,5 +2,5 @@ apiVersion: v2
 name: probe-worker
 description: StreamInsight probe-worker shared objects (namespace streaminsight-ingest). One pod per live source is NOT part of this chart (the cycle 12 test fixture and, from cycle 13, the operator create them from pod-template.yaml); this chart holds the ServiceAccount without a token, the settings ConfigMap and the probe-worker-node DaemonSet (thumbnail slot directory and image pre-pull).
 type: application
-version: 2.0.0
-appVersion: "2.0.0"
+version: 2.1.0
+appVersion: "2.1.0"

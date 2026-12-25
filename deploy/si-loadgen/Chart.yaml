@@ -2,5 +2,5 @@ apiVersion: v2
 name: si-loadgen
 description: StreamInsight cycle 14 benchmark infrastructure (TEST ONLY, never installed outside si-c14-bench). Private bench NATS, bench operator (source-controller with config.testInputs), guard, reaper, node probe, collector, stage driver Jobs, generators. Cluster-scoped objects are NOT here, see platform/.
 type: application
-version: 2.0.0
-appVersion: "2.0.0"
+version: 2.1.0
+appVersion: "2.1.0"
