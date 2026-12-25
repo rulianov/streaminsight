@@ -19,7 +19,10 @@ W, H = 640, 360
 FRAME_BYTES = W * H * 3 // 2
 RATE = "30000/1001"
 SCROLL_START_S = 42.0
-GENERATOR_VERSION = 1
+GENERATOR_VERSION = 2
+# "life" and "cellauto" start from a random picture unless seeded: every run tested other media. This seed is one with
+# which the registration of the crop case used to fail.
+SEED = 102
 
 
 def _ffmpeg(*args: str, **kwargs) -> subprocess.CompletedProcess:
@@ -33,9 +36,9 @@ def base(directory: Path) -> Path:
     graph = (f"mandelbrot=s={W}x{H}:r={RATE},trim=duration=20,setpts=PTS-STARTPTS[a];"
              f"color=c=black:s={W}x{H}:r={RATE}:d=2[b];"
              f"smptebars=s={W}x{H}:r={RATE}:d=4[c];"
-             f"life=s={W}x{H}:r={RATE}:mold=10:ratio=0.1:life_color=#00ff00:death_color=#c83232,"
+             f"life=s={W}x{H}:r={RATE}:mold=10:ratio=0.1:random_seed={SEED}:life_color=#00ff00:death_color=#c83232,"
              "trim=duration=16,setpts=PTS-STARTPTS[d];"
-             f"cellauto=rule=110:s={W}x{H}:r={RATE}:scroll=1,trim=duration=18,setpts=PTS-STARTPTS[e];"
+             f"cellauto=rule=110:random_seed={SEED}:s={W}x{H}:r={RATE}:scroll=1,trim=duration=18,setpts=PTS-STARTPTS[e];"
              "[a][b][c][d][e]concat=n=5,noise=alls=3:allf=t,format=yuv420p")
     temporary = raw.with_suffix(".tmp")
     _ffmpeg("-f", "lavfi", "-i", graph, "-f", "rawvideo", str(temporary))
@@ -50,6 +53,7 @@ def generate(directory: Path) -> dict[str, list[int]]:
         data = json.loads(marker.read_text())
         if data.get("_version") == GENERATOR_VERSION:
             return {k: v for k, v in data.items() if not k.startswith("_")}
+        (directory / "base360.yuv").unlink(missing_ok=True)  # kept media of another generator version
     frames = np.memmap(base(directory), dtype=np.uint8, mode="r").reshape(-1, FRAME_BYTES)
     count = len(frames)
 

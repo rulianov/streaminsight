@@ -19,6 +19,7 @@ Pipeline (docs/cycle21-alignment-viewer-inspector.md section 2):
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import re
 import subprocess
@@ -36,6 +37,11 @@ C_W, C_H = 16, 9
 T_W, T_H = 16, 9
 REG_W, REG_H = 48, 27
 SIG_VERSION = "sig-v3"
+SHORTLIST = 4  # crops of the registration step that are tried with a full solve
+SCORE_WINDOWS = 12  # windows, spread over the file, on which the registration crops are compared
+SCORE_REACH_S = 10  # seconds searched around a window's lag in that comparison
+SCORE_MARGIN = .05  # crops scoring this far below the best one are not solved in full
+WHOLE_REF = 3600  # up to this many pictures the registration scales the whole reference once per crop
 FLAT_STD = 2.0  # per-pixel standard deviation below which a picture is "flat" (black, single colour)
 MOVING_STD = 2.0  # per-pixel mean |difference| above which a picture "moves"
 OUTSIDE_COST = 3.0
@@ -394,6 +400,11 @@ class _Coarse:
         self.c, energy = _unit(resize(frames, C_W, C_H))
         self.valid = energy > FLAT_STD
 
+    def part(self, first: int, stop: int) -> "_Coarse":
+        view = object.__new__(_Coarse)
+        view.c, view.valid = self.c[first:stop], self.valid[first:stop]
+        return view
+
     def __len__(self) -> int:
         return len(self.c)
 
@@ -403,50 +414,63 @@ def register(ref_frames: np.ndarray, out: Features, windows: list[dict[str, Any]
 
     Searched jointly with the lag on a few windows (the best one and the poorest ones): a zooming picture matches
     a later reference picture at full size, so the crop can only be found together with its own lag.
+
+    The candidates (every centred crop and the best shifted crop of each picked window) are compared on windows spread
+    over the file; `shortlist` holds the best ones for the caller to solve in full. Taking the crop with the largest gain
+    of one window favoured the poorest window (it has the most to gain) and could pick a crop shifted by some pixels,
+    with a wrong lag for the whole programme.
     """
     h, w = ref_frames.shape[1:]
     usable = [win for win in windows if win["rows"] >= 4]
     if not usable:
-        return {"scale": 1.0, "dx": 0.0, "dy": 0.0, "score": None, "gain": 0.0}
+        return {"scale": 1.0, "dx": 0.0, "dy": 0.0, "score": None, "gain": 0.0, "shortlist": []}
     picks = [max(usable, key=lambda win: win["similarity"] + win["separation"])]
     picks += [win for win in sorted(usable, key=lambda win: win["similarity"]) if win not in picks][:2]
     # plus the window nearest the median similarity: the poorest windows can be pathological texture (scrolling
     # 1-pixel detail) and the best one may match without a crop (a zoom matches a later picture uncropped)
     middle = float(np.median([win["similarity"] for win in usable]))
     picks += [win for win in sorted(usable, key=lambda win: abs(win["similarity"] - middle)) if win not in picks][:1]
-    reach = int(round(60 * rate))
-    best = {"scale": 1.0, "dx": 0.0, "dy": 0.0, "score": None, "gain": 0.0}
     stride = max(1, int(round(rate / 8)))
-    for win in picks:
+
+    @functools.lru_cache(maxsize=64)
+    def whole(crop: tuple[float, float, float]) -> _Coarse:
+        return _Coarse(_crop(ref_frames, _crop_box(h, w, *crop)))
+
+    def scorer(win: dict[str, Any], reach: int) -> Callable[[tuple[float, float, float]], float] | None:
         rows = np.arange(win["start"], win["end"], stride)
         rows = rows[out.valid[rows]]
         if len(rows) > 40:
             rows = rows[np.linspace(0, len(rows) - 1, 40).astype(int)]
         if len(rows) < 4:
-            continue
+            return None
         first = max(0, int(rows.min()) + win["lag"] - reach)
-        last = min(len(ref_frames) - 1, int(rows.max()) + win["lag"] + reach)
-        span = ref_frames[first:last + 1]
+        stop = min(len(ref_frames) - 1, int(rows.max()) + win["lag"] + reach) + 1
 
-        def trial(scale: float, dx: float, dy: float) -> float:
-            view = _Coarse(_crop(span, _crop_box(h, w, scale, dx, dy)))
-            _, score, _ = _search(view, out, rows, -10 ** 9, 10 ** 9)  # clamped to the span
-            return score
+        @functools.lru_cache(maxsize=None)
+        def trial(crop: tuple[float, float, float]) -> float:
+            if len(ref_frames) <= WHOLE_REF:  # short files: one scaled copy per crop serves every window
+                view = whole(crop).part(first, stop)
+            else:
+                view = _Coarse(_crop(ref_frames[first:stop], _crop_box(h, w, *crop)))
+            return _search(view, out, rows, -10 ** 9, 10 ** 9)[1]  # clamped to the span
 
-        base = trial(1.0, 0.0, 0.0)
-        scores = {(float(scale), 0.0, 0.0): trial(float(scale), 0.0, 0.0)
-                  for scale in np.round(np.arange(.70, .99, .02), 2)}
-        scale = max(scores, key=scores.get)[0]
-        for dx in (-.05, -.025, 0.0, .025, .05):
-            for dy in (-.05, -.025, 0.0, .025, .05):
-                if (scale, dx, dy) not in scores:
-                    scores[(scale, dx, dy)] = trial(scale, dx, dy)
-        found = max(scores, key=scores.get)
-        gain = scores[found] - base
-        if gain > best["gain"]:
-            best = {"scale": found[0], "dx": found[1], "dy": found[2], "score": round(scores[found], 4),
-                    "gain": round(gain, 4)}
-    return best
+        return trial
+
+    sizes = [(float(scale), 0.0, 0.0) for scale in np.round(np.arange(.70, .99, .02), 2)]
+    proposals = list(sizes)  # every centred crop, plus the best shifted crop of each picked window
+    for trial in filter(None, (scorer(win, int(round(60 * rate))) for win in picks)):
+        scale = max(sizes, key=trial)[0]
+        shifts = [(scale, dx, dy) for dx in (-.05, -.025, 0.0, .025, .05) for dy in (-.05, -.025, 0.0, .025, .05)]
+        proposals.append(max([*sizes, *shifts], key=trial))
+    spread = np.unique(np.linspace(0, len(usable) - 1, SCORE_WINDOWS).round().astype(int))  # bounds long files
+    trials = list(filter(None, (scorer(usable[i], int(round(SCORE_REACH_S * rate))) for i in spread)))
+    base = float(np.mean([trial((1.0, 0.0, 0.0)) for trial in trials]))
+    ranked = sorted(((float(np.mean([trial(crop) for trial in trials])), crop) for crop in dict.fromkeys(proposals)),
+                    reverse=True)
+    found = [{"scale": c[0], "dx": c[1], "dy": c[2], "score": round(score, 4), "gain": round(score - base, 4)}
+             for score, c in ranked[:SHORTLIST] if score > base and score >= ranked[0][0] - SCORE_MARGIN]
+    best = found[0] if found else {"scale": 1.0, "dx": 0.0, "dy": 0.0, "score": None, "gain": 0.0}
+    return {**best, "shortlist": found}
 
 
 # --------------------------------------------------------------------------------------------- viterbi
@@ -758,16 +782,19 @@ def align(ref: Signatures, out: Signatures, *, manual_offset_s: float | None = N
     poor = float(np.mean(np.asarray(every) < min_similarity)) if every else 1.0
     if every and (float(np.median(every)) < .9 or poor > .1):
         reg = register(ref_active[r_idx], b, best["windows"], rate)
+        shortlist = reg.pop("shortlist", [])
         reg["applied"] = False
-        if reg["gain"] > .03:
-            box = _crop_box(*ref_active.shape[1:], reg["scale"], reg["dx"], reg["dy"])
+        uncropped = best
+        for crop in shortlist:  # the windows choose their lags freely; only the full solve ties a crop to one path
+            if crop["gain"] <= .03:
+                continue
+            box = _crop_box(*ref_active.shape[1:], crop["scale"], crop["dx"], crop["dy"])
             a2 = features(_crop(ref_active[r_idx], box))
-            solved = _solve(a2, b, coarse(a2, b, rate, centre, radius), len(r_idx), best["anchor_grid"],
+            solved = _solve(a2, b, coarse(a2, b, rate, centre, radius), len(r_idx), uncropped["anchor_grid"],
                             min_similarity, rate)
-            reg["applied"] = bool(solved and solved["mean_cost"] < best["mean_cost"] - .01)
-            if reg["applied"]:
-                solved.update({k: best[k] for k in ("phase", "r_idx", "o_idx", "sub", "b", "anchor_grid")}, a=a2)
-                best = solved
+            if solved and solved["mean_cost"] < min(uncropped["mean_cost"] - .01, best["mean_cost"]):
+                solved.update({k: uncropped[k] for k in ("phase", "r_idx", "o_idx", "sub", "b", "anchor_grid")}, a=a2)
+                best, reg = solved, {**crop, "applied": True}
         registration = reg
     windows, good, lags, sims, cost, path, chosen = (best[k] for k in ("windows", "good", "lags", "sims", "cost",
                                                                          "path", "chosen"))
