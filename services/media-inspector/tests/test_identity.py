@@ -20,7 +20,7 @@ from streamscope.monitor import MonitorManager
 from media_inspector.adapters import proxy_key
 
 A = app.ApiHandler
-# sha256 of inspect.getsource(...) in the baseline (BASELINE in prepare-context.sh). A mismatch means the originals changed: re-check copy and reuse.
+# sha256 of inspect.getsource(...) of the shared code (src/). A mismatch means the originals changed: re-check copy and reuse.
 # Cycle 24 re-review: _serve_file (one open, then _serve_handle), probe (GOP read miss-safe), _decoder_revision (KEY_THREADS),
 # ProxyManager.request (free-space check, NoSpace; key derivation unchanged: proxy_key copy still equal), .status (a complete
 # in-memory job whose file the cleaner removed is "missing"), ._build (build lease, provenance note, no stray .tmp.mp4).

@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit).
+
 ## 1.3.3 (cycle 37)
 - Playback proxy builds no longer hang: ffmpeg's stderr is read while its progress is read (a full 64 KB stderr pipe on a damaged capture blocked it for good; the half-written temp file then aged past the cache cleaner's 1 h limit and was trashed under the running job), and a build that prints nothing for 10 minutes is stopped and reported as failed. Ships monolith 0.24.1.
 

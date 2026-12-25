@@ -13,6 +13,7 @@ from unittest import mock
 
 from streamscope import app, media
 
+from media_inspector import __version__
 from media_inspector.adapters import Files
 
 from .helpers import HAVE_FFMPEG, Replica, make_store, make_video, store_kinds
@@ -101,7 +102,7 @@ class ApiBase:
         with mock.patch("os.access", return_value=False):
             self.assertEqual(self.r.req("GET", "/readyz")[0], 503)
         doc = self.r.j("GET", "/internal/status")[1]
-        self.assertEqual((doc["service"], doc["pod"], doc["version"]), ("media-inspector", "pod-a", "1.0.1"))
+        self.assertEqual((doc["service"], doc["pod"], doc["version"]), ("media-inspector", "pod-a", __version__))
         self.assertRegex(doc["decoder_revision"]["digest"], r"^[0-9a-f]{16}$")
         # cycle 24: the thread count in cache keys is fixed (KEY_THREADS), not the CPU-derived DECODE_THREADS
         self.assertEqual(doc["decoder_revision"]["decode_threads"], getattr(media, "KEY_THREADS", media.DECODE_THREADS))

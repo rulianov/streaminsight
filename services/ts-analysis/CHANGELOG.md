@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit).
+
 ## 1.5.0 (cycle 36)
 - Analyses carry per-PID bitrate minimum and maximum over complete 1 s PCR windows (`pids[].bitrate_min_bps`/`bitrate_max_bps`, `ts_bitrate_min_bps`/`ts_bitrate_max_bps`) and `graphs.bitrate` (bitrate by kind, PID and program over time, at most 600 buckets); `analyzer_version` 7. Older stored analyses are unchanged and open with a re-analyze hint. Baseline moves to the cycle 36 commit.
 

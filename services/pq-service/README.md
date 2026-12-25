@@ -51,8 +51,7 @@ routes are unchanged and only gain optional fields (additive; an unknown request
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install "psycopg[binary]==3.2.13" numpy psutil pgserver      # pgserver is optional: a throwaway PostgreSQL
-pip install ../../build-context/pq-service/baseline              # or PYTHONPATH=<git archive 1eab3b9 src>
-PYTHONPATH=src python -m unittest discover -s tests -t .
+PYTHONPATH=src:../../src python -m unittest discover -s tests -t .
 ```
 
 The store contract suite runs against an in-memory fake always and against real PostgreSQL when `PQ_TEST_DB_URL`
@@ -62,6 +61,6 @@ is set or `pgserver` is installed (otherwise those classes are skipped). The bas
 ## Build
 
 ```bash
-services/pq-service/prepare-context.sh        # build-context/pq-service from baseline 1eab3b9 + this directory
-deploy/kaniko/build.sh pq-service build-context/pq-service 1.0.0-<sha7>
+services/pq-service/prepare-context.sh        # build-context/pq-service from ../../src + this directory
+deploy/kaniko/build.sh pq-service build-context/pq-service <tag>
 ```

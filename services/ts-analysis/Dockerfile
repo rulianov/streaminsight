@@ -1,4 +1,4 @@
-# ts-analysis: API + worker image. Installs the UNMODIFIED streamscope package from the git BASELINE of prepare-context.sh
+# ts-analysis: API + worker image. Installs the UNMODIFIED streamscope package from the repository's src/
 # (prepare-context.sh puts it in baseline/) and the thin ts_analysis package on top.
 # Same base image digest as media-batch / media-inspector: ffprobe must be the same binary, because analyze_file embeds
 # the ffprobe output in the report.
@@ -18,6 +18,6 @@ RUN pip install --no-cache-dir -c constraints.txt . \
 USER 10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM
-LABEL org.opencontainers.image.title="ts-analysis" streaminsight.baseline="5bad555"
+LABEL org.opencontainers.image.title="ts-analysis"
 ENTRYPOINT ["python", "-m", "ts_analysis"]
 CMD ["api"]

@@ -1,4 +1,4 @@
-# pq-service: API + worker image. Installs the UNMODIFIED streamscope package from git baseline 1eab3b9
+# pq-service: API + worker image. Installs the UNMODIFIED streamscope package from the repository's src/
 # (prepare-context.sh puts it in baseline/) and the thin pq_service adapter package on top.
 ARG BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
 FROM ${BASE_IMAGE}
@@ -20,7 +20,7 @@ RUN pip install --no-cache-dir -c constraints.txt . \
 USER 10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM
-LABEL org.opencontainers.image.title="pq-service" streaminsight.baseline="c9f48f5"
+LABEL org.opencontainers.image.title="pq-service"
 ENV XDG_CACHE_HOME=/tmp
 ENTRYPOINT ["python", "-m", "pq_service"]
 CMD ["api"]

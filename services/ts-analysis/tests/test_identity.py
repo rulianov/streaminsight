@@ -1,7 +1,7 @@
 """Pins the reused baseline functions (sha256 of their source) and the few legacy shapes the service reproduces.
 
 If a digest changes, the installed streamscope differs from the baseline these pins were reviewed against (the one place that
-names it is BASELINE in prepare-context.sh): review the reuse (and the copied branches of do_GET/do_POST/do_DELETE in api.py)
+names it is the repository's src/): review the reuse (and the copied branches of do_GET/do_POST/do_DELETE in api.py)
 before updating the digest.
 
 Review for ts-analysis 1.4.0 (monolith 0.18, baseline moved from d8d1c6d / 0.16 to the cycle 25 commit): the do_GET and do_POST digests changed (do_DELETE did not). Compared

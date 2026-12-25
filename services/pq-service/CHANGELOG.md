@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit).
+
 ## 1.5.0 (cycle 35, DRAFT: the main session sets VERSION, chart and baseline)
 - Fixed-overlay warning and optional excluded areas (design `docs/design/cycle35-vmaf-low-range.md` 6.1, 6.2). Needs the monolith baseline with this change (0.23.0).
   - New optional job field `exclude_regions` on `POST /api/pq/jobs`: up to 4 rectangles `{x, y, w, h}` (whole numbers, reference pixels), inside the reference picture and together at most 25 % of it; clear 400 errors otherwise. Stored in the job document, listed by `GET /api/pq/jobs[/{id}]`, absent when not set. Old clients are unchanged.

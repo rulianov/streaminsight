@@ -1,4 +1,4 @@
-# media-inspector: API + proxy worker image. Installs the UNMODIFIED streamscope package from git baseline 1eab3b9
+# media-inspector: API + proxy worker image. Installs the UNMODIFIED streamscope package from the repository's src/
 # (prepare-context.sh puts it in baseline/) and the thin media_inspector package on top.
 # Same base image digest as media-batch and pq-service (ffmpeg, ffprobe, ccextractor 0.94, tesseract + eng).
 ARG BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
@@ -16,6 +16,6 @@ RUN pip install --no-cache-dir -c constraints.txt . \
 USER 10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM
-LABEL org.opencontainers.image.title="media-inspector" streaminsight.baseline="75a61ce"
+LABEL org.opencontainers.image.title="media-inspector"
 ENTRYPOINT ["python", "-m", "media_inspector"]
 CMD ["api"]

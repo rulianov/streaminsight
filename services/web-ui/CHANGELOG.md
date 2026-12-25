@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit).
+
 ## 1.11.1
 - Input filter lists (Alarms and others): a long input name no longer squeezes its checkbox out of view; the name is shortened with an ellipsis (full name in the tooltip). Ships the monolith 0.24.2 static UI.
 
