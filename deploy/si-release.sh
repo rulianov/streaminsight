@@ -143,7 +143,9 @@ each() { # each <mode> [release...]
     else
       run "${H[@]}" upgrade "$rel" "deploy/$chart" -n "$ns" --reset-then-reuse-values --set "image.repository=$(image_of "$img")" \
         --set "image.tag=$tag" ${secret[@]+"${secret[@]}"} ${upload[@]+"${upload[@]}"} --wait
-      [[ "$rel" == probe-worker ]] && echo "   note: probes already running change image through ProbeRollout.spec.image (guide 7.2), not through this release"
+      if [[ "$rel" == probe-worker ]]; then
+        echo "   note: probes already running change image through ProbeRollout.spec.image (guide 7.2), not through this release"
+      fi
     fi
   done
 }
