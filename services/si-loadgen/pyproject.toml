@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "si-loadgen"
-version = "0.1.0"
+version = "2.0.0"
 description = "StreamInsight cycle 14 benchmark tooling (TEST ONLY): TS pacer, multicast/SRT generators, kwok probe simulator, guard, driver, collector, nodeprobe, reaper"
 requires-python = ">=3.11"
 dependencies = ["nats-py>=2.9,<3", "psycopg[binary]>=3.2,<4"]

@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# Assemble the si-loadgen Kaniko build context (no baseline needed: nothing from ./src is used).
+# Assemble the si-loadgen build context. This service does not use the shared code.
 # Usage: services/si-loadgen/prepare-context.sh [OUT_DIR]   (default: build-context/si-loadgen)
-# Then:  deploy/kaniko/build.sh si-loadgen build-context/si-loadgen "$(cat services/si-loadgen/VERSION)-$(git rev-parse --short=7 HEAD)"
+# Then:  deploy/kaniko/build.sh si-loadgen build-context/si-loadgen <tag>      (or: ./si build si-loadgen)
 set -euo pipefail
-ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-SVC="$ROOT/services/si-loadgen"
+source "$(dirname "$0")/../context-lib.sh"
 OUT="${1:-$ROOT/build-context/si-loadgen}"
 rm -rf "$OUT"; mkdir -p "$OUT"
-cp "$SVC/Dockerfile" "$SVC/pyproject.toml" "$SVC/VERSION" "$SVC/constraints.txt" "$OUT/"
-cp -R "$SVC/src" "$SVC/bin" "$SVC/tests" "$OUT/"
-find "$OUT" -name __pycache__ -type d -prune -exec rm -rf {} +
-echo "context ready: $OUT (si-loadgen $(cat "$SVC/VERSION"))"
+si_service "$OUT" si-loadgen Dockerfile pyproject.toml constraints.txt src tests bin
+si_stamp "$OUT"
+echo "context ready: $OUT (si-loadgen $VERSION, commit $COMMIT)"

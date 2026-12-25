@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. No functional change.
+
 ## 0.1.13
 - `pgcaps` burst: the service name is resolved ONCE (`resolve_once`, requests go to the IP with the original Host header) instead of 1,000 cluster-DNS lookups
   inside the timed section (ndots:5 search list, A + AAAA, conntrack races: 1-5 s on a busy node and part of "max_503_s"); every request is timed as connect / first byte / total

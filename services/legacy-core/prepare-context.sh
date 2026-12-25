@@ -1,17 +1,11 @@
 #!/usr/bin/env bash
-# Assemble the legacy-core Kaniko build context from the git baseline commit (never from the
-# working tree, and ./src is only read via `git archive`).
-# Usage: [BASELINE=<commit>] services/legacy-core/prepare-context.sh [OUT_DIR]   (default OUT: build-context/legacy-core)
-# BASELINE defaults to 59a07b5 (monolith 0.18.0); older: 0.14.1 b9bad56 only from the ui-theme-icon commit on;
-# pass BASELINE=1eab3b9 to rebuild the old 0.14.0 image. The resolved short sha goes into the image label.
+# Assemble the legacy-core build context (the whole application; used only by the retired migration profile).
+# Usage: services/legacy-core/prepare-context.sh [OUT_DIR]   (default: build-context/legacy-core)
 set -euo pipefail
-BASELINE="${BASELINE:-76def3f}"
-ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+source "$(dirname "$0")/../context-lib.sh"
 OUT="${1:-$ROOT/build-context/legacy-core}"
-git -C "$ROOT" cat-file -e "${BASELINE}^{commit}" || { echo "baseline $BASELINE not found" >&2; exit 1; }
-BASELINE="$(git -C "$ROOT" rev-parse --short=7 "${BASELINE}^{commit}")"
 rm -rf "$OUT"; mkdir -p "$OUT"
-git -C "$ROOT" archive "$BASELINE" pyproject.toml src tests config.example.json | tar -x -C "$OUT"
-sed "s/^ARG BASELINE=.*/ARG BASELINE=$BASELINE/" "$ROOT/services/legacy-core/Dockerfile" > "$OUT/Dockerfile"
-echo "$BASELINE" > "$OUT/BASELINE"
-echo "context ready: $OUT (baseline $(git -C "$ROOT" rev-parse --short "$BASELINE"))"
+si_copy "$OUT" pyproject.toml src tests config.example.json
+si_service "$OUT" legacy-core Dockerfile
+si_stamp "$OUT"
+echo "context ready: $OUT (legacy-core $VERSION, commit $COMMIT)"
