@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit).
+
 ## 1.2.4 (cycle 34)
 - Fix (cycle 34, `docs/design/cycle34-pq-sync-rootcause.md`): a short, weakly supported lag excursion that returns to the same lag (false 3-picture repeat + drop on 30p-doubled, fine-detail content) is pruned (`framealign._prune_weak_switches`, `EXCURSION_RATIO`). Alignment method string `framealign-v2.1`. Needs monolith baseline 0.22.4.
 

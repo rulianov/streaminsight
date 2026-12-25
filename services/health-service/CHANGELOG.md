@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit). `/api/health` gains `deployment` ("kubernetes") and `image`, as the monolith reports them since 0.21; vendored `diskusage.py` updated (filesystem label).
+
 ## 1.2.0
 - Cycle 24: media-cache cleaning (monolith 0.17.0 baseline). Chart 0.3.0.
 - `/api/cache`, `/api/cache/{plan,clean,pins,results,results/clean}`, `PUT /api/cache/settings`: the monolith's Admin > Maintenance

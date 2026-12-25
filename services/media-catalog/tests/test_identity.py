@@ -1,5 +1,5 @@
-"""Pins the reuse and the copies to the streamscope baseline the image installs (BASELINE in prepare-context.sh; the
-tests run against whatever streamscope is importable, i.e. the baseline in the image and ./src in a checkout).
+"""Pins the reuse and the copies to the streamscope code the image installs (the repository's src/; the
+tests run against whatever streamscope is importable).
 
 Two layers: (1) source digests: if an original ever changes, the reuse assumptions must be reviewed again; (2) behaviour: the
 copy raises the same errors as the real delete_capture, and the reused functions are the very same function objects.
@@ -24,7 +24,7 @@ from streamscope.uploads import Checksums, Target, TusUploads, check_space, fina
 from media_catalog.adapters import Catalog, validate_deletable
 
 A = app.ApiHandler
-# sha256 of inspect.getsource(...) in the baseline. A mismatch means the originals changed: re-check reuse and copy.
+# sha256 of inspect.getsource(...) of the shared code (src/). A mismatch means the originals changed: re-check reuse and copy.
 # cycle 27: Library and LibraryRoots re-pinned after reading the diff (TS recognised by content in the TS roots; pq/references and pq/outputs are TS roots).
 BASELINE_DIGESTS = {
     "ApiHandler._upload": ("f4cdf44095ff870a82f48068d171649999774a7f86b7000ee8cc1a5b748a3f1d", A._upload),

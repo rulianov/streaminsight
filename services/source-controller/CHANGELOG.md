@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. No functional change.
+
 ## 1.2.0 (release 1.5)
 - Cycle 16a. A changed `streaminsight.io/restart-at` annotation replaces the pod like a spec change (make-before-break; break-before-make for the listener class) and the new pod is promoted only after a fresh `SOURCE_STATE` entry; `status.restartHandledAt` echoes the active pod's token. Includes the 1.1.0 `config.testInputs` bench option (default false). No change without the annotation.
 

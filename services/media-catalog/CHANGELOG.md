@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit).
+
 ## 1.5.0 (cycle 32 WP2)
 - Content decides for uploads (design docs/design/cycle32-upload-ux.md section 5, same rule as cycle 27 `tsdetect`). Creation: any plain file name is accepted; known non-media extensions (`.txt`, `.json`, `.csv`, ...) are refused with 400 "“x.txt” is not a video file". PATCH: when the first 2 KB (or the whole file when smaller, judged by extension then) have arrived, `streamscope.uploads.check_upload_head` decides: target `uploads` must be an MPEG transport stream (whatever the extension), the `pq-*` targets keep video extensions unchecked and need a transport stream for any other name. Otherwise 415 `{error}` + `Connection: close`, the upload is failed and the part file deleted.
 - `OPTIONS /v1/uploads` adds `X-SI-Content-Check: ts-head` (additive; `X-SI-Targets`, `Tus-Max-Size`, 413, 507, 409 unchanged). No schema change.

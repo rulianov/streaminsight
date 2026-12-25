@@ -19,7 +19,7 @@ from streamscope.monitor import MonitorManager
 from media_batch import adapters
 from media_batch.adapters import audio_key, media_key
 
-# sha256 of inspect.getsource(...) in the baseline (BASELINE in prepare-context.sh). A mismatch means the originals changed: re-check the copies.
+# sha256 of inspect.getsource(...) of the shared code (src/). A mismatch means the originals changed: re-check the copies.
 # Cycle 24 re-review: MediaJobs.request (miss-safe cached read, cache_job run_job parameter; identity derivation unchanged),
 # MediaJobs.status (read, not check-then-read), MonitorManager.audio_levels (miss-safe read, atomic write, provenance; key unchanged).
 BASELINE_DIGESTS = {

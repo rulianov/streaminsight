@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit).
+
 ## 1.4.0 (cycle 30, multi-stream capture)
 - Baseline monolith 0.21.0 (`1ba9971`). New verbs `group_start`, `group_stop`, `group_buffer` (also `{discard}`), `group_arm`, `group_disarm` (the unmodified `MonitorManager.group_member_*`), each reply with `probe_time` for the gateway's clock-offset estimate.
 - Core NATS group subjects `si.v1.capture.group.<gid>.{stop,disarm,fired,ended,alive}`: scatter-gather stop/disarm, trigger fire fan-out, `stop_all`/`continue` cascade, 20 s sibling liveness, follower disarm, receiver-restart detection (`groups.py`).

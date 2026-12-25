@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit).
+
 ## 1.2.0 (release 1.5)
 - Cycle 16a. Primary mode sets `streaminsight.io/record=probe` on new CRs (`config.primaryRecord`, env `REG_PRIMARY_RECORD`, default `probe`, empty = none); `DELETE /api/database` with `reset_counters` now works for probe sources through the `streaminsight.io/restart-at` annotation (504 with a clear message if the controller does not answer within `config.restartTimeoutSeconds`, default 90). CRD status gains `restartHandledAt`. Mirror mode is byte-identical to 1.1.0. Rebuilt on baseline 59a07b5 (monolith 0.18.0).
 

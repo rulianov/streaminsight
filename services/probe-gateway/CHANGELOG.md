@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit).
+
 ## 1.4.1 (cycle 30 post-test fix)
 - D1: group trigger arm returns the flat trigger state plus `group` (the probe nests it under `trigger`); the UI toast no longer shows NaN.
 

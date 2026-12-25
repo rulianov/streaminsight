@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: media-catalog
-  version: 1.0.0
+  version: 2.0.0
   description: |
     The media library. `/api/*` paths keep the monolith's behaviour exactly (they are what the UI calls); `/v1/*` is the additive
     contract for other services (plan 4.4: additive-only). Resumable uploads follow tus 1.0.0 (core, creation, expiration,
