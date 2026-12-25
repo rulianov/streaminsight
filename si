@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# StreamInsight: one command for tests, image builds and the product version. Run from anywhere in the repository.
+#
+#   ./si setup                      create .venv with everything the tests need
+#   ./si test [target...]           run tests; targets: all (default), shared, or service names (web-ui has no tests)
+#   ./si list                       the images of the product
+#   ./si context <name...>|all      write build-context/<name>/ from the working tree (no Docker needed)
+#   ./si build [--push] <name...>|all
+#                                   context + `docker build` (linux/amd64), tag ${SI_REGISTRY}<name>:${SI_TAG}
+#   ./si version [X.Y.Z]            print or set the product version (all images and charts) and write its release manifest
+#
+# Settings: SI_PYTHON (default: .venv/bin/python, else python3), SI_TEST_DB_URL (a throwaway PostgreSQL; without it the
+# database tests are skipped), SI_REGISTRY (default docker.io/rulianov/streaminsight-), SI_TAG (default: the VERSION file).
+set -euo pipefail
+cd "$(dirname "$0")"
+VERSION="$(tr -d '[:space:]' < VERSION)"
+SI_REGISTRY="${SI_REGISTRY:-docker.io/rulianov/streaminsight-}"
+SI_TAG="${SI_TAG:-$VERSION}"
+# Pinned inputs of the Docker (single container) image. si-media-base is also the base of the service images.
+MEDIA_BASE="docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f"
+FFMPEG_IMAGE="${FFMPEG_IMAGE:-docker.io/rulianov/streaminsight-ffmpeg-static@sha256:534ce19c529a511ccfbab19e4e587879c8c7a8a7062549b209d8dd6c1449ba9b}"
+
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 2; }
+# The image list is the release manifest (TAG_<name>) plus the single-container image.
+images() { sed -n 's/^TAG_\([a-z0-9_]*\)=.*/\1/p' "deploy/release/release-$VERSION.env" | tr _ -; echo streamscope; }
+
+python_bin() {
+  if [[ -n "${SI_PYTHON:-}" ]]; then echo "$SI_PYTHON"; elif [[ -x .venv/bin/python ]]; then echo "$PWD/.venv/bin/python"; else echo python3; fi
+}
+
+cmd_setup() {
+  [[ -x .venv/bin/python ]] || "${SI_PYTHON:-python3}" -m venv .venv
+  local reqs=() f
+  for f in services/*/constraints.txt; do reqs+=(-r "$f"); done
+  .venv/bin/pip install "${reqs[@]}"
+  .venv/bin/pip install -e '.[ingest,upload-servers]' pyyaml
+}
+
+FAILED=()
+run_tests() { # run_tests <label> <dir> <pythonpath> <args...>
+  local label="$1" dir="$2" path="$3"; shift 3
+  echo "== test $label"
+  (cd "$dir" && PYTHONPATH="$path" "$PY" "$@") || FAILED+=("$label")
+}
+
+test_shared() {
+  run_tests "shared" . src -m unittest discover -s tests -p 'test_*.py'          # tests/ and its packages (tests/cycleN with __init__.py)
+  run_tests "shared (image self-test)" tests ../src ../packaging/docker/selftest.py
+  local d
+  for d in 10 13 14-fix 21 26 27 28 29; do                      # tests/cycleN folders that are not packages but run on their own
+    run_tests "tests/cycle$d" . src -m unittest discover -s "tests/cycle$d" -p 'test_*.py'
+  done
+}
+
+cmd_test() {
+  PY="$(python_bin)"
+  export PYTHONDONTWRITEBYTECODE=1
+  if [[ -n "${SI_TEST_DB_URL:-}" ]]; then
+    local v
+    for v in AL CAT HS MB MI MS NT PQ RP SC TA; do export "${v}_TEST_DB_URL=$SI_TEST_DB_URL"; done
+  fi
+  (($#)) || set -- all
+  local t s
+  for t in "$@"; do
+    case "$t" in
+      all) test_shared; for s in services/*/; do s="${s%/}"; [[ -d "$s/tests" ]] && run_tests "${s#services/}" "$s" src:../../src -m unittest discover -s tests -t .; done;;
+      shared) test_shared;;
+      *) [[ -d "services/$t/tests" ]] || { echo "no tests for '$t'" >&2; exit 2; }
+         run_tests "$t" "services/$t" src:../../src -m unittest discover -s tests -t .;;
+    esac
+  done
+  if ((${#FAILED[@]})); then echo "FAILED: ${FAILED[*]}" >&2; exit 1; fi
+  echo "all tests passed"
+}
+
+# context_of <image name>: (re)create the build context, print its folder on stdout
+context_of() {
+  case "$1" in
+    streamscope) packaging/docker/prepare-context.sh >&2 || return 1; echo build-context/streamscope;;
+    media-ingest-sftp|media-ingest-smb) services/media-ingest/prepare-context.sh >&2 || return 1; echo "build-context/$1";;
+    *) [[ -x "services/$1/prepare-context.sh" ]] || { echo "unknown image '$1' (see ./si list)" >&2; return 2; }
+       "services/$1/prepare-context.sh" >&2 || return 1; echo "build-context/$1";;
+  esac
+}
+
+cmd_context() {
+  (($#)) || usage
+  [[ "$1" == all ]] && { local all; all="$(images)"; set -- $all; }
+  local n
+  for n in "$@"; do context_of "$n" >/dev/null; done
+}
+
+cmd_build() {
+  local push=0
+  [[ "${1:-}" == --push ]] && { push=1; shift; }
+  (($#)) || usage
+  command -v docker >/dev/null || { echo "docker is needed for ./si build. Without it: ./si context <name>, then deploy/kaniko/build.sh" >&2; exit 2; }
+  [[ "$1" == all ]] && { local all; all="$(images)"; set -- $all; }
+  local n ctx ref args
+  for n in "$@"; do
+    ctx="$(context_of "$n")"
+    ref="${SI_REGISTRY}${n}:${SI_TAG}"
+    args=(--platform linux/amd64 -t "$ref")
+    if [[ "$n" == streamscope ]]; then
+      args+=(--build-arg "BASE_IMAGE=$MEDIA_BASE" --build-arg "FFMPEG_IMAGE=$FFMPEG_IMAGE" --build-arg "FFMPEG_MTIME=${FFMPEG_MTIME:-}"
+             --build-arg "VERSION=$VERSION" --build-arg "COMMIT=$(cat "$ctx/COMMIT")" --build-arg "BASE_DIGEST=${MEDIA_BASE##*@}")
+    fi
+    echo "== build $ref"
+    docker build "${args[@]}" "$ctx"
+    if ((push)); then docker push "$ref"; fi
+  done
+}
+
+cmd_version() {
+  (($#)) || { echo "$VERSION"; return; }
+  python3 -I - "$1" "$VERSION" <<'PY'
+import pathlib, re, sys
+new, old = sys.argv[1], sys.argv[2]
+if not re.fullmatch(r"\d+\.\d+\.\d+", new):
+    sys.exit("version must be X.Y.Z")
+root = pathlib.Path(".")
+
+def sub(path, pattern, repl):
+    text = path.read_text()
+    out = re.sub(pattern, repl, text, flags=re.M)
+    if out != text:
+        path.write_text(out)
+
+(root / "VERSION").write_text(new + "\n")
+for p in root.glob("services/*/VERSION"):
+    p.write_text(new + "\n")
+for p in [root / "pyproject.toml", *root.glob("services/*/pyproject.toml")]:
+    sub(p, r'^version = "[^"]*"', f'version = "{new}"')
+for p in [root / "src/streamscope/__init__.py", *root.glob("services/*/src/*/__init__.py")]:
+    sub(p, r'^__version__ = "[^"]*"', f'__version__ = "{new}"')
+for p in root.glob("deploy/*/Chart.yaml"):
+    sub(p, r"^version: .*$", f"version: {new}")
+    sub(p, r"^appVersion: .*$", f'appVersion: "{new}"')
+for p in root.glob("services/*/api/openapi.yaml"):
+    sub(p, r"^(info:\n(?:  .*\n)*?  version:) .*$", rf"\g<1> {new}")
+manifest = root / f"deploy/release/release-{new}.env"
+if not manifest.exists():
+    text = (root / f"deploy/release/release-{old}.env").read_text()
+    text = text.replace(f"release {old}", f"release {new}").replace(f"release-{old}.env", f"release-{new}.env")
+    text = re.sub(r"^(APP_VERSION|TAG_\w+)=.*$", rf"\g<1>={new}", text, flags=re.M)
+    manifest.write_text(text)
+print(f"product version {old} -> {new}; manifest {manifest}")
+PY
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  setup) cmd_setup;;
+  test) cmd_test "$@";;
+  list) images;;
+  context) cmd_context "$@";;
+  build) cmd_build "$@";;
+  version) cmd_version "$@";;
+  *) usage;;
+esac

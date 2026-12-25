@@ -19,7 +19,8 @@
 #                                              probes record (record=probe), media-ingest and report-service included.
 #                                              strangler (release 1.4, migration only): legacy-core + 5 bridges, routes OFF. Its legacy-core and
 #                                              legacy-bridge images are NOT public: set SI_REGISTRY to a registry that has them.
-#   MANIFEST=deploy/release/release-1.5.env    tags of the release (strangler: deploy/release/release-1.4.env)
+#   MANIFEST=deploy/release/release-1.5.env    tags of the release (strangler: deploy/release/release-1.4.env). Product version 2.x: release-<version>.env;
+#                                              name releases after `upgrade` to move single services, `helm rollback <release>` to go back
 #   SI_REGISTRY=<prefix>                       where the images are. A prefix ending in "-" or "/" is joined directly to the image name, else with "/".
 #                                              Default: REG_DEFAULT of the manifest (release 1.5: docker.io/rulianov/streaminsight-). REG= is accepted too.
 #   SITE_DIR=<dir>                             site values files (-f). Default: ./site if it exists (git-ignored copy), else deploy/site (placeholders).
