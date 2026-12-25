@@ -78,6 +78,7 @@ class LiveAndV1(unittest.TestCase):
         r_manager = cls.pair.ref_httpd.RequestHandlerClass.manager
         r_manager.streams = lambda: [{"id": i, "enabled": True, "status": "running", **({"pid_names": NAMES} if i in cls.workers.items else {})}
                                      for i in ("A", "B", "SRT1")] + [{"id": "OFF", "enabled": False}]
+        r_manager.status = lambda lite=False: {"streams": r_manager.streams()}     # the service reads live inputs from GET /api/status
         r_manager.store.retention_days = 30
         cfg = Config.from_env({"MS_DB_URL": "x", "MS_LEGACY_URL": cls.pair.ref, "MS_PROBE_URL": "", "MS_STATUS_CACHE_S": "0"})
         cls.p_ctx = make_context(cfg, cls.store)

@@ -173,7 +173,7 @@ class ReportRollupParity(unittest.TestCase):
     def test_read_api_adds_the_live_tail(self):
         start, end = self.end - 4 * 3600, self.now
         out = reports.report_data(self.store, ["sports1", "tsn", "hallmark", "nope"], start, end, now=self.now)
-        self.assertEqual(out["sources"], ["sports1", "hallmark", "tsn"])
+        self.assertEqual(out["sources"], ["hallmark", "sports1", "tsn"])          # sorted by name
         cursor = (self.now - 90) // 900 * 900
         self.assertEqual(out["coverage"]["tail_from"], cursor)
         for sid, ivs in out["intervals"].items():
@@ -201,7 +201,7 @@ class ReportRollupParity(unittest.TestCase):
             self.assertEqual(req(base, f"/v1/reports/data?{q}&step=3600")[0], 400)
             self.assertEqual(req(base, "/v1/reports/data?from=10&to=5")[0], 400)
             self.assertEqual(req(base, f"/v1/reports/data?from=0&to={500 * 86400}")[0], 400)
-            self.assertEqual(json.loads(req(base, "/v1/reports/sources")[2])["sources"], ["sports1", "hallmark", "tsn"])
+            self.assertEqual(json.loads(req(base, "/v1/reports/sources")[2])["sources"], ["hallmark", "sports1", "tsn"])
             status, _, body = req(base, "/v1/reports/status")
             self.assertEqual(status, 200)
             self.assertTrue(json.loads(body)["backfill"]["done"])

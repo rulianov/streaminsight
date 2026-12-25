@@ -327,10 +327,11 @@ class Matrix(ParityCase):
                     status, body = self.same(path, method, body={})
                     self.assertEqual((status, body), (404, b'{"error":"not found"}'))
 
-    def test_other_methods_are_501(self):
+    def test_other_methods_are_refused_like_legacy(self):
+        # ApiHandler has do_PUT / do_PATCH / do_OPTIONS for other features; for this path they answer 404, on both sides
         for method in ("PUT", "PATCH", "OPTIONS"):
             (ls, _, _), (ps, _, _) = self.both(method, "/api/scte35")
-            self.assertEqual((ps, ls), (501, 501))
+            self.assertEqual((ps, ls), (404, 404))
 
     # ------------------------------------------------------------------ cycle 23 W3: summary rows, one event, incremental since, gzip
     def test_summary_fields(self):
