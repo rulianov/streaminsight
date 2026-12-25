@@ -55,3 +55,9 @@
     and run them in order. A cycle is done only when its cluster tester reports pass.
   - Platform changes (namespaces, CNPG roles, storage, node settings) are made serially
     in the main session; if one changes a convention, re-check cycles already in flight.
+
+## Asking the user
+- Every question must be clear on its own, without reading earlier messages or tool output. Say in plain words
+  (1) what you found or what led to the question, (2) what each option does, naming the files, services or
+  environments it touches, (3) what you recommend and why, and (4) what happens if nothing is decided.
+  Explain or avoid project shorthand (cycle numbers, internal service names, abbreviations).

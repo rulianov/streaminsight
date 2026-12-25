@@ -2656,7 +2656,19 @@ input.narrow {
   width: auto;
   margin: 0;
 }
+/* A long label must shorten, never squeeze its checkbox away (flex items shrink by default). */
+input[type='checkbox'],
+input[type='radio'] {
+  flex: none;
+}
+.picker-item .input-tag {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .picker-panel .count {
+  flex: none;
   margin-left: auto;
   color: var(--muted);
 }

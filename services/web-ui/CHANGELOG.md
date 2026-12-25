@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.11.1
+- Input filter lists (Alarms and others): a long input name no longer squeezes its checkbox out of view; the name is shortened with an ellipsis (full name in the tooltip). Ships the monolith 0.24.2 static UI.
+
 ## 1.11.0 (cycle 36)
 - Analysis Graphs tab: "Bitrate by component" (by kind stacked, by PID with log scale, by program for MPTS) with a Min/Avg/Max summary table; PID tab: Min/Avg/Max bitrate columns and a TS total row. Older analyses show "—" and a re-analyze hint. Ships the monolith 0.24.0 static UI.
 

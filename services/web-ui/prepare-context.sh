@@ -6,7 +6,7 @@
 # that contains the UI you want to release (1.1.0 needs the theme/icon commit, 1.2.0 the email form commit d4a0425; the old 1eab3b9 baseline has none of it).
 # The resolved short sha is written into the build copy of the Dockerfile (ARG BASELINE) and the image label.
 set -euo pipefail
-BASELINE="${BASELINE:-6690979}"
+BASELINE="${BASELINE:-741a763}"
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 OUT="${1:-$ROOT/build-context/web-ui}"
 git -C "$ROOT" cat-file -e "${BASELINE}^{commit}" || { echo "baseline $BASELINE not found" >&2; exit 1; }
