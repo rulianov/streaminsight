@@ -307,7 +307,6 @@ cmd_backup() {
     for sub in captures pq uploads; do if ((DRY)) || [[ -d "$data/$sub" ]]; then run rsync -a "$data/$sub" "$dest/media/"; fi; done
   fi
   run chmod -R go-rwx "$dest"
-  BACKUP_DIR="$dest"
 }
 cmd_restore() {
   local b="${1:?backup dir}"; [[ -d "$b" ]] || die "backup dir not found: $b"
