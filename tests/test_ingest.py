@@ -44,7 +44,7 @@ class GuardTests(unittest.TestCase):
                     self.guard(ip, allowed=["0.0.0.0/0", "::/0"]).resolve("h", 22)
 
     def test_allowed_networks(self):
-        self.assertEqual(self.guard("192.0.2.7").resolve("h", 22), "192.0.2.7")
+        self.assertEqual(self.guard("192.168.2.7").resolve("h", 22), "192.168.2.7")
         self.assertEqual(self.guard("::ffff:10.1.2.3").resolve("h", 22), "10.1.2.3")
         self.assertEqual(self.guard("fd00::5").resolve("h", 22), "fd00::5")
         with self.assertRaisesRegex(SourceError, "outside the networks"):

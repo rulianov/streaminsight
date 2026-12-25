@@ -203,6 +203,7 @@ class Styles(unittest.TestCase):
         self.assertEqual(len(literals), 2, literals)
 
 
+@unittest.skipUnless(SHOTS.is_dir(), "screenshots are not part of the public repository")
 class Shots(unittest.TestCase):
     EXPECTED = ["01-empty", "02-library", "03-sets-running", "04-results-per-picture", "05-results-rate-quality",
                 "06-results-distribution", "07-new-comparison", "08-set-failed-row", "09-report-dialog",

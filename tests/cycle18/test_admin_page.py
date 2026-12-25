@@ -302,6 +302,7 @@ class Docs(unittest.TestCase):
         self.assertIn("Admin", doc)
 
 
+@unittest.skipUnless(SHOTS.is_dir(), "screenshots are not part of the public repository")
 class Screenshots(unittest.TestCase):
     def test_shots_are_committed(self):
         names = {p.name for p in SHOTS.glob("*.jpg")}

@@ -147,6 +147,7 @@ class Guide(unittest.TestCase):
         self.assertEqual(re.findall(r"<h2>(\d+)\.", GUIDE), [str(n) for n in range(1, 13)])
 
 
+@unittest.skipUnless(SHOTS.is_dir(), "screenshots are not part of the public repository")
 class Screenshots(unittest.TestCase):
     def test_light_and_dark_shots_of_the_form_cards_and_the_email_are_committed(self):
         names = {p.name for p in SHOTS.glob("*.jpg")}

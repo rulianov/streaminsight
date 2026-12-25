@@ -173,6 +173,7 @@ class Helpers(unittest.TestCase):
         self.assertEqual(node("(TZ.server = 'America/New_York', displayZone())", "server"), "America/New_York")
 
 
+@unittest.skipUnless((Path(__file__).resolve().parent / "shots").is_dir(), "screenshots are not part of the public repository")
 class Screenshots(unittest.TestCase):
     """Real monolith (tests/cycle23/ui/run_local.py, server TZ America/New_York, browser America/Los_Angeles), 1440x900."""
 
