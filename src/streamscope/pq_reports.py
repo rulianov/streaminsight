@@ -370,6 +370,8 @@ class PqReports:
                 os.killpg(self.process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            except PermissionError:  # macOS answers this while the group is exiting
+                self.process.kill()
 
     def stop(self) -> None:
         self.stopping.set()
