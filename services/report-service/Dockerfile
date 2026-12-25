@@ -1,5 +1,5 @@
-# report-service: API + scheduler image. Installs the UNMODIFIED streamscope package from the git baseline commit (prepare-context.sh puts it
-# in baseline/; it must contain streamscope.reporting, i.e. main c3edee3 or later: TBD-main) and the thin report_service package on top.
+# report-service: API + scheduler image. Installs the UNMODIFIED streamscope package from the repository's src/ (prepare-context.sh puts it
+# in baseline/) and the thin report_service package on top.
 # Same base image digest as pq-service (already on the node).
 ARG BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
 FROM ${BASE_IMAGE}
@@ -22,7 +22,7 @@ RUN pip install --no-cache-dir -c constraints.txt . \
 USER 10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM
-LABEL org.opencontainers.image.title="report-service" streaminsight.baseline="d8d1c6d"
+LABEL org.opencontainers.image.title="report-service"
 ENV XDG_CACHE_HOME=/tmp
 ENTRYPOINT ["python", "-m", "report_service"]
 CMD ["api"]

@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit). The shared code moves from 0.16.0.
+
 ## 1.1.0 (release 1.2, 2026-11-22)
 - `GET /v1/scte35/counts?sources=&from=&to=`: live SCTE-35 events per source, 15-minute bucket and command. New table `scte35_counts_15m`
   (schema step 2, expand only), snapshotted hourly before the prune (SC_COUNTS_RETENTION_DAYS 400).

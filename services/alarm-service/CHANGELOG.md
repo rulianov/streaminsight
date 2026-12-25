@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit). The shared code moves from 0.16.0.
+
 ## 1.2.0 (release 1.2, 2026-11-22)
 - `GET /v1/alarms/counts?sources=&from=&to=[&reasons=1]`: alarm counts per source, 15-minute bucket, code and priority (the monolith report
   rollup's GROUP BY), plus the input-state alarms report-service needs for outage reasons. New table `alarm_counts_15m` (schema step 2, expand

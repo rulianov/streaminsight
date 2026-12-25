@@ -1,27 +1,20 @@
 #!/usr/bin/env bash
-# Assemble the Kaniko build contexts of media-ingest and its two upload-server images. The streamscope package comes from
-# the git baseline commit (never from the working tree; ./src is only read via `git archive`).
-# BASELINE must be the cycle 20 merge commit (it has streamscope/ingest.py, upload_servers.py, ftpserver.py, inbox.py).
-#
-#   BASELINE=<sha> services/media-ingest/prepare-context.sh [OUT_DIR]     (default: build-context/media-ingest)
-#   deploy/kaniko/build.sh media-ingest      build-context/media-ingest      "$(cat services/media-ingest/VERSION)-$(git rev-parse --short=7 HEAD)"
-#   deploy/kaniko/build.sh media-ingest-sftp build-context/media-ingest-sftp 1.0.0-<sha7>
-#   deploy/kaniko/build.sh media-ingest-smb  build-context/media-ingest-smb  1.0.0-<sha7>
+# Assemble the build contexts of media-ingest and its two upload-server images: the shared code (pyproject.toml, src) into
+# baseline/, and services/media-ingest.
+# Usage: services/media-ingest/prepare-context.sh [OUT_DIR]   (default: build-context/media-ingest; also writes OUT_DIR-sftp, OUT_DIR-smb)
+# Then:  deploy/kaniko/build.sh media-ingest      build-context/media-ingest      <tag>      (or: ./si build media-ingest)
+#        deploy/kaniko/build.sh media-ingest-sftp build-context/media-ingest-sftp <tag>
+#        deploy/kaniko/build.sh media-ingest-smb  build-context/media-ingest-smb  <tag>
 set -euo pipefail
-BASELINE="${BASELINE:-c6cd10f}"
-ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-SVC="$ROOT/services/media-ingest"
+source "$(dirname "$0")/../context-lib.sh"
 OUT="${1:-$ROOT/build-context/media-ingest}"
-git -C "$ROOT" cat-file -e "${BASELINE}^{commit}" || { echo "baseline $BASELINE not found" >&2; exit 1; }
-git -C "$ROOT" cat-file -e "${BASELINE}:src/streamscope/ingest.py" || { echo "baseline $BASELINE has no streamscope/ingest.py" >&2; exit 1; }
-rm -rf "$OUT"; mkdir -p "$OUT/baseline"
-git -C "$ROOT" archive "$BASELINE" pyproject.toml src | tar -x -C "$OUT/baseline"
-cp "$SVC/Dockerfile" "$SVC/pyproject.toml" "$SVC/VERSION" "$SVC/constraints.txt" "$OUT/"
-cp -R "$SVC/src" "$SVC/tests" "$OUT/"
-find "$OUT" -name __pycache__ -type d -prune -exec rm -rf {} +
-echo "$BASELINE" > "$OUT/BASELINE_COMMIT"
+rm -rf "$OUT"; mkdir -p "$OUT"
+si_shared "$OUT"
+si_service "$OUT" media-ingest Dockerfile pyproject.toml constraints.txt src tests
+si_stamp "$OUT"
 for image in sftp smb; do
   rm -rf "$OUT-$image"; mkdir -p "$OUT-$image"
-  cp "$SVC/images/$image/"* "$OUT-$image/"
+  cp "$ROOT/services/media-ingest/images/$image/"* "$OUT-$image/"
+  si_stamp "$OUT-$image"
 done
-echo "contexts ready: $OUT, $OUT-sftp, $OUT-smb (baseline $(git -C "$ROOT" rev-parse --short "$BASELINE"), media-ingest $(cat "$SVC/VERSION"))"
+echo "contexts ready: $OUT, $OUT-sftp, $OUT-smb (media-ingest $VERSION, commit $COMMIT)"

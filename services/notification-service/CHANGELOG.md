@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit). The shared code moves from 0.16.0.
+
 ## 1.2.2 (chart 0.3.2)
 - Packaging only: the image ships `tools/` (the in-image vendoring test runs the generator) and `api/openapi.yaml` states the image version.
 

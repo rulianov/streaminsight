@@ -1,5 +1,8 @@
 # media-ingest changelog
 
+## 2.0.0
+- First release under the one product version. Built from the repository's current `src/` (no pinned commit). The shared code moves from 0.16.0.
+
 ## 1.0.0 (release 1.2, 2026-11-22), cycle 21 inbox fix
 
 - Inbox moves (auto pick-up and manual) go through `relocate.PqRelocator`, the cluster form of the monolith's

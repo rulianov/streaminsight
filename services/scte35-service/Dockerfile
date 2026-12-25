@@ -1,4 +1,4 @@
-# scte35-service: API + ingest image. Installs the UNMODIFIED streamscope package from the baseline commit 1eab3b9
+# scte35-service: API + ingest image. Installs the UNMODIFIED streamscope package from the repository's src/
 # (prepare-context.sh puts it in baseline/; ApiHandler is subclassed) and the thin scte35_service package on top.
 # Same base image digest as ts-analysis (already on the node).
 ARG BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
@@ -17,6 +17,6 @@ RUN pip install --no-cache-dir -c constraints.txt . \
 USER 10001
 EXPOSE 8080
 STOPSIGNAL SIGTERM
-LABEL org.opencontainers.image.title="scte35-service" streaminsight.baseline="d8d1c6d"
+LABEL org.opencontainers.image.title="scte35-service"
 ENTRYPOINT ["python", "-m", "scte35_service"]
 CMD ["api"]
