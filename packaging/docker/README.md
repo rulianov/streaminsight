@@ -13,7 +13,7 @@ container never becomes `healthy` and `install`/`upgrade` report a failed health
 
 | File | Purpose |
 |---|---|
-| `Dockerfile`, `constraints.txt`, `si-healthcheck`, `prepare-context.sh` | image `streaminsight/streamscope:<version>-<sha7>` (built by Kaniko, never locally) |
+| `Dockerfile`, `constraints.txt`, `si-healthcheck`, `prepare-context.sh` | image `streaminsight/streamscope:<version>-<sha7>` (`./si build streamscope`, or Kaniko in the cluster) |
 | `ffmpeg-static/` | scratch image with the same static FFmpeg build as the native install |
 | `kaniko/build.sh`, `kaniko/job.example.yaml` | build recipe (wrapper over `deploy/kaniko/build.sh`) and a reviewable rendered Job |
 | `compose.yaml`, `env.example` | run definition and its settings |

@@ -4,12 +4,13 @@
 #
 # Build context: produced by packaging/docker/prepare-context.sh (pyproject.toml src tests packaging/upload-servers
 # constraints.txt si-healthcheck selftest.py VERSION).
-# Required build args (no defaults on purpose; an unpinned base or FFmpeg would change PQ timing and the media cache key):
+# Build args (the first two have no defaults on purpose; an unpinned base or FFmpeg would change PQ timing and the media cache key):
 #   BASE_IMAGE   si-media-base pinned by digest, e.g. <ecr>/streaminsight/si-media-base@sha256:...
 #   FFMPEG_IMAGE scratch image holding the static ffmpeg/ffprobe (packaging/docker/ffmpeg-static), e.g.
 #                <ecr>/streaminsight/ffmpeg-static:9.0.2-39-20261030
 #   FFMPEG_MTIME mtime (epoch seconds) of /usr/local/bin/ffmpeg on the native install; media._decoder_revision() keys the
-#                decode cache on path, size and mtime, so the same value keeps the 11 GB cache valid after migration.
+#                decode cache on path, size and mtime, so the same value keeps an existing cache valid after migration.
+#                Optional: when empty, the files keep the mtime they have in FFMPEG_IMAGE (the same for every build from that image).
 ARG BASE_IMAGE
 ARG FFMPEG_IMAGE
 
@@ -33,10 +34,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # The same static FFmpeg build the native install runs (replaces the si-media-base build/symlinks), original mtime kept.
 RUN rm -f /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
 COPY --from=ffmpeg /ffmpeg /ffprobe /usr/local/bin/
-RUN test -n "${FFMPEG_MTIME}" || { echo "FFMPEG_MTIME build arg is required" >&2; exit 1; } \
- && chmod 0755 /usr/local/bin/ffmpeg /usr/local/bin/ffprobe \
+RUN chmod 0755 /usr/local/bin/ffmpeg /usr/local/bin/ffprobe \
  && test "$(stat -L -c %s /usr/local/bin/ffmpeg)" = "${FFMPEG_SIZE}" \
- && touch -d "@${FFMPEG_MTIME}" /usr/local/bin/ffmpeg /usr/local/bin/ffprobe \
+ && { [ -z "${FFMPEG_MTIME}" ] || touch -d "@${FFMPEG_MTIME}" /usr/local/bin/ffmpeg /usr/local/bin/ffprobe; } \
  && /usr/local/bin/ffmpeg -version | head -1 | grep -F "${FFMPEG_BUILD}"
 
 WORKDIR /opt/streamscope

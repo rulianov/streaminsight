@@ -5,9 +5,9 @@
 #
 #   packaging/docker/kaniko/build.sh ffmpeg-static <dir-with-ff.tar.xz+SHA256-copy-of-ffmpeg-static> [tag]
 #       default tag 9.0.2-39-20261030 -> <acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/ffmpeg-static:<tag>
-#   BASE_IMAGE=<si-media-base@sha256:...> FFMPEG_MTIME=<epoch> [FFMPEG_TAG=9.0.2-39-20261030] [COMMIT=HEAD] \
+#   BASE_IMAGE=<si-media-base@sha256:...> FFMPEG_MTIME=<epoch> [FFMPEG_TAG=9.0.2-39-20261030] [COMMIT=<commit>, default: working tree] \
 #       packaging/docker/kaniko/build.sh streamscope [context-out-dir]
-#       prepares the context (prepare-context.sh) and pushes streaminsight/streamscope:<version>-<sha7>
+#       prepares the context (prepare-context.sh) and pushes streaminsight/streamscope:<version>-<commit7>
 # DRY_RUN=1 renders the Job to stdout and pushes nothing. ACCOUNT_ID defaults to the aws profile's account.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +29,7 @@ case "$WHAT" in
     REG="${ACCOUNT_ID}.dkr.ecr.us-east-1.amazonaws.com"
     CTX="${1:-$ROOT/build-context/streamscope}"
     "$ROOT/packaging/docker/prepare-context.sh" "$CTX"
-    TAG="$(cat "$CTX/VERSION")"; SHA="${TAG##*-}"; VER="${TAG%-*}"
+    TAG="$(cat "$CTX/VERSION")"; SHA="$(cat "$CTX/COMMIT")"; VER="${TAG%%-*}"
     exec "$KANIKO" streamscope "$CTX" "$TAG" \
       --build-arg "BASE_IMAGE=$BASE_IMAGE" \
       --build-arg "FFMPEG_IMAGE=${REG}/streaminsight/ffmpeg-static:${FFMPEG_TAG}" \

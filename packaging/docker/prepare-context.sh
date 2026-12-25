@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# Assemble the Kaniko build context of the monolith image from a git commit (never from the working tree; ./src is only
-# read through `git archive`). Mirrors services/legacy-core/prepare-context.sh.
-# Usage: [COMMIT=HEAD] packaging/docker/prepare-context.sh [OUT_DIR]     (default OUT: build-context/streamscope)
-# Writes OUT/{pyproject.toml,src,tests,constraints.txt,si-healthcheck,Dockerfile} and OUT/VERSION = <pyproject version>-<sha7>,
-# the immutable image tag (same scheme as the microservice images).
+# Assemble the build context of the Docker (single container) image.
+# Usage: [COMMIT=<commit>] packaging/docker/prepare-context.sh [OUT_DIR]     (default OUT: build-context/streamscope)
+# Without COMMIT the files are taken from the WORKING TREE, like the service images (services/context-lib.sh); with COMMIT=<commit>
+# they are taken from that commit.
+# Writes OUT/{pyproject.toml,src,tests,packaging/upload-servers,constraints.txt,si-healthcheck,selftest.py,Dockerfile},
+# OUT/VERSION = <product version>-<commit7> (a unique tag for registries with immutable tags) and OUT/COMMIT.
 set -euo pipefail
-COMMIT="${COMMIT:-HEAD}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(git -C "$HERE" rev-parse --show-toplevel)"
+COMMIT_ARG="${COMMIT:-}"
+source "$HERE/../../services/context-lib.sh"
 OUT="${1:-$ROOT/build-context/streamscope}"
-git -C "$ROOT" cat-file -e "${COMMIT}^{commit}" || { echo "commit $COMMIT not found" >&2; exit 1; }
-SHA="$(git -C "$ROOT" rev-parse --short=7 "${COMMIT}^{commit}")"
-VER="$(git -C "$ROOT" show "${SHA}:pyproject.toml" | sed -n 's/^version *= *"\([^"]*\)".*/\1/p' | head -1)"
-[[ -n "$VER" ]] || { echo "cannot read version from pyproject.toml at $SHA" >&2; exit 1; }
 rm -rf "$OUT"; mkdir -p "$OUT"
-git -C "$ROOT" archive "$SHA" pyproject.toml src tests packaging/upload-servers | tar -x -C "$OUT"
+if [[ -n "$COMMIT_ARG" ]]; then
+  git -C "$ROOT" cat-file -e "${COMMIT_ARG}^{commit}" || { echo "commit $COMMIT_ARG not found" >&2; exit 1; }
+  COMMIT="$(git -C "$ROOT" rev-parse --short=12 "${COMMIT_ARG}^{commit}")"
+  VERSION="$(git -C "$ROOT" show "${COMMIT}:VERSION" | tr -d '[:space:]')"
+  git -C "$ROOT" archive "$COMMIT" pyproject.toml src tests packaging/upload-servers | tar -x -C "$OUT"
+else
+  si_copy "$OUT" pyproject.toml src tests packaging/upload-servers
+fi
 cp "$HERE/constraints.txt" "$HERE/si-healthcheck" "$HERE/selftest.py" "$HERE/Dockerfile" "$OUT/"
-echo "${VER}-${SHA}" > "$OUT/VERSION"
-echo "context ready: $OUT (tag ${VER}-${SHA})"
+SHORT="${COMMIT:0:7}"; [[ "$COMMIT" == *-dirty ]] && SHORT="$SHORT-dirty"
+echo "${VERSION}-${SHORT}" > "$OUT/VERSION"
+echo "$COMMIT" > "$OUT/COMMIT"
+echo "context ready: $OUT (version $VERSION, commit $COMMIT)"
