@@ -29,7 +29,7 @@ from .tsdetect import NOT_TS_MESSAGE as NON_TS_ANALYZE_MESSAGE, is_mpegts
 from .health import HealthSampler, StorageScanner, storage_spec
 from .notify import Notifier
 from .psi import SPLICE_COMMANDS
-from . import capturegroup
+from . import capturegroup, history
 from .receiver import ProcessWorker
 from .riststats import RIST_DEFAULT_BUFFER_MS, RistStats, parse_line as parse_rist_line
 from .srtstats import SrtStats
@@ -3082,6 +3082,13 @@ class MonitorManager:
         )
         result.update({"since": since, "until": until})
         return result
+
+    def bitrate_columns(self, stream_id: str, since: float, until: float, step: float | None = None) -> dict[str, Any]:
+        """`/bitrates?format=columns` (history.py). The receiver's 1 s memory serves the last hour, stored minutes the rest."""
+        worker = self.workers.get(stream_id)
+        live = (lambda seconds, _step: worker.bitrate_history(seconds)) if worker else None
+        return history.bitrate_columns(self.store, stream_id, since, until, step, live,
+                                       worker.pid_names() if worker else {}, time.time())
 
     def thumbnail(self, stream_id: str) -> tuple[dict[str, Any], bytes | None]:
         worker = self.workers.get(stream_id)

@@ -30,7 +30,7 @@ from .informer import Informer, SourceCache
 from .log import log
 from .metrics import Metrics
 from .natscmd import BusTimeout, BusUnavailable, NoResponders, Bus, Result
-from .proxy import Upstream, UpstreamUnavailable, relay
+from .proxy import FORWARDED_REQUEST_HEADERS, HISTORY_REQUEST_HEADERS, Upstream, UpstreamUnavailable, relay
 
 MAX_BODY = 1 << 20
 MAX_FORWARD_BODY = 4 << 20
@@ -139,10 +139,11 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             return self.rfile.read(length)
 
         # ------------------------------------------------------------------ proxying
-        def _proxy(self, upstream: Upstream, timeout: float, body: bytes | None = None) -> None:
+        def _proxy(self, upstream: Upstream, timeout: float, body: bytes | None = None,
+                   allowed: tuple[str, ...] = FORWARDED_REQUEST_HEADERS) -> None:
             self._upstream = upstream.label
             metrics.inc("gateway_proxied_total", upstream=upstream.label)
-            relay(self, upstream, self.path, body, timeout)
+            relay(self, upstream, self.path, body, timeout, allowed=allowed)
 
         def _unknown_input(self) -> None:
             self._json({"error": UNKNOWN_INPUT}, 400)
@@ -226,7 +227,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif path.startswith("/api/streams/") and path.endswith("/pidstats"):
                 self._pidstats(path.split("/")[3], query)
             elif path.startswith("/api/streams/") and path.endswith(HISTORY_SUFFIXES) and ctx.history is not None:
-                self._proxy(ctx.history, cfg.history_timeout_s)
+                self._proxy(ctx.history, cfg.history_timeout_s, allowed=HISTORY_REQUEST_HEADERS)
             elif ctx.legacy is None:
                 self._json({"error": NOT_FOUND}, 404)
             else:

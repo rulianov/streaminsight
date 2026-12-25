@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import media, pestable, psi_export, spreadsheets
+from . import history, media, pestable, psi_export, spreadsheets
 from .capturegroup import NoSuchGroup
 from .monitor import MonitorManager, clean_capture_meta, network_interfaces
 from .media_jobs import MediaJobs
@@ -231,6 +231,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "/api/alarms/list",
                 "/api/alarms/summary",
                 "/api/alarms/timeline",
+                "/api/alarms/spans",
             }:
                 self._json(self._alarm_report(path.rsplit("/", 1)[-1], query))
             elif path == "/api/alarms/facets":
@@ -322,6 +323,8 @@ class ApiHandler(BaseHTTPRequestHandler):
             elif path.startswith("/api/streams/") and path.endswith("/srt"):
                 since, until = history_window(query)
                 self._json(self.manager.srt_report(path.split("/")[3], since, until))
+            elif path.startswith("/api/streams/") and path.endswith(("/series", "/bitrates")) and query.get("format") == "columns":
+                self._history_columns(path, query)
             elif path.startswith("/api/streams/") and path.endswith("/series"):
                 since, until = history_window(query, 3600)
                 bucket = max(1, int((until - since) / 900))
@@ -888,6 +891,19 @@ class ApiHandler(BaseHTTPRequestHandler):
         return data
 
     # ------------------------------------------------------------ alarms
+    def _history_columns(self, path: str, query: dict[str, str]) -> None:
+        """`?format=columns` of /series and /bitrates (history.py); without it the old answers are served unchanged."""
+        series = path.endswith("/series")
+        since, until = history_window(query, 3600 if series else 600)
+        stream_id, step = path.split("/")[3], history.parse_step(query)
+        if not series:
+            self._json(self.manager.bitrate_columns(stream_id, since, until, step))
+            return
+        fields, step = history.parse_fields(query), history.step_for(self.manager.store, since, until, step)
+        t0, count = history.grid(since, until, step)
+        rows = self.manager.store.column_rows(stream_id, t0, t0 + count * step, step, fields)
+        self._json(history.series_columns(rows, since, until, step, fields))
+
     def _alarm_report(self, kind: str, query: dict[str, str]) -> Any:
         now = time.time()
         until = float(query["until"]) if query.get("until") else now
@@ -911,6 +927,9 @@ class ApiHandler(BaseHTTPRequestHandler):
             "priorities": [int(p) for p in split("priorities")],
         }
         store = self.manager.store
+        if kind == "spans":
+            step = history.choose_step(since, until, history.parse_step(query))
+            return history.spans_report(store.alarm_spans(filters), since, until, step)
         if kind == "list":
             return store.alarm_list(filters, min(int(query.get("limit", 2000)), 10000))
         if kind == "summary":

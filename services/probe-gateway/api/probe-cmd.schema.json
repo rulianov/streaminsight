@@ -26,7 +26,7 @@
       "record_stop": {"args": {}, "timeout_s": 70},
       "trigger_arm": {"args": {"spec": {"type": "object", "description": "the whole POST /api/capture/trigger body, including stream_id"}}, "timeout_s": 10},
       "trigger_disarm": {"args": {}, "timeout_s": 10, "result": "the value legacy puts under {\"trigger\": ...}"},
-      "bitrate_history": {"args": {"seconds": {"type": "integer"}}, "timeout_s": 10, "note": "internal /v1/probe only"},
+      "bitrate_history": {"args": {"seconds": {"type": "integer"}, "step": {"type": "integer", "description": "optional: reply with per-bucket partial aggregates (streamscope.history.condense_live) instead of samples"}}, "timeout_s": 10, "note": "internal /v1/probe only"},
       "srt_report": {"args": {}, "timeout_s": 10, "note": "internal /v1/probe only"},
       "clear_history": {"args": {}, "timeout_s": 10, "result": {"deleted": "object of per-table counts"}},
       "in_use": {"args": {"path": {"type": "string"}}, "timeout_s": 2},

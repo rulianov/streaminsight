@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from streamscope import history
 from streamscope.monitor import HISTORY_SECONDS, condense_pids
 
 
@@ -56,6 +57,15 @@ class HistoryManager:
         )
         result.update({"since": since, "until": until})
         return result
+
+    def bitrate_columns(self, stream_id: str, since: float, until: float, step: float | None = None) -> dict[str, Any]:
+        """Not copied: `?format=columns` is streamscope.history over this store. A probe condenses its history before replying."""
+        worker = self.workers.get(stream_id)
+        live = None
+        if worker:
+            live = getattr(worker, "bitrate_buckets", None) or (lambda seconds, _step: worker.bitrate_history(seconds))
+        return history.bitrate_columns(self.store, stream_id, since, until, step, live,
+                                       worker.pid_names() if worker else {}, time.time())
 
     def _worker(self, stream_id: str) -> ProcessWorker:
         worker = self.workers.get(stream_id)

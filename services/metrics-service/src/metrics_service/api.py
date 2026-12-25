@@ -246,6 +246,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif path.startswith("/api/streams/") and path.endswith("/srt"):
                 since, until = history_window(query)
                 self._json(self.manager.srt_report(path.split("/")[3], since, until))
+            elif path.startswith("/api/streams/") and path.endswith(("/series", "/bitrates")) and query.get("format") == "columns":
+                self._history_columns(path, query)          # the Timeline's format: the shared code of app.py
             elif path.startswith("/api/streams/") and path.endswith("/series"):
                 since, until = history_window(query, 3600)
                 bucket = max(1, int((until - since) / 900))

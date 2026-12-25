@@ -237,7 +237,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif path == "/metrics":
                 self._pool_gauges()
                 self._send(ctx.metrics.render().encode(), "text/plain; version=0.0.4")
-            elif path in ("/api/alarms/list", "/api/alarms/summary", "/api/alarms/timeline"):
+            elif path in ("/api/alarms/list", "/api/alarms/summary", "/api/alarms/timeline", "/api/alarms/spans"):
                 self._json(self._alarm_report(path.rsplit("/", 1)[-1], query))
             elif path == "/api/alarms/facets":
                 self._json(ctx.store.alarm_facets(float(query["since"]) if query.get("since") else None))

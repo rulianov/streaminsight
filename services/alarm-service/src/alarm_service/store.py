@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
 import psycopg
+from streamscope import history
 
 from .config import BLOCK
 
@@ -300,8 +301,11 @@ class PgStore:
     def alarm_summary(self, f: dict[str, Any]) -> list[dict[str, Any]]:
         where, values = self._where(f)
         sql = ("SELECT stream_id, code, pid, MIN(priority) AS priority, COUNT(*) AS count, MIN(ts) AS first_ts, MAX(ts) AS last_ts, "
-               "(SELECT message FROM alarms b WHERE b.stream_id=a.stream_id AND b.code=a.code AND b.pid IS NOT DISTINCT FROM a.pid "
-               "ORDER BY ts DESC, id DESC LIMIT 1) AS last_message "
+               # Two branches instead of `b.pid IS NOT DISTINCT FROM a.pid`, which no index can serve: each uses alarms_last_msg.
+               "CASE WHEN pid IS NULL THEN (SELECT message FROM alarms b WHERE b.stream_id=a.stream_id AND b.code=a.code AND b.pid IS NULL "
+               "ORDER BY b.pid, ts DESC, id DESC LIMIT 1) "
+               "ELSE (SELECT message FROM alarms b WHERE b.stream_id=a.stream_id AND b.code=a.code AND b.pid = a.pid "
+               "ORDER BY ts DESC, id DESC LIMIT 1) END AS last_message "
                f"FROM alarms a{where} GROUP BY stream_id, code, pid "
                "ORDER BY priority, count DESC, stream_id, code, pid NULLS FIRST")
         keys = ("stream_id", "code", "pid", "priority", "count", "first_ts", "last_ts", "last_message")
@@ -316,6 +320,15 @@ class PgStore:
             rows = conn.execute(sql, (f["since"], bucket, *values)).fetchall()
         return [{"t": f["since"] + row[0] * bucket, "stream_id": row[1], "code": row[2], "priority": row[3], "count": row[4]}
                 for row in rows]
+
+    def alarm_spans(self, f: dict[str, Any]) -> list[dict[str, Any]]:
+        """First and last event of every run of one input, type and PID (streamscope.history.SPAN_SQL, as the SQLite store)."""
+        since, until = history.spans_window(f["since"], f["until"])
+        where, values = self._where({**f, "since": since, "until": until})
+        keys = ("stream_id", "code", "pid", "priority", "first_ts", "last_ts", "count")
+        with self._conn() as conn:
+            rows = conn.execute(history.SPAN_SQL.format(where=where, gap=history.SPAN_GAP_S), values).fetchall()
+        return [dict(zip(keys, r)) for r in rows]
 
     def alarm_facets(self, since: float | None = None) -> dict[str, Any]:
         since = since or 0

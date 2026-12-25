@@ -10,6 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Iterator
 
+from . import history
 from .psi import scte35_brief, scte35_direction
 from .reporting import store as report_tables
 
@@ -228,6 +229,35 @@ class Store:
                 (bucket, bucket, stream_id, since, until if until is not None else time.time()),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def column_rows(self, stream_id: str, lo: float, hi: float, step: int, fields: list[str]) -> list[dict[str, Any]]:
+        """Timeline columns (history.py): per epoch-aligned bucket of [lo, hi) the statistics of the given metrics columns."""
+        columns = [f"{fn}({f}) AS \"{f}.{stat}\"" for f in fields if f in history.SERIES_FIELDS
+                   for fn, stat in (("AVG", "avg"), ("MIN", "min"), ("MAX", "max"), ("SUM", "sum"))]
+        with self._reading() as db:
+            rows = db.execute(
+                f"SELECT CAST(ts/? AS INTEGER)*? AS t, COUNT(*) AS n, {', '.join(columns)} "
+                "FROM metrics WHERE stream_id=? AND ts>=? AND ts<? GROUP BY CAST(ts/? AS INTEGER) ORDER BY t",
+                (step, step, stream_id, lo, hi, step),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def pid_columns(self, stream_id: str, lo: float, hi: float, step: int, listed: list[int] | None) -> list[dict[str, Any]]:
+        """Stored 1-minute PID averages per bucket: sum/min/max/count per PID and `total`, the minutes the bucket holds.
+        PIDs outside `listed` (from PSI) are added together as PID -1, minute by minute."""
+        key, values = "pid", []
+        if listed:
+            key, values = f"CASE WHEN pid IN ({','.join('?' * len(listed))}) THEN pid ELSE -1 END", list(listed)
+        source = (f"(SELECT ts, {key} AS pid, SUM(bitrate) AS bitrate FROM pid_metrics "
+                  "WHERE stream_id=? AND ts>=? AND ts<? GROUP BY ts, 2)")
+        args = [*values, stream_id, lo, hi]
+        with self._reading() as db:
+            totals = dict(db.execute(f"SELECT CAST(ts/? AS INTEGER)*? AS t, COUNT(DISTINCT ts) FROM {source} GROUP BY 1",
+                                     (step, step, *args)).fetchall())
+            rows = db.execute(
+                f"SELECT CAST(ts/? AS INTEGER)*? AS t, pid, SUM(bitrate) AS sum, MIN(bitrate) AS min, MAX(bitrate) AS max, "
+                f"COUNT(*) AS count FROM {source} GROUP BY 1, pid ORDER BY 1, pid", (step, step, *args)).fetchall()
+        return [{**dict(row), "total": totals[row["t"]]} for row in rows]
 
     ERROR_COUNTERS = ("cc_errors", "sync_errors")
 
@@ -919,6 +949,14 @@ class Store:
             }
             for row in rows
         ]
+
+    def alarm_spans(self, f: dict[str, Any]) -> list[dict[str, Any]]:
+        """First and last event of every run of one input, type and PID (history.SPAN_SQL)."""
+        since, until = history.spans_window(f["since"], f["until"])
+        where, values = self._alarm_where({**f, "since": since, "until": until})
+        with self._reading() as db:
+            rows = db.execute(history.SPAN_SQL.format(where=where, gap=history.SPAN_GAP_S), values).fetchall()
+        return [dict(row) for row in rows]
 
     def alarm_facets(self, since: float | None = None) -> dict[str, Any]:
         since = since or 0

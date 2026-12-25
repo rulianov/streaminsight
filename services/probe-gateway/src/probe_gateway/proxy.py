@@ -13,6 +13,8 @@ from urllib.parse import urlparse
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade",
               "date", "server"}
 FORWARDED_REQUEST_HEADERS = ("Content-Type", "Accept", "Range", "If-None-Match", "If-Modified-Since")
+# History answers are large JSON: the upstream compresses them when the browser accepts it (Content-Encoding is relayed as is).
+HISTORY_REQUEST_HEADERS = FORWARDED_REQUEST_HEADERS + ("Accept-Encoding",)
 CHUNK = 64 * 1024
 
 
@@ -50,10 +52,10 @@ def request_headers(handler_headers: Any, allowed: tuple[str, ...] = FORWARDED_R
 
 
 def relay(handler: Any, upstream: Upstream, target: str, body: bytes | None, timeout: float, extra: dict[str, str] | None = None,
-          write_header: Callable[[str, str], None] | None = None) -> int:
+          write_header: Callable[[str, str], None] | None = None, allowed: tuple[str, ...] = FORWARDED_REQUEST_HEADERS) -> int:
     """Send `target` to the upstream and write its answer to `handler`. Returns the status. Raises UpstreamUnavailable before
     anything was written (the caller turns that into a 502); a failure while streaming the body just ends the connection."""
-    conn, resp = upstream.open(handler.command, target, body, request_headers(handler.headers), timeout)
+    conn, resp = upstream.open(handler.command, target, body, request_headers(handler.headers, allowed), timeout)
     try:
         status = resp.status
         length = resp.getheader("Content-Length")

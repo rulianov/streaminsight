@@ -11,6 +11,8 @@ import json
 import time
 from typing import Any, Callable
 
+from streamscope import history
+
 from .bus import CommandReply
 from .log import log
 
@@ -141,7 +143,10 @@ class Commands:
         return ok(self.manager.disarm_trigger(self.source_id))
 
     def _bitrate_history(self, args: dict[str, Any]) -> CommandReply:
-        return ok(self.worker.bitrate_history(int(args.get("seconds", 900))))
+        live = self.worker.bitrate_history(int(args.get("seconds", 900)))
+        step = int(args.get("step") or 0)
+        # The Timeline asks for buckets: an hour of 1 s samples of many PIDs does not fit one NATS message.
+        return ok(history.condense_live(live, step) if step > 1 else live)
 
     def _srt_report(self, args: dict[str, Any]) -> CommandReply:
         return ok(self.worker.srt_report())

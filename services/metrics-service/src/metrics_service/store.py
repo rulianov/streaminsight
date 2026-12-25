@@ -19,6 +19,7 @@ from typing import Any, Iterator
 
 import psycopg
 from psycopg.rows import dict_row
+from streamscope import history
 
 from . import schema as S
 from .config import ORIGIN_LEGACY
@@ -465,6 +466,101 @@ class PgStore:
         if upper is not None:
             rows += self.read(lambda cur: cur.execute(sql, {**params, "since": upper}).fetchall())
         return rows
+
+    def column_rows(self, stream_id: str, lo: float, hi: float, step: int, fields: list[str]) -> list[dict[str, Any]]:
+        """Timeline columns (streamscope.history): per bucket of [lo, hi) the statistics of the given metrics columns, as the SQLite store.
+        For steps of whole minutes the complete minutes come from samples_1m (up to the roll-up watermark) and only the rest from 1 s rows,
+        so 7 and 30 days do not aggregate millions of rows. A statistic the roll-up does not keep (avg and min of a maximum) is None."""
+        key = self.source_key(stream_id)
+        fields = [f for f in fields if f in history.SERIES_FIELDS]
+        if key is None:
+            return []
+        split = lo
+        if step % 60 == 0:
+            row = self.read(lambda cur: cur.execute("SELECT value FROM meta WHERE key = 'rollup_watermark'").fetchone())
+            if row and row["value"] is not None:
+                split = max(lo, min(hi, float(row["value"])))
+        cells: dict[int, dict[str, Any]] = {}
+
+        def merge(t: int, n: int, field: str, total: Any, low: Any, high: Any, rolled: bool) -> None:
+            cell = cells.setdefault(t, {"n": 0, "f": {}})
+            old = cell["f"].get(field)
+            if old is None:
+                cell["f"][field] = [n, total, low, high, rolled]
+                return
+            old[0] += n
+            old[1] = total if old[1] is None else old[1] if total is None else old[1] + total
+            old[2] = low if old[2] is None else old[2] if low is None else min(old[2], low)
+            old[3] = high if old[3] is None else old[3] if high is None else max(old[3], high)
+            old[4] = old[4] or rolled
+
+        def select(cur: Any, rolled: bool, a: float, b: float) -> None:
+            tcol, table = ("minute", "samples_1m") if rolled else ("ts", "samples_1s")
+            cols = []
+            for i, f in enumerate(fields):
+                kind = history.SERIES_FIELDS[f]
+                if not rolled:
+                    cols += [f"count({f}) AS n{i}", f"sum({f}) AS s{i}", f"min({f}) AS lo{i}", f"max({f}) AS hi{i}"]
+                elif f == "bitrate_bps":
+                    cols += [f"sum(n) AS n{i}", f"sum(bitrate_sum) AS s{i}", f"min(bitrate_min) AS lo{i}", f"max(bitrate_max) AS hi{i}"]
+                elif kind == "avg":
+                    cols += [f"sum(pcr_drift_n) AS n{i}", f"sum(pcr_drift_sum) AS s{i}", f"NULL AS lo{i}", f"NULL AS hi{i}"]
+                elif kind == "max":
+                    cols += [f"0 AS n{i}", f"NULL AS s{i}", f"NULL AS lo{i}", f"max(max_{f}) AS hi{i}"]
+                else:
+                    cols += [f"0 AS n{i}", f"sum(sum_{f}) AS s{i}", f"NULL AS lo{i}", f"NULL AS hi{i}"]
+            count = "sum(n)" if rolled else "count(*)"
+            sql = (f"SELECT floor({tcol} / %(b)s::float8)::bigint * %(b)s::bigint AS t, {count} AS n, {', '.join(cols)} FROM {table} "
+                   f"WHERE source_key = %(k)s AND {tcol} >= %(lo)s AND {tcol} < %(hi)s GROUP BY 1")
+            for r in cur.execute(sql, {"b": step, "k": key, "lo": a, "hi": b}).fetchall():
+                t = int(r["t"])
+                for i, f in enumerate(fields):
+                    merge(t, int(r[f"n{i}"] or 0), f, r[f"s{i}"], r[f"lo{i}"], r[f"hi{i}"], rolled)
+                cells[t]["n"] += int(r["n"])
+
+        def run(cur: Any) -> None:
+            if split > lo:
+                select(cur, True, lo, split)
+            if hi > split:
+                select(cur, False, split, hi)
+        self.read(run)
+        if split > lo and cells:
+            self.tl.approx = True
+
+        out = []
+        for t in sorted(cells):
+            row: dict[str, Any] = {"t": t, "n": cells[t]["n"]}
+            for f, (n, total, low, high, rolled) in cells[t]["f"].items():
+                partial = rolled and history.SERIES_FIELDS[f] != "avg" and f != "bitrate_bps"
+                row[f"{f}.avg"] = float(total) / n if total is not None and n and not partial else None
+                row[f"{f}.min"] = None if partial else low
+                row[f"{f}.max"] = high
+                row[f"{f}.sum"] = total
+            out.append(row)
+        return out
+
+    def min_step(self, since: float) -> int:
+        """Below the raw floor only samples_1m is left: the Timeline asks for whole minutes there."""
+        return 60 if since < self.raw_floor() else 1
+
+    def pid_columns(self, stream_id: str, lo: float, hi: float, step: int, listed: list[int] | None) -> list[dict[str, Any]]:
+        """As the SQLite store: per bucket and PID sum/min/max/count of the stored 1-minute averages, and `total`, the minutes of the bucket."""
+        key = self.source_key(stream_id)
+        if key is None:
+            return []
+        pid = "CASE WHEN pid = ANY(%(listed)s) THEN pid ELSE -1 END" if listed else "pid"
+        source = (f"(SELECT ts, {pid} AS pid, sum(bitrate) AS bitrate FROM pid_1m WHERE source_key = %(k)s AND ts >= %(lo)s AND ts < %(hi)s "
+                  "GROUP BY ts, 2) AS minutes")
+        bucket = "floor(ts / %(b)s::float8)::bigint * %(b)s::bigint"
+        params = {"b": step, "k": key, "lo": lo, "hi": hi, "listed": listed}
+
+        def run(cur: Any) -> list[dict[str, Any]]:
+            totals = {r["t"]: r["total"] for r in cur.execute(f"SELECT {bucket} AS t, count(DISTINCT ts) AS total FROM {source} GROUP BY 1",
+                                                              params).fetchall()}
+            rows = cur.execute(f"SELECT {bucket} AS t, pid, sum(bitrate) AS sum, min(bitrate) AS min, max(bitrate) AS max, count(*) AS count "
+                               f"FROM {source} GROUP BY 1, pid ORDER BY 1, pid", params).fetchall()
+            return [{**r, "total": totals[r["t"]]} for r in rows]
+        return self.read(run)
 
     def pid_rows(self, stream_id: str, since: float, until: float | None = None, bucket: int = 60) -> list[dict[str, Any]]:
         key = self.source_key(stream_id)

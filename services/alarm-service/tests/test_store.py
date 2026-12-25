@@ -241,3 +241,24 @@ class StoreTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@needs_pg
+class TimelineTest(unittest.TestCase):
+    """Alarm spans (streamscope.history) and the two-branch last message of the summary."""
+
+    def setUp(self):
+        self.s = make_store()
+
+    def tearDown(self):
+        self.s.drop()
+
+    def test_spans_split_at_25_seconds_and_keep_a_null_pid_apart(self):
+        events = [(10.0, 256), (20.0, 256), (45.0, 256), (71.0, 256), (81.0, 256), (12.0, None)]
+        self.s.apply_batch([op(i + 1, i + 1, ts, pid=pid, code="CC", message=f"m{i}") for i, (ts, pid) in enumerate(events)], 1)
+        rows = self.s.alarm_spans({"since": 0.0, "until": 100.0})
+        self.assertEqual([(r["pid"], r["first_ts"], r["last_ts"], r["count"]) for r in rows],
+                         [(256, 10.0, 45.0, 3), (256, 71.0, 81.0, 2), (None, 12.0, 12.0, 1)] if rows[0]["pid"] == 256 else
+                         [(None, 12.0, 12.0, 1), (256, 10.0, 45.0, 3), (256, 71.0, 81.0, 2)])
+        summary = {r["pid"]: r["last_message"] for r in self.s.alarm_summary({"since": 0.0, "until": 100.0})}
+        self.assertEqual(summary, {256: "m4", None: "m5"})

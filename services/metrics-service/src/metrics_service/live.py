@@ -102,6 +102,18 @@ class ProbeWorker:
             self.src.error("probe", "bitrate_history", exc)
             return empty_live(self.pid_names())
 
+    def bitrate_buckets(self, seconds: int, step: int) -> dict[str, Any]:
+        """As bitrate_history, but the probe condenses to `step` first (an older probe ignores it and sends samples).
+        A failed call gives no live data: the columns then come from the stored minutes."""
+        try:
+            status, body = self._call("bitrate_history", {"seconds": int(seconds), "step": int(step)})
+            if status != 200:
+                raise Unavailable(f"probe-gateway answered {status}")
+            return json.loads(body)
+        except (Unavailable, ValueError) as exc:
+            self.src.error("probe", "bitrate_history", exc)
+            return empty_live(self.pid_names())
+
     def pid_names(self) -> dict[int, str]:
         return _names(self.state.get("pid_names"))
 
