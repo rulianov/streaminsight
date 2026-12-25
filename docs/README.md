@@ -13,7 +13,7 @@
 ## Release history
 
 - [release-1.0.md](release-1.0.md): component manifests and release notes, releases 1.0 to 1.8 (tags, digests, what changed).
-- Manifests used by the installer: `../deploy/release/release-1.5.env` (tags of releases 1.5 to 1.8) and `release-1.4.env`.
+- Manifests used by the installer: `../deploy/release/release-1.5.env` (tags of releases 1.5 to 1.8, the installer default), `release-2.0.0.env` (product version 2.0.0) and `release-1.4.env`.
 
 ## Migration history
 
@@ -46,4 +46,4 @@ Cycle numbers refer to the migration plan.
 
 ## Note on commit ids
 
-This repository's history was rewritten before publication: site addresses, account ids, customer and stream names and e-mail addresses were replaced, and one test fixture (thumbnails of third-party footage) was dropped. Every commit id therefore differs from the one the released images were built from. The sha suffix in an image tag (for example `ts-analysis:1.5.0-5bad555`) names the commit in the original history; the same commit is `6690979` here. The `BASELINE` pins in `services/*/prepare-context.sh` point at the rewritten commits, so a rebuild from this repository differs from the released image only by those replacements. Image tags in `deploy/release/*.env` are unchanged.
+This repository's history was rewritten before publication: site addresses, account ids, customer and stream names and e-mail addresses were replaced, and one test fixture (thumbnails of third-party footage) was dropped. Every commit id therefore differs from the one the released images were built from. The sha suffix in an image tag (for example `ts-analysis:1.5.0-5bad555`) names the commit in the original history; the same commit is `6690979` here. From release 2.0.0 images are built from the current files and tagged with the product version alone; the commit is in the image label. Image tags in `deploy/release/*.env` are unchanged.

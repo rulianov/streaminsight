@@ -11,64 +11,78 @@ The Python package, command and data paths are called `streamscope`. Keep those 
 
 | Change | Edit | Reaches |
 |---|---|---|
-| Web page, button, filter | `src/streamscope/static/` | Docker; Kubernetes `web-ui` after its pin moves |
-| Analysis, inputs, reports | `src/streamscope/*.py` | Docker; Kubernetes services after their pins move |
+| Web page, button, filter | `src/streamscope/static/` | Docker and Kubernetes (`web-ui`) |
+| Analysis, inputs, reports | `src/streamscope/*.py` | Docker and every Kubernetes service that uses it |
 | API, storage or scaling of one service | `services/<name>/` | Kubernetes |
 | New API address | `src/streamscope/app.py`, the owning service, the route in `deploy/<name>/` | Both |
 | Kubernetes settings, charts | `deploy/<name>/`, `deploy/site/`, `deploy/si-release.sh` | Kubernetes |
 | Docker install | `packaging/docker/` | Docker |
 
-`services/*/src/**/*_vendored.py` are copies of shared code. If you change the original, update the copy; tests compare them.
-Database changes and messages between services must stay compatible with the previous version.
+Every image is built from the files as they are: an edit in `src/` is in the next build of the Docker image and of every service.
+So a change in `src/` can break a service: run all tests, not only the shared ones.
+
+`services/*/src/**/*_vendored.py` are copies of shared code. If you change the original, update the copy (`services/<name>/tools/vendor_*.py`); tests compare them.
+Some tests also pin a digest of a shared function that a service reuses or copies; when one fails, review the service code first, then update the digest.
+Kubernetes services are upgraded one at a time, so database changes and messages between services must stay compatible with the previous version.
+In an image the shared code is installed from `baseline/` (the folder name is historical; it is a copy of the current `src/`).
 
 ## Test
 
-From the repository root, Python 3.11 or newer:
+Python 3.11 or newer (the images use 3.12). From the repository root:
 
 ```bash
-python3 -m venv .venv && . .venv/bin/activate
-pip install -e '.[ingest,upload-servers]' pyyaml
-
-PYTHONPATH=src python -m unittest discover -s tests -p 'test_*.py'          # everything under tests/
-(cd tests && PYTHONPATH=../src python ../packaging/docker/selftest.py)      # core suite only (what the image build runs)
-PYTHONPATH=src python -m unittest discover -s tests/cycle31 -t .            # Docker packaging checks
-
-# one service (install its pinned dependencies first)
-pip install -r services/<name>/constraints.txt
-(cd services/<name> && PYTHONPATH=src:../../src python -m unittest discover -s tests -t .)
+./si setup                 # .venv with everything the tests need
+./si test                  # everything: shared code, then each service
+./si test shared           # src/ only
+./si test web-ui pq-service   # named services (web-ui has no tests of its own)
 ```
 
-`tests/` is not a package: do not add `-t .` to the first command. Folders are named `tests/cycleN` after the work item that added them.
-Some tests need `ffmpeg`, `helm` or PostgreSQL and are skipped or fail without them; compare with the result on an unchanged checkout.
+`./si test shared` needs the package installed (`./si setup` does that). Work-item folders `tests/cycle7`, `8`, `9`, `11` and `12` are old one-off
+acceptance tests that need other services on the path and assert values of their time; `./si test` does not run them.
 
-## Build and release today
+Database tests are skipped unless `SI_TEST_DB_URL` points at a throwaway PostgreSQL. Some tests need `ffmpeg` or `helm`, or Linux, and are skipped
+or fail without them; compare with the result on an unchanged checkout. GitHub runs the same commands on every push and pull request
+(`.github/workflows/tests.yml`).
 
-**Docker** builds from a commit (default `HEAD`), so a committed edit is included.
-
-**Kubernetes does not build from the current `src/`.** Most services copy `src/` from a pinned old commit, so editing `src/` changes nothing for them until you move the pin:
-
-1. Commit the change in `src/`. Note the commit: `git rev-parse --short=7 HEAD`.
-2. In `services/<name>/prepare-context.sh`, set `BASELINE="${BASELINE:-<that commit>}"` for every service that must get the change.
-3. Raise `services/<name>/VERSION`, run that service's tests against the new code, commit.
-4. `services/<name>/prepare-context.sh` writes `build-context/<name>/`.
-
-Moving a pin brings in every `src/` change since the old pin, not only yours. See what that is with `git log --oneline <old>..<new> -- src`.
-
-`legacy-bridge`, `node-agent`, `si-loadgen` and `source-controller` have no pin. A service's own code (`services/<name>/src`) is always taken from the working tree.
-
-**Images** are built with Kaniko inside a Kubernetes cluster and pushed to a private AWS ECR registry:
+## Build
 
 ```bash
-deploy/kaniko/build.sh <name> build-context/<name> <VERSION>-<sha7>   # needs a cluster, kubectl, an AWS profile
-packaging/docker/kaniko/build.sh streamscope                          # Docker image; see packaging/docker/README.md
+./si list                  # the images of the product
+./si build web-ui          # local image; needs Docker. `all` builds every image
+./si context web-ui        # only write build-context/web-ui (no Docker needed)
 ```
 
-There is no script or CI for publishing: copy each new image to `docker.io/rulianov/streaminsight-<name>:<tag>` (for example with `crane copy` or `skopeo copy --all`),
-then set `TAG_<name>` in `deploy/release/release-1.5.env` (or the default tag in `packaging/docker/si-docker.sh`).
-A fork can publish under its own name and install with `SI_REGISTRY=<registry>/<prefix>`.
-To build from the public base image, `services/*/Dockerfile` default to `docker.io/rulianov/streaminsight-si-media-base`.
+The owner can also build inside the Kubernetes cluster with Kaniko (needs a cluster, kubectl and an AWS profile):
 
-Image tags name commits of the original history; see "Note on commit ids" in `docs/README.md`.
+```bash
+./si context <name> && deploy/kaniko/build.sh <name> build-context/<name> <tag>
+packaging/docker/kaniko/build.sh streamscope          # Docker image; see packaging/docker/README.md
+```
+
+## Version and release
+
+There is one product version, in `VERSION`. Every image and chart carries it; the commit is recorded in the image label
+`org.opencontainers.image.revision` (with `-dirty` when built from uncommitted changes).
+
+```bash
+./si version 2.0.1         # writes the version everywhere and deploy/release/release-2.0.1.env
+./si test && git commit -am "Release 2.0.1"
+git tag v2.0.1 && git push origin main v2.0.1
+```
+
+Only a `vX.Y.Z` tag publishes: `.github/workflows/images.yml` tests, builds and pushes `docker.io/rulianov/streaminsight-<name>:<version>`
+(repository secrets `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`). A published tag is never overwritten.
+
+Install or upgrade Kubernetes from a release manifest; one service can be moved on its own:
+
+```bash
+MANIFEST=deploy/release/release-2.0.1.env deploy/si-release.sh upgrade web-ui     # no names: all services
+```
+
+Roll back with `helm rollback <release>` or an older manifest. A fork can publish under its own name (`SI_REGISTRY=<registry>/<prefix>`
+for `./si build --push`) and install with the same setting.
+
+The installers still default to release 1.5 (`deploy/si-release.sh`) and `0.24.2-9ea16c7` (`packaging/docker/si-docker.sh`).
 
 ## Safety rules
 

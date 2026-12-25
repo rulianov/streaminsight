@@ -5,6 +5,10 @@ migration of the `streamscope` monolith). The architecture, service list and ext
 in [`docs/migration-plan.md`](../docs/migration-plan.md); this file covers prerequisites and the
 deploy procedure only.
 
+> **Building?** Images are built from the current files under one product version: see [`AGENTS.md`](../AGENTS.md) (`./si build`, or
+> `./si context <name>` + `deploy/kaniko/build.sh`). Per-service sections below were written when each service was built from a pinned "baseline"
+> commit: their `BASELINE=<sha>` settings and per-service version numbers are history and no longer have any effect.
+>
 > **Installing?** Use [`docs/install-guide-k8s.md`](../docs/install-guide-k8s.md) (clean install, legacy-free profile, release 1.5):
 > prerequisites, site values (`deploy/platform/site.env`, `deploy/site/`), image access, install order and checks. For the monolith as a
 > Docker container see [`docs/install-guide-docker.md`](../docs/install-guide-docker.md). This file is the **per-service reference**: what each

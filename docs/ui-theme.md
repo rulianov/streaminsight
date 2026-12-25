@@ -68,7 +68,7 @@ Commit the outputs, then rebuild the images (they are static files, nothing is g
 
 ## Build instructions (main session)
 
-The images are built from a git commit, never from the working tree. Both `prepare-context.sh` scripts now take `BASELINE`
+(History; since release 2.0.0 images are built from the working tree and `BASELINE` no longer exists.) The images were built from a git commit, never from the working tree. Both `prepare-context.sh` scripts now take `BASELINE`
 (any commit-ish, default `HEAD`), resolve it to a 7-character sha, put it in the build copy of the Dockerfile (`ARG BASELINE`,
 label `streaminsight.baseline`) and in `BASELINE` inside the context. The old pin `1eab3b9` has none of this UI.
 

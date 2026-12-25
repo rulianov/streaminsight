@@ -30,7 +30,7 @@ Docker Hub limits anonymous pulls; on a larger cluster use a free login or a mir
 
 ## Change the code
 
-Start with [AGENTS.md](AGENTS.md): where to change what, how to test, how to release. Note that most Kubernetes services are built from a pinned commit, so a change in `src/` needs the pin moved.
+Start with [AGENTS.md](AGENTS.md): where to change what, how to test, how to release. Test with `./si test`, build with `./si build <name>`.
 
 All documents: [docs/README.md](docs/README.md).
 
