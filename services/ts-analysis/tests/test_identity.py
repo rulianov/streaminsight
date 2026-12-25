@@ -15,6 +15,8 @@ request accepts it; the list relays use it too); resolve_media accepts video fil
 resolve_media, as analyze_async does); do_GET/do_POST/do_DELETE changed only outside the analysis branches."""
 # cycle 27: resolve_media (TS by content in the pq roots) and do_DELETE (only the /api/capture branch gained the PQ in-use check; the analysis
 # branches the service copies are unchanged) re-pinned after reading the diff.
+# 2.1.0: do_GET re-pinned after reading the diff: it gained /api/alarms/spans and the format=columns branch of /series and
+# /bitrates (the Timeline); the analysis branches the service copies are unchanged.
 from __future__ import annotations
 
 import hashlib
@@ -51,7 +53,7 @@ BASELINE_DIGESTS = {
     psi_export.to_generic_xml: "67208b281412895ce8ab5505688235d648d251986b4b67b329cb9d3de0e6bc27",
     psi_export.to_decoded_xml: "f631856cdb32e817a171235924ea700d908c1bbb294f39423fe7b18640be6ed1",
     # copied (branches of these are reproduced in api.py: a change here means the copies must be reviewed)
-    ApiHandler.do_GET: "c99ab3e8beb7dc202e4371e9f064e8b6e317de06cde1e002cf075c9df7741ab7",
+    ApiHandler.do_GET: "372ffbeb5e0a91d2da28190460632ca08a1cd6b9c0f2ec87404a1e13210cba6f",
     ApiHandler.do_POST: "9e4967e901edccffa4a6895b2401aba3dde1dceb56bf1d07ef2dcd570ef1470f",
     ApiHandler.do_DELETE: "7c0daae5c106dac5d911ff06306a9c1d6f6c5803dd7cf8e403866b8f47bbcf95",
 }
