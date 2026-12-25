@@ -27,9 +27,8 @@ container never becomes `healthy` and `install`/`upgrade` report a failed health
    `streamscope` user (uid/gid are copied into `.env`) or export `SI_UID`/`SI_GID`. **The directory holding `config.json` must be
    writable by that uid**: the app saves settings atomically through `config.tmp` in the same directory, which fails otherwise
    (preflight warns; fix with `chown <uid> /etc/streamscope`).
-2. Registry login (ECR): `aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin <registry>`
-   (token lasts 12 h). Offline: use a bundle (below).
-3. `sudo ./si-docker.sh --dry-run install --tag <version>-<sha7>` prints every command; then without `--dry-run`.
+2. The default image is the public `docker.io/rulianov/streaminsight-streamscope` (no login). Another private registry: set `SI_IMAGE` and `docker login`. Offline: use a bundle (below).
+3. `sudo ./si-docker.sh --dry-run install` prints every command; then without `--dry-run` (`--tag <version>-<sha7>` picks another release).
    `install` runs preflight, copies `compose.yaml` and the script to `/opt/streaminsight-docker`, installs `host/90-streamscope.conf`,
    writes `/etc/docker/daemon.json` only if absent (a different existing file is shown as a diff, never overwritten), renders
    `.env` and `compose.override.yaml` (extra binds for `capture_dir`, `media_dirs` ... outside the data root), pulls or loads the image,

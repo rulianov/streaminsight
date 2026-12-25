@@ -1,6 +1,6 @@
 # StreamInsight: clean install on a new Kubernetes cluster (no legacy monolith)
 
-Audience: an operator installing StreamInsight release 1.5 (`PROFILE=legacy-free`) on an empty cluster. There is no `legacy-core` and no `legacy-bridge` in this install.
+Audience: an operator installing StreamInsight release 1.5 (`PROFILE=legacy-free`, the default) on an empty cluster. Images are public on Docker Hub; no AWS account is needed. Installing from Docker Hub has been checked with `plan` and `helm template` only, not on a cluster. There is no `legacy-core` and no `legacy-bridge` in this install.
 Reference environment: one k3s node `tsanalyzer` (Kubernetes v1.36.5+k3s1, Ubuntu 26.04). Everything marked `(inferred, verify)` or `(verify)` was derived from the repository and not confirmed on a cluster.
 
 **Status of this guide.** Two things have been run:
@@ -17,7 +17,7 @@ Where a script and a document disagree, this guide follows the script and says s
 Conventions used below:
 
 - Every `kubectl` and `helm` command passes the kubeconfig explicitly. The kubeconfig contents are never printed and never written to a file of this repository.
-- `<acct>` is the AWS account id (reference: 123456789012). `REG` is the image registry prefix, reference `123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight`.
+- Images are `${SI_REGISTRY}<service>:<tag>`, by default `docker.io/rulianov/streaminsight-<service>:<tag>`. `<acct>` appears only in the optional AWS ECR paths.
 - Run all commands from the repository root. Scripts do `cd` themselves, so the working directory only matters for relative paths you type.
 
 ---
@@ -137,7 +137,7 @@ export KUBECONFIG=<path to a kubeconfig file you can read>
 ```
 
 ```bash
-export REG=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight
+export REG=docker.io/rulianov/streaminsight-      # image prefix; used by the manual commands of section 6.4
 ```
 
 ```bash
@@ -282,13 +282,15 @@ On k3s, `install.sh` applies `deploy/platform/gateway/traefik-config.yaml` (a `H
 
 ### 3.6 Site values to edit before installing
 
+Work on a copy, which git ignores: `cp -r deploy/site site`. `si-release.sh` uses `./site` when it exists, else `deploy/site` (override with `SITE_DIR`). `install` refuses files that still contain the placeholder addresses `192.0.2.x`. In the table below read `deploy/site/` as your copy.
+
 | File | What to set |
 |---|---|
 | `deploy/platform/site.env` (or environment) | `GATEWAY_HOSTNAME` (default is the reference name `streaminsight.example.org`: **set your own**), `GATEWAY_CLASS`, `GATEWAY_PORT`, `FAST_STORAGE_CLASS`, `RWX_STORAGE_CLASS`, `INSTALL_NFS_CSI`, `INSTALL_NFS_STORAGECLASS`, `NFS_SERVER`, `NFS_SHARE`, `INSTALL_PGDUMP_CRONJOBS`; `APPARMOR_UNCONFINED` in `versions.env` |
 | `deploy/site/notification-service.values.yaml` | `config.serverTimezone`, `networkPolicy.apiServerCidrs` (addresses the Kubernetes API answers on: `kubectl get endpoints kubernetes`), `networkPolicy.exceptCidrs` (pod and service CIDRs) |
 | `deploy/site/health-service.values.yaml` | `config.serverTimezone`, `networkPolicy.apiServerCidrs`, `networkPolicy.nodeCidrs` (one /32 per node), `networkPolicy.gatewayNamespace` (namespace of the Gateway controller pods) |
 | `deploy/site/node-agent.values.yaml` | `nodeDisks` (reference: `/var/lib/rancher/k3s/storage`; managed clusters: `nodeDisks: []`) |
-| `deploy/site/media-ingest.values.yaml` | `networkPolicy.apiServerCidrs` (without it the pod crash-loops), `networkPolicy.gatewayNamespace` (chart default blocks the Gateway: 502), `config.publicHost`, `uploadServers.ftp.masqueradeAddress` (required for FTP passive mode), the SFTP and SMB image repositories and tags (reference registry, tag `1.0.0-7d187c7`) |
+| `deploy/site/media-ingest.values.yaml` | `networkPolicy.apiServerCidrs` (without it the pod crash-loops), `networkPolicy.gatewayNamespace` (chart default blocks the Gateway: 502), `config.publicHost`, `uploadServers.ftp.masqueradeAddress` (required for FTP passive mode), `uploadServers.allowedNetworksMax` (your client networks; the chart default holds documentation ranges only) |
 
 Multi-node and shared-cluster notes for these files:
 
@@ -296,23 +298,25 @@ Multi-node and shared-cluster notes for these files:
 - In `media-ingest.values.yaml` the three upload servers (SFTP, FTP, SMB) are enabled, and the chart default `serviceType: LoadBalancer` creates three LoadBalancer Services with 20 passive-FTP ports at install time. On a cluster with a load-balancer controller that requests real addresses. Set `uploadServers.sftp.enabled`, `uploadServers.ftp.enabled` and `uploadServers.smb.enabled` to `false` unless you want them. Do not switch to `uploadServers.serviceType: ClusterIP`: the template then renders `externalTrafficPolicy: Local`, which a ClusterIP Service rejects (verified with `helm template`; defect D20 in section 14).
 - `node-agent.values.yaml` `nodeDisks` is a hostPath on each node: point it at a directory that exists on your nodes, or `[]`.
 
-`si-release.sh` passes `deploy/site/notification-service.values.yaml`, `health-service.values.yaml`, `node-agent.values.yaml` and `media-ingest.values.yaml` with `-f`. These files are tracked in git: edit a copy or commit your own change, and do not leave site edits mixed with a release upgrade.
+`si-release.sh` passes `notification-service.values.yaml`, `health-service.values.yaml`, `node-agent.values.yaml` and `media-ingest.values.yaml` of the site directory with `-f`.
 
 ---
 
 ## 4. Access to images
 
-Images are tagged `<semver>-<sha7>` in one repository per service, `streaminsight/<service>`, immutable tags. Nobody outside account 123456789012 can pull the reference ECR. Choose one path.
+Images are tagged `<semver>-<sha7>`, one repository per service. The default is the public set on Docker Hub, `docker.io/rulianov/streaminsight-<service>`, with the tags of `deploy/release/release-1.5.env`: nothing to prepare and no pull secret. They are x86-64 only, and Docker Hub limits anonymous pulls, so a larger cluster needs a login or a mirror.
 
-### 4.1 Path A: pull from ECR with a pull secret
+To use another registry set `SI_REGISTRY`. A value ending in `-` or `/` is joined directly to the service name, otherwise with `/`.
+
+### 4.1 Optional: pull from a private AWS ECR registry
 
 For a principal that can read ECR (`ecr:GetAuthorizationToken`, `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer`) in `us-east-1`:
 
 ```bash
-deploy/si-release.sh pull-secret
+SI_REGISTRY=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight deploy/si-release.sh pull-secret
 ```
 
-Creates or refreshes Secret `ecr-pull` (docker-registry) in `streaminsight-staging` and `streaminsight-ingest` from `aws ecr get-login-password`. It calls the AWS CLI on the machine that runs the script, so that machine needs ECR credentials. The script passes the token with `--docker-password=`: it is visible in `ps` on that host for the duration of the call (D18). From a shared host create the secret from stdin instead: build a `dockerconfigjson` document on a trusted machine (the ECR token, never written to a file) and pipe it in, once per namespace (`streaminsight-staging` and `streaminsight-ingest`; the RKE2 test used this):
+Set the same `SI_REGISTRY` for every `si-release.sh` call. `pull-secret` creates or refreshes Secret `ecr-pull` (docker-registry) in `streaminsight-staging` and `streaminsight-ingest` from `aws ecr get-login-password`. It calls the AWS CLI on the machine that runs the script, so that machine needs ECR credentials. The script passes the token with `--docker-password=`: it is visible in `ps` on that host for the duration of the call (D18). From a shared host create the secret from stdin instead: build a `dockerconfigjson` document on a trusted machine (the ECR token, never written to a file) and pipe it in, once per namespace (`streaminsight-staging` and `streaminsight-ingest`; the RKE2 test used this):
 
 ```bash
 <command that prints the dockerconfigjson document> | kubectl --kubeconfig=$KUBECONFIG -n <ns> create secret generic ecr-pull --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/dev/stdin
@@ -331,44 +335,31 @@ sed -e 's|__ECR_REGISTRY__|<acct>.dkr.ecr.us-east-1.amazonaws.com|' -e 's|__AWS_
 
 `PULL_SECRET` adds `imagePullSecrets[0].name=<secret>` to every release, including `probe-worker`, whose ServiceAccount hands it to the probe pods the operator creates. Public images (PostgreSQL, NATS, KEDA, nginx, busybox) need no secret.
 
-### 4.2 Path B: mirror to your own registry
+### 4.2 Optional: mirror to your own registry
 
-Copy the exact tags of the manifest (`deploy/release/release-1.5.env`) plus the two upload-server images (`media-ingest-sftp`, `media-ingest-smb`, tag in `deploy/site/media-ingest.values.yaml`). The source needs read access to ECR (`ecr:GetAuthorizationToken`, `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer`). The list is generated from the manifest, so it also works for an empty cluster. The repository name equals the release name with `_` replaced by `-` (UNVERIFIED for every service: check `images.txt` against ECR before copying).
+Copy the tags of the manifest (it includes the two upload-server images):
 
 ```bash
 #!/usr/bin/env bash
-# mirror-streaminsight-images.sh  (changes nothing on any cluster)
+# mirror-streaminsight-images.sh  (changes nothing on any cluster; log in to your registry first)
 set -euo pipefail
 . deploy/release/release-1.5.env
-SRC_REG=${REG_DEFAULT%/streaminsight}                      # <acct>.dkr.ecr.us-east-1.amazonaws.com
 DST_REG=${DST_REG:?e.g. registry.example.com/streaminsight} # your registry prefix, no trailing slash
-: > images.txt
 for v in $(compgen -A variable TAG_); do
-  svc=${v#TAG_}; echo "${REG_DEFAULT}/${svc//_/-}:${!v}" >> images.txt
+  svc=${v#TAG_}; svc=${svc//_/-}
+  crane copy "${REG_DEFAULT}${svc}:${!v}" "${DST_REG}/${svc}:${!v}"
 done
-# the two upload servers (tag from deploy/site/media-ingest.values.yaml)
-echo "${REG_DEFAULT}/media-ingest-sftp:1.0.0-7d187c7" >> images.txt
-echo "${REG_DEFAULT}/media-ingest-smb:1.0.0-7d187c7"  >> images.txt
-sort -u -o images.txt images.txt; cat images.txt
-
-# 2a. crane
-aws ecr get-login-password --region us-east-1 | crane auth login "$SRC_REG" -u AWS --password-stdin
-# crane auth login <your registry> ...   (your own login here)
-while read -r img; do crane copy "$img" "${DST_REG}/${img#${REG_DEFAULT}/}"; done < images.txt
-# 2b. or skopeo (all architectures, keeps digests)
-# SRC_CREDS="AWS:$(aws ecr get-login-password --region us-east-1)"
-# while read -r img; do skopeo copy --all --src-creds "$SRC_CREDS" "docker://$img" "docker://${DST_REG}/${img#${REG_DEFAULT}/}"; done < images.txt
 ```
 
-Offline or air-gapped site: copy to a directory or archive instead and carry it across: `skopeo copy --all "docker://$img" "dir:<path>/<name>"` on the connected host, then `skopeo copy --all "dir:<path>/<name>" "docker://${DST_REG}/<name>:<tag>"` inside (UNVERIFIED; the commands are standard skopeo). `si-media-base` is only needed when you build images (4.3). Destination repositories need not be immutable. Then:
+`skopeo copy --all "docker://<source>" "docker://<destination>"` does the same. For an air-gapped site copy to `dir:<path>` on the connected host and from it inside (UNVERIFIED). `si-media-base` is only needed when you build images (4.3). Then:
 
 ```bash
-REG=registry.example.com/streaminsight PULL_SECRET=<your secret or empty> deploy/si-release.sh plan
+SI_REGISTRY=registry.example.com/streaminsight PULL_SECRET=<your secret or empty> deploy/si-release.sh plan
 ```
 
-and edit the two image repositories in `deploy/site/media-ingest.values.yaml`. Images of running probes are replaced through source-controller `probeImage` (section 10.2).
+Images of running probes are replaced through source-controller `probeImage` (section 10.2).
 
-### 4.3 Path C: build with Kaniko in the cluster
+### 4.3 Optional: build with Kaniko in the cluster
 
 Needs an ECR-capable AWS profile; `deploy/kaniko/build.sh` hard-codes `<acct>.dkr.ecr.us-east-1.amazonaws.com` and creates the ECR repository (immutable) when missing. Builds run as Jobs in `streaminsight-build` with `appArmorProfile: Unconfined` (`APPARMOR_UNCONFINED=true` default; set it empty off k3s). Requires `envsubst` on the workstation.
 
@@ -384,7 +375,7 @@ deploy/kaniko/mirror-kaniko.sh
 
 Optional: mirrors the pinned Kaniko image (`ghcr.io/osscontainertools/kaniko@sha256:0c0b6c02...`, v1.29.0) into ECR; needs `crane`. Without it the build pulls from ghcr.io.
 
-Build the base image first, then each service. Every Dockerfile defaults `BASE_IMAGE` to the reference ECR digest, so pass your own:
+Build the base image first, then each service. Every Dockerfile defaults `BASE_IMAGE` to the public `docker.io/rulianov/streaminsight-si-media-base` digest; to use your own, pass it:
 
 ```bash
 deploy/kaniko/build.sh si-media-base services/si-media-base 1.0.0
@@ -395,7 +386,7 @@ services/<svc>/prepare-context.sh
 ```
 
 ```bash
-deploy/kaniko/build.sh <svc> build-context/<svc> <semver>-<sha7> --build-arg BASE_IMAGE=<acct>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base:1.0.0
+deploy/kaniko/build.sh <svc> build-context/<svc> <semver>-<sha7> --build-arg BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base:1.0.0
 ```
 
 `<semver>` is `services/<svc>/VERSION`. Most `prepare-context.sh` scripts archive a **baseline commit** of `./src` (default in the script, override with `BASELINE=<sha>`); the baseline must exist in your clone. The services to build for this profile are the 18 releases of section 1, plus `media-ingest-sftp` and `media-ingest-smb` (`services/media-ingest/images/{sftp,smb}`, build arg `BASE_IMAGE=debian:bookworm-slim@sha256:<digest>`; context is the image directory). A build that you run yourself produces new tags: copy `deploy/release/release-1.5.env` and put your tags in it (section 6.2). The full Kaniko loop was derived from the scripts and **not run** for all 18 services on an empty cluster.
@@ -513,16 +504,17 @@ If the Cluster never reaches Ready: `kubectl --kubeconfig=$KUBECONFIG -n streami
 
 ### 6.1 With `deploy/si-release.sh` and `PROFILE=legacy-free`
 
-What the profile does (read from the script): installs the 18 releases of section 1 in the order of the manual table below; runs the service's `db-init.sh` before each chart that has a database; sets every route ON (there is no other upstream); source-registry in `primary` mode with no follower; every probe records (`record=probe`, operator `shadowDefault=false`); alarm-service `publishRecorded=true`; all legacy URLs and fallbacks off; health-service clean-database owners are the four native services; media-catalog learns the in-use checkers right after probe-gateway; source-controller gets `probeImage=$REG/probe-worker:<TAG_probe_worker>`. Every release is installed with `helm upgrade --install ... --wait`. Nothing is written to disk and no credential is printed or stored by the script. `--dry-run` or `plan` print every command (with `printf %q`) without running anything. Note: the printed `helm` and `kubectl` commands contain the kubeconfig **path** (not its contents); remove it before pasting output anywhere (section 14, D12).
+What the profile does (read from the script): installs the 18 releases of section 1 in the order of the manual table below; runs the service's `db-init.sh` before each chart that has a database; sets every route ON (there is no other upstream); source-registry in `primary` mode with no follower; every probe records (`record=probe`, operator `shadowDefault=false`); alarm-service `publishRecorded=true`; all legacy URLs and fallbacks off; health-service clean-database owners are the four native services; media-catalog learns the in-use checkers right after probe-gateway; source-controller gets `probeImage=<SI_REGISTRY>probe-worker:<TAG_probe_worker>`. Every release is installed with `helm upgrade --install ... --wait`. Nothing is written to disk and no credential is printed or stored by the script. `--dry-run` or `plan` print every command (with `printf %q`) without running anything. Note: the printed `helm` and `kubectl` commands contain the kubeconfig **path** (not its contents); remove it before pasting output anywhere (section 14, D12).
 
 Settings (environment variables, from the script header):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PROFILE` | `strangler` | must be `legacy-free` here (default would install legacy-core and five bridges) |
+| `PROFILE` | `legacy-free` | `strangler` is only for the migration from the monolith; its two extra images are not public |
 | `MANIFEST` | `deploy/release/release-1.5.env` for legacy-free | release tags |
-| `REG` | `REG_DEFAULT` of the manifest (reference ECR) | registry prefix |
-| `PULL_SECRET` | `ecr-pull` | imagePullSecret added to every release; empty means none |
+| `SI_REGISTRY` | `docker.io/rulianov/streaminsight-` (`REG_DEFAULT` of the manifest) | image prefix |
+| `SITE_DIR` | `./site` if present, else `deploy/site` | site values files (3.6) |
+| `PULL_SECRET` | empty (`ecr-pull` for an ECR registry) | imagePullSecret added to every release; empty means none |
 | `RWX_CLASS` | `nfs` | RWX class for `si-media`, pq results, media-batch data, media-inspector cache |
 | `REPORT_CLASS` | `$RWX_CLASS` | class of report-service's 5Gi claim `report-service-files` |
 | `FAST_CLASS` | `local-path` | not used by the legacy-free table (it belonged to legacy-core) |
@@ -535,11 +527,7 @@ Commands: `plan`, `pull-secret`, `media-storage`, `install [release ...]`, `upgr
 
 Steps:
 
-1. Pull secret (skip with `PULL_SECRET=` when nodes pull without it):
-
-```bash
-deploy/si-release.sh pull-secret
-```
+1. Pull secret: not needed for the public images. For a private ECR registry see 4.1.
 
 2. Media volume. Creates PVC `si-media` (RWX) and Job `si-media-init` in `streaminsight-ingest`, which creates `captures uploads pq/references pq/outputs pq/inbox/{references,encodes,other} .staging` as mode 0777 owned by uid 65534 (image `busybox:1.36.1` from Docker Hub). It must complete **before** any service that mounts `si-media`, otherwise the kubelet creates the directories as `nobody` mode 0755 and the services cannot write (waits 180 s):
 
@@ -549,7 +537,7 @@ PROFILE=legacy-free RWX_CLASS=nfs SI_MEDIA_SIZE=500Gi deploy/si-release.sh media
 
 Lower `SI_MEDIA_SIZE` if the RWX backend has less free space. If the Job fails with `chmod: .: Operation not permitted`, the export root is not owned by uid 65534 (section 12, D21).
 
-3. Edit the four site files (3.6), then look at the plan:
+3. Copy and edit the four site files (3.6), then look at the plan:
 
 ```bash
 PROFILE=legacy-free RWX_CLASS=nfs deploy/si-release.sh plan
@@ -560,8 +548,8 @@ In the RKE2 test `plan` printed 18 installs and a server-side `helm install --dr
 Expected shape (for each release):
 
 ```text
-== install web-ui  web-ui:1.9.3-af75523
-+ helm --kubeconfig <path> upgrade --install web-ui deploy/web-ui -n streaminsight-staging --set image.repository=<REG>/web-ui --set image.tag=1.9.3-af75523 --set imagePullSecrets[0].name=ecr-pull --set route.enabled=true --wait
+== install web-ui  web-ui:1.11.1-6befdef
++ helm --kubeconfig <path> upgrade --install web-ui deploy/web-ui -n streaminsight-staging --set image.repository=docker.io/rulianov/streaminsight-web-ui --set image.tag=1.11.1-6befdef --set route.enabled=true --wait
 ```
 
 and `+ deploy/<chart>/db-init.sh` lines before database-backed charts.
@@ -600,18 +588,7 @@ cp deploy/release/release-1.5.env deploy/release/my-site.env
 PROFILE=legacy-free MANIFEST=deploy/release/my-site.env deploy/si-release.sh plan
 ```
 
-Tags in ECR are immutable: a fix is a new tag, never a re-push. Tags in the shipped manifest at this commit:
-
-```text
-web-ui 1.9.3-af75523            pq-service 1.4.0-c9f48f5        media-batch 1.2.3-c60947d
-media-inspector 1.3.1-75a61ce   media-catalog 1.5.0-ae0f650     ts-analysis 1.4.2-75a61ce
-alarm-service 1.2.0-f814381     scte35-service 1.1.0-f814381    metrics-service 1.2.0-f814381
-notification-service 1.2.2-bf11292  health-service 1.2.0-bf11292  source-registry 1.2.0-59a07b5
-probe-gateway 1.4.1-1ba9971     probe-worker 1.4.0-1ba9971      source-controller 1.2.0-59a07b5
-node-agent 1.0.0-378807b        media-ingest 1.0.0-f814381      report-service 1.0.0-f814381
-```
-
-(`docs/release-1.0.md` documents releases 1.0 to 1.8; the `release-1.5.env` file already carries the later tags of releases 1.6 to 1.8, see section 14, D9.) The upload-server images are not in the manifest (D3).
+A released tag is never re-pushed: a fix is a new tag. The upload-server tags (`TAG_media_ingest_sftp`, `TAG_media_ingest_smb`) are in the same manifest. `docs/release-1.0.md` documents releases 1.0 to 1.8.
 
 ### 6.3 Expected result
 
@@ -639,10 +616,10 @@ Per-service verification is in section 9.
 
 ### 6.4 Manual install, per service (without the script)
 
-Common form (the script's exact form). `<img>` equals the release name except where noted; add `--set 'imagePullSecrets[0].name=ecr-pull'` when you use a pull secret:
+Common form (the script's exact form). `<img>` equals the release name except where noted; `$REG` ends in `-` for Docker Hub (for a registry path ending without it, add `/`); add `--set 'imagePullSecrets[0].name=ecr-pull'` when you use a pull secret:
 
 ```bash
-helm --kubeconfig $KUBECONFIG upgrade --install <release> deploy/<chart> -n <namespace> --set image.repository=$REG/<img> --set image.tag=<tag> <flags> --wait
+helm --kubeconfig $KUBECONFIG upgrade --install <release> deploy/<chart> -n <namespace> --set image.repository=$REG<img> --set image.tag=<tag> <flags> --wait
 ```
 
 Run `deploy/<chart>/db-init.sh` first where the table says so (`KUBECONFIG` exported; `DRY_RUN=1` prints the plan; each script reuses the `<role>-db-credentials` Secret, adds the managed role to `si-pg` if missing, applies a `Database` CR, and creates the app Secret `<name>` with key `uri` in the service namespace). The pre-install hook Job (`migrate`) needs that Secret. `NOLEG` below means `--set-string config.legacyUrl= --set config.legacyFallback=false --set config.antiEntropySeconds=0`. The **chart defaults** still point at legacy-core (`legacy.claimName: legacy-core-data`, `legacyUrl: http://legacy-core...`), so the flags are mandatory, not optional (D8).
@@ -663,7 +640,7 @@ Run `deploy/<chart>/db-init.sh` first where the table says so (`KUBECONFIG` expo
 | 11 | probe-gateway (staging) | none | `--set route.enabled=true --set-string config.legacyUrl= --set config.historyUrl=http://metrics-service-api.streaminsight-staging.svc.cluster.local` | metrics-service, NATS |
 | 11b | media-catalog upgrade: in-use checkers | none | `helm upgrade media-catalog deploy/media-catalog -n streaminsight-ingest --reset-then-reuse-values --set-json 'config.inUseUrls=["http://ts-analysis-api.streaminsight-ingest.svc.cluster.local","http://probe-gateway.streaminsight-staging.svc.cluster.local"]'` | 6, 11 |
 | 12 | probe-worker (ingest) | none | `--set appArmorUnconfined=<true on k3s/Ubuntu 26.04, else false>` | PriorityClass `si-probe`, node labels |
-| 13 | source-controller (staging) | none | `--set replicaCount=2 --set config.shadowDefault=false --set probeImage=$REG/probe-worker:<TAG_probe_worker>` | 12, CRDs, KV buckets |
+| 13 | source-controller (staging) | none | `--set replicaCount=2 --set config.shadowDefault=false --set probeImage=${REG}probe-worker:<TAG_probe_worker>` | 12, CRDs, KV buckets |
 | 14 | notification-service (staging) | yes, `notify-service-db` | `-f deploy/site/notification-service.values.yaml --set route.enabled=true --set config.agentVersion=<APP_VERSION>` | NATS |
 | 15 | node-agent (ingest) | none | `-f deploy/site/node-agent.values.yaml` | KV `NODE_STATE` |
 | 16 | health-service (ingest) | yes, `health-service-db` | `-f deploy/site/health-service.values.yaml --set route.enabled=true --set dbRoute.enabled=true --set config.eventSubject=live` and `--set-json config.owners=[...]` (below) | 6, 7, 8, 9, 15 |
@@ -918,7 +895,7 @@ helm --kubeconfig $KUBECONFIG rollback <release> <revision> -n <namespace>
 Probe pods are not Helm-managed. After upgrading `probe-worker` (the chart's shared objects) point the operator at the new probe image; `si-release.sh install` sets it, `si-release.sh upgrade` does not (D1):
 
 ```bash
-helm --kubeconfig $KUBECONFIG upgrade source-controller deploy/source-controller -n streaminsight-staging --reset-then-reuse-values --set probeImage=$REG/probe-worker:<new tag> --wait
+helm --kubeconfig $KUBECONFIG upgrade source-controller deploy/source-controller -n streaminsight-staging --reset-then-reuse-values --set probeImage=${REG}probe-worker:<new tag> --wait
 ```
 
 The operator then replaces every probe pod, make-before-break, 5 % at a time, in about 95 s on the lab cluster (`docs/release-1.0.md` release 1.7). Alternatively a `ProbeRollout` object named `default` in `streaminsight-ingest` overrides the image at run time and is paced; only that name is read:
@@ -1094,7 +1071,7 @@ What stays after a full clean-up: node sysctl (`/etc/sysctl.d/90-streaminsight.c
 | Kaniko log ends with `failed to create fsnotify watcher: too many open files` or `timed out` | node inotify limit; harmless | ignore; trust the Job status and `aws ecr describe-images` (the script already does) |
 | Kaniko `failed to execute command: permission denied` | containerd AppArmor profile denies signals | `APPARMOR_UNCONFINED=true` (default) and namespace `streaminsight-build` (privileged) |
 | Kaniko `lstat /workspace/baseline` fails | wrong context (the service directory instead of the output of `prepare-context.sh`) | run `services/<svc>/prepare-context.sh` and pass `build-context/<svc>` |
-| Kaniko build: `BASE_IMAGE` pulled from the reference ECR fails | Dockerfile default points at the reference account | pass `--build-arg BASE_IMAGE=<your si-media-base>` |
+| Kaniko build: `BASE_IMAGE` cannot be pulled | Docker Hub limit or unreachable | pass `--build-arg BASE_IMAGE=<your si-media-base>` |
 | `helm upgrade` fails with a server-side-apply conflict on a ScaledJob | KEDA rewrites `requests.cpu` as a string; a bare number conflicts | write CPU as a quoted string (`"6"`), use `--reset-then-reuse-values`; rolling back to a pre-fix pq-service revision needs `--force-conflicts` |
 | ScaledJob never starts a Job, or the Job Pending | KEDA not ready, or the node cannot fit the request (pq-worker 6 CPU / 6 Gi) | `kubectl --kubeconfig=$KUBECONFIG -n keda get pods`; `kubectl ... describe job <job>`; lower the request |
 | A number such as `1000000` renders as `1e+06` and a migrate Job crashes | YAML number became a float | plain digits in values files (charts use `int64 \| quote`) |
@@ -1173,7 +1150,7 @@ Merged list from writing this guide (D1 to D15) and from the RKE2 test (D16 to D
 |---|---|---|---|---|
 | D1 | wrong default | `deploy/si-release.sh` (`each upgrade` branch) and `docs/release-1.0.md` release 1.7 | Only `install` sets `source-controller probeImage`. `upgrade` of `probe-worker` just prints a note, but release 1.7 says "si-release.sh does this from TAG_probe_worker". | After a probe-worker upgrade the operator keeps the old probe image; the operator must run the `helm upgrade source-controller ... --set probeImage=` of section 10.2. |
 | D2 | wrong default | `deploy/platform/cnpg/cluster.yaml` and `create-role-secrets.sh` (`ROLES`); `db-init.sh` (test log S7) | Managed roles and Secrets cover ten roles; the legacy-free profile also needs `ingest` (media-ingest) and `report` (report-service). They are added by `db-init.sh` with `kubectl patch`. The test confirmed 10 Secrets after the platform step and 12 at the end. | Re-running `install.sh` after the services are installed re-applies `cluster.yaml` and may drop `ingest` and `report` from `spec.managed.roles` (client-side apply replaces the list; not exercised, verify). Fix proposed: list all 12 in both files. |
-| D3 | wrong default | `deploy/release/release-1.5.env` and `deploy/site/media-ingest.values.yaml` | The upload-server images (`media-ingest-sftp`, `media-ingest-smb`, tag `1.0.0-7d187c7`) and their ECR repository are hard-coded in a site file, not in the manifest, and are not reached by `REG`. | A mirror or a pinned manifest silently misses them. `pull-secret` is applied to them only through `imagePullSecrets` of the chart. |
+| D3 | fixed | `deploy/release/release-1.5.env` and `deploy/site/media-ingest.values.yaml` | The upload-server images (`media-ingest-sftp`, `media-ingest-smb`, tag `1.0.0-7d187c7`) and their ECR repository are hard-coded in a site file, not in the manifest, and are not reached by `REG`. | A mirror or a pinned manifest silently misses them. `pull-secret` is applied to them only through `imagePullSecrets` of the chart. |
 | D4 | wrong default | `deploy/platform/cnpg/backup/pgdump-cronjobs.yaml.tmpl` | Dumps ten databases ("the ten service databases"); omits `ingest` and `report`. | Backups of media-ingest and report-service data are missing. |
 | D5 | doc only | `archive/cycles-0-25:docs/deployment-guide.md`, `archive/cycles-0-25:docs/quickstart-ecr.md`, `deploy/README.md`, `deploy/platform/install.sh` final message, `deploy/media-catalog/storage/si-media.yaml` comments | Still describe the strangler install (legacy-core, five bridges, release 1.4, routes enabled one at a time, "must finish before legacy-core"). The quickstart never mentions `PROFILE=legacy-free`. `install.sh` ends with "archive/cycles-0-25:docs/deployment-guide.md section 5.6 onward", which leads to legacy-core. `deploy/README.md` still says "Cycle 0 files are written (not yet applied)" and contains a nested ```` ```markdown ```` block with a duplicated section 5.11. | An operator following them installs the wrong profile. `docs/design/cycle16-legacy-retirement.md` section 4.2 already says they must be rewritten. |
 | D6 | wrong default | `deploy/si-release.sh` (`APPARMOR_UNCONFINED`) | The variable only sets `probe-worker appArmorUnconfined`. Defaults stay `true` for pq-service, media-batch worker, media-inspector api and worker, ts-analysis worker and the operator's `config.apparmorUnconfined` (probe pods). `deploy/platform/install.sh` reads its own copy from `versions.env`. | On a cluster without the AppArmor denial, `APPARMOR_UNCONFINED=false` is not enough: those releases need `--set ...appArmorUnconfined=false` by hand (inferred from `values.yaml`, verify). The RKE2 test set `config.apparmorUnconfined=false` on source-controller by hand; the other releases ran with `Unconfined` on Rocky. |

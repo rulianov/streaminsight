@@ -3,12 +3,15 @@
 Everything in this repository that is specific to the reference cluster (k3s, one node `tsanalyzer`, `192.0.2.105`) and must be
 reviewed before installing on another cluster. The same table, with context, is at the top of `docs/install-guide-k8s.md` section 3.6.
 
+The files here hold placeholders. Do not edit them in place: `cp -r deploy/site site` (ignored by git), edit every line marked `SITE`, and
+`deploy/si-release.sh` uses `./site` automatically (`SITE_DIR=<dir>` for another folder). `install` refuses files that still contain `192.0.2.x` addresses.
+
 Two substitution points:
 
 1. **Platform script** `deploy/platform/site.env` (read by `deploy/platform/install.sh`, override from the environment): Gateway
    hostname, class and port, the fast RWO and the RWX StorageClass names, optional NFS provisioning (server, share), optional backups.
 2. **Helm values files in this directory**, passed with `-f`: `notification-service.values.yaml`, `health-service.values.yaml`,
-   `node-agent.values.yaml` (timezone, API server / node / pod / service CIDRs, node disk paths). Add `imagePullSecrets` in the same
+   `media-ingest.values.yaml`, `node-agent.values.yaml` (timezone, API server / node / pod / service CIDRs, node disk paths). Add `imagePullSecrets` in the same
    files for a private registry.
 
 | What | Reference value | Where it is set | How to change |
@@ -25,7 +28,7 @@ Two substitution points:
 | Gateway controller namespace | `kube-system` | `networkPolicy.gatewayNamespace` (health-service) | `health-service.values.yaml` |
 | Timezone | `America/New_York` | `config.serverTimezone` (notification-service, health-service); legacy-core uses the node zone | the `*.values.yaml` files; runtime-selectable afterwards (guide 6.2) |
 | Node disk directories | `/var/lib/rancher/k3s/storage` | `nodeDisks` (node-agent) | `node-agent.values.yaml`; managed clusters `nodeDisks: []` |
-| Image registry | `123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/<service>` | `image.repository`/`image.tag` of every chart, `BASE_IMAGE` build arg, `deploy/kaniko/*` | guide section 4 |
+| Image registry | `docker.io/rulianov/streaminsight-<service>` (public) | `SI_REGISTRY` of `si-release.sh`; `BASE_IMAGE` build arg; `deploy/kaniko/*` (builds push to AWS ECR) | guide section 4 |
 | Image pull credentials | none in charts | `imagePullSecrets` (default `[]`) of every chart | guide 4.3 |
 | AppArmor Unconfined | on (k3s, Ubuntu 26.04) | `APPARMOR_UNCONFINED` in `versions.env`, chart values `appArmorUnconfined` | guide 2.6 and 11 |
 | Node labels | `streaminsight.io/multicast`, `if-media=bond0` | nodes | guide 2.4 |

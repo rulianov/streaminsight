@@ -6,7 +6,7 @@ Every command, flag and path below was read from `packaging/docker/si-docker.sh`
 
 Conventions:
 
-- `<version>` is the monolith version (`pyproject.toml`, currently `0.22.3`) and `<sha7>` the commit the image was built from. The immutable image tag is `<version>-<sha7>`.
+- `<version>` is the monolith version (`pyproject.toml`, release `0.24.2`, image tag `0.24.2-9ea16c7`) and `<sha7>` the commit the image was built from. The immutable image tag is `<version>-<sha7>`.
 - All commands run as root (`sudo -i`) on the Docker host unless stated otherwise. `si-docker.sh` refuses to continue without root (preflight).
 - Nothing here needs a password or key in a file. Registry login is done by you, interactively.
 
@@ -20,7 +20,7 @@ One container, `network_mode: host`, running as the same uid as a native install
 |---|---|
 | **Docker Compose (this guide)** | One dedicated host, no Kubernetes, you want a pinned, reproducible image (static FFmpeg, SRT and RIST tools inside), simple upgrade and rollback, or an offline bundle for a site without registry access. |
 | Kubernetes (`docs/install-guide-k8s.md`) | The microservice form: several services, PostgreSQL, NATS, probes as pods, scaling. A different product shape, not a container of the monolith. |
-| Native systemd (`README.md`, Installation) | You already run it, or the host cannot run Docker. |
+| Native systemd ([user guide](user-guide.md), Installation) | You already run it, or the host cannot run Docker. |
 
 Not in the container: the SFTP, SMB and NFS upload servers (they stay on the host, section 11). FTP/FTPS upload runs inside the app.
 
@@ -36,13 +36,13 @@ Not in the container: the SFTP, SMB and NFS upload servers (they stay on the hos
 | Root | required; the container itself runs as the service uid, not root | `preflight`, `compose.yaml` `user:` |
 | `python3`, `curl`, `sort -V`, `ss` | used by the script (`python3` parses `config.json` and does the SQLite backup, `curl` checks `/api/status`) | `si-docker.sh` |
 | Docker data-root | **>= 10 GB free** (`preflight`). The image is about 740 MB; a root filesystem is often too small, so `host/daemon.json` puts `data-root` on the data disk (`/tsanalyser/docker`: edit the path to your disk) | `preflight`, `host/daemon.json`, benchmark section 2 |
-| Data disk | sized for captures, uploads and cache; metrics are small. The database, `capture_dir`, `upload_dir` and `cache_dir` live under the directory of `database` in `config.json` | `README.md` Requirements |
+| Data disk | sized for captures, uploads and cache; metrics are small. The database, `capture_dir`, `upload_dir` and `cache_dir` live under the directory of `database` in `config.json` | [user guide](user-guide.md) Requirements |
 | Kernel / sysctl | `net.core.rmem_max = 134217728` (`host/90-streamscope.conf`, installed by `install`). Without it the kernel caps every input's receive buffer at about 208 KiB and packets drop. It cannot be set per container in host network mode | `host/90-streamscope.conf` |
 | cgroup v2 | only needed for the benchmark helpers (`bench-prep`) | `si-docker.sh` |
-| NIC | an IPv4 address on the interface the inputs use; for multicast the routing and IGMP must reach the host (UNVERIFIED in the container, section 14) | `README.md` Requirements |
-| Ports | TCP `http_port` of `config.json` (80 in `config.example.json`); FTP control and passive ports if the in-app FTP server is on; SRT/RIST listener ports and UDP multicast inputs as configured | `config.example.json`; `README.md` |
+| NIC | an IPv4 address on the interface the inputs use; for multicast the routing and IGMP must reach the host (UNVERIFIED in the container, section 14) | [user guide](user-guide.md) Requirements |
+| Ports | TCP `http_port` of `config.json` (80 in `config.example.json`); FTP control and passive ports if the in-app FTP server is on; SRT/RIST listener ports and UDP multicast inputs as configured | `config.example.json`; [user guide](user-guide.md) |
 | Firewall | host networking: **host firewall rules apply as for a native install**. `preflight` warns when firewalld is active; open the port yourself, for example `firewall-cmd --add-port=<port>/tcp` (runtime only unless `--permanent`) | `preflight` |
-| Registry access | pull from ECR (`aws ecr get-login-password`, token lasts 12 h) **or** an offline bundle (section 10) | `si-docker.sh` `image_get` |
+| Registry access | pull the public image from Docker Hub (no login) **or** an offline bundle (section 10) | `si-docker.sh` `image_get` |
 
 One CPU/memory figure from the benchmark: the SRT-only test ran 36 inputs (720 Mb/s) on an 88-CPU, 62 GiB host (section 14). There is no tested minimum size (UNVERIFIED). The compose file sets **no resource limits** on purpose (dedicated host).
 
@@ -50,16 +50,15 @@ One CPU/memory figure from the benchmark: the SRT-only test ran 36 inputs (720 M
 
 ## 3. Image source
 
-Repository: `<account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/streamscope` (default in `si-docker.sh` and `env.example`: account 123456789012). Tag: `<version>-<sha7>`, immutable. The image is built by Kaniko from `packaging/docker/Dockerfile` (`prepare-context.sh`, `kaniko/build.sh`; see `packaging/docker/README.md`, "Build"), never with a local `docker build`.
+Default image: `docker.io/rulianov/streaminsight-streamscope:0.24.2-9ea16c7`, public, x86-64 only. No login and no AWS account. `install` without `--tag` uses that tag. (Pulling it through `si-docker.sh` has not been run on a Docker host; only `--dry-run`.)
 
 Pull manually before the install if you like (otherwise `install` pulls it):
 
 ```bash
-aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin 123456789012.dkr.ecr.us-east-1.amazonaws.com
-docker pull 123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/streamscope:<version>-<sha7>
+docker pull docker.io/rulianov/streaminsight-streamscope:0.24.2-9ea16c7
 ```
 
-Another registry or a mirror: export `SI_IMAGE=<registry>/<path>/streamscope` for every `si-docker.sh` call (it is also stored in `.env`). No registry at all: offline bundle (section 10).
+Another registry or a mirror: export `SI_IMAGE=<registry>/<path>` for every `si-docker.sh` call (it is also stored in `.env`), after `docker login` if it is private. No registry at all: offline bundle (section 10). Building your own image: `packaging/docker/README.md`, "Build".
 
 ---
 
@@ -91,7 +90,7 @@ install -d -o streamscope -g streamscope "$DATA"
 install -d -o streamscope -g streamscope /etc/streamscope
 ```
 
-Both directories must exist and belong to that user before the first start. Docker would otherwise create a missing bind source as `root`, and the app could not write to it. The app creates `captures/`, `uploads/` and `cache/` below `DATA` on first use (`README.md`, step 2). **The directory holding `config.json` must be writable by the uid**: the app saves settings through `config.tmp` in the same directory (`preflight` warns when it is not).
+Both directories must exist and belong to that user before the first start. Docker would otherwise create a missing bind source as `root`, and the app could not write to it. The app creates `captures/`, `uploads/` and `cache/` below `DATA` on first use ([user guide](user-guide.md), step 2). **The directory holding `config.json` must be writable by the uid**: the app saves settings through `config.tmp` in the same directory (`preflight` warns when it is not).
 
 ### 4.4 config.json
 
@@ -116,7 +115,7 @@ The file may later hold SRT passphrases and notification credentials. Keep it `0
 
 ```bash
 cd packaging/docker                  # or the unpacked bundle directory
-./si-docker.sh --dry-run install --tag <version>-<sha7>
+./si-docker.sh --dry-run install
 ```
 
 Read the output: the `.env` it would render (image, tag, uid:gid, time zone, data root), the sysctl and `daemon.json` steps, `docker pull`, `docker compose ... up -d`, and the health wait. External checks that need Docker are printed as `[dry-run] would check: ...`.
@@ -124,8 +123,7 @@ Read the output: the `.env` it would render (image, tag, uid:gid, time zone, dat
 ### 4.6 Install
 
 ```bash
-# registry login first (section 3), then:
-./si-docker.sh install --tag <version>-<sha7>
+./si-docker.sh install                 # or: install --tag <version>-<sha7>
 ```
 
 (add `--yes` to skip the confirmation question; with your own user: `SI_UID=<uid> SI_GID=<gid> ./si-docker.sh install ...`; inside `sudo` pass the variables as `sudo SI_UID=... ./si-docker.sh ...`.)
@@ -236,7 +234,7 @@ Asks for confirmation, stops the container, keeps the live database as `<db>.pre
 
 ## 10. Offline bundle (no registry access on the target)
 
-On a Docker host that can pull the image (after `docker login`):
+On a Docker host that can pull the image:
 
 ```bash
 ./si-docker.sh offline-bundle <version>-<sha7> /path/to/out       # wraps make-bundle.sh; DRY_RUN=1 is honoured with --dry-run

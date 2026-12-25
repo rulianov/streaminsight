@@ -19,6 +19,9 @@ deploy procedure only.
 > in `docs/design/`; per-cycle implementation notes, test results and deploy notes were removed and live in the git tag `archive/cycles-0-25`
 > (`git show archive/cycles-0-25:docs/<file>`). Sections below that mention `legacy-core` or the strangler routes describe the retired legacy
 > profile (`deploy/si-release.sh` still supports it).
+>
+> `deploy/si-release.sh` installs the legacy-free profile from the public Docker Hub images by default (`SI_REGISTRY`, `SITE_DIR`, `PROFILE`: see its header).
+> The old migration profile needs `PROFILE=strangler` and `SI_REGISTRY` pointing at a registry that has the `legacy-core` and `legacy-bridge` images.
 
 ## 1. Environments
 

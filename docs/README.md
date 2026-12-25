@@ -6,7 +6,8 @@
 |---|---|
 | The microservice form on Kubernetes (legacy-free, release 1.5 manifest) | [install-guide-k8s.md](install-guide-k8s.md); how it was tested on a second cluster: [install-guide-test-log.md](install-guide-test-log.md); per-chart reference: [../deploy/README.md](../deploy/README.md) |
 | The monolith as one Docker Compose container on a dedicated host | [install-guide-docker.md](install-guide-docker.md); script and files: [../packaging/docker/README.md](../packaging/docker/README.md) |
-| The monolith natively under systemd | [../README.md](../README.md), section Installation (and Upgrading) |
+| Features, use and configuration; native systemd install | [user-guide.md](user-guide.md) |
+| Changing the code | [../AGENTS.md](../AGENTS.md) |
 | What each service does, with its API | [../services/](../services/) (`CHANGELOG.md` per service, `README.md` for some), [../deploy/README.md](../deploy/README.md) |
 
 ## Release history

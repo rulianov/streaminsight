@@ -21,3 +21,6 @@ build-context/
 .env
 kube_config*
 k3s.yaml
+CLAUDE.local.md
+# local copy of deploy/site with real addresses
+/site/
