@@ -245,6 +245,8 @@ def _fs_info(path: str, partitions: Iterable[dict[str, Any]]) -> dict[str, Any]:
     if best is not None:
         info["mount"] = best.get("mount") or best.get("mountpoint")
         info["fstype"] = best.get("fstype", "")
+        if best.get("label"):  # cycle 31 C3: "container root" for the overlay /
+            info["label"] = best["label"]
     else:
         info["mount"] = mount_point(target)
         info["fstype"] = ""

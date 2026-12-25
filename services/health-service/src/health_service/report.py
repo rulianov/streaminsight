@@ -3,6 +3,7 @@ equal the monolith's `HealthSampler.collect()` / `MonitorManager.health()` at ev
 archive/cycles-0-25:docs/cycle15-implementation.md. Pure functions plus two small samplers (own process, PVC disks)."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 from typing import Any, Callable
@@ -77,6 +78,8 @@ def build_report(value: dict[str, Any], tree: dict[str, Any], pvc_disks: list[di
         "hostname": value.get("hostname", ""),
         "platform": value.get("platform", ""),
         "version": product,
+        "deployment": os.environ.get("STREAMSCOPE_DEPLOYMENT", "kubernetes"),   # the monolith reports how it is installed (0.21)
+        "image": os.environ.get("STREAMSCOPE_IMAGE", ""),
         "uptime_s": value.get("uptime_s") if value.get("uptime_s") is not None else value["at"] - (value.get("boot_time") or value["at"]),
         "service_uptime_s": service_uptime_s,
         "cpu": {"percent": value["cpu"]["percent"], "cores": value["cpu"].get("cores"), "load": value["cpu"].get("load", [])},

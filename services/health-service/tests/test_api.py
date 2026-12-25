@@ -66,7 +66,7 @@ class ApiTests(unittest.TestCase):
     def test_api_health_has_the_monolith_keys_in_the_monolith_order(self):
         status, body, headers = self.c.call("GET", "/api/health")
         self.assertEqual(status, 200)
-        self.assertEqual(list(body), ["at", "hostname", "platform", "version", "uptime_s", "service_uptime_s", "cpu", "memory", "swap", "process", "disks", "interfaces",
+        self.assertEqual(list(body), ["at", "hostname", "platform", "version", "deployment", "image", "uptime_s", "service_uptime_s", "cpu", "memory", "swap", "process", "disks", "interfaces",
                                       "storage", "history", "events", "range_s", "server_time_zone", "receivers", "telemetry_window_s", "inputs"])
         # cycle 19: storage, telemetry_window_s; cycle 23 U4a: server_time_zone
         self.assertEqual(body["version"], "9.9.9")
