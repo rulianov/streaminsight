@@ -94,7 +94,9 @@ class ReportRollupParity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="ms-c22-"))
-        cls.now = float(int(time.time() // 60) * 60)
+        # A fixed place in the quarter hour (7 min after its start, in the past). Within lag_s (90 s) after a quarter edge the live
+        # cursor is already at `now`, so there is no live tail to check and the expected values below do not hold.
+        cls.now = float(int((time.time() - 420) // 900) * 900 + 420)
         cls.end = cls.now - 600
         cls.spec = build_history(cls.tmp, cls.end)
         cls.mono = monolith_rollup(cls.tmp / "streamscope.db", cls.now)
@@ -257,7 +259,7 @@ class ReportRollupUnit(unittest.TestCase):
         with self.store._conn() as c:
             self.assertEqual(c.execute("SELECT count(*) FROM report_15m").fetchone()[0], 0)
             live = reports._meta(c, "live:")
-        self.assertEqual(live["live:A"], float(int(time.time() // 900) * 900))
+        self.assertEqual(live["live:A"], now)          # `now` is a quarter edge; the clock may have passed another one since
 
     def test_two_runs_do_not_overlap(self):
         with self.store._conn() as c:
