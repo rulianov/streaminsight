@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import sys
 import json
 import unittest
 
@@ -18,6 +19,7 @@ fixture = None
 if FIXTURE.exists():                                                 # not in the image: the parity tests are skipped there
     spec_ = importlib.util.spec_from_file_location("fixture12", FIXTURE)
     fixture = importlib.util.module_from_spec(spec_)
+    sys.modules["fixture12"] = fixture                              # dataclasses look their module up here (Python 3.14)
     spec_.loader.exec_module(fixture)                                # type: ignore[union-attr]
 
 BUILDER = PodBuilder(Templates(TEMPLATE_DIR), Model())

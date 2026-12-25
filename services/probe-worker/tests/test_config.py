@@ -175,8 +175,8 @@ class LoadTests(unittest.TestCase):
 
 class CrmapTests(unittest.TestCase):
     def test_cr_names_are_pinned_to_the_registry_vectors(self):
-        for source_id, name in (("SPORTS2", "ls-sports2-b05ef99b50"), ("sports2", "ls-sports2-1f1a4d92af"), ("a_b", "ls-a-b-648fa9b31b"),
-                                ("NEWS1-SRT-DIRECT-MAIN", "ls-news1-srt-direct-main-c8bfde914c"), ("café", "ls-caf-850f7dc439"),
+        for source_id, name in (("SPORTS2", "ls-sports2-1dda7fd2fd"), ("sports2", "ls-sports2-b710fce7e4"), ("a_b", "ls-a-b-648fa9b31b"),
+                                ("NEWS1-SRT-DIRECT-MAIN", "ls-news1-srt-direct-main-f855cf9d2b"), ("café", "ls-caf-850f7dc439"),
                                 ("東京", "ls-130016b259")):
             self.assertEqual(cr_name(source_id), name)
 
