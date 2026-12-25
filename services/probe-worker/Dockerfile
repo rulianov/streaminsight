@@ -1,7 +1,7 @@
 # probe-worker: one live source per pod. Installs the UNMODIFIED streamscope package from the baseline commit 1eab3b9
 # (prepare-context.sh puts it in baseline/; ProcessWorker, StreamWorker and MonitorManager's command methods are reused) and the thin
 # probe_worker package on top. Same base image digest as ts-analysis (already on the node): tini, ffmpeg, srt-live-transmit, ristreceiver.
-ARG BASE_IMAGE=123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
+ARG BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
 FROM ${BASE_IMAGE}
 WORKDIR /opt/probe-worker
 COPY constraints.txt ./

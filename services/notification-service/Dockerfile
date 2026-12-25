@@ -1,7 +1,7 @@
 # notification-service: one image for `run`, `migrate` and `import`. Installs the UNMODIFIED streamscope package from the baseline commit d4a0425
 # (prepare-context.sh puts it in baseline/; ApiHandler is subclassed and tests/test_vendored.py compares the vendored notifier functions with
 # baseline/src/streamscope/notify.py) and the thin notification_service package on top. Same base image digest as the other services.
-ARG BASE_IMAGE=123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
+ARG BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
 FROM ${BASE_IMAGE}
 WORKDIR /opt/notification-service
 COPY constraints.txt ./

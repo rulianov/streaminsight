@@ -80,7 +80,7 @@ uploadServers:
   serviceAnnotations: {}      # cloud "internal LB" annotations
   sftp:
     enabled: false
-    image: { repository: "", tag: "" }        # <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/media-ingest-sftp
+    image: { repository: docker.io/rulianov/streaminsight-media-ingest-sftp, tag: "1.0.0-7d187c7" }
     port: 2222
     hostKeySecret: ""         # Secret with ssh_host_ed25519_key (stable fingerprint); empty = generated per pod start
   ftp:
@@ -91,7 +91,7 @@ uploadServers:
     masqueradeAddress: ""     # REQUIRED when enabled: the address clients use (LB / node IP)
   smb:
     enabled: false
-    image: { repository: "", tag: "" }        # .../streaminsight/media-ingest-smb
+    image: { repository: docker.io/rulianov/streaminsight-media-ingest-smb, tag: "1.0.0-7d187c7" }
     port: 445
   nfs:
     externalPath: ""          # e.g. 192.0.2.105:/srv/nfs/si-media/pq/inbox (the NAS export; no NFS server pod)

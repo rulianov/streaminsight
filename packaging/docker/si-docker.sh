@@ -27,7 +27,7 @@
 #
 # Settings (environment; defaults in brackets)
 #   SI_HOME [/opt/streaminsight-docker]  SI_CONFIG [/etc/streamscope/config.json]  SI_SVC_USER [streamscope]
-#   SI_NATIVE_UNIT [streamscope]  SI_IMAGE [ECR repo from env.example]  SI_TAG [from .env]  SI_HEALTH_WAIT [240 s]
+#   SI_NATIVE_UNIT [streamscope]  SI_IMAGE [docker.io/rulianov/streaminsight-streamscope]  SI_TAG [from .env, else 0.24.2-9ea16c7]  SI_HEALTH_WAIT [240 s]
 #   SI_DOCKER_BIN [docker]  SI_ASSUME_YES=1 (same as --yes)
 # No credential is read, printed or stored here. config.json (may hold SRT passphrases) is parsed, never echoed.
 set -euo pipefail
@@ -62,7 +62,8 @@ SI_SVC_USER="${SI_SVC_USER:-streamscope}"
 SI_NATIVE_UNIT="${SI_NATIVE_UNIT:-streamscope}"
 SI_HEALTH_WAIT="${SI_HEALTH_WAIT:-240}"
 DOCKER="${SI_DOCKER_BIN:-docker}"
-DEFAULT_IMAGE="123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/streamscope"
+DEFAULT_IMAGE="docker.io/rulianov/streaminsight-streamscope"   # public; override with SI_IMAGE
+DEFAULT_TAG="0.24.2-9ea16c7"                                  # release used by install when no --tag/--bundle/SI_TAG
 MIN_DOCKER="24.0.6"
 
 log()  { printf '[si-docker] %s\n' "$*"; }
@@ -216,7 +217,7 @@ image_get() {   # $1 = tag, $2 = optional bundle dir
     if ! ((DRY)) && "$DOCKER" image inspect "${SI_IMAGE:-$DEFAULT_IMAGE}:$1" >/dev/null 2>&1; then
       log "image ${SI_IMAGE:-$DEFAULT_IMAGE}:$1 is already present locally: not pulling (tags are immutable)"
     else
-      log "pulling ${SI_IMAGE:-$DEFAULT_IMAGE}:$1 (run aws ecr get-login-password | docker login first when the registry is ECR)"
+      log "pulling ${SI_IMAGE:-$DEFAULT_IMAGE}:$1 (a private registry needs docker login first)"
       run "$DOCKER" pull "${SI_IMAGE:-$DEFAULT_IMAGE}:$1"
       ((DRY)) || { install -d "$SI_HOME"; echo "${SI_IMAGE:-$DEFAULT_IMAGE}:$1" >> "$SI_HOME/.images"; }
     fi
@@ -245,7 +246,7 @@ native_active() { ((TEST)) && return 1; systemctl is-active --quiet "$SI_NATIVE_
 cmd_install() {
   local tag="${SI_TAG:-}" bundle="" migrate="${MIGRATE:-0}"
   while [[ $# -gt 0 ]]; do case "$1" in --tag) tag="$2"; shift 2;; --bundle) bundle="$2"; shift 2;; *) die "unknown option $1";; esac; done
-  [[ -n "$tag" || -n "$bundle" ]] || die "give --tag <version-sha7> or --bundle <dir>"
+  [[ -n "$tag" || -n "$bundle" ]] || tag="$DEFAULT_TAG"
   load_env
   cmd_preflight
   if ((!migrate)) && native_active; then die "the native service $SI_NATIVE_UNIT is running: use migrate-from-native (or stop it first)"; fi

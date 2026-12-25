@@ -1,7 +1,7 @@
 # source-controller: the LiveSource operator. Same base image digest as the other services (already on the node; Python 3.12). No streamscope
 # baseline: the operator never imports the monolith. The pod template and its variants are the UNCHANGED cycle 12 files from deploy/probe-worker
 # (prepare-context.sh copies them to templates/), so a probe sees the same annotations, env and mounts whoever created it.
-ARG BASE_IMAGE=123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
+ARG BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
 FROM ${BASE_IMAGE}
 WORKDIR /opt/source-controller
 COPY constraints.txt ./

@@ -251,10 +251,9 @@ class Installer(unittest.TestCase):
         self.assertEqual(order, sorted(order), out)
         self.assertIn("0.20.2-abc1234", out)
 
-    def test_install_refuses_without_tag(self):
-        r = self.dry("install", check=False)
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("--tag", r.stderr)
+    def test_install_without_tag_uses_the_public_release(self):
+        out = self.dry("install").stdout
+        self.assertIn("docker pull docker.io/rulianov/streaminsight-streamscope:0.24.2-9ea16c7", out)
 
     def test_upgrade_backup_before_switch(self):
         r = self.dry("upgrade", "0.20.3-def5678").stdout

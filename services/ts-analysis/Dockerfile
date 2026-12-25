@@ -2,7 +2,7 @@
 # (prepare-context.sh puts it in baseline/) and the thin ts_analysis package on top.
 # Same base image digest as media-batch / media-inspector: ffprobe must be the same binary, because analyze_file embeds
 # the ffprobe output in the report.
-ARG BASE_IMAGE=123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
+ARG BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
 FROM ${BASE_IMAGE}
 WORKDIR /opt/ts-analysis
 COPY constraints.txt ./

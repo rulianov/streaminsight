@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command install / upgrade of the StreamInsight application layer from a container registry (ECR by default).
+# One-command install / upgrade of the StreamInsight application layer from a container registry (public Docker Hub images by default).
 # Prerequisite for `install`: the platform (deploy/platform/install.sh: namespaces, CRDs, Gateway, PostgreSQL, NATS, KEDA) is in place.
 # Nothing here is written to disk except the Helm releases; no credential is printed or stored in the repository.
 #
@@ -8,19 +8,23 @@
 #
 # Commands
 #   plan                 print every command of `install` without running anything (same as --dry-run install)
-#   pull-secret          create/refresh Secret `ecr-pull` in the two application namespaces (ECR token lasts 12 h)
+#   pull-secret          private ECR registries only: create/refresh Secret `ecr-pull` in the two application namespaces (token lasts 12 h)
 #   media-storage        create PVC `si-media` + Job `si-media-init` (must finish before the first service that mounts si-media)
 #   install [release..]  first install in dependency order (db-init, routes OFF); default: all releases
 #   upgrade [release..]  helm upgrade --reset-then-reuse-values to the tags of the manifest; default: all except the 5 legacy-bridge
 #   status               desired tag (manifest) vs running tag, per release
 #
 # Settings (environment variables)
-#   PROFILE=strangler|legacy-free              strangler (default, release 1.4): legacy-core + 5 bridges, routes OFF, source-registry mirrors it.
-#                                              legacy-free (release 1.5, cycle 16): NO legacy-core, NO bridges; every route ON, source-registry primary,
-#                                              probes record (record=probe), media-ingest and report-service included. Needs release-1.5.env.
-#   MANIFEST=deploy/release/release-1.4.env   tags of the release (legacy-free: deploy/release/release-1.5.env)
-#   REG=<registry/prefix>                      default: the registry in the manifest (ECR)
-#   PULL_SECRET=ecr-pull                       imagePullSecret added to every release ("" = none, e.g. EKS nodes or a public mirror)
+#   PROFILE=legacy-free|strangler              legacy-free (default, release 1.5): NO legacy-core, NO bridges; every route ON, source-registry primary,
+#                                              probes record (record=probe), media-ingest and report-service included.
+#                                              strangler (release 1.4, migration only): legacy-core + 5 bridges, routes OFF. Its legacy-core and
+#                                              legacy-bridge images are NOT public: set SI_REGISTRY to a registry that has them.
+#   MANIFEST=deploy/release/release-1.5.env    tags of the release (strangler: deploy/release/release-1.4.env)
+#   SI_REGISTRY=<prefix>                       where the images are. A prefix ending in "-" or "/" is joined directly to the image name, else with "/".
+#                                              Default: REG_DEFAULT of the manifest (release 1.5: docker.io/rulianov/streaminsight-). REG= is accepted too.
+#   SITE_DIR=<dir>                             site values files (-f). Default: ./site if it exists (git-ignored copy), else deploy/site (placeholders).
+#                                              `install` refuses values that still contain documentation addresses (SITE_PLACEHOLDERS_OK=1 overrides).
+#   PULL_SECRET=<name>                         imagePullSecret added to every release. Default: ecr-pull for an ECR registry, else none ("").
 #   RWX_CLASS=nfs                              ReadWriteMany StorageClass (si-media, pq results, media-batch data, media-inspector cache)
 #   REPORT_CLASS=$RWX_CLASS                    class of report-service's 5Gi RWX claim `report-service-files` (namespace streaminsight-staging: a static PV for it needs claimRef there)
 #   FAST_CLASS=local-path                      fast ReadWriteOnce class for legacy-core's SQLite volume (never NFS)
@@ -32,13 +36,15 @@ cd "$(dirname "$0")/.."
 : "${KUBECONFIG:?export KUBECONFIG=<path to the kubeconfig> first}"
 DRY=0; [[ "${1:-}" == "--dry-run" ]] && { DRY=1; shift; }
 CMD="${1:-}"; shift || true
-PROFILE="${PROFILE:-strangler}"
+PROFILE="${PROFILE:-legacy-free}"
 case "$PROFILE" in strangler) MANIFEST="${MANIFEST:-deploy/release/release-1.4.env}";; legacy-free) MANIFEST="${MANIFEST:-deploy/release/release-1.5.env}";;
   *) echo "PROFILE must be strangler or legacy-free" >&2; exit 2;; esac
 # shellcheck disable=SC1090
 source "$MANIFEST"
-REG="${REG:-$REG_DEFAULT}"; ECR_REGISTRY="${ECR_REGISTRY:-${REG%%/*}}"; AWS_REGION="${AWS_REGION:-us-east-1}"
-PULL_SECRET="${PULL_SECRET-ecr-pull}"
+REG="${SI_REGISTRY:-${REG:-$REG_DEFAULT}}"; ECR_REGISTRY="${ECR_REGISTRY:-${REG%%/*}}"; AWS_REGION="${AWS_REGION:-us-east-1}"
+IS_ECR=0; [[ "$ECR_REGISTRY" == *.dkr.ecr.*.amazonaws.com ]] && IS_ECR=1
+if ((IS_ECR)); then PULL_SECRET="${PULL_SECRET-ecr-pull}"; else PULL_SECRET="${PULL_SECRET-}"; fi
+if [[ -z "${SITE_DIR:-}" ]]; then if [[ -d site ]]; then SITE_DIR=site; else SITE_DIR=deploy/site; fi; fi
 RWX_CLASS="${RWX_CLASS:-nfs}"; REPORT_CLASS="${REPORT_CLASS:-$RWX_CLASS}"; FAST_CLASS="${FAST_CLASS:-local-path}"
 SI_MEDIA_SIZE="${SI_MEDIA_SIZE:-500Gi}"; SI_MEDIA_VOLUME="${SI_MEDIA_VOLUME:-}"
 APPARMOR_UNCONFINED="${APPARMOR_UNCONFINED:-true}"
@@ -47,6 +53,7 @@ H=(helm --kubeconfig "$KUBECONFIG"); K=(kubectl --kubeconfig "$KUBECONFIG")
 
 run() { if ((DRY)); then printf '+'; printf ' %q' "$@"; echo; else "$@"; fi; }
 tag_of() { local v="TAG_${1//-/_}"; echo "${!v:?no tag for $1 in $MANIFEST}"; }
+image_of() { case "$REG" in *-|*/) echo "$REG$1";; *) echo "$REG/$1";; esac; }
 
 # release | chart dir | namespace | image repository | db-init (y/n) | extra helm args (install only, space separated)
 # Order = dependency order of docs/install-guide-k8s.md section 6 (history: archive/cycles-0-25:docs/deployment-guide.md 5.7-5.13). Routes stay OFF unless the profile enables them.
@@ -68,11 +75,11 @@ TABLE=(
 "probe-gateway|probe-gateway|$STG|probe-gateway|n|--set route.enabled=false"
 "probe-worker|probe-worker|$ING|probe-worker|n|--set appArmorUnconfined=$APPARMOR_UNCONFINED"
 "source-controller|source-controller|$STG|source-controller|n|--set replicaCount=2"
-"notification-service|notification-service|$STG|notification-service|y|-f deploy/site/notification-service.values.yaml"
+"notification-service|notification-service|$STG|notification-service|y|-f $SITE_DIR/notification-service.values.yaml"
 "legacy-bridge-status|legacy-bridge|$ING|legacy-bridge|n|-f deploy/legacy-bridge/values-status.yaml"
 "legacy-bridge-events|legacy-bridge|$ING|legacy-bridge|n|-f deploy/legacy-bridge/values-events.yaml"
-"node-agent|node-agent|$ING|node-agent|n|-f deploy/site/node-agent.values.yaml"
-"health-service|health-service|$ING|health-service|y|-f deploy/site/health-service.values.yaml"
+"node-agent|node-agent|$ING|node-agent|n|-f $SITE_DIR/node-agent.values.yaml"
+"health-service|health-service|$ING|health-service|y|-f $SITE_DIR/health-service.values.yaml"
 )
 if [[ "$PROFILE" == legacy-free ]]; then
 # Cycle 16 (docs/design/cycle16-legacy-retirement.md 1.1): D1/D2 not installed; D3,D6-D15,D22 values below. Routes ON: there is no other upstream.
@@ -91,10 +98,10 @@ TABLE=(
 "probe-gateway|probe-gateway|$STG|probe-gateway|n|--set route.enabled=true --set-string config.legacyUrl= --set config.historyUrl=$HIST"
 "probe-worker|probe-worker|$ING|probe-worker|n|--set appArmorUnconfined=$APPARMOR_UNCONFINED"
 "source-controller|source-controller|$STG|source-controller|n|--set replicaCount=2 --set config.shadowDefault=false"
-"notification-service|notification-service|$STG|notification-service|y|-f deploy/site/notification-service.values.yaml --set route.enabled=true --set config.agentVersion=$APP_VERSION"
-"node-agent|node-agent|$ING|node-agent|n|-f deploy/site/node-agent.values.yaml"
-"health-service|health-service|$ING|health-service|y|-f deploy/site/health-service.values.yaml --set route.enabled=true --set dbRoute.enabled=true --set config.eventSubject=live"
-"media-ingest|media-ingest|$ING|media-ingest|y|-f deploy/site/media-ingest.values.yaml --set route.enabled=true"
+"notification-service|notification-service|$STG|notification-service|y|-f $SITE_DIR/notification-service.values.yaml --set route.enabled=true --set config.agentVersion=$APP_VERSION"
+"node-agent|node-agent|$ING|node-agent|n|-f $SITE_DIR/node-agent.values.yaml"
+"health-service|health-service|$ING|health-service|y|-f $SITE_DIR/health-service.values.yaml --set route.enabled=true --set dbRoute.enabled=true --set config.eventSubject=live"
+"media-ingest|media-ingest|$ING|media-ingest|y|-f $SITE_DIR/media-ingest.values.yaml --set route.enabled=true"
 "report-service|report-service|$STG|report-service|y|--set route.enabled=true --set files.storageClassName=$REPORT_CLASS"
 )
 fi
@@ -112,33 +119,48 @@ each() { # each <mode> [release...]
     tag="$(tag_of "$rel")"
     secret=(); [[ -n "$PULL_SECRET" ]] && secret=(--set "imagePullSecrets[0].name=$PULL_SECRET")
     echo "== $mode $rel  $img:$tag"
+    local upload=() proto
+    if [[ "$rel" == media-ingest ]]; then # the two upload-server images follow the same registry and manifest
+      for proto in sftp smb; do
+        upload+=(--set "uploadServers.$proto.image.repository=$(image_of "media-ingest-$proto")" --set "uploadServers.$proto.image.tag=$(tag_of "media-ingest-$proto")")
+      done
+    fi
     if [[ "$mode" == install ]]; then
       [[ "$db" == y ]] && run "deploy/$chart/db-init.sh"
       # shellcheck disable=SC2206
       args=($extra)
-      [[ "$rel" == source-controller ]] && args+=(--set "probeImage=$REG/probe-worker:$(tag_of probe-worker)")
+      [[ "$rel" == source-controller ]] && args+=(--set "probeImage=$(image_of probe-worker):$(tag_of probe-worker)")
       if [[ "$PROFILE" == legacy-free && "$rel" == health-service ]]; then # clean-database owners without legacy-core (D12)
         args+=(--set-json "config.owners=[{\"name\":\"ts-analysis\",\"url\":\"http://ts-analysis-api.$ING.svc\",\"kind\":\"purge\",\"map\":{\"analyses\":\"analyses\"}},{\"name\":\"alarm-service\",\"url\":\"http://alarm-service-api.$STG.svc\",\"kind\":\"purge\",\"map\":{\"alarms\":\"alarms\"}},{\"name\":\"scte35-service\",\"url\":\"http://scte35-service-api.$STG.svc\",\"kind\":\"purge\",\"map\":{\"scte35\":\"scte35\"}},{\"name\":\"metrics-service\",\"url\":\"http://metrics-service-api.$STG.svc\",\"kind\":\"purge\",\"map\":{\"samples_1s\":\"metrics\",\"pid_1m\":\"pid_metrics\",\"srt_1m\":\"srt_metrics\"}}]")
       fi
-      run "${H[@]}" upgrade --install "$rel" "deploy/$chart" -n "$ns" --set "image.repository=$REG/$img" --set "image.tag=$tag" \
-        ${secret[@]+"${secret[@]}"} ${args[@]+"${args[@]}"} --wait
+      run "${H[@]}" upgrade --install "$rel" "deploy/$chart" -n "$ns" --set "image.repository=$(image_of "$img")" --set "image.tag=$tag" \
+        ${secret[@]+"${secret[@]}"} ${args[@]+"${args[@]}"} ${upload[@]+"${upload[@]}"} --wait
       if [[ "$rel" == probe-gateway ]]; then # guide 5.11 step 3: media-catalog learns the in-use checkers
         run "${H[@]}" upgrade media-catalog deploy/media-catalog -n "$ING" --reset-then-reuse-values --set-json \
           "config.inUseUrls=[\"http://ts-analysis-api.$ING.svc.cluster.local\",\"http://probe-gateway.$STG.svc.cluster.local\"]"
       fi
     else
-      run "${H[@]}" upgrade "$rel" "deploy/$chart" -n "$ns" --reset-then-reuse-values --set "image.repository=$REG/$img" \
-        --set "image.tag=$tag" ${secret[@]+"${secret[@]}"} --wait
+      run "${H[@]}" upgrade "$rel" "deploy/$chart" -n "$ns" --reset-then-reuse-values --set "image.repository=$(image_of "$img")" \
+        --set "image.tag=$tag" ${secret[@]+"${secret[@]}"} ${upload[@]+"${upload[@]}"} --wait
       [[ "$rel" == probe-worker ]] && echo "   note: probes already running change image through ProbeRollout.spec.image (guide 7.2), not through this release"
     fi
   done
 }
 
+check_site() { # install only: the shipped site files hold documentation addresses (192.0.2.x), which would produce broken network policies
+  ((DRY)) && return 0
+  [[ "${SITE_PLACEHOLDERS_OK:-0}" == 1 ]] && return 0
+  if cat "$SITE_DIR"/*.yaml | sed 's/#.*//' | grep -q '192\.0\.2\.'; then
+    echo "$SITE_DIR still has placeholder addresses (192.0.2.x). Copy it and edit the lines marked SITE:  cp -r deploy/site site" >&2; exit 2
+  fi
+}
+
 case "$CMD" in
   plan) DRY=1; each install "$@";;
-  install) each install "$@";;
+  install) check_site; each install "$@";;
   upgrade) each upgrade "$@";;
   pull-secret)
+    ((IS_ECR)) || { echo "pull-secret is for ECR registries only (registry: $REG). Public images need no secret." >&2; exit 2; }
     for ns in "$STG" "$ING"; do
       if ((DRY)); then echo "+ (create/refresh Secret ecr-pull in $ns from 'aws ecr get-login-password --region $AWS_REGION')"; continue; fi
       "${K[@]}" -n "$ns" create secret docker-registry ecr-pull --docker-server="$ECR_REGISTRY" --docker-username=AWS \

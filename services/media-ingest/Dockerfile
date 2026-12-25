@@ -1,7 +1,7 @@
 # media-ingest: API + transfer workers + inbox watcher, and the FTPS upload-server pod (`python -m media_ingest ftp`).
 # Installs the UNMODIFIED streamscope package from the cycle 20 git baseline (prepare-context.sh puts it in baseline/) and the
 # thin media_ingest package on top. No media tools are needed; the base is the shared si-media-base (layers already on the node).
-ARG BASE_IMAGE=123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
+ARG BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
 FROM ${BASE_IMAGE}
 WORKDIR /opt/media-ingest
 COPY constraints.txt ./

@@ -8,7 +8,7 @@
 set -euo pipefail
 TAG="${1:?tag, e.g. 0.20.2-abc1234}"; OUT="${2:-$PWD}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-IMAGE="${SI_IMAGE:-123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/streamscope}"
+IMAGE="${SI_IMAGE:-docker.io/rulianov/streaminsight-streamscope}"
 NAME="streaminsight-docker-${TAG}"; STAGE_ROOT="$(mktemp -d)"; STAGE="$STAGE_ROOT/$NAME"
 trap 'rm -rf "$STAGE_ROOT"' EXIT   # the staging copy of the image tarball is not needed after the bundle is written
 run() { if [[ "${DRY_RUN:-}" == "1" ]]; then printf '+'; printf ' %q' "$@"; echo; else "$@"; fi; }

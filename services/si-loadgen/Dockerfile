@@ -1,6 +1,6 @@
 # si-loadgen (cycle 14, TEST ONLY): pacer, multicast and SRT generators, kvsim, synth, guard, driver, collector, nodeprobe, reaper. One image, sub-commands.
 # Same base image as the probe images: python, ffmpeg (asset build) and srt-live-transmit. The TS assets are built here (10 s CBR per profile, checked at build time).
-ARG BASE_IMAGE=123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
+ARG BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
 FROM ${BASE_IMAGE}
 WORKDIR /opt/si-loadgen
 COPY constraints.txt ./

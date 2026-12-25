@@ -1,6 +1,6 @@
 # legacy-bridge: read-only SQLite tailer. Needs only the stdlib sqlite3 (>= 3.22.0, checked at build) and nats-py.
 # Same base image digest as ts-analysis / alarm-service (already on the node, Python 3.12).
-ARG BASE_IMAGE=123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
+ARG BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
 FROM ${BASE_IMAGE}
 WORKDIR /opt/legacy-bridge
 COPY constraints.txt ./

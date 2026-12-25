@@ -1,7 +1,7 @@
 # media-batch: API + worker image. Installs the UNMODIFIED streamscope package from the git BASELINE of prepare-context.sh
 # (prepare-context.sh puts it in baseline/) and the thin media_batch adapter package on top.
 # Same base image digest as pq-service (ffmpeg, ffprobe, ccextractor 0.94, tesseract + eng).
-ARG BASE_IMAGE=123456789012.dkr.ecr.us-east-1.amazonaws.com/streaminsight/si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
+ARG BASE_IMAGE=docker.io/rulianov/streaminsight-si-media-base@sha256:653a128dab9ab4ae03720ebacd779716ae8d8dbb239c21f32fc88123f835382f
 FROM ${BASE_IMAGE}
 WORKDIR /opt/media-batch
 COPY constraints.txt ./
