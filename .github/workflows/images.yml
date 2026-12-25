@@ -1,0 +1,52 @@
+# Builds and publishes every image to Docker Hub when a version tag (vX.Y.Z) is pushed. Ordinary pushes publish nothing.
+# The tag must equal the VERSION file. Published tags are never overwritten: older releases stay available for rollback.
+# Secrets: DOCKERHUB_USERNAME, DOCKERHUB_TOKEN. Optional repository variable FFMPEG_MTIME (see packaging/docker/Dockerfile).
+name: images
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  list:
+    needs: tests
+    runs-on: ubuntu-24.04
+    outputs:
+      images: ${{ steps.list.outputs.images }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: |
+          [[ "$GITHUB_REF_NAME" == "v$(cat VERSION)" ]] || { echo "tag $GITHUB_REF_NAME does not match VERSION $(cat VERSION)" >&2; exit 1; }
+          echo "images=$(./si list | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: list
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        image: ${{ fromJSON(needs.list.outputs.images) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Refuse to overwrite a published tag
+        run: |
+          if docker manifest inspect "docker.io/rulianov/streaminsight-${{ matrix.image }}:$(cat VERSION)" >/dev/null 2>&1; then
+            echo "already published; skipping"; echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
+      - name: Build and publish
+        if: env.SKIP != '1'
+        env:
+          FFMPEG_MTIME: ${{ vars.FFMPEG_MTIME }}
+        run: ./si build --push "${{ matrix.image }}"

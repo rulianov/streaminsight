@@ -1,0 +1,52 @@
+# Tests on every push and pull request (and, through workflow_call, before images are published).
+name: tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        run: echo "targets=$({ echo shared; for d in services/*/tests; do d=${d%/tests}; echo "${d#services/}"; done; } | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: list
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.list.outputs.targets) }}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: si
+          POSTGRES_DB: si
+          POSTGRES_HOST_AUTH_METHOD: trust      # throwaway database of this job only
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U si" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      SI_TEST_DB_URL: postgresql://si@127.0.0.1:5432/si
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"                # the version in the images
+      - name: Install system tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install Python packages
+        run: ./si setup
+      - name: Test
+        run: ./si test "${{ matrix.target }}"
