@@ -2906,6 +2906,13 @@ class MonitorManager:
             thread.join()
         if not any(r["ok"] for r in results.values()):
             raise ValueError("no recording is running in this group")
+        if entry["mode"] != "trigger":
+            # Forget the group now: the worker's "ended" event can arrive after this reply, and until then a second stop
+            # would find the group and answer 400 instead of 404.
+            for sid, member in members:
+                if results[sid]["ok"]:
+                    member["ended"] = member["ended"] or "stopped manually"
+            self._drop_finished_group(entry)
         rows = []
         for sid, member in members:
             outcome = results[sid]
