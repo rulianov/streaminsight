@@ -95,6 +95,8 @@ class Context:
     writer: CrWriter | None = None
     follower: FollowerState | None = None
     owner_client: Any = None
+    write_lock: Any = field(default_factory=threading.Lock)   # one primary write at a time in this process (see session)
+    write_wait_s: float = 20.0
 
     def __post_init__(self) -> None:
         if self.follower is None:
@@ -112,13 +114,21 @@ class Context:
 
     @contextmanager
     def session(self) -> Iterator[RegistryManager]:
-        """Primary mode: writer Lease, fresh list, journal recovery, then a manager over the cache."""
+        """Primary mode: local lock, writer Lease, fresh list, journal recovery, then a manager over the cache.
+
+        The Lease is held in the pod's name, so it only excludes other pods; requests of this process are excluded by `write_lock`.
+        Without it, a write planned from an older list deletes the source another request added in between."""
         assert self.kube is not None and self.writer is not None
-        with WriterLease(self.kube, self.cfg.namespace, self.cfg.writer_lease, self.cfg.pod_name):
-            if self.informer is not None:
-                self.informer.refresh()
-            self.writer.recover()
-            yield RegistryManager.from_cache(self.cache, self.writer)
+        if not self.write_lock.acquire(timeout=self.write_wait_s):
+            raise LeaseBusy("another request is writing the sources")
+        try:
+            with WriterLease(self.kube, self.cfg.namespace, self.cfg.writer_lease, self.cfg.pod_name):
+                if self.informer is not None:
+                    self.informer.refresh()
+                self.writer.recover()
+                yield RegistryManager.from_cache(self.cache, self.writer)
+        finally:
+            self.write_lock.release()
 
     def primary_import(self, rows: list[dict[str, Any]], apply: bool = False, revision: str | None = None) -> dict[str, Any]:
         """import_streams on the CRs. The unmodified legacy method hashes the stored dicts, which here hold a placeholder instead of

@@ -287,6 +287,39 @@ class PrimaryTests(unittest.TestCase):
             [t.join() for t in threads]
             self.assertEqual(sorted(results), [201] * 6)
             self.assertEqual(len(rig.cache), 7)
+            self.assertEqual(len(rig.kube.cr_names(NS)), 7)
+        finally:
+            rig.close()
+
+    def test_a_second_request_waits_for_the_first_one_to_finish_writing(self):
+        rig = PrimaryRig([stream("a")])
+        try:
+            real = rig.kube.apply_livesource
+            inside, release = threading.Event(), threading.Event()
+
+            def slow_first(ns, name, body, manager):
+                if name == cr_name("t0"):
+                    inside.set()
+                    release.wait(5)
+                return real(ns, name, body, manager)
+
+            rig.kube.apply_livesource = slow_first
+            results = []
+
+            def post(i):
+                results.append(call(rig.port, "POST", "/api/streams", {"id": f"t{i}", "name": "T", "url": "udp://127.0.0.1:47000", "enabled": False})[0])
+
+            first, second = threading.Thread(target=post, args=(0,)), threading.Thread(target=post, args=(1,))
+            first.start()
+            self.assertTrue(inside.wait(5))
+            second.start()                                        # arrives while the first one has not written yet
+            second.join(timeout=0.5)
+            self.assertTrue(second.is_alive(), "the second write did not wait")
+            release.set()
+            first.join()
+            second.join()
+            self.assertEqual(results, [201, 201])
+            self.assertEqual(rig.kube.cr_names(NS), sorted(cr_name(i) for i in ("a", "t0", "t1")))
         finally:
             rig.close()
 
