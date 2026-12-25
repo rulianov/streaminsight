@@ -6,7 +6,7 @@
   "account_prefix": "siup-",
   "sftp_group": "siup-sftp",
   "smb_group": "siup-smb",
-  "allowed_networks_max": ["192.0.2.0/24", "203.0.113.0/24"],
+  "allowed_networks_max": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
   "manage_units": {"sftp": false, "smb": true, "nfs": true},
   "firewall": "auto",
   "service_user": "streamscope",

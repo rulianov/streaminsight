@@ -75,7 +75,7 @@ networkPolicy:
 # --- Upload servers (design 6A.7): optional Deployments, 0 replicas until enabled in Admin -------------------------
 uploadServers:
   allowRootPods: false        # SFTP and SMB need root in the container (chroot/setuid); refused unless true (PSA restricted clusters)
-  allowedNetworksMax: ["192.0.2.0/24", "203.0.113.0/24"]   # what Admin may choose from (answer 20.Q8)
+  allowedNetworksMax: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]   # what Admin may choose from (answer 20.Q8)
   serviceType: LoadBalancer   # k3s ServiceLB puts the ports on the node; NodePort as fallback
   serviceAnnotations: {}      # cloud "internal LB" annotations
   sftp:

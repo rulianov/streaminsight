@@ -16,7 +16,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PROTOCOLS="sftp,ftp,smb,nfs"
 INBOX="/tsanalyser/lib/streamscope/pq/inbox"
-NETWORKS="192.0.2.0/24,203.0.113.0/24"
+NETWORKS="10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
 VENV="/opt/streamscope/venv"
 SVC_USER="streamscope"
 RPMS=1 PIP=1 FORCE_POLICY=0 REMOVE=0
