@@ -45,7 +45,7 @@ function redrawForTheme() {
   cssVarCache.key = null;
   applyThemeToSwatches();
   if (typeof Chart !== 'undefined') Chart.specs.forEach((_, id) => Chart.render(id));
-  drawCharts(); drawAlarmChart(); drawPqChart();
+  drawTimelines(); drawPqChart();
 }
 /* The preference is applied by /theme-init.js (before first paint), which also fires si-themechange on OS changes. */
 window.addEventListener('si-themechange', redrawForTheme);
@@ -247,14 +247,13 @@ window.addEventListener('storage', (event) => {
   retime();
 });
 // Admin > This browser > Time zone (cycle 18 B).
-const ZONED_INPUTS = ['af-from', 'af-to', 'graph-from', 'graph-to', 'sf-from', 'sf-to', 'srt-from', 'srt-to'];
+const ZONED_INPUTS = ['sf-from', 'sf-to', 'srt-from', 'srt-to'];
 function retime() {
   renderZoneLabels();
-  drawCharts();
-  drawAlarmChart();
+  drawTimelines();
   refresh();
   if ($('#srt-dialog').open) renderSrt();
-  if ($('#alarms').classList.contains('active') && state.alarmTimeline) loadAlarms();
+  if ($('#alarms').classList.contains('active') && state.alarmSummary) loadAlarms();
   if (Array.isArray(state.scte35)) renderScte();
   window.siViews?.reports?.retime?.();
 }
@@ -410,10 +409,10 @@ function show(view) {
     history.replaceState(null, '', location.pathname + location.search);
   if (view === 'inspector') requestAnimationFrame(() => Insp.render());
   if (view === 'analysis') loadFiles();
-  if (view === 'alarms') loadAlarms();
+  if (view === 'alarms') {loadAlarms(); timelines.alarms?.show();}
   if (view === 'scte35') loadScte();
   if (view === 'analysis') loadAnalyses();
-  if (view === 'overview') refreshThumbnails();
+  if (view === 'overview') {refreshThumbnails(); timelines.overview?.show();}
   if (view === 'health') loadHealth();
   if (view === 'notifications') loadNotifications();
   if (view === 'quality') loadPq();
@@ -954,7 +953,7 @@ ${[...scte]
         .join('') ||
       '<p class="muted-text">No alarms in the last 15 minutes.</p>'
     }</div>
-<div class="detail-actions"><button data-detail-action="graph">Open bitrate graph</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit input</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `${s.recording?.group ? `<button data-detail-action="stop-group">■ Stop group (${s.recording.group.size})</button><button data-detail-action="stop">Stop only this stream</button>` : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button>`}<button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
+<div class="detail-actions"><button data-detail-action="graph">Open graphs</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit input</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `${s.recording?.group ? `<button data-detail-action="stop-group">■ Stop group (${s.recording.group.size})</button><button data-detail-action="stop">Stop only this stream</button>` : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button>`}<button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
   $('#stream-detail').showModal();
   $('#detail-close').onclick = () => $('#stream-detail').close();
   $$('#stream-detail [data-detail-action]').forEach(
@@ -1000,7 +999,7 @@ function activeAlarmTable(s) {
     .join('')}</div>`;
 }
 /* ------------------------------------------------------------ SRT link statistics */
-const SRT = { id: null, timer: null, selected: new Map(), request: 0 };
+const SRT = { id: null, timer: null, selected: new Map(), request: 0, cursor: null, dragging: false };
 const fmtDuration = (s) =>
   s == null
     ? '—'
@@ -1012,6 +1011,8 @@ const fmtDuration = (s) =>
 const fmtMs = (v) => (v == null ? '—' : `${fmtNum(v, v < 10 ? 2 : 1)} ms`);
 async function openSrtStats(id) {
   SRT.id = id;
+  SRT.cursor = null;
+  SRT.dragging = false;
   $('#srt-title').innerHTML = '';
   $('#srt-body').innerHTML =
     '<p class="muted-text">Loading link statistics…</p>';
@@ -1035,7 +1036,7 @@ $('#srt-dialog').addEventListener('click', (event) => {
   if (event.target.closest('.srt-close')) $('#srt-dialog').close();
 });
 async function renderSrt() {
-  if (historyDragging) return;
+  if (SRT.dragging) return;
   const id = SRT.id,
     s = state.streams.find((x) => x.id === id),
     m = s?.metrics || {};
@@ -1145,17 +1146,42 @@ function linkCharts(r, window, timing, packets) {
       .filter((row) => row[key] != null)
       .map((row) => [row.t, key.startsWith('packets') ? row[key] / Math.max(1, row.seconds || 1) : row[key]]),
   });
+  const charts = [];
   const draw = (canvas, legend, lines, fmt) => {
+    const value = (line, t) => {
+      const point = t == null ? line.points[line.points.length - 1]
+        : line.points.find((p) => p[0] <= t && t < p[0] + r.resolution_s);
+      return point ? fmt(point[1]) : 'no data';
+    };
+    let lastVisible = lines;
+    const paint = () => {
+      const node = $('#' + canvas);
+      if (!node || typeof TL === 'undefined') return;
+      TL.linePlot(node, lastVisible.map((l) => ({...l, color: tc(l.color)})), {
+        since: window.since, until: window.until, gap: r.resolution_s * 3, format: fmt, cursor: SRT.cursor,
+        onCursor: (t) => {
+          SRT.cursor = t;
+          SRT.dragging = !!node.dataset.drag;
+          charts.forEach((chart) => chart());
+        },
+        onRange: (since, until) => {
+          SRT.dragging = false;
+          applyWindow('srt', since, until);
+        },
+      });
+      $$('#' + legend + ' [data-value]').forEach((span) => (span.textContent = value(lines[+span.dataset.value], SRT.cursor)));
+    };
     const render = () => {
       const selected = SRT.selected.get(canvas);
-      $('#' + legend).innerHTML = `<button type="button" data-metric="all" class="${selected ? '' : 'active'}">All</button>` + lines.map(line => `<button type="button" data-metric="${esc(line.name)}" class="${selected === line.name ? 'active' : ''}" aria-pressed="${selected === line.name}"><i${swatch(line.color)}></i>${esc(line.name)}</button>`).join('');
-      const visible = selected ? lines.filter(line => line.name === selected) : lines;
-      drawLines($('#' + canvas), visible, fmt, false, {...window, fitY: true, gap: r.resolution_s * 3}, (since, until) => applyWindow('srt', since, until));
+      $('#' + legend).innerHTML = `<button type="button" data-metric="all" class="${selected ? '' : 'active'}">All</button>` + lines.map((line, i) => `<button type="button" data-metric="${esc(line.name)}" class="${selected === line.name ? 'active' : ''}" aria-pressed="${selected === line.name}"><i${swatch(line.color)}></i>${esc(line.name)} <span class="mono" data-value="${i}"></span></button>`).join('');
+      lastVisible = selected ? lines.filter(line => line.name === selected) : lines;
+      paint();
       $$('#' + legend + ' button').forEach(button => button.onclick = () => {
         SRT.selected.set(canvas, button.dataset.metric === 'all' ? null : button.dataset.metric);
         render();
       });
     };
+    charts.push(paint);
     render();
   };
   draw('srt-rtt-chart', 'srt-rtt-legend', timing.map(series), (v) => fmtNum(v, 1) + ' ms');
@@ -1365,9 +1391,7 @@ async function cardAction(id, act) {
     toast(e.message);
   }
 }
-state.pidHidden = new Set();
-const historyViews = {graph: {bounds: null, preset: 900}, srt: {bounds: null, preset: 900}};
-let historyDragging = false;
+const historyViews = {srt: {bounds: null, preset: 900}};
 function selectedWindow(prefix) {
   const view = historyViews[prefix], range = $('#' + prefix + '-range').value;
   if (range === 'custom') return view.bounds || view.last;
@@ -1385,158 +1409,60 @@ function applyWindow(prefix, since, until) {
   $('#' + prefix + '-range').value = 'custom';
   $('#' + prefix + '-from').value = zonedInput(since);
   $('#' + prefix + '-to').value = zonedInput(until);
-  prefix === 'graph' ? loadGraph() : renderSrt();
+  renderSrt();
 }
 function windowQuery(window) { return new URLSearchParams({since: window.since, until: window.until}).toString(); }
 function coverageLabel(rows, window) {
   const range = `${fmtTime(window.since)} → ${fmtTime(window.until)}`;
   return rows.length ? `${range} · recorded ${fmtTime(rows[0].t)} → ${fmtTime(rows[rows.length - 1].t)}` : `${range} · no recorded samples`;
 }
-for (const prefix of ['graph', 'srt']) {
+for (const prefix of ['srt']) {
   $('#' + prefix + '-apply').onclick = () => applyWindow(prefix, parseZonedInput($('#' + prefix + '-from').value), parseZonedInput($('#' + prefix + '-to').value));
   $('#' + prefix + '-range').onchange = () => {
     const range = $('#' + prefix + '-range').value;
     if (range === 'custom') historyViews[prefix].bounds = historyViews[prefix].last;
     else {historyViews[prefix].bounds = null; historyViews[prefix].preset = +range;}
-    prefix === 'graph' ? loadGraph() : renderSrt();
+    renderSrt();
   };
   $('#' + prefix + '-reset').onclick = () => {
     $('#' + prefix + '-range').value = historyViews[prefix].preset;
     historyViews[prefix].bounds = null;
-    prefix === 'graph' ? loadGraph() : renderSrt();
+    renderSrt();
   };
 }
+/* ------------------------------------------------------------ the Timeline (timeline.js): Overview and Alarms share it */
+const timelines = {};
+const timelineInput = (id) => state.streams.find((x) => x.id === id);
+function setupTimelines() {
+  if (typeof TL === 'undefined') return; // the page keeps its "could not be loaded" message
+  const metric = $('#net-metric'), alarmMetric = metric.cloneNode(true);
+  alarmMetric.id = 'net-metric-alarms';
+  const common = {metric: () => metric.value, input: timelineInput, inputs: () => inputOrder().map((id) => ({id, name: inputName(id)}))};
+  timelines.overview = new TL.View({...common, page: 'overview', root: $('#tl-overview'), inputSelect: $('#graph-stream'), metricSelect: metric,
+    selected: () => []});
+  timelines.alarms = new TL.View({...common, page: 'alarms', root: $('#tl-alarms-view'), metricSelect: alarmMetric, selected: selectedInputs,
+    filters: () => alarmFilterParams().toString(), onWindow: (live) => {
+      clearTimeout(AF.windowTimer);
+      AF.windowTimer = setTimeout(loadAlarms, live ? 0 : 300);
+    }});
+  const change = (select) => {
+    metric.value = alarmMetric.value = select.value;
+    for (const view of Object.values(timelines)) if (view.visible()) {view.data.series = null; view.draw(); view.load();}
+  };
+  metric.onchange = () => change(metric);
+  alarmMetric.onchange = () => change(alarmMetric);
+}
+function drawTimelines() {
+  if (typeof TL !== 'undefined') TL.redraw();
+}
+// Shows the input chosen in the Overview select in the Timeline and the health table below it.
 async function loadGraph() {
-  if (historyDragging) return;
-  const id = $('#graph-stream').value;
-  if (!id) return;
-  const window = selectedWindow('graph');
-  if (!window) return;
-  const query = windowQuery(window);
-  const request = state.graphRequest = (state.graphRequest || 0) + 1;
   renderNetTable();
-  try {
-    const [rates, series] = await Promise.all([
-      api(
-        `/api/streams/${encodeURIComponent(id)}/bitrates?${query}`,
-      ).catch((e) => ({ error: e.message, samples: [], names: {} })),
-      api(`/api/streams/${encodeURIComponent(id)}/series?${query}`),
-    ]);
-    if (request !== state.graphRequest) return;
-    state.rates = rates;
-    state.graphWindow = window;
-    state.series = series;
-    $('#graph-label').textContent = rates.error
-      ? rates.error
-      : `${coverageLabel(rates.samples, window)} · ${rates.samples.length} samples · ${rates.resolution_s} s buckets` +
-        (rates.stored_samples
-          ? ` · ${rates.stored_samples} s before ${fmtClock(new Date(rates.samples[rates.stored_samples]?.t * 1000 || window.until * 1000))} from stored totals (input restarted; per-PID detail not kept at 1 s)`
-          : '') +
-        (rates.resolution_s > 1 ? ' · band = per-bucket min–max' : '');
-    drawCharts();
-  } catch (e) {
-    toast(e.message);
-  }
+  if (!timelines.overview) return;
+  TL.setInput($('#graph-stream').value);
+  await timelines.overview.show();
 }
-function drawCharts() {
-  const r = state.rates;
-  if (r) {
-    const pids = [...new Set(r.samples.flatMap((s) => Object.keys(s.pids)))]
-      .map(Number)
-      .sort((a, b) => a - b);
-    const smooth = (points) =>
-      r.resolution_s > 1
-        ? points
-        : points.map((point, i) => [
-            point[0],
-            points
-              .slice(Math.max(0, i - 4), i + 1)
-              .reduce((sum, p) => sum + p[1], 0) / Math.min(i + 1, 5),
-          ]);
-    const withPids = r.samples.filter((s) => !s.stored || Object.keys(s.pids).length);
-    const lines = [
-      {
-        key: 'ts',
-        name: 'TS total',
-        color: '#17202a',
-        width: 2.5,
-        // Unsmoothed so a short outage is not averaged away.
-        points: r.samples.map((s) => [s.t, s.ts]),
-        band: r.samples.some((s) => s.ts_min != null)
-          ? r.samples.filter((s) => s.ts_min != null).map((s) => [s.t, s.ts_min, s.ts_max])
-          : null,
-      },
-    ];
-    pids.forEach((pid, i) =>
-      lines.push({
-        key: String(pid),
-        name:
-          pid < 0
-            ? r.names[pid] || 'Other PIDs'
-            : `PID ${pid} (${hex(pid)}) ${r.names[pid] || 'not in PSI'}`,
-        color: pid < 0 ? '#9aa6ad' : COLORS[i % COLORS.length],
-        width: 1.5,
-        points: smooth(withPids.map((s) => [s.t, s.pids[pid] || 0])),
-      }),
-    );
-    $('#pid-legend').innerHTML = lines
-      .map((l) => {
-        const last = l.points.length ? l.points[l.points.length - 1][1] : null;
-        return `<label><input type="checkbox" data-line="${esc(l.key)}" ${state.pidHidden.has(l.key) ? '' : 'checked'}><i${swatch(l.color)}></i>${esc(l.name)} <span class="mono">${fmtRate(last)}</span></label>`;
-      })
-      .join('');
-    $$('[data-line]').forEach(
-      (cb) =>
-        (cb.onchange = () => {
-          cb.checked
-            ? state.pidHidden.delete(cb.dataset.line)
-            : state.pidHidden.add(cb.dataset.line);
-          drawCharts();
-        }),
-    );
-    drawLines(
-      $('#bitrate-chart'),
-      lines.filter((l) => !state.pidHidden.has(l.key)),
-      fmtRate,
-      $('#graph-log').checked,
-      {...state.graphWindow, gap: r.resolution_s * 3},
-      (since, until) => applyWindow('graph', since, until),
-    );
-  }
-  const s = state.series,
-    key = $('#net-metric').value;
-  if (s) {
-    const input = state.streams.find((x) => x.id === $('#graph-stream').value),
-      meta = NET_LIMITS[key],
-      limit = netLimit(key, input),
-      points = s.rows
-        .filter((row) => row[key] != null)
-        .map((row) => [row.t, row[key]]);
-    $('#net-label').textContent =
-      !points.length && isSrt(input) && LINK_NA.has(key)
-        ? LINK_NA_TEXT
-        : `${points.length} points · ${s.bucket_s} s buckets${meta ? ` · limit ${key === 'pcr_drift_ppm' ? '±' : ''}${limit} ${meta[2]}${input && (key === 'df_ms' || key === 'pcr_oj_ms') ? ' (this input)' : ''}` : ''}${key === 'pcr_drift_ppm' ? ' · positive = stream clock slow' : ''}`;
-    const lines = [{ name: key, color: '#285ea8', width: 2, points }];
-    const limitLine = (value, name) => ({
-      name,
-      color: '#c33d32',
-      width: 1,
-      dash: [6, 4],
-      points: points.length
-        ? [
-            [points[0][0], value],
-            [points[points.length - 1][0], value],
-          ]
-        : [],
-    });
-    if (meta && limit) {
-      lines.push(limitLine(limit, 'limit'));
-      if (key === 'pcr_drift_ppm') lines.push(limitLine(-limit, '-limit'));
-    }
-    drawLines($('#net-chart'), lines, (v) => fmtNum(v, 2), false,
-      {...state.graphWindow, gap: s.bucket_s * 3}, (since, until) => applyWindow('graph', since, until));
-  }
-}
+
 function sizeCanvas(c) {
   // The height attribute is the CSS height; the backing store is scaled separately so redraws never compound it.
   const dpr = devicePixelRatio || 1,
@@ -1549,145 +1475,8 @@ function sizeCanvas(c) {
   }
   return { w, h, dpr };
 }
-function bindHistoryPlot(c, onRange) {
-  c.onpointerdown = event => {
-    if (event.button !== 0 || !c._plot) return;
-    const point = Math.max(c._plot.left, Math.min(event.clientX - c.getBoundingClientRect().left, c._plot.left + c._plot.width));
-    c._drag = {start: point, image: c.getContext('2d').getImageData(0, 0, c.width, c.height)};
-    historyDragging = true; c.setPointerCapture(event.pointerId);
-  };
-  c.onpointermove = event => {
-    const plot = c._plot; if (!plot) return;
-    const point = Math.max(plot.left, Math.min(event.clientX - c.getBoundingClientRect().left, plot.left + plot.width));
-    const stamp = plot.since + (point - plot.left) / plot.width * (plot.until - plot.since);
-    c.title = fmtTime(stamp);
-    if (c._drag) {
-      const context = c.getContext('2d'); context.putImageData(c._drag.image, 0, 0);
-      context.fillStyle = tc('#285ea8') + '33';
-      context.fillRect(Math.min(point, c._drag.start), 10, Math.abs(point - c._drag.start), +c.dataset.h - 32);
-    }
-  };
-  c.onpointerup = event => {
-    const drag = c._drag, plot = c._plot; c._drag = null; historyDragging = false;
-    if (!drag || !plot) return;
-    c.getContext('2d').putImageData(drag.image, 0, 0);
-    const point = Math.max(plot.left, Math.min(event.clientX - c.getBoundingClientRect().left, plot.left + plot.width));
-    if (Math.abs(point - drag.start) < 8) return;
-    const stamp = x => plot.since + (x - plot.left) / plot.width * (plot.until - plot.since);
-    onRange(stamp(Math.min(point, drag.start)), stamp(Math.max(point, drag.start)));
-  };
-  c.onpointercancel = () => {if (c._drag) c.getContext('2d').putImageData(c._drag.image, 0, 0); c._drag = null; historyDragging = false;};
-}
-function drawLines(c, lines, fmtY, log = false, bounds = null, onRange = null) {
-  if (bounds) lines = lines.map(line => ({...line, points: line.points.filter(point => point[0] >= bounds.since && point[0] <= bounds.until),
-    band: line.band?.filter(point => point[0] >= bounds.since && point[0] <= bounds.until)}));
-  if (log) {
-    const lg = (v) => Math.log10(Math.max(v, 1));
-    lines = lines.map((l) => ({
-      ...l,
-      points: l.points.map(([t, v]) => [t, lg(v)]),
-      band: l.band?.map(([t, lo, hi]) => [t, lg(lo), lg(hi)]),
-    }));
-    const raw = fmtY;
-    fmtY = (v) => raw(10 ** v);
-  }
-  const { w, h, dpr } = sizeCanvas(c);
-  if (!w) return;
-  const x = c.getContext('2d');
-  x.scale(dpr, dpr);
-  x.clearRect(0, 0, w, h);
-  x.font = '11px monospace';
-  const all = lines.flatMap((l) => [...l.points, ...(l.band || []).map(([t, , hi]) => [t, hi])]);
-  if (!all.length && !bounds) {
-    x.fillStyle = chartAxis();
-    x.fillText('No samples for this range yet', 12, 30);
-    return;
-  }
-  // Loops, not Math.min(...all): spreading hundreds of thousands of points overflows the call stack.
-  let t0 = Infinity,
-    t1 = -Infinity,
-    max = 1e-9,
-    min = bounds?.fitY ? Infinity : 0;
-  for (const [t, v] of all) {
-    if (t < t0) t0 = t;
-    if (t > t1) t1 = t;
-    if (v > max) max = v;
-    if (v < min) min = v;
-  }
-  if (bounds) {t0 = bounds.since; t1 = bounds.until;}
-  if (!Number.isFinite(min)) min = 0;
-  t1 = Math.max(t1, t0 + 1);
-  if (bounds?.fitY) {
-    const padding = Math.max((max - min) * .08, Math.abs(max) * .01, .01);
-    min = Math.max(0, min - padding); max += padding;
-  } else max *= 1.08;
-  const L = 82,
-    B = 22,
-    px = (t) => L + ((w - L - 8) * (t - t0)) / (t1 - t0),
-    py = (v) => 10 + (h - 10 - B) * (1 - (v - min) / (max - min));
-  x.strokeStyle = chartGrid();
-  x.fillStyle = chartAxis();
-  for (let i = 0; i <= 4; i++) {
-    const v = min + ((max - min) * i) / 4,
-      y = py(v);
-    x.beginPath();
-    x.moveTo(L, y);
-    x.lineTo(w, y);
-    x.stroke();
-    x.fillText(fmtY(v), 2, y + 4);
-  }
-  for (let i = 0; i <= 4; i++) {
-    const t = t0 + ((t1 - t0) * i) / 4;
-    x.fillText(
-      fmtClock(new Date(t * 1000), false, t1 - t0 >= 86400 ? {month: 'short', day: 'numeric', second: undefined} : {}) + (i ? '' : ' ' + zoneAbbr(t)),
-      Math.min(px(t) - 25, w - 70),
-      h - 5,
-    );
-  }
-  lines.forEach((l) => {
-    if (!l.band?.length) return;
-    x.fillStyle = tc(l.color) + '2e';
-    let run = [];
-    const flush = () => {
-      if (run.length > 1) {
-        x.beginPath();
-        run.forEach(([t, , hi], i) => (i ? x.lineTo(px(t), py(hi)) : x.moveTo(px(t), py(hi))));
-        [...run].reverse().forEach(([t, lo]) => x.lineTo(px(t), py(lo)));
-        x.closePath();
-        x.fill();
-      } else if (run.length === 1) x.fillRect(px(run[0][0]) - 1, py(run[0][2]), 2, py(run[0][1]) - py(run[0][2]));
-      run = [];
-    };
-    l.band.forEach((p, i) => {
-      if (i && bounds?.gap && p[0] - l.band[i - 1][0] > bounds.gap) flush();
-      run.push(p);
-    });
-    flush();
-  });
-  lines.forEach((l) => {
-    x.strokeStyle = tc(l.color);
-    x.lineWidth = l.width;
-    x.setLineDash(l.dash || []);
-    x.beginPath();
-    l.points.forEach((p, i) =>
-      i && (!bounds?.gap || p[0] - l.points[i - 1][0] <= bounds.gap) ? x.lineTo(px(p[0]), py(p[1])) : x.moveTo(px(p[0]), py(p[1])),
-    );
-    x.stroke();
-  });
-  x.setLineDash([]);
-  if (!all.length) {x.fillStyle = chartAxis(); x.fillText('No recorded samples in this window', L + 10, 30);}
-  c._plot = {left: L, width: w - L - 8, since: t0, until: t1};
-  c.dataset.since = t0; c.dataset.until = t1; c.dataset.yMin = min; c.dataset.yMax = max;
-  if (onRange) bindHistoryPlot(c, onRange);
-}
-$('#graph-log').onchange = drawCharts;
-$('#net-metric').onchange = drawCharts;
-
 /* ------------------------------------------------------------ alarms */
 const AF = {
-  zoomStack: [],
-  hidden: new Set(),
-  hiddenLanes: new Set(),
   inputs: new Set(),
   inputCounts: new Map(),
   timer: null,
@@ -1695,7 +1484,6 @@ const AF = {
   codes: [],
   pid: '',
 };
-const PRIORITY_COLORS = { 1: '#c33d32', 2: '#c17a16', 3: '#285ea8' };
 // Colour-blind-safe and distinct from the P1/P2/P3 red, amber and blue.
 const INPUT_COLORS = [
   '#009e73',
@@ -1734,42 +1522,33 @@ const PRIORITY_NAMES = {
   3: 'P3 · advisory',
 };
 function alarmRange() {
-  if ($('#af-range').value === 'custom') {
-    const from = parseZonedInput($('#af-from').value),
-      to = parseZonedInput($('#af-to').value);
-    if (!from || !to || from >= to)
-      throw new Error('Choose a valid From / To range');
-    return { since: from, until: to };
-  }
-  const minutes = Number($('#af-minutes').value) * Number($('#af-unit').value);
-  if (!Number.isFinite(minutes) || minutes < 1 || minutes > 43200) throw new Error('Choose a duration between 1 minute and 30 days');
-  return { minutes };
+  if (typeof TL === 'undefined') return { minutes: 15 };
+  const s = TL.state;
+  return s.live ? { minutes: (s.until - s.since) / 60 } : { since: s.since, until: s.until };
 }
-function alarmQuery() {
-  const p = new URLSearchParams(),
-    r = alarmRange();
-  for (const [k, v] of Object.entries(r)) p.set(k, v);
+// The pickers as query parameters, without the time window (the Timeline adds its own).
+function alarmFilterParams() {
+  const p = new URLSearchParams();
   if (AF.inputs.size) p.set('stream_ids', [...AF.inputs].join(','));
   if (AF.sel.priorities.size)
     p.set('priorities', [...AF.sel.priorities].join(','));
   if (AF.sel.codes.size) p.set('codes', [...AF.sel.codes].join(','));
   if (AF.pid !== '') p.set('pid', AF.pid);
+  return p;
+}
+function alarmQuery() {
+  const p = alarmFilterParams();
+  for (const [k, v] of Object.entries(alarmRange())) p.set(k, v);
   return p.toString();
 }
 function saveAlarmPrefs() {
   localStorage.setItem(
     'streamscope.alarmFilters',
     JSON.stringify({
-      minutes: Number($('#af-minutes').value) * Number($('#af-unit').value),
-      unit: $('#af-unit').value,
       inputs: [...AF.inputs],
-      layout: $('#at-layout').value,
-      scale: $('#at-scale').value,
-      overlap: $('#at-overlap').checked,
       priorities: [...AF.sel.priorities],
       codes: [...AF.sel.codes],
       pid: AF.pid,
-      auto: $('#af-auto').checked,
     }),
   );
 }
@@ -1778,21 +1557,11 @@ function restoreAlarmPrefs() {
     const p = JSON.parse(
       localStorage.getItem('streamscope.alarmFilters') || '{}',
     );
-    if (p.minutes) {
-      $('#af-unit').value = ['1', '60', '1440'].includes(String(p.unit)) ? String(p.unit) : '1';
-      $('#af-minutes').value = Number(p.minutes) / Number($('#af-unit').value);
-      $('#af-minutes').max = 43200 / Number($('#af-unit').value);
-    }
     AF.pending = p;
     AF.inputs = new Set(p.inputs || (p.stream ? [p.stream] : []));
-    if (['lanes', 'combined'].includes(p.layout))
-      $('#at-layout').value = p.layout;
-    if (['shared', 'lane'].includes(p.scale)) $('#at-scale').value = p.scale;
-    if (p.overlap === false) $('#at-overlap').checked = false;
     AF.sel.priorities = new Set((p.priorities || []).map(Number));
     AF.sel.codes = new Set(p.codes || []);
     AF.pid = p.pid ?? '';
-    if (p.auto === false) $('#af-auto').checked = false;
   } catch {
     /* ignore broken preferences */
   }
@@ -1890,7 +1659,7 @@ function typesChanged() {
   renderChips();
   saveAlarmPrefs();
   clearTimeout(AF.typesTimer);
-  AF.typesTimer = setTimeout(loadAlarms, 300);
+  AF.typesTimer = setTimeout(() => {loadAlarms(); timelines.alarms?.show();}, 300);
 }
 function renderChips() {
   const chips = selectedInputs().map((id) => [
@@ -1918,7 +1687,6 @@ function renderChips() {
         const k = b.dataset.chip;
         if (k.startsWith('i:')) {
           AF.inputs.delete(k.slice(2));
-          AF.hiddenLanes.clear();
         } else if (k === 'pid') {
           AF.pid = '';
           $('#af-pid').value = '';
@@ -1929,7 +1697,6 @@ function renderChips() {
   );
   $('#af-chips-clear')?.addEventListener('click', () => {
     AF.inputs.clear();
-    AF.hiddenLanes.clear();
     AF.pid = '';
     $('#af-pid').value = '';
     AF.sel.priorities.clear();
@@ -2000,7 +1767,6 @@ function renderInputPicker() {
       (cb.onchange = () => {
         if (cb.checked) AF.inputs.add(cb.dataset.input);
         else AF.inputs.delete(cb.dataset.input);
-        AF.hiddenLanes.clear();
         typesChanged();
       }),
   );
@@ -2034,7 +1800,6 @@ $$('#af-inputs-panel [data-iquick]').forEach(
               [...AF.inputCounts].filter(([, n]) => n > 0).map(([id]) => id),
             )
           : new Set();
-      AF.hiddenLanes.clear();
       typesChanged();
     }),
 );
@@ -2094,10 +1859,11 @@ async function loadAlarms() {
   try {
     await loadFacets();
     q = alarmQuery();
-    const [summary, timeline, list] = await Promise.all([
+    // The Timeline loads on its own: a slow table never holds the graph back.
+    const [summary, list, timeline] = await Promise.all([
       api('/api/alarms/summary?' + q),
-      api('/api/alarms/timeline?' + q),
       api('/api/alarms/list?limit=2000&' + q),
+      comparing() ? api('/api/alarms/timeline?' + q) : null,
     ]);
     state.alarms = list;
     state.alarmTimeline = timeline;
@@ -2122,7 +1888,6 @@ async function loadAlarms() {
       (tr) =>
         (tr.onclick = () => {
           AF.inputs = new Set([tr.dataset.rstream]);
-          AF.hiddenLanes.clear();
           AF.sel.priorities.clear();
           AF.sel.codes = new Set([tr.dataset.rcode]);
           AF.pid = tr.dataset.rpid;
@@ -2131,7 +1896,6 @@ async function loadAlarms() {
     );
     renderAlarms();
     renderCompare();
-    drawAlarmChart();
   } catch (e) {
     toast(e.message);
   }
@@ -2147,8 +1911,8 @@ function renderAlarms() {
 }
 function renderCompare() {
   const compare = comparing();
-  $('#alarm-compare-wrap').classList.toggle('hidden', !compare);
-  if (!compare) return;
+  $('#alarm-compare-wrap').classList.toggle('hidden', !compare || !state.alarmTimeline);
+  if (!compare || !state.alarmTimeline) return;
   const s = state.alarmSummary,
     tl = state.alarmTimeline,
     hours = (s.until - s.since) / 3600,
@@ -2180,369 +1944,14 @@ function renderCompare() {
     })
     .join('');
 }
-function drawAlarmChart() {
-  const tl = state.alarmTimeline;
-  if (!tl) return;
-  const mode = $('#at-color').value,
-    byPriority = mode === 'priority',
-    compare = comparing(),
-    lanesMode = compare && $('#at-layout').value === 'lanes';
-  $$('#alarms .compare-only').forEach((el) =>
-    el.classList.toggle('hidden', !compare),
-  );
-  $$('#alarms .lanes-only').forEach((el) =>
-    el.classList.toggle('hidden', !lanesMode),
-  );
-  const keyOf = (r) =>
-    byPriority ? 'P' + r.priority : mode === 'input' ? r.stream_id : r.code;
-  const order = inputOrder();
-  const keys = [...new Set(tl.rows.map(keyOf))].sort(
-    mode === 'input' ? (a, b) => order.indexOf(a) - order.indexOf(b) : undefined,
-  );
-  const color = (k) =>
-    byPriority
-      ? PRIORITY_COLORS[k.slice(1)]
-      : mode === 'input'
-        ? inputColor(k)
-        : COLORS[keys.indexOf(k) % COLORS.length];
-  const label = (k) => (mode === 'input' ? inputName(k) : k);
-  const n = Math.max(1, Math.ceil((tl.until - tl.since) / tl.bucket_s)),
-    lanes = lanesMode ? selectedInputs() : [null],
-    stacks = new Map(
-      lanes.map((id) => [id, Array.from({ length: n }, () => ({}))]),
-    ),
-    active = Array.from({ length: n }, () => new Set());
-  tl.rows.forEach((r) => {
-    // Server buckets are exact multiples; round avoids float floor errors.
-    const i = Math.max(
-        0,
-        Math.min(n - 1, Math.round((r.t - tl.since) / tl.bucket_s)),
-      ),
-      k = keyOf(r),
-      lane = stacks.get(lanesMode ? r.stream_id : null);
-    if (lane) lane[i][k] = (lane[i][k] || 0) + r.count;
-    if (!AF.hidden.has(k) && !(lanesMode && AF.hiddenLanes.has(r.stream_id)))
-      active[i].add(r.stream_id);
-  });
-  const visible = keys.filter((k) => !AF.hidden.has(k)),
-    sum = (s) => visible.reduce((a, k) => a + (s[k] || 0), 0),
-    laneMax = new Map(
-      lanes.map((id) => [id, Math.max(1, ...stacks.get(id).map(sum))]),
-    ),
-    max = Math.max(
-      1,
-      ...lanes.filter((id) => !AF.hiddenLanes.has(id)).map((id) => laneMax.get(id)),
-    ),
-    sharedBuckets = active.filter((s) => s.size >= 2).length;
-  const c = $('#alarm-chart'),
-    laneH = 64,
-    gap = 8,
-    top = 10,
-    B = 22;
-  c.dataset.h = lanesMode ? top + lanes.length * (laneH + gap) - gap + B : 220;
-  const { w, h, dpr } = sizeCanvas(c);
-  if (!w) return;
-  const x = c.getContext('2d');
-  x.scale(dpr, dpr);
-  x.font = '11px monospace';
-  const L = lanesMode ? 190 : 44,
-    W = w - L - 8,
-    H = h - top - B,
-    bw = W / n,
-    rows = lanes.map((id, j) =>
-      lanesMode
-        ? { id, y: top + j * (laneH + gap), h: laneH }
-        : { id, y: top, h: H },
-    );
-  AF.geom = { L, W, n, since: tl.since, bucket: tl.bucket_s, stacks, rows, active, label, lanesMode };
-  if (compare && $('#at-overlap').checked) {
-    x.fillStyle = 'rgba(123, 63, 181, 0.13)';
-    active.forEach((s, i) => {
-      if (s.size >= 2) x.fillRect(L + i * bw, top, Math.max(1, bw), H);
-    });
-  }
-  const perLane = lanesMode && $('#at-scale').value === 'lane';
-  rows.forEach(({ id, y: y0, h: lh }) => {
-    const hidden = id != null && AF.hiddenLanes.has(id),
-      m = perLane ? laneMax.get(id) : max,
-      steps = lanesMode ? 2 : 4;
-    x.strokeStyle = chartGrid();
-    x.fillStyle = chartAxis();
-    x.textAlign = lanesMode ? 'right' : 'left';
-    for (let i = 0; i <= steps; i++) {
-      const v = Math.round((m * i) / steps),
-        y = y0 + lh * (1 - v / m);
-      x.beginPath();
-      x.moveTo(L, y);
-      x.lineTo(w, y);
-      x.stroke();
-      if (!lanesMode || i) x.fillText(String(v), lanesMode ? L - 4 : 4, y + 4);
-    }
-    x.textAlign = 'left';
-    if (lanesMode) {
-      const count = stacks.get(id).reduce((a, s) => a + sum(s), 0);
-      x.fillStyle = hidden ? chartHidden() : tc(inputColor(id));
-      x.fillRect(4, y0 + 6, 10, 10);
-      x.fillStyle = hidden ? tc('#9aa6ad') : chartText();
-      x.font = 'bold 12px sans-serif';
-      let name = inputName(id);
-      // Middle ellipsis keeps distinguishing suffixes such as -MAIN / -BACKUP.
-      for (let keep = name.length - 1; keep > 4 && x.measureText(name).width > L - 54; keep--) {
-        const head = Math.ceil(keep / 2);
-        name = inputName(id).slice(0, head) + '…' + inputName(id).slice(head - keep);
-      }
-      x.fillText(name, 18, y0 + 15);
-      x.font = '11px monospace';
-      x.fillStyle = chartAxis();
-      x.fillText(hidden ? 'hidden · click to show' : `${count} alarm${count === 1 ? '' : 's'}`, 18, y0 + 31);
-    }
-    if (hidden) return;
-    stacks.get(id).forEach((s, i) => {
-      let y = y0 + lh;
-      visible.forEach((k) => {
-        if (!s[k]) return;
-        const hh = (lh * s[k]) / m;
-        x.fillStyle = tc(color(k));
-        x.fillRect(
-          L + i * bw + (bw > 3 ? 0.5 : 0),
-          y - hh,
-          Math.max(1, bw - (bw > 3 ? 1 : 0)),
-          hh,
-        );
-        y -= hh;
-      });
-    });
-  });
-  x.fillStyle = chartAxis();
-  for (let i = 0; i <= 5; i++) {
-    const t = tl.since + ((tl.until - tl.since) * i) / 5,
-      d = new Date(t * 1000);
-    x.fillText(
-      (tl.until - tl.since > 86400 ? d.toLocaleDateString(undefined, { timeZone: displayZone() }) + ' ' : '') +
-        fmtClock(d) + (i ? '' : ' ' + zoneAbbr(t)),
-      Math.min(L + (W * i) / 5 - 20, w - 120),
-      h - 5,
-    );
-  }
-  if (AF.drag) {
-    x.fillStyle = tc('#20a98a') + '33';
-    x.fillRect(
-      Math.min(AF.drag.a, AF.drag.b),
-      top,
-      Math.abs(AF.drag.b - AF.drag.a),
-      H,
-    );
-  }
-  $('#at-label').textContent =
-    `${tl.bucket_s >= 60 ? tl.bucket_s / 60 + ' min' : tl.bucket_s + ' s'} buckets · peak ${max} per bucket` +
-    (compare ? ` · ${sharedBuckets} shared-time bucket${sharedBuckets === 1 ? '' : 's'}` : '');
-  const legendHint =
-    mode === 'code'
-      ? 'click a legend entry to filter by that alarm type'
-      : 'click a legend entry to show/hide it';
-  $('#at-hint').textContent =
-    'Drag across the chart to zoom into a time range; ' +
-    (lanesMode
-      ? `click an input name to hide its lane, Shift+click to show only that input; ${legendHint}.`
-      : `${legendHint}.`) +
-    (compare ? ' Shaded columns: two or more inputs alarmed in the same bucket.' : '');
-  $('#alarm-legend').innerHTML =
-    keys
-      .map(
-        (k) =>
-          `<label class="${AF.hidden.has(k) ? 'dim' : ''}" data-key="${esc(k)}"><i${swatch(color(k), ";height:10px")}></i>${esc(label(k))} <span class="mono">${tl.rows.filter((r) => keyOf(r) === k).reduce((a, r) => a + r.count, 0)}</span></label>`,
-      )
-      .join('') || '<span class="mono">No alarms in this range.</span>';
-  $$('#alarm-legend [data-key]').forEach((l) => {
-    l.onclick = (ev) => {
-      ev.preventDefault();
-      if (mode === 'code' && !ev.shiftKey) {
-        const only =
-          AF.sel.codes.size === 1 &&
-          AF.sel.codes.has(l.dataset.key) &&
-          !AF.sel.priorities.size;
-        AF.sel.priorities.clear();
-        AF.sel.codes = only ? new Set() : new Set([l.dataset.key]);
-        typesChanged();
-      } else {
-        AF.hidden.has(l.dataset.key)
-          ? AF.hidden.delete(l.dataset.key)
-          : AF.hidden.add(l.dataset.key);
-        drawAlarmChart();
-      }
-    };
-    l.title = mode !== 'code'
-      ? 'Click to show/hide'
-      : 'Click to show only this type (click again for all); Shift+click to show/hide';
-  });
-}
-(() => {
-  const c = $('#alarm-chart'),
-    xOf = (ev) => ev.clientX - c.getBoundingClientRect().left,
-    yOf = (ev) => ev.clientY - c.getBoundingClientRect().top,
-    rowAt = (g, y) =>
-      g.rows.find((r) => y >= r.y - 4 && y <= r.y + r.h + 4) || null;
-  c.addEventListener('pointerdown', (ev) => {
-    const g = AF.geom;
-    if (g?.lanesMode && xOf(ev) < g.L) {
-      const row = rowAt(g, yOf(ev));
-      if (!row) return;
-      const others = g.rows.map((r) => r.id).filter((id) => id !== row.id);
-      if (ev.shiftKey) {
-        const only = others.every((id) => AF.hiddenLanes.has(id)) && !AF.hiddenLanes.has(row.id);
-        AF.hiddenLanes = only ? new Set() : new Set(others);
-      } else if (AF.hiddenLanes.has(row.id)) AF.hiddenLanes.delete(row.id);
-      else AF.hiddenLanes.add(row.id);
-      drawAlarmChart();
-      return;
-    }
-    AF.drag = { a: xOf(ev), b: xOf(ev) };
-    c.setPointerCapture(ev.pointerId);
-  });
-  c.addEventListener('pointermove', (ev) => {
-    const g = AF.geom;
-    if (!g) return;
-    if (AF.drag) {
-      AF.drag.b = xOf(ev);
-      drawAlarmChart();
-      return;
-    }
-    if (g.lanesMode && xOf(ev) < g.L) {
-      c.style.cursor = rowAt(g, yOf(ev)) ? 'pointer' : '';
-      c.title = rowAt(g, yOf(ev))
-        ? `${inputLabel(rowAt(g, yOf(ev)).id)}\nClick to hide/show; Shift+click to show only this input`
-        : '';
-      return;
-    }
-    c.style.cursor = '';
-    const i = Math.floor((xOf(ev) - g.L) / (g.W / g.n)),
-      row = g.lanesMode ? rowAt(g, yOf(ev)) : g.rows[0];
-    if (i < 0 || i >= g.n || !row) {
-      c.title = '';
-      return;
-    }
-    const s = g.stacks.get(row.id)[i],
-      t = g.since + i * g.bucket,
-      alarming = [...g.active[i]];
-    c.title =
-      (row.id != null ? inputLabel(row.id) + '\n' : '') +
-      `${fmtTime(t)} (+${g.bucket}s)\n` +
-      (Object.entries(s)
-        .map(([k, v]) => `${g.label(k)}: ${v}`)
-        .join('\n') || 'no alarms') +
-      (comparing() && alarming.length
-        ? `\nInputs alarming in this bucket: ${alarming.map(inputName).join(', ')}`
-        : '');
-  });
-  c.addEventListener('pointerup', () => {
-    const g = AF.geom,
-      d = AF.drag;
-    AF.drag = null;
-    if (!g || !d || Math.abs(d.b - d.a) < 6) {
-      drawAlarmChart();
-      return;
-    }
-    const t = (px) =>
-      g.since + Math.max(0, Math.min(1, (px - g.L) / g.W)) * g.n * g.bucket;
-    AF.zoomStack.push({
-      range: $('#af-range').value,
-      minutes: $('#af-minutes').value,
-      unit: $('#af-unit').value,
-      from: $('#af-from').value,
-      to: $('#af-to').value,
-    });
-    $('#af-range').value = 'custom';
-    syncRangeInputs();
-    $('#af-from').value = zonedInput(t(Math.min(d.a, d.b)));
-    $('#af-to').value = zonedInput(t(Math.max(d.a, d.b)));
-    loadAlarms();
-  });
-})();
-function syncRangeInputs() {
-  const custom = $('#af-range').value === 'custom';
-  $('#af-last').classList.toggle('hidden', custom);
-  $('#af-unit-label').classList.toggle('hidden', custom);
-  $('#af-presets').classList.toggle('hidden', custom);
-  $('#af-from-l').classList.toggle('hidden', !custom);
-  $('#af-to-l').classList.toggle('hidden', !custom);
-  if (custom && !$('#af-from').value) {
-    const now = Date.now() / 1000;
-    $('#af-to').value = zonedInput(now);
-    $('#af-from').value = zonedInput(
-      now - 60 * (+$('#af-minutes').value || 15) * Number($('#af-unit').value),
-    );
-  }
-}
-$('#af-range').onchange = () => {
-  syncRangeInputs();
-  loadAlarms();
-};
-$$('#af-presets [data-min]').forEach(
-  (b) =>
-    (b.onclick = () => {
-      const minutes = Number(b.dataset.min);
-      const unit = minutes >= 1440 && minutes % 1440 === 0 ? 1440 : minutes >= 60 && minutes % 60 === 0 ? 60 : 1;
-      $('#af-unit').value = String(unit);
-      $('#af-minutes').value = minutes / unit;
-      $('#af-minutes').max = 43200 / unit;
-      saveAlarmPrefs();
-      loadAlarms();
-    }),
-);
-$('#af-apply').onclick = () => {
-  saveAlarmPrefs();
-  loadAlarms();
-};
-$$('#af-minutes,#af-unit').forEach(
-  (el) =>
-    (el.onchange = () => {
-      $('#af-minutes').max = 43200 / Number($('#af-unit').value);
-      renderChips();
-      saveAlarmPrefs();
-      loadAlarms();
-    }),
-);
-$('#af-auto').onchange = saveAlarmPrefs;
 $('#af-reset').onclick = () => {
-  $('#af-range').value = 'last';
-  $('#af-minutes').value = 15;
-  $('#af-unit').value = '1';
-  $('#af-minutes').max = 43200;
   AF.inputs.clear();
-  AF.hiddenLanes.clear();
   AF.pid = '';
   AF.sel.priorities.clear();
   AF.sel.codes.clear();
-  AF.hidden.clear();
-  AF.zoomStack = [];
-  syncRangeInputs();
-  renderChips();
-  saveAlarmPrefs();
-  loadAlarms();
+  if (typeof TL !== 'undefined') TL.setPreset(900);
+  typesChanged();
 };
-$('#at-zoom-out').onclick = () => {
-  const z = AF.zoomStack.pop();
-  if (!z) return;
-  $('#af-range').value = z.range;
-  $('#af-minutes').value = z.minutes;
-  $('#af-unit').value = z.unit || '1';
-  $('#af-minutes').max = 43200 / Number($('#af-unit').value);
-  $('#af-from').value = z.from;
-  $('#af-to').value = z.to;
-  syncRangeInputs();
-  loadAlarms();
-};
-$('#at-color').onchange = () => {
-  AF.hidden.clear();
-  drawAlarmChart();
-};
-$$('#at-layout,#at-scale,#at-overlap').forEach(
-  (el) =>
-    (el.onchange = () => {
-      saveAlarmPrefs();
-      drawAlarmChart();
-    }),
-);
 $('#al-csv').onclick = () => {
   const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const rows = [
@@ -2569,7 +1978,6 @@ $('#al-csv').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(u), 1000);
 };
 restoreAlarmPrefs();
-syncRangeInputs();
 
 /* ------------------------------------------------------------ SCTE-35 */
 /* A row of the SCTE-35 table: the server's `fields=summary` shape (streamscope.psi.scte35_brief). scteSummary builds the same shape
@@ -7126,8 +6534,6 @@ document.addEventListener('fullscreenchange', () =>
   requestAnimationFrame(() => Insp.fit()),
 );
 window.addEventListener('resize', () => {
-  drawCharts();
-  drawAlarmChart();
   Insp.fit();
 });
 document.addEventListener('keydown', (ev) => {
@@ -7954,6 +7360,7 @@ function applyStatus(s) {
   state.streams = s.streams;
   STATUS.okAt = Date.now();
   STATUS.serverTime = typeof s.server_time === 'number' ? s.server_time : null;
+  if (typeof TL !== 'undefined') TL.setServerTime(STATUS.serverTime);
   if (s.telemetry_window_s) STATUS.telemetryWindow = s.telemetry_window_s;
   if (s.error_window_s) STATUS.errorWindow = s.error_window_s;
   STATUS.error = '';
@@ -8001,14 +7408,15 @@ async function refresh() {
       refreshPending = false;
     }
   }
-  if ($('#overview').classList.contains('active') && $('#graph-stream').value)
-    background('graph', loadGraph);
   const view = $$('.view.active')[0]?.id;
+  if (view === 'overview') {
+    renderNetTable();
+    background('graph', () => timelines.overview?.tick());
+  }
   if (view === 'alarms') {
-    const alarmsLive =
-      !state.alarmTimeline ||
-      ($('#af-auto').checked && $('#af-range').value === 'last');
+    const alarmsLive = !state.alarmSummary || typeof TL === 'undefined' || TL.state.live;
     background('alarms', alarmsLive ? loadAlarms : loadFacets);
+    background('timeline-alarms', () => timelines.alarms?.tick());
   } else if (view === 'scte35') background('scte35', () => loadScte());
   else if (view === 'analysis') background('analysis', loadAnalyses);
   else if (view === 'health') background('health', loadHealth);
@@ -8025,6 +7433,7 @@ setInterval(() => {
 }, 5000);
 setInterval(refreshThumbnails, 1000);
 Insp.setMode('split');
+setupTimelines();
 renderZoneLabels();
 refresh();
 loadFiles();
@@ -11822,17 +11231,7 @@ async function loadAdminServer() {
 }
 $('#admin-server-refresh').onclick = loadAdminServer;
 function resetAlarmView() {
-  for (const id of ['af-unit', 'at-layout', 'at-scale']) {
-    const select = $('#' + id);
-    select.value = ([...select.options].find((o) => o.defaultSelected) || select.options[0]).value;
-  }
-  $('#af-minutes').value = $('#af-minutes').defaultValue;
-  $('#af-minutes').max = 43200;
-  $('#at-overlap').checked = $('#at-overlap').defaultChecked;
-  $('#af-auto').checked = $('#af-auto').defaultChecked;
   AF.inputs = new Set();
-  AF.hidden.clear();
-  AF.hiddenLanes.clear();
   AF.sel.priorities = new Set();
   AF.sel.codes = new Set();
   AF.pid = '';
@@ -12295,7 +11694,6 @@ function openFromHash() {
   if (view === 'admin') return showAdmin(arg);
   if (view === 'alarms' && arg) {
     AF.inputs = new Set([arg]);
-    AF.hiddenLanes.clear();
     saveAlarmPrefs();
   }
   show(view);

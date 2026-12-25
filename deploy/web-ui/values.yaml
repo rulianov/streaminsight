@@ -38,6 +38,7 @@ route:
     - /
     - /index.html
     - /app.js
+    - /timeline.js
     - /styles.css
     - /notifications-guide.html
     - /theme-init.js

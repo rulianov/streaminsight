@@ -132,38 +132,14 @@
         <div class="graph-band" id="graph-band">
           <div class="graph-head">
             <div>
-              <h2 id="graph-title">Bitrate — TS and PIDs</h2>
-              <span id="graph-label">Select an input</span>
-            </div>
-            <div class="toolbar-actions">
-              <label class="check" style="margin: 0"
-                ><input type="checkbox" id="graph-log" /> Log scale</label
-              ><select id="graph-stream" aria-label="Input shown in the history graph"></select>
-              <select id="graph-range" aria-label="History graph time range">
-                <option value="300">5 min</option>
-                <option value="900" selected>15 min</option>
-                <option value="3600">1 hour</option>
-                <option value="21600">6 hours</option>
-                <option value="86400">24 hours</option>
-                <option value="604800">7 days</option>
-                <option value="2592000">30 days</option>
-                <option value="custom">Custom</option>
-              </select>
+              <h2 id="graph-title">Timeline</h2>
+              <span id="graph-label">Alarms, bitrate, network and SCTE-35 over one time axis</span>
             </div>
           </div>
-          <div class="history-window" id="graph-window">
-            <label>From <span class="tz" data-tz-label></span> <input id="graph-from" type="datetime-local" step="1"></label>
-            <label>To <span class="tz" data-tz-label></span> <input id="graph-to" type="datetime-local" step="1"></label>
-            <button type="button" id="graph-apply">Apply window</button>
-            <button type="button" id="graph-reset" title="Reset zoom to the selected preset">Reset zoom</button>
-          </div>
-          <canvas id="bitrate-chart" height="260"></canvas>
-          <div id="pid-legend" class="legend"></div>
-          <div class="graph-head" style="margin-top: 18px">
-            <div>
-              <h2>Network &amp; clock</h2>
-              <span id="net-label"></span>
-            </div>
+          <div id="tl-overview">
+            <p class="muted-text">The graphs could not be loaded: <code>timeline.js</code> is not being served. On Kubernetes, the web-ui
+              route needs the new file (upgrade without <code>--reuse-values</code>).</p>
+            <select id="graph-stream" aria-label="Input shown in the timeline"></select>
             <select id="net-metric" aria-label="Network and clock metric">
               <option value="df_ms">MDI delay factor (ms)</option>
               <option value="mlr_pps">Media loss rate (TS pkt/s)</option>
@@ -179,7 +155,6 @@
               <option value="pcr_interval_max_ms">Max PCR interval (ms)</option>
             </select>
           </div>
-          <canvas id="net-chart" height="200"></canvas>
           <h3>Live network &amp; timing health</h3>
           <div class="table-wrap">
             <table>
@@ -889,30 +864,6 @@
           </div>
         </div>
         <div class="alarm-filters">
-          <label
-            >Time range
-            <select id="af-range">
-              <option value="last" selected>Last duration</option>
-              <option value="custom">Custom from / to</option>
-            </select></label
-          >
-          <label id="af-last"
-            >Duration
-            <input id="af-minutes" type="number" min="1" max="43200" value="15"
-          /></label>
-          <label id="af-unit-label">Unit <select id="af-unit"><option value="1">Minutes</option><option value="60">Hours</option><option value="1440">Days</option></select></label>
-          <span class="segmented" id="af-presets"
-            ><button data-min="5">5m</button><button data-min="15">15m</button
-            ><button data-min="60">1h</button><button data-min="360">6h</button
-            ><button data-min="1440">24h</button
-            ><button data-min="10080">7d</button></span
-          >
-          <label id="af-from-l" class="hidden"
-            >From <span class="tz" data-tz-label></span> <input id="af-from" type="datetime-local" step="1"
-          /></label>
-          <label id="af-to-l" class="hidden"
-            >To <span class="tz" data-tz-label></span> <input id="af-to" type="datetime-local" step="1"
-          /></label>
           <div class="type-picker" id="af-inputs">
             <span class="picker-label">Inputs</span>
             <button
@@ -990,54 +941,14 @@
               <option value="">All PIDs</option>
             </select></label
           >
-          <label class="check"
-            ><input id="af-auto" type="checkbox" checked /> Auto refresh</label
-          >
-          <button id="af-apply" class="primary">Apply</button
-          ><button id="af-reset">Reset</button>
+          <button id="af-reset">Reset</button>
         </div>
         <div id="af-chips" class="chips"></div>
         <p id="af-label" class="mono" style="margin-top: 8px"></p>
         <div class="graph-band" style="margin-top: 10px">
-          <div class="graph-head">
-            <div>
-              <h2>Alarm timeline</h2>
-              <span id="at-label"></span>
-            </div>
-            <div class="toolbar-actions">
-              <label class="check compare-only hidden" style="margin: 0"
-                >Layout
-                <select id="at-layout">
-                  <option value="lanes">per-input lanes</option>
-                  <option value="combined">combined</option>
-                </select></label
-              ><label class="check lanes-only hidden" style="margin: 0"
-                >Y scale
-                <select id="at-scale">
-                  <option value="shared">shared</option>
-                  <option value="lane">per lane</option>
-                </select></label
-              ><label class="check compare-only hidden" style="margin: 0"
-                ><input id="at-overlap" type="checkbox" checked /> Highlight
-                shared alarm time</label
-              ><label class="check" style="margin: 0"
-                >Colour by
-                <select id="at-color">
-                  <option value="code">alarm type</option>
-                  <option value="priority">priority</option>
-                  <option value="input">input</option>
-                </select></label
-              ><button id="at-zoom-out" title="Back to the previous range">
-                Zoom out
-              </button>
-            </div>
+          <div id="tl-alarms-view">
+            <p class="muted-text">The graphs could not be loaded: <code>timeline.js</code> is not being served.</p>
           </div>
-          <canvas id="alarm-chart" height="220"></canvas>
-          <div id="alarm-legend" class="legend"></div>
-          <p class="mono" style="font-size: 11px" id="at-hint">
-            Drag across the chart to zoom into a time range; click a legend
-            entry to filter by that alarm type.
-          </p>
         </div>
         <div id="alarm-compare-wrap" class="hidden">
           <h3>Input comparison</h3>
@@ -3069,6 +2980,7 @@
       </form>
     </dialog>
     <div id="toast"></div>
+    <script src="/timeline.js"></script>
     <script src="/app.js"></script>
     <script src="/reports.js" defer></script>
   </body>

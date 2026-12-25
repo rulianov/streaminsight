@@ -10,7 +10,7 @@ BASELINE="${BASELINE:-7a24218}"   # commit holding the served static UI (1.2.0: 
 RPS="${RPS:-10}"
 ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-120s}"
 UI_FILES=(index.html app.js styles.css notifications-guide.html)
-UI_PATHS=(/ /index.html /app.js /styles.css /notifications-guide.html /theme-init.js /favicon.svg /favicon.ico /apple-touch-icon.png /icon-192.png /icon-512.png /site.webmanifest /reports.js /reports-guide.html)
+UI_PATHS=(/ /index.html /app.js /styles.css /notifications-guide.html /theme-init.js /favicon.svg /favicon.ico /apple-touch-icon.png /icon-192.png /icon-512.png /site.webmanifest /reports.js /reports-guide.html /timeline.js)
 
 sha() { if command -v sha256sum >/dev/null; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi; }
 # Hash of a file at the git baseline (never the working tree).

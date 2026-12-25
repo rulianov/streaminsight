@@ -125,7 +125,7 @@ class Wiring(unittest.TestCase):
             self.assertRegex(JS, r"(async )?function %s\(" % name, name)
 
     def test_redraw_hooks_kept(self):
-        self.assertIn("drawCharts(); drawAlarmChart(); drawPqChart();", JS)
+        self.assertIn("drawTimelines(); drawPqChart();", JS)
         self.assertIn("window.addEventListener('resize', drawPqChart);", JS)
         self.assertIn("hooks: {draw: [], click: []}", PQ_JS)
         self.assertIn("for (const hook of PQ.hooks.draw) hook(x, c._pq);", PQ_JS)

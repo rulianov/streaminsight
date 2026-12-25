@@ -294,7 +294,7 @@ class Palette(unittest.TestCase):
             self.assertNotIn(literal, js, literal)
         for needle in ("function cssVar", "function tc(", "'si-themechange'", "getComputedStyle(document.documentElement)"):
             self.assertIn(needle, js)
-        self.assertEqual(len(re.findall(r"drawCharts\(\); drawAlarmChart\(\); drawPqChart\(\);", js)), 1)
+        self.assertEqual(len(re.findall(r"drawTimelines\(\); drawPqChart\(\);", js)), 1)
 
 
 class Versions(unittest.TestCase):

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "src/streamscope/static"
 INDEX = (STATIC / "index.html").read_text()
 JS = (STATIC / "app.js").read_text()
+TIMELINE = (STATIC / "timeline.js").read_text()
 REPORTS = (STATIC / "reports.js").read_text()
 CSS = (STATIC / "styles.css").read_text()
 
@@ -72,9 +73,11 @@ class Markup(unittest.TestCase):
 
     def test_every_datetime_input_names_the_zone(self):
         inputs = re.findall(r'(\w+) <span class="tz" data-tz-label></span> <input id="([\w-]+)" type="datetime-local"', INDEX)
-        self.assertEqual(sorted(i for _, i in inputs), sorted(["graph-from", "graph-to", "af-from", "af-to", "sf-from", "sf-to",
-                                                              "srt-from", "srt-to"]))
-        self.assertEqual(INDEX.count('type="datetime-local"'), 8)
+        self.assertEqual(sorted(i for _, i in inputs), sorted(["sf-from", "sf-to", "srt-from", "srt-to"]))
+        self.assertEqual(INDEX.count('type="datetime-local"'), 4)
+        # the Timeline builds its own From/To (with the zone label) and reads them in the display zone
+        self.assertIn("tz.dataset.tzLabel = '';", TIMELINE)
+        self.assertIn("parseZonedInput(this.from.value)", TIMELINE)
 
     def test_new_css_uses_variables_only(self):
         block_css = CSS[CSS.index("/* Display time zone and presentation polish"):]
@@ -97,15 +100,14 @@ class Wiring(unittest.TestCase):
         self.assertNotIn("Date.parse(", JS)
         self.assertNotIn("toLocalInput", JS)
         self.assertNotIn("getTimezoneOffset", JS.replace(block("zoneOffset"), ""))
-        for needle in ("parseZonedInput($('#af-from').value)", "parseZonedInput(c.from)",
+        for needle in ("parseZonedInput(c.from)",
                        "parseZonedInput($('#' + prefix + '-from').value)"):
             self.assertIn(needle, JS)
 
     def test_alarm_chart_dates_and_axes_follow_the_zone(self):
-        chart = block("drawAlarmChart")
-        self.assertIn("toLocaleDateString(undefined, { timeZone: displayZone() })", chart)
-        self.assertIn("zoneAbbr(t)", chart)
-        self.assertIn("zoneAbbr(t)", block("drawLines"))
+        self.assertIn("timeZone: displayZone()", TIMELINE)
+        self.assertIn("timeTicks(since, until, width, (t) => zoneOffset(t))", TIMELINE)
+        self.assertIn("zoneAbbr(win.until)", TIMELINE)
         self.assertIn("xZone: true", block("drawHealthChart"))
 
     def test_zone_change_keeps_typed_instants_and_redraws(self):
@@ -113,7 +115,7 @@ class Wiring(unittest.TestCase):
         self.assertLess(body.index("parseZonedInput"), body.index("TZ.pref = pref"))
         self.assertIn("zonedInput(t)", body)
         retime = block("retime")
-        for needle in ("renderZoneLabels()", "drawCharts()", "drawAlarmChart()", "refresh()", "renderScte()",
+        for needle in ("renderZoneLabels()", "drawTimelines()", "refresh()", "renderScte()",
                        "window.siViews?.reports?.retime?.()"):
             self.assertIn(needle, retime)
 

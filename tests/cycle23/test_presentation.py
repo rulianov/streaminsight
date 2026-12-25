@@ -245,7 +245,7 @@ class Accessibility(unittest.TestCase):
 
         p = Controls()
         p.feed(INDEX)
-        for key in ("graph-stream", "graph-range", "net-metric", "analyze-file", "src-file file-select", "src-stream", "scrub",
+        for key in ("graph-stream", "net-metric", "analyze-file", "src-file file-select", "src-stream", "scrub",
                     "t_unit", "t_cooldown"):
             self.assertTrue(p.found.get(key) and all(p.found[key]), key)
         self.assertEqual(len(p.found["src-stream"]), 2)
