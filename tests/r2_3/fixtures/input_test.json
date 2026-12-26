@@ -1,0 +1,18 @@
+{
+  "request": {"url": "srt://192.0.2.10:9000", "interface": "", "link_mode": "caller", "srt_latency_ms": 0, "passphrase": "",
+              "encryption_bits": 0, "rist_buffer_ms": 0},
+  "accepted_202": {"id": "3f9a1c20"},
+  "running": {"state": "running", "receiving": false, "bitrate_bps": 0, "video": [], "audio": [], "psi_profile": null,
+              "suggested": null, "error": ""},
+  "good": {"state": "done", "receiving": true, "bitrate_bps": 8000000,
+           "video": [{"pid": 256, "codec": "H.264", "width": 1920, "height": 1080}],
+           "audio": [{"pid": 257, "codec": "AAC", "language": "eng", "channels": 2}], "psi_profile": "atsc",
+           "suggested": {"expected_bitrate_bps": 8000000, "psi_profile": "atsc"}, "error": ""},
+  "silent": {"state": "done", "receiving": false, "bitrate_bps": 0, "video": [], "audio": [], "psi_profile": null,
+             "suggested": null, "error": "Nothing arrived in 8 seconds."},
+  "failed": {"state": "failed", "receiving": false, "bitrate_bps": 0, "video": [], "audio": [], "psi_profile": null,
+             "suggested": null, "error": "The sender refused the connection (wrong passphrase?)."},
+  "refused_400": {"error": "url must be udp, rtp, srt or rist"},
+  "busy_429": {"error": "two tests are already running; try again in a moment"},
+  "unknown_404": {"error": "unknown test"}
+}

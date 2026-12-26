@@ -1,0 +1,12 @@
+{
+  "request": {"stream_id": "a"},
+  "accepted_202": {"id": "c2a7f011"},
+  "list": {"v": 1, "packages": [
+    {"id": "c2a7f011", "stream_id": "a", "created": 1798000060.0, "state": "done", "pinned": false, "automatic": false,
+     "size_bytes": 62914560, "cause": "NO_AUDIO", "sentence": "No sound for 52 s", "error": ""},
+    {"id": "77d0a4b9", "stream_id": "a", "created": 1798000120.0, "state": "running", "pinned": false, "automatic": false,
+     "size_bytes": 0, "cause": "", "sentence": "", "error": ""}]},
+  "download_path": "/api/evidence/c2a7f011/download",
+  "refused_400": {"error": "nothing was received in the last 60 seconds"},
+  "unknown_404": {"error": "unknown input"}
+}

@@ -1,0 +1,12 @@
+{
+  "path": "/api/channel-settings/a",
+  "get": {"id": "a", "revision": 0, "settings": {"v": 1, "contacts": {"sender": "", "network": "", "encoder": "", "admin": ""},
+          "profile": null, "content": null, "expected": null, "links": null}},
+  "put_request": {"revision": 0, "settings": {"contacts": {"encoder": "Example person, 555-0100", "network": "Network desk"}}},
+  "put_response": {"id": "a", "revision": 1, "settings": {"v": 1,
+          "contacts": {"sender": "", "network": "Network desk", "encoder": "Example person, 555-0100", "admin": ""},
+          "profile": null, "content": null, "expected": null, "links": null}},
+  "conflict_409": {"error": "the channel settings were changed; load them again", "revision": 1, "settings": {"v": 1,
+          "contacts": {"sender": "", "network": "Network desk", "encoder": "Example person, 555-0100", "admin": ""},
+          "profile": null, "content": null, "expected": null, "links": null}}
+}

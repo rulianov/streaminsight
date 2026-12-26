@@ -1,0 +1,18 @@
+{
+  "mute_request": {"stream_id": "a", "duration_s": 3600, "reason": "encoder restart"},
+  "mute_201": {"id": "9b1e04d7", "stream_id": "a", "start": 1798000000.0, "end": 1798003600.0, "reason": "encoder restart"},
+  "mutes": {"v": 1, "mutes": [{"id": "9b1e04d7", "stream_id": "a", "start": 1798000000.0, "end": 1798003600.0,
+                              "reason": "encoder restart"}]},
+  "unmute_path": "/api/mutes/9b1e04d7",
+  "unmute_200": {"deleted": true},
+  "refused_400": {"error": "a mute lasts at most 7 days"},
+  "maintenance_path": "/api/reports/maintenance",
+  "maintenance_window_once": {"name": "Head-end work", "scope": {"inputs": ["a"], "sets": [], "all": false},
+                              "recurrence": "none", "zone": "settings", "start": "2026-12-28T01:00", "end": "2026-12-28T03:00"},
+  "maintenance_window_weekly": {"name": "Weekly window", "scope": {"inputs": [], "sets": [], "all": true},
+                                "recurrence": "weekly", "zone": "settings", "weekday": 1, "at": "02:00", "duration_s": 3600},
+  "status_channel_planned": {"v": 1, "state": "down", "since": 1798000000.0, "recovering": false, "cause": "NO_SIGNAL",
+                             "causes": ["NO_SIGNAL"], "code": "NO_SIGNAL", "sentence": "No signal for 52 s", "monitor_problem": "",
+                             "technical": 0, "basis": "flags",
+                             "planned": {"name": "Head-end work", "until": 1798003600.0}}
+}
