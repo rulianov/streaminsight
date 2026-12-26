@@ -18,6 +18,7 @@ from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import Any
 
+from streamscope import input_test
 from streamscope.app import ApiHandler
 from streamscope.capturegroup import NoSuchGroup
 
@@ -27,6 +28,7 @@ from .config import Config
 from .crmap import engine_of
 from .groups import GroupOps
 from .informer import Informer, SourceCache
+from .inputtests import ControllerTests
 from .log import log
 from .metrics import Metrics
 from .natscmd import BusTimeout, BusUnavailable, NoResponders, Bus, Result
@@ -72,6 +74,7 @@ class Context:
         self.registry = Upstream(self.cfg.registry_url, "source-registry") if self.cfg.registry_url else None
         self.flights = SingleFlight(self.cfg.thumb_ttl_s)
         self.groups = GroupOps(lambda: self.bus, self.cache, self.cfg, self.metrics)
+        self.tests = ControllerTests(self.cfg.source_controller_url)
 
     def ready(self) -> bool:
         return self.informer is None or self.informer.synced
@@ -203,6 +206,11 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             else:
                 self._json({wrap: result.result} if wrap else result.result, status)
 
+        # ------------------------------------------------------------------ input test (2.3.0)
+        def _input_test(self, method: str, path: str) -> bool:
+            """Checked here with the rules of a saved input (same texts as the single application), run by source-controller."""
+            return input_test.serve(self, ctx.tests.start, ctx.tests.get, method, path)
+
         # ------------------------------------------------------------------ GET / HEAD
         def do_GET(self) -> None:
             self._guard(self._get, (KeyError, ValueError, OSError, json.JSONDecodeError, StopIteration))
@@ -211,6 +219,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
 
         def _get(self) -> None:
             path, query = self._query()
+            if self._input_test("GET", path):
+                return
             if path == "/healthz":
                 self._json({"status": "ok"})
             elif path == "/readyz":
@@ -293,6 +303,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
 
         def _post(self) -> None:
             path, _ = self._query()
+            if self._input_test("POST", path):
+                return
             if path in CAPTURE_PATHS:
                 self._capture(path)
             elif path.startswith("/v1/probe/"):

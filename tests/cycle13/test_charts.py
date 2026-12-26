@@ -52,7 +52,8 @@ class ChartTests(unittest.TestCase):
         docs = render()
         for role in kind(docs, "Role") + kind(docs, "ClusterRole"):
             for rule in role["rules"]:
-                self.assertNotIn("secrets", rule.get("resources", []), role["metadata"]["name"])
+                if "secrets" in rule.get("resources", []):      # 2.3.0: the passphrase Secret of an input test, create only
+                    self.assertEqual((role["kind"], rule["resources"], rule["verbs"]), ("Role", ["secrets"], ["create"]))
                 self.assertNotIn("*", rule.get("resources", []))
                 self.assertNotIn("*", rule.get("verbs", []))
 

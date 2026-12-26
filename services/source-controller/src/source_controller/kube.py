@@ -2,7 +2,8 @@
 
 Reads come from the informer caches, never from here (design 3). Writes: pod create / delete (uid precondition) / merge-patch of metadata, the
 `pods/resize` subresource, `livesources/status` and `proberollouts/status` merge-patch, events.k8s.io events, Leases. NO Secret access of any
-kind (design 7). Calls are made from worker threads (the official client is blocking).
+kind (design 7). The one exception (2.3.0): `create` of the passphrase Secret of an input test, never get, list, patch or delete.
+Calls are made from worker threads (the official client is blocking).
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ class Kube(Protocol):
     def patch_livesource_status(self, ns: str, name: str, status: dict[str, Any]) -> dict[str, Any]: ...
     def patch_rollout_status(self, ns: str, name: str, status: dict[str, Any]) -> dict[str, Any]: ...
     def create_event(self, ns: str, body: dict[str, Any]) -> None: ...
+    def create_secret(self, ns: str, body: dict[str, Any]) -> None: ...
     def get_lease(self, ns: str, name: str) -> dict[str, Any] | None: ...
     def create_lease(self, ns: str, body: dict[str, Any]) -> dict[str, Any]: ...
     def replace_lease(self, ns: str, name: str, body: dict[str, Any]) -> dict[str, Any]: ...
@@ -125,6 +127,10 @@ class KubeApi:
         except KubeError:
             return []
         return data.get("items", [])
+
+    # ---- the passphrase of an input test (owned by its pod; never read back)
+    def create_secret(self, ns: str, body: dict[str, Any]) -> None:
+        self._call(self.core.create_namespaced_secret, ns, body, field_manager="source-controller")
 
     # ---- one-time priming of the caches (the watch then keeps them current)
     def list_livesources(self, ns: str) -> list[dict[str, Any]]:

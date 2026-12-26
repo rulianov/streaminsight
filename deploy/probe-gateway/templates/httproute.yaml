@@ -38,6 +38,8 @@ spec:
         - path: { type: Exact, value: /api/capture/capabilities }
           method: GET
         - path: { type: PathPrefix, value: /v1/probe }
+        # 2.3.0: test an input before it is saved (POST, GET {id})
+        - path: { type: PathPrefix, value: /api/inputs/test }
       backendRefs:
         - name: probe-gateway
           port: {{ .Values.service.port }}

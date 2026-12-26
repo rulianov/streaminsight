@@ -24,6 +24,8 @@ config:
   # Only for route.methodSplit=false: POST/DELETE /api/streams* are handed to source-registry (one extra in-cluster hop for rare writes).
   registryUrl: ""
   natsUrl: nats://nats.streaminsight-data.svc:4222
+  # 2.3.0: POST/GET /api/inputs/test are passed to source-controller (Service in the same namespace). "" = the test answers 503.
+  sourceControllerUrl: http://source-controller:8080
   proxyTimeoutSeconds: 75     # capture/record: legacy's RPC timeout is 70 s
   fastTimeoutSeconds: 10      # thumbnail, pidstats
   historyTimeoutSeconds: 60

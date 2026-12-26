@@ -24,6 +24,7 @@ from .health import Health
 from .shutdown import Shutdown
 from .httpd import serve
 from .ingest import KvIngest
+from .inputtest import InputTests
 from .kube import KubeApi
 from .kvcache import KvCache
 from .leader import LeaderElector
@@ -138,8 +139,12 @@ async def run(cfg: Config) -> int:
     metrics.describe("si_watch_events_total", "watch events delivered to the operator by kind")
     metrics.describe("si_reconcile_e2e_seconds", "LiveSource event (new or spec change) to the end of the reconcile pass that handled it")
     health = Health(max_reconcile_s=max(180.0, 3 * cfg.replace_pending_timeout_s / 10))
-    serve(cfg.http_port, metrics, health.problems)
     kube = KubeApi()
+    builder = PodBuilder(Templates(cfg.template_dir), cfg.model, cfg.namespace, cfg.apparmor_unconfined, test_inputs=cfg.test_inputs)
+    # input tests: every replica serves and cleans up, so none is left behind when the leader changes
+    tests = InputTests(kube, cfg, builder)
+    threading.Thread(target=tests.sweep_forever, name="input-test-sweep", daemon=True).start()
+    serve(cfg.http_port, metrics, health.problems, tests)
     elector = LeaderElector(kube, cfg.self_namespace, cfg.lease_name, cfg.pod_identity, cfg.lease_duration_s, cfg.lease_renew_s, cfg.lease_retry_s)
     elector_ref.append(elector)
     metrics.set("si_leader", 0)
@@ -156,7 +161,6 @@ async def run(cfg: Config) -> int:
     queue = WorkQueue()
     queue.wake = asyncio.Event()
     nats_hub = NatsHub(cfg.nats_url)
-    builder = PodBuilder(Templates(cfg.template_dir), cfg.model, cfg.namespace, cfg.apparmor_unconfined, test_inputs=cfg.test_inputs)
     events = Recorder(kube, cfg.namespace, cfg.pod_identity, cfg.events_per_cr_s, cfg.rate_events, metrics)
     messenger = nats_hub.messenger(loop)
     rec = Reconciler(cfg, kube, caches, sizer, kv, messenger, builder, metrics, events)

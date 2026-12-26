@@ -1,4 +1,4 @@
-"""`python -m probe_worker run | nodeprep [--sleep] | check-spec`"""
+"""`python -m probe_worker run | test | nodeprep [--sleep] | check-spec`"""
 from __future__ import annotations
 
 import os
@@ -11,7 +11,7 @@ from . import log as logmod
 from .config import ConfigError, Settings, load
 from .log import log
 
-USAGE = "usage: python -m probe_worker run | nodeprep [--sleep] | check-spec"
+USAGE = "usage: python -m probe_worker run | test | nodeprep [--sleep] | check-spec"
 NODEPREP_PERIOD_S = 300.0
 
 
@@ -78,6 +78,9 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_run()
     if command == "check-spec" and not args:
         return cmd_check_spec()
+    if command == "test" and not args:
+        from .inputtest import main as input_test
+        return input_test()
     if command == "nodeprep" and args in ([], ["--sleep"]):
         return cmd_nodeprep(bool(args))
     print(USAGE, file=sys.stderr)
