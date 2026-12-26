@@ -62,6 +62,11 @@ ALARMS: dict[str, tuple[int, str]] = {
     "BITRATE": (3, "Bitrate out of range"),
     "SDT_ERROR": (3, "SDT error"),
     "UNREFERENCED_PID": (3, "Unreferenced PID"),
+    "BLACK_PICTURE": (1, "Black picture"),
+    "FROZEN_PICTURE": (1, "Frozen picture"),
+    "SILENT_AUDIO": (1, "Silent sound"),
+    "CONTENT_CHANGED": (2, "Content changed"),
+    "CONTENT_CHECK_UNAVAILABLE": (3, "Content not checked"),
 }
 HEALTH = {
     "SERVICE_CRASH": "Service crashed",
@@ -363,12 +368,94 @@ def _input_step(state: dict[str, Any], stream: dict[str, Any], now: float, ref: 
     return True, _reason(stream, now), {**_advice(code), "cause_code": code}
 
 
+def _difference_text(differences: Any) -> str:
+    """The first differences as one line; they are strings, or objects with ``message`` or ``text``."""
+    if not isinstance(differences, list):
+        return ""
+    texts = [d if isinstance(d, str) else (d.get("message") or d.get("text")) if isinstance(d, dict) else "" for d in differences]
+    return _short("; ".join([str(t) for t in texts if t][:3]), 200)
+
+
+def _content_judge(stream: dict[str, Any], now: float) -> tuple[dict[str, tuple[float | None, str]], set[str]] | None:
+    """``(present, gone)`` of the content codes: present {code: (since, sentence)}, gone = codes known to be over. A code in
+    neither is unknown and its last state stays. None: nothing can be judged now (no current data, or the channel is down)."""
+    content = stream.get("content")
+    channel = _channel_of(stream, now)
+    service = stream.get("service") if isinstance(stream.get("service"), dict) else {}
+    if stream.get("status") != "running" or service.get("severe_s") or (channel and channel["state"] == channel_status.DOWN):
+        return None  # without picture or sound arriving, no check can say that a fault is over
+    content = content if isinstance(content, dict) else {}
+    faults = channel_status.content_faults(stream)
+    mode = content.get("state")
+    present: dict[str, tuple[float | None, str]] = {}
+    for code, since in faults.items():
+        text = channel_status.CONTENT_PHRASES[code] + (f" for {channel_status.format_duration(now - since)}" if since else "")
+        if code == "CONTENT_CHANGED" and _difference_text(content.get("differences")):
+            text += f": {_difference_text(content.get('differences'))}"
+        present[code] = (since, text.rstrip(".") + ".")
+    unavailable = [a for a in stream.get("active_alarms") or [] if a.get("code") == channel_status.CONTENT_UNAVAILABLE]
+    if unavailable and mode != "off":
+        reason = channel_status.content_reason(content) or "the check gave no result"
+        present[channel_status.CONTENT_UNAVAILABLE] = (unavailable[0].get("since"), f"Content not checked: {reason}.")
+    gone: set[str] = set()
+    if mode == "off":
+        gone = {*channel_status.CONTENT_SINCE, channel_status.CONTENT_UNAVAILABLE}
+    elif mode in ("ok", "fault"):
+        gone = {*channel_status.CONTENT_SINCE, channel_status.CONTENT_UNAVAILABLE}
+        if "BLACK_PICTURE" in faults:
+            gone.discard("FROZEN_PICTURE")      # a black picture does not say whether it moves again
+    if "differences" in content or mode == "off":
+        gone.add("CONTENT_CHANGED")
+    return present, gone - set(present)
+
+
+def _content_items(active: set[tuple[str, ...]], rules: list[dict[str, Any]], stream: dict[str, Any], sid: str,
+                   now: float) -> list[tuple[dict[str, Any], str, bool, dict[str, Any]]]:
+    """Content messages due for one input: ``(rule, code, fault, item fields)``. ``active`` keeps, per rule, that a fault is
+    known ``(rule, "content", sid, code)`` and that its message was sent ``(..., "sent")``; the caller adds "sent" after its
+    repeat gate. A rule gets content messages when it watches the input state, or asks for the code or its priority."""
+    judged = _content_judge(stream, now)
+    if judged is None:
+        return []
+    present, gone = judged
+    mode = (stream.get("content") or {}).get("state")
+    out = []
+    for rule in rules:
+        for code in channel_status.CONTENT_CODES:
+            priority = ALARMS[code][0]
+            key = (rule["id"], "content", sid, code)
+            wanted = rule["input_state"] and code != channel_status.CONTENT_UNAVAILABLE
+            wanted = wanted or (rule["alarms"] and (priority in rule["priorities"] or code in rule["codes"]))
+            if code in present:
+                if not wanted or key in active:
+                    continue
+                active.add(key)
+                since, text = present[code]
+                severity = PRIORITY_SEVERITY[priority]
+                out.append((rule, code, True, {"severity": severity, "title": alarm_catalog.name(code), "text": text,
+                                               "priority": priority, "since": since or now, **_advice(code)}))
+            elif code in gone and key in active:
+                active.discard(key)
+                sent = (*key, "sent") in active
+                active.discard((*key, "sent"))
+                if not sent or not rule["resolved"] or mode == "off":    # switched off: nothing was verified
+                    continue
+                name = alarm_catalog.name(code)
+                title, text = f"{name} — ended", f"{name} is over."
+                if code == "CONTENT_CHANGED":
+                    title, text = "Content as expected again", "The channel matches what is expected again."
+                elif code == channel_status.CONTENT_UNAVAILABLE:
+                    title, text = "Content checked again", "Picture and sound are checked again."
+                out.append((rule, code, False, {"severity": "ok", "title": title, "text": text, "priority": priority}))
+    return out
+
+
 def _hush(windows: dict[tuple[str, ...], dict[str, Any]], active: set[tuple[str, ...]], state: dict[str, Any] | None, sid: str) -> None:
     """A muted or planned channel: forget what was reported about it, its repeat windows included, so that a fault which is
     still there when the silence ends is announced once."""
-    for full in [full for full in windows if full[1:3] in (("input", sid), ("alarm", sid))]:
+    for full in [full for full in windows if full[1:3] in (("input", sid), ("alarm", sid), ("content", sid))]:
         windows.pop(full)
-    active.difference_update({key for key in active if key[1:] == ("input", sid)})
+    active.difference_update({key for key in active if key[1:3] in (("input", sid), ("content", sid))})
     if state:
         state["down"] = False
 
@@ -691,7 +778,7 @@ def _email_duration(item: dict[str, Any]) -> str:
     if since is not None and severity in ("ok", "repeat"):
         return _duration(item["ts"] - since)
     base = code[:-3] if code.endswith("_OK") else code
-    if severity != "ok" and (code == "INPUT_DOWN" or (_is_server(item) and base in STATEFUL_HEALTH and base == code)):
+    if severity != "ok" and (code == "INPUT_DOWN" or code in channel_status.CONTENT_FAULTS or (_is_server(item) and base in STATEFUL_HEALTH and base == code)):
         return "ongoing"
     return "–"
 
@@ -1598,8 +1685,8 @@ class Notifier:
 
     def _alarm(self, cfg: dict[str, Any], record: dict[str, Any], now: float) -> None:
         sid, code, priority = record["stream_id"], record["code"], int(record["priority"])
-        if self.silent(sid, now):
-            return
+        if self.silent(sid, now) or str(code).upper() in channel_status.CONTENT_CODES:
+            return  # content messages come from the channel state (_watch_inputs): one per fault, and one when it ends
         pid = record.get("pid")
         match = str(code).upper()  # case-insensitive: codes are stored upper case, older senders used "CC_error"
         meta = [f"P{priority} · {code}"]
@@ -1673,6 +1760,7 @@ class Notifier:
             self.names[sid] = stream.get("name") or sid
             if stream.get("status") == "disabled" or not stream.get("enabled", True):
                 self.inputs.pop(sid, None)
+                self.active.difference_update({key for key in self.active if key[1:3] == ("content", sid)})
                 continue
             seen.add(sid)
             state = self.inputs.setdefault(sid, {"down": False, "bad_since": None, "good_since": now})
@@ -1682,8 +1770,11 @@ class Notifier:
             step = _input_step(state, stream, now, now, cfg["input_down_after_s"], not silent and now - self.started >= STARTUP_GRACE_S)
             if step:
                 self._input_event(cfg, sid, step[0], step[1], now, step[2])
+            if not silent and now - self.started >= STARTUP_GRACE_S and not state["down"]:
+                self._content_events(cfg, stream, sid, now)
         for sid in set(self.inputs) - seen:
             self.inputs.pop(sid)
+            self.active.difference_update({key for key in self.active if key[1:3] == ("content", sid)})
 
     def _input_event(self, cfg: dict[str, Any], sid: str, down: bool, text: str, now: float, extra: dict[str, str]) -> None:
         state = self.inputs[sid]
@@ -1716,13 +1807,25 @@ class Notifier:
                 targets |= set(rule["channels"])
         self._route(cfg, item, targets, now)
 
+    def _content_events(self, cfg: dict[str, Any], stream: dict[str, Any], sid: str, now: float) -> None:
+        rules = [r for r in self._rules(cfg) if self._matches_input(r, sid)]
+        for rule, code, fault, fields in _content_items(self.active, rules, stream, sid, now):
+            item = {"subject": self.names.get(sid, sid), **fields,
+                    "meta": [f"P{fields['priority']} · {code}", _when(fields.get("since", now)), instance(cfg)],
+                    "ts": now, "link": self._link(cfg, f"alarms/{sid}"), "code": code}
+            if fault:
+                if not self._gate(rule, ("content", sid, code), item, now):
+                    continue
+                self.active.add((rule["id"], "content", sid, code, "sent"))
+            self._route(cfg, item, set(rule["channels"]), now)
+
     def _expire(self, cfg: dict[str, Any], now: float) -> None:
         rules = {r["id"]: r for r in self._rules(cfg)}
         for full, window in list(self.windows.items()):
             if now < window["until"]:
                 continue
             rule = rules.get(full[0])
-            muted = full[1] in ("input", "alarm") and self.silent(full[2], now)
+            muted = full[1] in ("input", "alarm", "content") and self.silent(full[2], now)
             if muted or not rule or not window["count"]:
                 self.windows.pop(full)
                 continue

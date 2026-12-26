@@ -250,6 +250,56 @@
    "cause": "Likely: an upgrade, lack of memory or a software fault in the monitor.",
    "first_step": "If it repeats, send the logs to the StreamInsight administrator.",
    "tell": "admin"
+  },
+  "BLACK_PICTURE": {
+   "name": "Black picture",
+   "class": "viewer",
+   "reviewed": false,
+   "plain": "The picture arrives, but it is black.",
+   "viewers": "A black screen.",
+   "cause": "Likely: the encoder lost its video source, or the programme itself shows black.",
+   "first_step": "Look at the channel's picture, then check the source that feeds the encoder.",
+   "tell": "encoder"
+  },
+  "FROZEN_PICTURE": {
+   "name": "Frozen picture",
+   "class": "viewer",
+   "reviewed": false,
+   "plain": "The picture arrives, but it does not move.",
+   "viewers": "A still picture.",
+   "cause": "Likely: the source or the encoder repeats one frame, or the programme shows a still picture.",
+   "first_step": "Look at the channel's picture. If a still picture is not intended, check the source that feeds the encoder.",
+   "tell": "encoder"
+  },
+  "SILENT_AUDIO": {
+   "name": "Silent sound",
+   "class": "viewer",
+   "reviewed": false,
+   "plain": "A sound track arrives, but it is silent.",
+   "viewers": "No sound.",
+   "cause": "Likely: the sound source is muted or disconnected, or the programme is quiet.",
+   "first_step": "Listen to the channel, then check the sound source that feeds the encoder.",
+   "tell": "encoder"
+  },
+  "CONTENT_CHANGED": {
+   "name": "Content changed",
+   "class": "viewer",
+   "reviewed": false,
+   "plain": "The channel differs from what was saved as expected, for example picture size or languages.",
+   "viewers": "Possibly a poorer picture, a missing language or no captions.",
+   "cause": "Likely: the encoder or the programme source was reconfigured.",
+   "first_step": "Read the differences on the channel. If the change is intended, accept it as the new expected state.",
+   "tell": "encoder"
+  },
+  "CONTENT_CHECK_UNAVAILABLE": {
+   "name": "Content not checked",
+   "class": "monitor",
+   "reviewed": false,
+   "plain": "The monitor cannot check this channel's picture and sound.",
+   "viewers": "Unknown: black, frozen or silent content would not be noticed.",
+   "cause": "Likely: the stream is encrypted, carries several programmes or cannot be decoded, or the monitor has no capacity left.",
+   "first_step": "Read the reason on the channel. If it cannot be removed, switch the content check off for this channel.",
+   "tell": "admin"
   }
  },
  "roles": {
