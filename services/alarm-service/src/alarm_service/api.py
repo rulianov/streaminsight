@@ -1,5 +1,5 @@
 """alarm-service API: the /api/alarms* routes of the monolith (app.py:155-165, 211-225, 500-557), same shapes, status codes and
-error texts, plus the additive /v1 API (design sections 1 and 4).
+error texts, plus the additive /v1 API (design sections 1 and 4) and the episodes of streamscope.api_ext (2.2.0).
 
 The handler SUBCLASSES the unmodified streamscope ApiHandler: `_alarm_report` (list / summary / timeline) is inherited unchanged
 and talks to `manager.store`, which is the PgStore. The facets and `/api/alarms` branches are copied verbatim from do_GET.
@@ -15,6 +15,7 @@ from typing import Any
 
 import psycopg
 import psycopg_pool
+from streamscope.api_ext import EPISODE_PATHS, alarm_episodes
 from streamscope.app import ApiHandler
 
 from . import counts, report
@@ -239,6 +240,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._send(ctx.metrics.render().encode(), "text/plain; version=0.0.4")
             elif path in ("/api/alarms/list", "/api/alarms/summary", "/api/alarms/timeline", "/api/alarms/spans"):
                 self._json(self._alarm_report(path.rsplit("/", 1)[-1], query))
+            elif path in EPISODE_PATHS:
+                self._json(alarm_episodes(ctx.store, query))
             elif path == "/api/alarms/facets":
                 self._json(ctx.store.alarm_facets(float(query["since"]) if query.get("since") else None))
             elif path == "/api/alarms":

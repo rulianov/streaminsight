@@ -49,6 +49,25 @@ paths:
         - {name: since, in: query, schema: {type: number}}
         - {name: limit, in: query, schema: {type: integer, default: 500, maximum: 5000}}
       responses: {"200": {description: array of rows, newest first}}
+  /api/alarms/episodes: &episodes
+    get:
+      summary: "{v, since, until, truncated, totals:{viewer, technical, monitor, records}, rows:[{stream_id, code, pid, priority, class, start, end, active, duration_s, records, last_message}]}; one row per episode (events of one input, code and PID at most 25 s apart, never joined). end is null while active. Viewer rows first, then monitor, then technical; in a class active first, then newest. totals count every episode, listed or not. An episode running at `since` is followed back at most 7 days (then start = since - 7 days)"
+      parameters:
+        - {name: until, in: query, schema: {type: number}, description: default now}
+        - {name: since, in: query, schema: {type: number}, description: default until - 60*minutes}
+        - {name: minutes, in: query, schema: {type: number, default: 15}}
+        - {name: stream_id, in: query, schema: {type: string}}
+        - {name: stream_ids, in: query, schema: {type: string}, description: comma separated}
+        - {name: code, in: query, schema: {type: string}}
+        - {name: codes, in: query, schema: {type: string}, description: comma separated}
+        - {name: priority, in: query, schema: {type: integer}}
+        - {name: priorities, in: query, schema: {type: string}, description: comma separated integers}
+        - {name: pid, in: query, schema: {type: integer}}
+        - {name: limit, in: query, schema: {type: integer, default: 500, maximum: 5000}, description: rows listed}
+      responses:
+        "200": {description: ok}
+        "400": {description: "{error}: time range is empty | limit must not be negative | invalid number ..."}
+  /v1/alarms/episodes: *episodes
   /v1/alarms:
     get:
       summary: Same filters as the legacy list plus acknowledged=0|1, origin=legacy|probe, before_id (keyset paging after the row with that id in (ts desc, id desc) order); limit at most 10000

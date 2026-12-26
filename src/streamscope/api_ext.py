@@ -1,0 +1,53 @@
+"""API routes added in 2.2.0, in front of GroupApiHandler (app.py). They are not in ApiHandler.do_GET because services pin that
+method by digest. This module does not import app.py: app.py puts ExtRoutes in front of its handler, and alarm-service calls
+alarm_episodes over its own store, so both forms give the same answers.
+"""
+from __future__ import annotations
+
+import math
+import time
+from typing import Any
+
+from . import history
+
+EPISODE_PATHS = ("/api/alarms/episodes", "/v1/alarms/episodes")
+
+
+def alarm_filters(query: dict[str, str], now: float) -> dict[str, Any]:
+    """The filters of /api/alarms/spans, with the same error texts (ApiHandler._alarm_report)."""
+    until = float(query["until"]) if query.get("until") else now
+    since = float(query["since"]) if query.get("since") else until - 60 * float(query.get("minutes", 15))
+    if not (math.isfinite(since) and math.isfinite(until)):
+        raise ValueError("time range is not a number")
+    if since >= until:
+        raise ValueError("time range is empty")
+    split = lambda key: [item for item in (query.get(key) or "").split(",") if item]
+    return {
+        "since": since, "until": until, "stream_id": query.get("stream_id"), "stream_ids": split("stream_ids"),
+        "code": query.get("code"), "priority": int(query["priority"]) if query.get("priority") else None,
+        "pid": int(query["pid"]) if query.get("pid") else None, "codes": split("codes"),
+        "priorities": [int(p) for p in split("priorities")],
+    }
+
+
+def alarm_episodes(store: Any, query: dict[str, str]) -> dict[str, Any]:
+    now = time.time()
+    limit = int(query.get("limit") or history.DEFAULT_EPISODES)
+    if limit < 0:
+        raise ValueError("limit must not be negative")
+    return history.episodes_report(store, alarm_filters(query, now), now, min(limit, history.MAX_SPANS))
+
+
+class ExtRoutes:
+    """Mixin for a request handler; anything else goes to the class behind it."""
+
+    def do_GET(self) -> None:
+        path, query = self._query()
+        if path not in EPISODE_PATHS:
+            return super().do_GET()
+        try:
+            self._json(alarm_episodes(self.manager.store, query))
+        except (KeyError, ValueError, OSError) as exc:
+            self._json({"error": str(exc)}, 400)
+
+    do_HEAD = do_GET
