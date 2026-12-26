@@ -1,5 +1,8 @@
 # report-service changelog
 
+## 2.5.0
+- New "One-page summary" report section with the same figures as the technical report.
+
 ## 2.2.0
 - Availability method 2 (default): Down means 10 s without signal, with heavy loss, without tables, picture or sound. Method 1 (as 2.1.0) is selectable per report.
 - One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.

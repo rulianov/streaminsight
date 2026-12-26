@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.5.0
+- `GET /api/channels/history`: ok, degraded, down and unknown periods of every channel, up to 7 days.
+
 ## 2.4.0
 - No changes of its own; released with the product version.
 

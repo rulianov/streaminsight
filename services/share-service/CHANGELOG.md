@@ -1,5 +1,8 @@
 # share-service
 
+## 2.5.0
+- New: read-only page for chosen channels on its own port, with expiring links. Not installed by default.
+
 ## 2.4.0
 
 - First version (release 2.5.0): the read-only page and `/api/shares`. Not installed by default.

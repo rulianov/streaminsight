@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.5.0
+- Status items carry the channel instance, so a re-created channel never appears on old share links.
+
 ## 2.4.0
 - Differences from the saved expected content are shown in the channel status.
 

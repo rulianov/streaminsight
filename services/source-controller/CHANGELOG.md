@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.5.0
+- Passes the saved expected content to the probe.
+
 ## 2.4.0
 - A checked probe gets 256 MiB and 100m CPU more, in place; new values `contentCheck.limit` and `contentCheck.timezone`.
 

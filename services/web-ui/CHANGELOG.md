@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.5.0
+- Simple view is the default (Expert is one click and remembered); wall and phone views; 24-hour history bar per channel.
+- Admin > Channels manages the links of the read-only page.
+
 ## 2.4.0
 - Expected picture and sound per channel: save, see differences, accept in one click.
 - Black, frozen and silent checks (trial) switched on per channel; the processor cost is shown.

@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.5.0
+- No changes of its own; released with the product version.
+
 ## 2.4.0
 - One message when a content fault or content change starts and one when it ends; mute and maintenance apply.
 

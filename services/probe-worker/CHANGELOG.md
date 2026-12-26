@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.5.0
+- Writes the "Content changed" alarm record (upgrade source-controller first).
+- A picture and sound checker that stops responding is restarted after about 10 seconds, with that reason.
+
 ## 2.4.0
 - Publishes what each channel carries (`service_info`).
 - Black, frozen and silent checks: one low-priority FFmpeg per switched-on channel; off by default.
