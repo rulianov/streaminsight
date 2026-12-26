@@ -12,6 +12,8 @@ import time
 import uuid
 from typing import Any, Callable
 
+from streamscope import alarm_catalog
+
 from .config import Config
 from .engine import Delivery
 from .kube import KubeError
@@ -89,7 +91,7 @@ class SettingsService:
             "path": f"postgresql:{self.cfg.db_schema}.settings",
             "default_instance": self.cfg.default_instance,
             "catalog": {
-                "alarms": [{"code": c, "priority": p, "label": label} for c, (p, label) in ALARMS.items()],
+                "alarms": [{"code": c, "priority": p, "label": alarm_catalog.name(c)} for c, (p, _label) in ALARMS.items()],
                 "health": [{"code": c, "label": label} for c, label in HEALTH.items()],
             },
             "log": self.store.log_entries(200),

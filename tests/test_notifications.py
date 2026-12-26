@@ -119,8 +119,8 @@ class RoutingTests(unittest.TestCase):
                 h.tick(1)
             texts = h.texts()
             self.assertEqual(len(texts), 2)
-            self.assertIn("Continuity errors", texts[0])
-            self.assertIn("Bitrate out of range", texts[1])
+            self.assertIn("Packets missing or out of order", texts[0])
+            self.assertIn("Data rate out of range", texts[1])
 
     def test_repeats_are_suppressed_with_one_summary(self):
         with tempfile.TemporaryDirectory() as d:
@@ -132,7 +132,7 @@ class RoutingTests(unittest.TestCase):
             self.assertEqual(len(h.sent), 1)
             h.tick(300)
             self.assertEqual(len(h.sent), 2)
-            self.assertIn("Continuity errors repeated 4× in 5 min", h.texts()[1])
+            self.assertIn("Packets missing or out of order repeated 4× in 5 min", h.texts()[1])
             h.tick(400)
             self.assertEqual(len(h.sent), 2)
             h.notifier.save(settings(repeat_window_s=300, repeat_digest=False), h.notifier.revision)
@@ -286,7 +286,7 @@ class EmailDestinationTests(unittest.TestCase):
             notifier.tick()
             self.assertEqual(len(mails), 1)
             self.assertEqual(mails[0][0]["password"], "pw-from-the-test")
-            self.assertIn("Continuity errors", mails[0][1]["text"])
+            self.assertIn("Packets missing or out of order", mails[0][1]["text"])
 
 
 if __name__ == "__main__":
