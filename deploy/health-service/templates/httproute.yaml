@@ -19,6 +19,7 @@ spec:
         - path: { type: Exact, value: /api/health }
         - path: { type: Exact, value: /api/interfaces }
         - path: { type: Exact, value: /api/status }
+        - path: { type: Exact, value: /metrics/channels }   # 2.6.0: channel states for Prometheus (/metrics itself stays internal)
         - path: { type: PathPrefix, value: /v1/health }
         - path: { type: PathPrefix, value: /v1/interfaces }
         - path: { type: PathPrefix, value: /v1/status }

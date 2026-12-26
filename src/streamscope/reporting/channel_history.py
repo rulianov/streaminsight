@@ -15,10 +15,14 @@ The answer, the same in both forms (the single application and metrics-service):
 
 Only the severe seconds are read: a missing sound track among several and small losses do not show here.
 
-Pure except `handle`, the route module of the single application.
+2.6.0, single application: a channel created again with the id of a deleted one starts its own bar; what is older than
+the deletion shows as ``unknown`` (`mark_removed`, `forget_before`).
+
+Pure except `handle`, the route module of the single application, and the functions that keep the deletion times.
 """
 from __future__ import annotations
 
+import time
 from typing import Any, Iterable, Sequence
 
 from .. import service_state as ss
@@ -34,6 +38,7 @@ LAG_S = 5.0                 # the window ends this long before now: newer sample
 TAIL_MAX_S = 7200.0         # raw samples read per channel at most (the rollup is normally 15 to 25 minutes behind)
 PREV_S = 10.0               # samples read before the tail, for the counters and gaps of its first row
 
+REMOVED_KEY = "gone:"          # rpt_meta: when the input with this id was last deleted
 OK, DEGRADED, DOWN, UNKNOWN = "ok", "degraded", "down", "unknown"
 _RANK = {OK: 0, UNKNOWN: 1, DEGRADED: 2, DOWN: 3}
 
@@ -193,10 +198,46 @@ def document(channels: dict[str, tuple[Iterable[Sequence[float]], Iterable[Seque
     return {"v": 1, "hours": hours, "since": since, "until": until, "channels": out, "coarsened": sorted(coarsened)}
 
 
+def mark_removed(manager: Any, ids: Iterable[str], now: float | None = None) -> None:
+    """Keep when these inputs were deleted: their stored samples must not count for a later input with the same id."""
+    now = time.time() if now is None else now
+    values = {REMOVED_KEY + sid: now for sid in ids}
+    reports = getattr(manager, "reports", None)
+    if values and reports:
+        reports.rs.set_meta(values)
+
+
+def removed(manager: Any) -> dict[str, float]:
+    """``{input id: time of its last deletion}``."""
+    reports = getattr(manager, "reports", None)
+    if not reports:
+        return {}
+    return {key[len(REMOVED_KEY):]: float(value) for key, value in reports.rs.meta_prefix(REMOVED_KEY).items()}
+
+
+def forget_before(doc: dict[str, Any], gone: dict[str, float]) -> dict[str, Any]:
+    """The answer without what was measured before an input's deletion: that was another channel."""
+    channels = {}
+    for sid, items in doc["channels"].items():
+        cut = round(gone.get(sid, 0.0), 1)
+        if cut <= doc["since"]:
+            channels[sid] = items
+            continue
+        kept = [[max(start, cut), end, state, cause] for start, end, state, cause in items if end > cut]
+        if not any(item[2] != UNKNOWN for item in kept):
+            continue
+        out: list[list[Any]] = []
+        for item in ([doc["since"], kept[0][0], UNKNOWN, ""], *kept):
+            _add(out, *item)
+        channels[sid] = out
+    return {**doc, "channels": channels, "coarsened": [sid for sid in doc["coarsened"] if sid in channels]}
+
+
 def handle(handler: Any, method: str, path: str, query: dict[str, str]) -> bool:
     """The route module of the single application (api_ext.MODULES)."""
     if path != PATH or method != "GET":
         return False
     hours, ids = parse(query)
-    handler._json(handler.manager.reports.channel_history(hours, ids))
+    doc = handler.manager.reports.channel_history(hours, ids)
+    handler._json(forget_before(doc, removed(handler.manager)))
     return True

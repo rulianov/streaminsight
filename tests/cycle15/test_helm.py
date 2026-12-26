@@ -192,6 +192,7 @@ class HealthService(unittest.TestCase):
         r = k["HTTPRoute/health-service"]
         got = {(m["path"]["type"], m["path"]["value"]) for m in r["spec"]["rules"][0]["matches"]}
         self.assertEqual(got, {("Exact", "/api/health"), ("Exact", "/api/interfaces"), ("Exact", "/api/status"), ("PathPrefix", "/v1/health"), ("PathPrefix", "/v1/interfaces"),
+                               ("Exact", "/metrics/channels"),     # 2.6.0: channel states for Prometheus
                                ("PathPrefix", "/v1/status"), ("PathPrefix", "/v1/maintenance"),
                                ("PathPrefix", "/api/cache")})   # cycle 24: Admin > Maintenance "Media cache"
         db = k["HTTPRoute/health-service-db"]

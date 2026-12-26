@@ -79,7 +79,13 @@ class ExtRoutes:
 
     def do_DELETE(self) -> None:
         if not self._module("DELETE"):
+            channel = self.path.startswith("/api/streams/")
+            before = self._input_ids() if channel else set()
             super().do_DELETE()
-            if self.path.startswith("/api/streams/"):
+            if channel:
                 channel_settings.SqliteSettings(self.manager).forget_removed()
                 share.forget_removed(self.manager)
+                channel_history.mark_removed(self.manager, before - self._input_ids())
+
+    def _input_ids(self) -> set[str]:
+        return {str(item.get("id")) for item in self.manager.settings.get("streams", [])}
