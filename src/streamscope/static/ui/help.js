@@ -7,6 +7,7 @@
       'Each box is one channel. The label says OK, Degraded (worse than normal), Down (viewers cannot watch) or Not monitored (nobody is checking).',
       'Read the sentence under the name. It says what is wrong and since when, then what viewers notice, what to do first and whom to tell.',
       'Numbers for engineers are under "Technical details". "+3 technical" means timing or table alarms that do not change the status.',
+      'The Simple view shows what you need when something is wrong; "Technical details" are under "Details" there. "Expert", at the top, shows everything on each box. This browser remembers the choice.',
       'OK means the stream is delivered correctly. Black, frozen or silent content is not checked.',
     ],
     alarms: [
