@@ -456,7 +456,8 @@ class ReportService:
                             severe.append((s, min(e, tail), 1))
                 severe += [(s, min(e, tail), flags) for s, e, flags in stored.get(sid, []) if s < tail]
                 channels[sid] = (known, severe)
-        return channel_history.document(channels, hours, since, until)
+        return channel_history.forget_before(channel_history.document(channels, hours, since, until),
+                                             channel_history.removal_times(self.rs.meta_prefix(channel_history.REMOVED_KEY)))
 
     def report(self, definition: dict[str, Any], now: float | None = None, period: dict[str, Any] | None = None
                ) -> dict[str, Any]:

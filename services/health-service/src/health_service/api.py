@@ -54,6 +54,7 @@ class Context:
                  planned: Callable[[str, float], dict[str, Any] | None] = lambda sid, now: None) -> None:
         self.cfg, self.store, self.runtime, self.metrics, self.nodes, self.feed, self.kcache = cfg, store, runtime, metrics, nodes, feed, kcache
         self.episodes = A.EpisodeSource(alarm_source)                  # 2.6.0: viewer episodes of /metrics/channels
+        self.removed = A.RemovedSource(next((o.get("url", "") for o in getattr(cfg, "owners", ()) if o.get("name") == "metrics-service"), ""))
         self.alarms, self.cleaner, self.tz, self.pvc, self.procinfo, self.analyses_running, self.clock = alarm_source, cleaner, tz, pvc, procinfo, analyses_running, clock
         self.ready = ready or self._ready
         self.planned = planned                                         # 2.3.0: maintenance windows (a label on `channel`)
@@ -318,7 +319,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 return
             items = ctx.status(lite=True)["streams"]
             rows = ctx.episodes.rows(channel_metrics.episode_query(ctx.clock()))
-            episodes = None if rows is None else channel_metrics.count_rows(rows)
+            episodes = None if rows is None else channel_metrics.count_rows(rows, ctx.removed.times())
             self._send(channel_metrics.render(items, episodes).encode(), channel_metrics.CONTENT_TYPE)
 
         # ------------------------------------------------------------------ health

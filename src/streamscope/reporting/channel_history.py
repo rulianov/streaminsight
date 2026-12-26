@@ -15,8 +15,10 @@ The answer, the same in both forms (the single application and metrics-service):
 
 Only the severe seconds are read: a missing sound track among several and small losses do not show here.
 
-2.6.0, single application: a channel created again with the id of a deleted one starts its own bar; what is older than
-the deletion shows as ``unknown`` (`mark_removed`, `forget_before`).
+2.6.0: a channel created again with the id of a deleted one starts its own bar; what is older than the deletion shows
+as ``unknown`` (`forget_before`). Only an explicit deletion is recorded, so imported or migrated history is never cut.
+The single application keeps the times in ``rpt_meta`` (`mark_removed`, `removed`); on Kubernetes source-registry tells
+metrics-service, which keeps them in ``report_meta``. Reports about past periods are not affected.
 
 Pure except `handle`, the route module of the single application, and the functions that keep the deletion times.
 """
@@ -38,7 +40,8 @@ LAG_S = 5.0                 # the window ends this long before now: newer sample
 TAIL_MAX_S = 7200.0         # raw samples read per channel at most (the rollup is normally 15 to 25 minutes behind)
 PREV_S = 10.0               # samples read before the tail, for the counters and gaps of its first row
 
-REMOVED_KEY = "gone:"          # rpt_meta: when the input with this id was last deleted
+REMOVED_KEY = "gone:"          # rpt_meta / report_meta: when the input with this id was last deleted
+SETTLE_S = 60.0             # Kubernetes: the receiver of a deleted input may run this long after the deletion
 OK, DEGRADED, DOWN, UNKNOWN = "ok", "degraded", "down", "unknown"
 _RANK = {OK: 0, UNKNOWN: 1, DEGRADED: 2, DOWN: 3}
 
@@ -212,7 +215,12 @@ def removed(manager: Any) -> dict[str, float]:
     reports = getattr(manager, "reports", None)
     if not reports:
         return {}
-    return {key[len(REMOVED_KEY):]: float(value) for key, value in reports.rs.meta_prefix(REMOVED_KEY).items()}
+    return removal_times(reports.rs.meta_prefix(REMOVED_KEY))
+
+
+def removal_times(meta: dict[str, Any]) -> dict[str, float]:
+    """``{input id: time}`` from the entries of a meta table."""
+    return {key[len(REMOVED_KEY):]: float(value) for key, value in meta.items() if key.startswith(REMOVED_KEY)}
 
 
 def forget_before(doc: dict[str, Any], gone: dict[str, float]) -> dict[str, Any]:
@@ -238,6 +246,5 @@ def handle(handler: Any, method: str, path: str, query: dict[str, str]) -> bool:
     if path != PATH or method != "GET":
         return False
     hours, ids = parse(query)
-    doc = handler.manager.reports.channel_history(hours, ids)
-    handler._json(forget_before(doc, removed(handler.manager)))
+    handler._json(handler.manager.reports.channel_history(hours, ids))
     return True

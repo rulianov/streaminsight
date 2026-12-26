@@ -49,6 +49,7 @@ spec:
             - { name: REG_MIRROR_WAIT_S, value: {{ .Values.config.mirrorWaitSeconds | quote }} }
             - { name: REG_FOLLOWER_STALE_S, value: {{ .Values.config.followerStaleSeconds | quote }} }
             - { name: REG_HISTORY_OWNERS, value: {{ .Values.config.historyOwners | quote }} }
+            - { name: REG_METRICS_URL, value: {{ .Values.config.metricsUrl | default (printf "http://metrics-service-api.%s.svc" .Release.Namespace) | quote }} }
             - { name: REG_PROBE_GATEWAY_URL, value: {{ .Values.config.probeGatewayUrl | quote }} }
             - { name: REG_PRIMARY_ENGINE, value: {{ .Values.config.primaryEngine | quote }} }
             - { name: REG_PRIMARY_RECORD, value: {{ .Values.config.primaryRecord | default "" | quote }} }

@@ -27,7 +27,7 @@ from urllib.parse import unquote
 from streamscope import channel_settings, expected_content, profiles, spreadsheets
 from streamscope.app import ApiHandler
 
-from . import fanout, shadow
+from . import fanout, removed, shadow
 from .config import Config
 from .crmap import saved
 from .informer import Informer, SourceCache
@@ -86,6 +86,8 @@ class FollowerState:
     def stale(self) -> bool:
         age = self.get()["heartbeat_age_s"]
         return age is None or age > self.cfg.follower_stale_s
+
+NOT_IN_EFFECT = "the saved settings are not in effect yet"   # written by source-controller into status.reason
 
 
 @dataclass
@@ -261,6 +263,11 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 if item["id"] == source_id:
                     return item
             raise channel_settings.UnknownChannel(source_id)
+
+        def warning(self, source_id: str) -> str | None:
+            obj = cache.by_source_id(source_id)
+            reason = str(((obj or {}).get("status") or {}).get("reason") or "")
+            return reason if reason.startswith(NOT_IN_EFFECT) else None
 
         def save(self, source_id: str, values: dict[str, Any]) -> dict[str, Any]:
             """Save some input settings the way POST /api/streams does, without answering the request."""
@@ -525,6 +532,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             shadow.record(metrics, "delete", source_id, shadow.compare_delete(sh, status, answer))
             if status == 200 and isinstance(answer, dict) and answer.get("deleted") is True:
                 self._wait({source_id: None})
+                removed.tell(cfg.metrics_url, unquote(source_id))
             self._relay(status, headers, payload)
 
     return Handler

@@ -24,6 +24,7 @@ from .secrets import SecretCache, WebhookSecrets
 from .sender import Sender, redirect_url
 from .store import PgStore
 from .webhook_store import PgWebhooks, silence
+from . import webhook_send
 
 
 def _exit_now(reason: str) -> None:
@@ -102,7 +103,8 @@ class Runtime:
             self.poller.start()
         if self.start_background:                                  # 2.6.0: outgoing webhooks, on their own threads
             self.hooks = webhooks_mod.Dispatch(PgWebhooks(self.store, self.webhook_secrets, self.clock, dispatcher.epoch), self.feeds.streams,
-                                               silence(self.store, self.planned), clock=self.clock)
+                                               silence(self.store, self.planned), clock=self.clock,
+                                               transport=webhook_send.from_config(self.cfg))
             self.hooks.start()
         t = threading.Thread(target=dispatcher.run, name="dispatcher", daemon=True)
         t.start()

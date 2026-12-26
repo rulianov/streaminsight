@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 import unittest
 
-from metrics_service import reports
+from metrics_service import channels, reports
 from metrics_service import schema as S
 from metrics_service.spike import load_ops
 
@@ -62,6 +62,16 @@ class History(unittest.TestCase):
                 self.assertLessEqual(abs(a - x) + abs(b - y), 2, found)
             self.assertEqual([p[2] for p in doc["channels"]["B"]], ["unknown", "ok"])
         self.assertEqual(list(reports.channel_history_data(self.store, 24, ["B", "none"], now=self.now)["channels"]), ["B"])
+
+    def test_a_deleted_channel_is_not_listed_and_a_new_one_starts_its_own_bar(self):
+        self.load("A", self.now - 1200, 1200)
+        self.load("B", self.now - 1200, 1200)
+        self.assertEqual(list(reports.channel_history_data(self.store, 1, now=self.now, configured={"B"})["channels"]), ["B"])
+        with self.store._conn() as conn:
+            channels.mark_removed(conn, "A", self.now - 600)
+        items = reports.channel_history_data(self.store, 1, now=self.now)["channels"]["A"]
+        self.assertEqual([p[2] for p in items], ["unknown", "ok"])
+        self.assertEqual(items[1][0], round(self.now - 600, 1))
 
     def test_a_hundred_channels(self):
         for n in range(100):

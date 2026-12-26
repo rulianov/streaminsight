@@ -480,7 +480,8 @@ def report_data(store: Any, sources: list[str] | None, start: float, end: float,
     return out
 
 
-def channel_history_data(store: Any, hours: int, ids: list[str] | None = None, now: float | None = None) -> dict[str, Any]:
+def channel_history_data(store: Any, hours: int, ids: list[str] | None = None, now: float | None = None,
+                         configured: set[str] | None = None) -> dict[str, Any]:
     """`ReportService.channel_history` of the single application on PostgreSQL. Five queries however many sources there are:
     stored intervals and severe pieces, and the raw samples since each source's live cursor. Writes nothing."""
     now = time.time() if now is None else now
@@ -489,6 +490,8 @@ def channel_history_data(store: Any, hours: int, ids: list[str] | None = None, n
         known_sources = _sources(conn)
         if ids is not None:
             known_sources = {s: k for s, k in known_sources.items() if s in set(ids)}
+        if configured is not None:                    # deleted channels are not listed (as the single application)
+            known_sources = {s: k for s, k in known_sources.items() if s in configured}
         meta = _meta(conn)
         t0 = meta.get("backfill_until", 0.0)          # no rollup yet: everything comes from the raw samples
         by_key = {key: sid for sid, key in known_sources.items()}
@@ -521,7 +524,7 @@ def channel_history_data(store: Any, hours: int, ids: list[str] | None = None, n
                 sid = by_key[k]
                 if s < tail_of[sid]:
                     channels[sid][1].append((s, min(e, tail_of[sid]), flags))
-    return channel_history.document(channels, hours, since, until)
+    return channel_history.forget_before(channel_history.document(channels, hours, since, until), channel_history.removal_times(meta))
 
 
 def parse_sources(raw: str | None) -> list[str] | None:

@@ -258,6 +258,22 @@ class EditTests(unittest.TestCase):
         self.assertEqual(len(rig.pods(name)), 1)
         self.assertGreater(delay or 0, 100)
 
+    def test_an_old_pod_with_old_settings_is_reported_and_no_pause_without_a_pod(self):
+        rig = Rig()
+        name = rig.add(livesource())
+        old = self.run_to_running(rig, name)
+        rig.edit(name, lambda cr: cr["spec"].update(captureSeconds=30))
+        rig.step(name)
+        rig.clock.advance(rig.cfg.replace_pending_timeout_s + 1)
+        rig.step(name)
+        rig.step(name)
+        status = rig.caches.get_cr(name)["status"]
+        self.assertTrue(status["reason"].startswith(C.NOT_IN_EFFECT), status["reason"])
+        rig.kube.delete_pod(NS, pv.name(old), uid=pv.uid(old))
+        rig.step(name)
+        rig.step(name)
+        self.assertEqual(len(rig.pods(name)), 1)                           # at once, not after replace_backoff_s
+
     def test_nats_down_blocks_the_promotion_and_retries(self):
         rig = Rig()
         name = rig.add(livesource())

@@ -23,8 +23,9 @@ import psycopg_pool
 from streamscope import profiles
 from streamscope.app import ApiHandler, history_window
 from streamscope.reporting import channel_history
+from streamscope import channel_settings
 
-from . import reports
+from . import channels, reports
 from . import schema as S
 from .config import Config
 from .http_client import HttpClient, Unavailable
@@ -49,14 +50,16 @@ class Context:
     metrics: Metrics
     cfg: Config
     live: LiveSources
+    registry: channels.Registry
 
 
 def make_context(cfg: Config, store: Any, metrics: Metrics | None = None, live: Any = None) -> Context:
     metrics = metrics or Metrics("metrics_api_")
     legacy = HttpClient(cfg.legacy_url) if cfg.legacy_url else None
+    registry = channels.Registry(HttpClient(cfg.registry_url) if cfg.registry_url else None)
     probe = HttpClient(cfg.probe_url) if cfg.probe_url else None
     live = live or LiveSources(cfg, store, legacy, probe, metrics)
-    return Context(store, HistoryManager(store, live), legacy, cfg.legacy_fallback and legacy is not None, metrics, cfg, live)
+    return Context(store, HistoryManager(store, live), legacy, cfg.legacy_fallback and legacy is not None, metrics, cfg, live, registry)
 
 
 def _finite(query: dict[str, str], key: str, default: float | None = None) -> float | None:
@@ -265,11 +268,14 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif path.startswith("/api/streams/") and path.endswith("/bitrates"):
                 since, until = history_window(query, 600)
                 self._json(self.manager.bitrate_history(path.split("/")[3], int(until - since), since, until))
-            elif profiles.serve_learn(self, ctx.store.learn_samples, "GET", path, query):    # 2.6.0: "learn normal"
+            elif profiles.serve_learn(self, self._learn_samples, "GET", path, query):    # 2.6.0: "learn normal"
                 pass
             elif path == channel_history.PATH:             # 2.5.0: the single application's route module, on PostgreSQL
                 hours, ids = channel_history.parse(query)
-                self._json(reports.channel_history_data(ctx.store, hours, ids))
+                self._json(reports.channel_history_data(ctx.store, hours, ids, configured=ctx.registry.ids()))
+            elif path == "/v1/admin/removed":                  # cluster-internal: not in the HTTPRoute
+                with ctx.store._conn() as conn:
+                    self._json({"removed": channels.removed(conn)})
             # ---- additive /v1
             elif path.startswith("/v1/metrics/sources/") and path.endswith("/series"):
                 self._v1_series(path.split("/")[4], query)
@@ -285,6 +291,11 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._json({"error": "not found"}, 404)
             else:
                 self._static(path)              # the baseline's fall-through: send_error(404) for every unknown path
+
+        def _learn_samples(self, channel: str, since: float, until: float) -> list[tuple]:
+            if ctx.registry.known(channel) is False:
+                raise channel_settings.UnknownChannel(channel)
+            return ctx.store.learn_samples(channel, since, until)
 
         def _v1_series(self, source_id: str, query: dict[str, str]) -> None:
             until = _finite(query, "until", time.time())
@@ -355,6 +366,14 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             if path == "/v1/admin/resync":
                 ctx.store.set_meta("resync_requested", True)
                 self._json({"requested": True}, 202)
+            elif path == "/v1/admin/removed":
+                data = self._request_json()
+                source_id = data.get("source_id")
+                if not isinstance(source_id, str) or not source_id or len(source_id) > 512 or "\x00" in source_id:
+                    raise ValueError("source_id must be a non-empty string")
+                with ctx.store._conn() as conn:
+                    channels.mark_removed(conn, source_id, time.time())
+                self._json({"recorded": True})
             elif path == "/v1/admin/purge":
                 data = self._request_json()
                 if data.get("confirmation") != "DELETE":

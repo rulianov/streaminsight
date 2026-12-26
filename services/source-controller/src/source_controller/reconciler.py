@@ -302,7 +302,9 @@ class Reconciler:
 
     def _create(self, ctx: Ctx, old: dict[str, Any] | None, active: bool, all_pods: list[dict[str, Any]], w: Work, cause: str = "create") -> bool:
         now = self.clock()
-        if ctx.name in self.replace_backoff and self.replace_backoff[ctx.name] > now:
+        if old is None:
+            self.replace_backoff.pop(ctx.name, None)          # no probe to keep: the pause after a failed replacement does not apply
+        elif ctx.name in self.replace_backoff and self.replace_backoff[ctx.name] > now:
             w.later(self.replace_backoff[ctx.name] - now)
             w.say("replacement failed recently; backing off")
             return False
@@ -829,7 +831,11 @@ class Reconciler:
                 phase = "Restarting"
             else:
                 phase = "Pending"
-            status.update(phase=phase, reason=w.reason, podName=pv.name(active), probeClass=ctx.cls, image=pv.container(active).get("image", ""))
+            reason = w.reason
+            built_from = pv.annotations(active).get(C.A_TEMPLATE_HASH)
+            if built_from and built_from != ctx.hash:          # the running probe still has the settings from before
+                reason = f"{C.NOT_IN_EFFECT}: {reason or 'the probe is being replaced'}"
+            status.update(phase=phase, reason=reason, podName=pv.name(active), probeClass=ctx.cls, image=pv.container(active).get("image", ""))
             if node:
                 status["nodeName"] = node
             port = pv.annotations(active).get(C.A_LISTEN_PORT)

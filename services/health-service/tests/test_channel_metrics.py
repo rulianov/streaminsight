@@ -8,7 +8,7 @@ import unittest
 from http.client import HTTPConnection
 from types import SimpleNamespace
 
-from health_service.alarms import AlarmSource
+from health_service.alarms import AlarmSource, RemovedSource
 from health_service.api import Context, serve_http
 from health_service.config import Config
 from health_service.httpc import Unavailable
@@ -91,6 +91,24 @@ class ChannelMetrics(unittest.TestCase):
     def test_no_source_list_is_not_an_empty_answer(self):
         self.start(lambda: {"rows": []}, count=0, listed=False)
         self.assertEqual(self.get()[0], 503)
+
+
+class Removed(unittest.TestCase):
+    def test_the_last_answer_is_kept_when_metrics_service_is_away(self):
+        now = [100.0]
+        answers = [{"removed": {"a": 5}}, Unavailable("down")]
+
+        def fetch(*_):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        source = RemovedSource("http://metrics", clock=lambda: now[0], fetch=fetch)
+        self.assertEqual(source.times(), {"a": 5.0})
+        now[0] += 60
+        self.assertEqual(source.times(), {"a": 5.0})
+        self.assertEqual(RemovedSource("").times(), {})
 
 
 if __name__ == "__main__":

@@ -50,6 +50,7 @@ class Config:
     version: str
     pod_name: str
     db_pool: int = 4
+    registry_url: str = ""            # source-registry: which channels exist ("" = not asked)
     pool_max_idle_s: float = 30.0     # 1.1.1: psycopg_pool closes ONE idle connection per max_idle tick (3 -> 1 takes up to 3 ticks); 120 s meant up to 6 min
     live_timeout_s: float = 10.0
     status_cache_s: float = 5.0
@@ -89,6 +90,7 @@ class Config:
             raise ValueError(f"MS_WRITER_SYNC_COMMIT must be one of {', '.join(SYNC_COMMIT_VALUES)}")
         return Config(
             db_url=e.get("MS_DB_URL", ""),
+            registry_url=e.get("MS_REGISTRY_URL", ""),
             db_schema=schema,
             legacy_url=e["MS_LEGACY_URL"] if "MS_LEGACY_URL" in e else DEFAULT_LEGACY_URL,
             probe_url=e["MS_PROBE_URL"] if "MS_PROBE_URL" in e else DEFAULT_PROBE_URL,

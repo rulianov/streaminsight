@@ -44,6 +44,7 @@ spec:
             - { name: MS_LEGACY_URL, value: {{ .Values.config.legacyUrl | quote }} }
             - { name: MS_LEGACY_FALLBACK, value: {{ .Values.config.legacyFallback | quote }} }
             - { name: MS_PROBE_URL, value: {{ .Values.config.probeUrl | quote }} }
+            - { name: MS_REGISTRY_URL, value: {{ .Values.config.registryUrl | default (printf "http://source-registry-api.%s.svc" .Release.Namespace) | quote }} }
             - { name: MS_DB_POOL, value: {{ .Values.config.dbPool | quote }} }
             - { name: MS_DB_POOL_MAX, value: {{ .Values.api.poolMax | default 3 | quote }} }
             - { name: MS_DB_POOL_TIMEOUT_S, value: {{ .Values.database.poolTimeoutSeconds | default 5 | quote }} }

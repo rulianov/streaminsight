@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+from . import removed
 from .config import Config
 from .crmap import (A_ENGINE, A_RECORD, A_PASSPHRASE_GEN, assign_positions, is_saved, cr_body, cr_name, full_item, secret_body, source_key,
                     storable_problem, to_spec, values_equal)
@@ -193,6 +194,7 @@ class CrWriter:
             self.kube.delete_livesource(ns, name)
             self.cache.remove(name)
             self.writes += 1
+            removed.tell(self.cfg.metrics_url, op["id"])
             return
         item = dict(op["item"])
         pp = op["pp"]

@@ -59,16 +59,21 @@ def count_runs(runs: Iterable[dict[str, Any]], now: float, removed: dict[str, fl
     out: dict[str, list[int]] = {}
     for run in runs:
         sid = run["stream_id"]
-        start = max(now - WINDOW_S, (removed or {}).get(sid, 0.0))
-        if run["last_ts"] + history.ALARM_REPEAT_S >= start and run["first_ts"] <= now:
+        gone = (removed or {}).get(sid, 0.0)
+        if run["last_ts"] > gone and run["last_ts"] + history.ALARM_REPEAT_S >= now - WINDOW_S and run["first_ts"] <= now:
             _count(out, sid, run["last_ts"] >= now - history.SPAN_GAP_S)
     return out
 
 
-def count_rows(rows: Iterable[dict[str, Any]]) -> dict[str, list[int]]:
-    """The same from the rows of an episodes answer."""
+def count_rows(rows: Iterable[dict[str, Any]], removed: dict[str, float] | None = None) -> dict[str, list[int]]:
+    """The same from the rows of an episodes answer. A finished episode whose last record is not later than
+    `channel_history.SETTLE_S` after the deletion of the input's predecessor is that one's."""
     out: dict[str, list[int]] = {}
     for row in rows:
+        gone = (removed or {}).get(str(row.get("stream_id")))
+        if gone is not None and isinstance(row.get("end"), (int, float)) and \
+                row["end"] - history.ALARM_REPEAT_S <= gone + channel_history.SETTLE_S:
+            continue
         if row.get("class") == "viewer":
             _count(out, str(row["stream_id"]), row.get("active") is True)
     return out
