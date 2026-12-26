@@ -27,7 +27,7 @@
 #
 # Settings (environment; defaults in brackets)
 #   SI_HOME [/opt/streaminsight-docker]  SI_CONFIG [/etc/streamscope/config.json]  SI_SVC_USER [streamscope]
-#   SI_NATIVE_UNIT [streamscope]  SI_IMAGE [docker.io/rulianov/streaminsight-streamscope]  SI_TAG [from .env, else 0.24.2-9ea16c7]  SI_HEALTH_WAIT [240 s]
+#   SI_NATIVE_UNIT [streamscope]  SI_IMAGE [docker.io/rulianov/streaminsight-streamscope]  SI_TAG [from .env, else 2.1.0]  SI_HEALTH_WAIT [240 s]
 #   SI_DOCKER_BIN [docker]  SI_ASSUME_YES=1 (same as --yes)
 # No credential is read, printed or stored here. config.json (may hold SRT passphrases) is parsed, never echoed.
 set -euo pipefail
@@ -63,7 +63,7 @@ SI_NATIVE_UNIT="${SI_NATIVE_UNIT:-streamscope}"
 SI_HEALTH_WAIT="${SI_HEALTH_WAIT:-240}"
 DOCKER="${SI_DOCKER_BIN:-docker}"
 DEFAULT_IMAGE="docker.io/rulianov/streaminsight-streamscope"   # public; override with SI_IMAGE
-DEFAULT_TAG="0.24.2-9ea16c7"                                  # release used by install when no --tag/--bundle/SI_TAG
+DEFAULT_TAG="2.1.0"                                  # release used by install when no --tag/--bundle/SI_TAG
 MIN_DOCKER="24.0.6"
 
 log()  { printf '[si-docker] %s\n' "$*"; }

@@ -253,7 +253,7 @@ class Installer(unittest.TestCase):
 
     def test_install_without_tag_uses_the_public_release(self):
         out = self.dry("install").stdout
-        self.assertIn("docker pull docker.io/rulianov/streaminsight-streamscope:0.24.2-9ea16c7", out)
+        self.assertIn("docker pull docker.io/rulianov/streaminsight-streamscope:2.1.0", out)
 
     def test_upgrade_backup_before_switch(self):
         r = self.dry("upgrade", "0.20.3-def5678").stdout

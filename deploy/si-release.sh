@@ -15,14 +15,14 @@
 #   status               desired tag (manifest) vs running tag, per release
 #
 # Settings (environment variables)
-#   PROFILE=legacy-free|strangler              legacy-free (default, release 1.5): NO legacy-core, NO bridges; every route ON, source-registry primary,
+#   PROFILE=legacy-free|strangler              legacy-free (default, release 2.1.0): NO legacy-core, NO bridges; every route ON, source-registry primary,
 #                                              probes record (record=probe), media-ingest and report-service included.
 #                                              strangler (release 1.4, migration only): legacy-core + 5 bridges, routes OFF. Its legacy-core and
 #                                              legacy-bridge images are NOT public: set SI_REGISTRY to a registry that has them.
-#   MANIFEST=deploy/release/release-1.5.env    tags of the release (strangler: deploy/release/release-1.4.env). Product version 2.x: release-<version>.env;
+#   MANIFEST=deploy/release/release-2.1.0.env  tags of the release (strangler: deploy/release/release-1.4.env). Product version 2.x: release-<version>.env;
 #                                              name releases after `upgrade` to move single services, `helm rollback <release>` to go back
 #   SI_REGISTRY=<prefix>                       where the images are. A prefix ending in "-" or "/" is joined directly to the image name, else with "/".
-#                                              Default: REG_DEFAULT of the manifest (release 1.5: docker.io/rulianov/streaminsight-). REG= is accepted too.
+#                                              Default: REG_DEFAULT of the manifest (release 2.1.0: docker.io/rulianov/streaminsight-). REG= is accepted too.
 #   SITE_DIR=<dir>                             site values files (-f). Default: ./site if it exists (git-ignored copy), else deploy/site (placeholders).
 #                                              `install` refuses values that still contain documentation addresses (SITE_PLACEHOLDERS_OK=1 overrides).
 #   PULL_SECRET=<name>                         imagePullSecret added to every release. Default: ecr-pull for an ECR registry, else none ("").
@@ -38,7 +38,7 @@ cd "$(dirname "$0")/.."
 DRY=0; [[ "${1:-}" == "--dry-run" ]] && { DRY=1; shift; }
 CMD="${1:-}"; shift || true
 PROFILE="${PROFILE:-legacy-free}"
-case "$PROFILE" in strangler) MANIFEST="${MANIFEST:-deploy/release/release-1.4.env}";; legacy-free) MANIFEST="${MANIFEST:-deploy/release/release-1.5.env}";;
+case "$PROFILE" in strangler) MANIFEST="${MANIFEST:-deploy/release/release-1.4.env}";; legacy-free) MANIFEST="${MANIFEST:-deploy/release/release-2.1.0.env}";;
   *) echo "PROFILE must be strangler or legacy-free" >&2; exit 2;; esac
 # shellcheck disable=SC1090
 source "$MANIFEST"

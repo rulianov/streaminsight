@@ -82,7 +82,7 @@ MANIFEST=deploy/release/release-2.0.1.env deploy/si-release.sh upgrade web-ui   
 Roll back with `helm rollback <release>` or an older manifest. A fork can publish under its own name (`SI_REGISTRY=<registry>/<prefix>`
 for `./si build --push`) and install with the same setting.
 
-The installers still default to release 1.5 (`deploy/si-release.sh`) and `0.24.2-9ea16c7` (`packaging/docker/si-docker.sh`).
+The installers default to release 2.1.0 (`deploy/si-release.sh`, `packaging/docker/si-docker.sh`). After publishing a new version, move both defaults and `packaging/docker/env.example` to it.
 
 ## Safety rules
 

@@ -6,7 +6,7 @@ Every command, flag and path below was read from `packaging/docker/si-docker.sh`
 
 Conventions:
 
-- `<version>` is the monolith version (`pyproject.toml`, release `0.24.2`, image tag `0.24.2-9ea16c7`) and `<sha7>` the commit the image was built from. The immutable image tag is `<version>-<sha7>`.
+- `<version>` is the product version (file `VERSION`, currently `2.1.0`); public images are tagged with it. Your own builds may use `<version>-<sha7>` (`<sha7>`: the commit) so that a rebuild gets a new, immutable tag.
 - All commands run as root (`sudo -i`) on the Docker host unless stated otherwise. `si-docker.sh` refuses to continue without root (preflight).
 - Nothing here needs a password or key in a file. Registry login is done by you, interactively.
 
@@ -50,12 +50,12 @@ One CPU/memory figure from the benchmark: the SRT-only test ran 36 inputs (720 M
 
 ## 3. Image source
 
-Default image: `docker.io/rulianov/streaminsight-streamscope:0.24.2-9ea16c7`, public, x86-64 only. No login and no AWS account. `install` without `--tag` uses that tag. (Pulling it through `si-docker.sh` has not been run on a Docker host; only `--dry-run`.)
+Default image: `docker.io/rulianov/streaminsight-streamscope:2.1.0`, public, x86-64 only. No login and no AWS account. `install` without `--tag` uses that tag. (Pulling it through `si-docker.sh` has not been run on a Docker host; only `--dry-run`.)
 
 Pull manually before the install if you like (otherwise `install` pulls it):
 
 ```bash
-docker pull docker.io/rulianov/streaminsight-streamscope:0.24.2-9ea16c7
+docker pull docker.io/rulianov/streaminsight-streamscope:2.1.0
 ```
 
 Another registry or a mirror: export `SI_IMAGE=<registry>/<path>` for every `si-docker.sh` call (it is also stored in `.env`), after `docker login` if it is private. No registry at all: offline bundle (section 10). Building your own image: `packaging/docker/README.md`, "Build".

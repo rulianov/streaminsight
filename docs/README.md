@@ -13,7 +13,7 @@
 ## Release history
 
 - [release-1.0.md](release-1.0.md): component manifests and release notes, releases 1.0 to 1.8 (tags, digests, what changed).
-- Manifests used by the installer: `../deploy/release/release-1.5.env` (tags of releases 1.5 to 1.8, the installer default), `release-2.0.0.env` (product version 2.0.0) and `release-1.4.env`.
+- Manifests used by the installer: `../deploy/release/release-2.1.0.env` (product version 2.1.0, the installer default), `release-2.0.0.env`, `release-1.5.env` (releases 1.5 to 1.8) and `release-1.4.env`.
 
 ## Migration history
 

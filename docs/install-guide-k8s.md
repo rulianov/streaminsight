@@ -304,7 +304,7 @@ Multi-node and shared-cluster notes for these files:
 
 ## 4. Access to images
 
-Images are tagged `<semver>-<sha7>`, one repository per service. The default is the public set on Docker Hub, `docker.io/rulianov/streaminsight-<service>`, with the tags of `deploy/release/release-1.5.env`: nothing to prepare and no pull secret. They are x86-64 only, and Docker Hub limits anonymous pulls, so a larger cluster needs a login or a mirror.
+Public images are tagged with the product version (`2.1.0`), one repository per service. The default is the public set on Docker Hub, `docker.io/rulianov/streaminsight-<service>`, with the tags of `deploy/release/release-2.1.0.env`: nothing to prepare and no pull secret. They are x86-64 only, and Docker Hub limits anonymous pulls, so a larger cluster needs a login or a mirror.
 
 To use another registry set `SI_REGISTRY`. A value ending in `-` or `/` is joined directly to the service name, otherwise with `/`.
 
@@ -343,7 +343,7 @@ Copy the tags of the manifest (it includes the two upload-server images):
 #!/usr/bin/env bash
 # mirror-streaminsight-images.sh  (changes nothing on any cluster; log in to your registry first)
 set -euo pipefail
-. deploy/release/release-1.5.env
+. deploy/release/release-2.1.0.env
 DST_REG=${DST_REG:?e.g. registry.example.com/streaminsight} # your registry prefix, no trailing slash
 for v in $(compgen -A variable TAG_); do
   svc=${v#TAG_}; svc=${svc//_/-}
@@ -511,7 +511,7 @@ Settings (environment variables, from the script header):
 | Variable | Default | Meaning |
 |---|---|---|
 | `PROFILE` | `legacy-free` | `strangler` is only for the migration from the monolith; its two extra images are not public |
-| `MANIFEST` | `deploy/release/release-1.5.env` for legacy-free | release tags |
+| `MANIFEST` | `deploy/release/release-2.1.0.env` for legacy-free | release tags |
 | `SI_REGISTRY` | `docker.io/rulianov/streaminsight-` (`REG_DEFAULT` of the manifest) | image prefix |
 | `SITE_DIR` | `./site` if present, else `deploy/site` | site values files (3.6) |
 | `PULL_SECRET` | empty (`ecr-pull` for an ECR registry) | imagePullSecret added to every release; empty means none |
@@ -578,10 +578,10 @@ Expected, one row per release, columns `RELEASE NAMESPACE DESIRED RUNNING` with 
 
 ### 6.2 Pinning tags
 
-The tags are in `deploy/release/release-1.5.env` (`TAG_<release with - replaced by _>=<semver>-<sha7>`, plus `APP_VERSION` and `REG_DEFAULT`). To pin your own set, copy the file, change the tags, and pass it:
+The tags are in `deploy/release/release-2.1.0.env` (`TAG_<release with - replaced by _>=<tag>`, plus `APP_VERSION` and `REG_DEFAULT`). To pin your own set, copy the file, change the tags, and pass it:
 
 ```bash
-cp deploy/release/release-1.5.env deploy/release/my-site.env
+cp deploy/release/release-2.1.0.env deploy/release/my-site.env
 ```
 
 ```bash
