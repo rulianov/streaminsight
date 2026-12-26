@@ -82,3 +82,4 @@ class ExtRoutes:
             super().do_DELETE()
             if self.path.startswith("/api/streams/"):
                 channel_settings.SqliteSettings(self.manager).forget_removed()
+                share.forget_removed(self.manager)

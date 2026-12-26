@@ -43,6 +43,8 @@ services:
       STREAMSCOPE_SHARE_TLS_CERT: "${SI_SHARE_TLS_CERT:-}"
       STREAMSCOPE_SHARE_TLS_KEY: "${SI_SHARE_TLS_KEY:-}"
       STREAMSCOPE_SHARE_RATE_PER_MINUTE: "${SI_SHARE_RATE_PER_MINUTE:-}"
+      STREAMSCOPE_SHARE_TRUSTED_PROXY: "${SI_SHARE_TRUSTED_PROXY:-}"
+      STREAMSCOPE_SHARE_ADMIN_HOSTS: "${SI_SHARE_ADMIN_HOSTS:-}"
       STREAMSCOPE_UPLOAD_HELPER_INSTALL: "sudo ${SI_HOME}/si-docker.sh upload-helper"
     volumes:
       # Same absolute paths inside and outside: no config rewrite, no SQLite path rewrite, trivial rollback to native.

@@ -172,7 +172,7 @@ render_env() {   # $1 = tag
     echo "SI_LABEL=${SI_PREFIX:-production}"
     # read-only page (2.5.0): kept as set; nothing is written when it was never configured
     local k
-    for k in SI_SHARE_PORT SI_SHARE_BIND SI_SHARE_PUBLIC_URL SI_SHARE_TLS_CERT SI_SHARE_TLS_KEY SI_SHARE_RATE_PER_MINUTE; do
+    for k in SI_SHARE_PORT SI_SHARE_BIND SI_SHARE_PUBLIC_URL SI_SHARE_TLS_CERT SI_SHARE_TLS_KEY SI_SHARE_RATE_PER_MINUTE SI_SHARE_TRUSTED_PROXY SI_SHARE_ADMIN_HOSTS; do
       [[ -z "${!k:-}" ]] || echo "$k=${!k}"
     done
   } > "$SI_HOME/.env.new"

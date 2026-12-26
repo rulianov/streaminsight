@@ -3,3 +3,5 @@
 ## 2.4.0
 
 - First version (release 2.5.0): the read-only page and `/api/shares`. Not installed by default.
+- Security review fixes: bounded request headers, limits by client with a trusted-proxy setting, a deleted channel stays off
+  old links (needs health-service of this release: `instance` in the status), `Origin` check on changes to shares.

@@ -135,6 +135,8 @@ class Context:
         streams = []
         for row in rows:
             item = with_content(row["settings"], row["public"])
+            if row.get("instance"):
+                item["instance"] = row["instance"]  # 2.5.0: tells a deleted-and-re-added source from the one before (shares)
             item["channel"] = channel(row["kind"], item, now, self.planned(item["id"], now))
             item["telemetry_drops_recent"] = self.telemetry.recent(item["id"], now)
             item["telemetry_drops_last_at"] = self.telemetry.last_at(item["id"])
