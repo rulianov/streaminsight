@@ -5,6 +5,7 @@ import json
 import unittest
 
 from source_controller import consts as C
+from source_controller import contentcheck
 from source_controller import podview as pv
 
 from .fakes import Rig, livesource
@@ -76,6 +77,40 @@ class ContentCheckTests(unittest.TestCase):
         name = rig.add(checked(record="legacy"))
         rig.step(name)
         self.assertIsNone(annotation(rig, name))
+
+    def test_expected_content_goes_to_the_same_pod_without_anything_else(self):
+        rig = Rig()
+        name = rig.add(checked(enabled=False))
+        rig.settle(name)
+        uid = pv.uid(rig.pods(name)[0])
+        items = rig.pods(name)[0]["spec"]["volumes"][0]["projected"]["sources"][0]["downwardAPI"]["items"]
+        self.assertIn("expected", [i["path"] for i in items])
+        self.assertNotIn(C.A_EXPECTED, pv.annotations(rig.pods(name)[0]))
+        program = {"number": 1, "video": [{"pid": 256, "codec": "H.264", "width": 1920, "height": 1080, "note": "x"}],
+                   "audio": [{"pid": 257, "codec": "AC-3", "language": "eng"}], "captions": True, "scte35": False}
+        self._save(rig, name, {"v": 1, "saved_at": 1.0, "programs": [program], "by": "person@example.org"})
+        rig.step(name)
+        text = pv.annotations(rig.pods(name)[0])[C.A_EXPECTED]
+        del program["video"][0]["note"]
+        self.assertEqual(json.loads(text), {"v": 1, "programs": [program]})
+        self.assertIsNone(annotation(rig, name))                                  # checks off: that annotation stays absent
+        self.assertEqual((pv.uid(rig.pods(name)[0]), len(rig.pods(name))), (uid, 1))
+        self._save(rig, name, {"v": 1, "programs": [{**program, "video": program["video"] * 2000}]})
+        rig.step(name)
+        self.assertNotIn(C.A_EXPECTED, pv.annotations(rig.pods(name)[0]))        # too large for an annotation
+        self._save(rig, name, None)
+        rig.step(name)
+        self.assertNotIn(C.A_EXPECTED, pv.annotations(rig.pods(name)[0]))
+
+    @staticmethod
+    def _save(rig, name, expected):
+        def change(cr):
+            doc = json.loads(cr["metadata"]["annotations"][C.A_SETTINGS])
+            cr["metadata"]["annotations"][C.A_SETTINGS] = json.dumps({**doc, "expected": expected})
+        rig.edit(name, change)
+
+    def test_a_pod_with_checks_off_holds_no_slot(self):
+        self.assertFalse(contentcheck.holds_slot('{"enabled":false,"blocked":null}', "limit"))
 
 
 if __name__ == "__main__":

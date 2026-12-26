@@ -13,7 +13,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from streamscope.monitor import StreamConfig
+from streamscope import service_info
+from streamscope.monitor import MonitorManager, StreamConfig, record_content_changes
 from streamscope.receiver import ProcessWorker
 
 from . import cgroup, child
@@ -55,6 +56,8 @@ class Runtime:
         self._active_lock = threading.Lock()
         self._active_file_checked = 0.0
         self._content_file_checked = 0.0
+        self._content_keys: dict[str, tuple[set[str], set[str]]] = {}     # 2.4.0: (seen, recorded) differences
+        self._compared_at = 0.0
         self.store = ProbeStore(self.bus, self.ident, CatalogClient(s.catalog_url) if s.catalog_url else None)
         self.stop_event = threading.Event()
         self.stopped = False
@@ -202,6 +205,18 @@ class Runtime:
             self.worker.set_content(wanted)
             log("content.changed", enabled=wanted["enabled"], blocked=bool(wanted["blocked"]))
 
+    def _check_expected_content(self) -> None:
+        """One CONTENT_CHANGED record per change from the saved expected content, as the single application writes it (the
+        messages come from notification-service, which compares for itself). A stand-by probe compares too: its record is not
+        published, so it does not repeat the record when it becomes active."""
+        now = time.monotonic()
+        if now - self._compared_at < MonitorManager.CONTENT_CHECK_S:
+            return
+        self._compared_at = now
+        item = {**self.worker.state(), "id": self.cfg.source_id}
+        service_info.attach(item, self.cfg.settings.expected_from_file())
+        record_content_changes(self._content_keys, [item], self.store, self.clock())
+
     def _check_active_file(self) -> None:
         """Backstop for a lost control message: while no set_active has ever arrived, follow the annotation file. Once the operator has
         spoken on the control subject the file may lag behind the verb (kubelet sync), so it is ignored from then on."""
@@ -288,6 +303,10 @@ class Runtime:
             return
         self._check_active_file()
         self._check_content_file()
+        try:
+            self._check_expected_content()
+        except Exception as exc:                             # noqa: BLE001  (a record must never stop the state loop)
+            log("content.compare_failed", level="error", error=type(exc).__name__)
         if self.groups is not None:
             try:
                 self.groups.tick()

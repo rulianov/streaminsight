@@ -48,12 +48,18 @@ WARMUP_EXTRA_S = 5.0                # "ok" is said only after the longest durati
 NO_PICTURE_S = 30.0                 # without any decoded picture for this long, the codec cannot be checked
 LAG_HOLD_S = 10.0                   # after dropped data nothing is judged for this long
 LAG_KILL_S = 15.0                   # FFmpeg that keeps lagging is started again
+STALL_S = 10.0                      # FFmpeg that is fed and reports no progress this long is started again
+START_STALL_S = 30.0                # the same before its first report: it first has to read the stream tables and some stream
+ANSWER_LATE_S = 3.0                 # progress overdue: nothing is concluded from missing pictures
+FED_S = 3.0                         # "being fed": data arrived this recently
 OOM_SCORE = 500                     # if the memory runs out, the check goes first, not the receiver
 
 NO_SIGNAL = "no signal"
 STARTING = "the check is starting"
 CRASHED = "the checker stopped unexpectedly and is started again"
 LAGGING = "the check cannot keep up with the stream"
+NOT_ANSWERING = "the checker is not responding"
+HUNG = "the checker stopped responding and is started again"
 
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _SILENCE = re.compile(r"^\[(?:Parsed_)?silencedetect[^\]]*@ ([0-9a-fx]+)\] silence_(start|end):")
@@ -179,6 +185,10 @@ class Run:
         except OSError:
             pass
         self.started = clock()
+        self.answered = False                       # it has reported progress at least once
+        self.waiting: float | None = None           # since when it has had data without reporting
+        self.writing_since: float | None = None     # a write it has not taken yet
+        self.hung = False
         self.lock = threading.Lock()
         self.black_from: float | None = None
         self.frozen_from: float | None = None
@@ -204,6 +214,7 @@ class Run:
             pass
 
     def _progress_line(self, line: str) -> None:
+        self.answered, self.waiting = True, None    # any line of the report, with or without pictures
         if not line.startswith("frame="):
             return
         try:
@@ -243,7 +254,9 @@ class Run:
     def write(self, data: bytes) -> None:
         view = memoryview(data)
         while view:
+            self.writing_since = self.clock()
             view = view[self.process.stdin.write(view) or 0:]
+        self.writing_since = None
 
     def kill(self) -> None:
         if self.process.poll() is None:
@@ -272,11 +285,13 @@ class Detector:
         self.queue: collections.deque[bytes] = collections.deque()
         self.queued = 0
         self.dropped_at = 0.0
+        self.fed_at = 0.0
         self.lag_since: float | None = None
         self.wanted: tuple | None = None          # ((black_s, frozen_s) or None, silent_s, stream signature)
         self.run: Run | None = None
         self.crashes = 0
         self.crashed_at: float | None = None      # set until a new process has warmed up
+        self.crash_reason = CRASHED
         self.retry_at = 0.0
         self.closed = threading.Event()
         self.wake = threading.Event()
@@ -323,8 +338,12 @@ class Detector:
         if self.wanted is None:
             return
         with self.lock:
+            now = self.fed_at = self.clock()
+            run = self.run
+            if run is not None and run.waiting is None:
+                run.waiting = now
             if self.queued + len(data) > QUEUE_BYTES:
-                self.dropped_at = self.clock()
+                self.dropped_at = now
                 return
             self.queue.append(data)
             self.queued += len(data)
@@ -380,6 +399,8 @@ class Detector:
                 self.wake.wait(0.1)
                 self.wake.clear()
                 continue
+            if run.waiting is None:
+                run.waiting = self.clock()
             try:
                 run.write(data)
             except (OSError, ValueError):
@@ -395,6 +416,7 @@ class Detector:
         now = self.clock()
         self.crashes = 1 if run is not None and now - run.started > 60 else self.crashes + 1
         self.crashed_at = now
+        self.crash_reason = HUNG if run is not None and run.hung else CRASHED
         self.retry_at = now + min(2 ** self.crashes, 60)
 
     def close(self) -> None:
@@ -465,6 +487,15 @@ class Detector:
 
     def _read_run(self, now: float, video: bool, audio: bool) -> tuple[dict[str, float], str]:
         """(conditions seen by FFmpeg as check -> since, why they cannot be trusted or are not complete)."""
+        run = self.run
+        quiet = 0.0                                 # how long it has neither reported nor taken its data
+        if run is not None:
+            quiet = max([now - t for t in (run.waiting, run.writing_since) if t is not None] or [0.0])
+        if (run is not None and run.key == self.wanted and now - self.fed_at < FED_S
+                and quiet >= (STALL_S if run.answered else START_STALL_S)):
+            run.hung = True                         # not slow but stuck: do not wait for the queue to overflow
+            run.kill()
+            return {}, HUNG
         if now - self.dropped_at < LAG_HOLD_S:
             self.lag_since = self.lag_since or now
             if now - self.lag_since >= LAG_KILL_S and self.run is not None:
@@ -472,9 +503,8 @@ class Detector:
                 self.run.kill()
             return {}, LAGGING
         self.lag_since = None
-        run = self.run
         if run is None or run.key != self.wanted or run.process.poll() is not None:
-            return {}, CRASHED if self.crashed_at else STARTING
+            return {}, self.crash_reason if self.crashed_at else STARTING
         self._sample_cpu(run, now)
         settings, reason = self.settings, ""
         age = now - run.started
@@ -486,7 +516,9 @@ class Detector:
                 gaps = [b - a for a, b in zip(run.picture_at, run.picture_at[1:])]
                 if run.picture_at:
                     gaps.append(now - run.picture_at[-1])
-                if not run.frames:
+                if run.answered and quiet >= ANSWER_LATE_S:
+                    reason = NOT_ANSWERING          # the missing pictures say nothing about the stream
+                elif not run.frames:
                     reason = "no picture can be decoded" if age >= NO_PICTURE_S else STARTING
                 elif gaps and max(gaps) > apart + 1:
                     reason = (f"too few key frames: they are about {max(gaps):.0f} s apart, this check needs one at least every "
