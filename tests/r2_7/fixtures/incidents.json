@@ -1,0 +1,412 @@
+{
+  "note": "API contract of /api/incidents (2.7.0). Names are invented. GET also answers under /v1/incidents on Kubernetes.",
+  "list": {
+    "request": {
+      "method": "GET",
+      "path": "/api/incidents?state=open&limit=50"
+    },
+    "status": 200,
+    "response": {
+      "v": 1,
+      "open": 1,
+      "incidents": [
+        {
+          "v": 1,
+          "id": 142,
+          "state": "open",
+          "started": 1800000000.0,
+          "opened": 1800000012.0,
+          "updated": 1800000090.0,
+          "closed": null,
+          "revision": 3,
+          "severity": "down",
+          "related": [
+            "interface"
+          ],
+          "owner": {
+            "name": "Alex",
+            "at": 1800000060.0
+          },
+          "channels": [
+            {
+              "id": "ch-1",
+              "name": "Channel 1",
+              "state": "down",
+              "cause": "NO_SIGNAL",
+              "sentence": "No signal",
+              "interface": "eth1",
+              "sender": "",
+              "began": 1800000000.0,
+              "ok_since": null
+            },
+            {
+              "id": "ch-3",
+              "name": "Channel 3",
+              "state": "down",
+              "cause": "NO_SIGNAL",
+              "sentence": "No signal",
+              "interface": "eth1",
+              "sender": "",
+              "began": 1800000002.0,
+              "ok_since": null
+            }
+          ],
+          "title": "2 channels: No signal",
+          "note_count": 1
+        }
+      ]
+    }
+  },
+  "detail": {
+    "request": {
+      "method": "GET",
+      "path": "/api/incidents/142"
+    },
+    "status": 200,
+    "response": {
+      "v": 1,
+      "id": 142,
+      "state": "open",
+      "started": 1800000000.0,
+      "opened": 1800000012.0,
+      "updated": 1800000090.0,
+      "closed": null,
+      "revision": 3,
+      "severity": "down",
+      "related": [
+        "interface"
+      ],
+      "owner": {
+        "name": "Alex",
+        "at": 1800000060.0
+      },
+      "channels": [
+        {
+          "id": "ch-1",
+          "name": "Channel 1",
+          "state": "down",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "interface": "eth1",
+          "sender": "",
+          "began": 1800000000.0,
+          "ok_since": null
+        },
+        {
+          "id": "ch-3",
+          "name": "Channel 3",
+          "state": "down",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "interface": "eth1",
+          "sender": "",
+          "began": 1800000002.0,
+          "ok_since": null
+        }
+      ],
+      "title": "2 channels: No signal",
+      "note_count": 1,
+      "notes": [
+        {
+          "id": 1,
+          "at": 1800000090.0,
+          "name": "Alex",
+          "text": "Switch port is down.\nNetwork team informed."
+        }
+      ],
+      "links": [
+        {
+          "stream_id": "ch-1",
+          "other": "ch-2",
+          "relation": "backup",
+          "verdict": "main_bad",
+          "text": "Main bad, backup good"
+        }
+      ]
+    }
+  },
+  "own": {
+    "request": {
+      "method": "POST",
+      "path": "/api/incidents/142/own",
+      "content_type": "application/json",
+      "body": {
+        "name": "Alex"
+      }
+    },
+    "status": 200,
+    "response": {
+      "v": 1,
+      "id": 142,
+      "state": "open",
+      "started": 1800000000.0,
+      "opened": 1800000012.0,
+      "updated": 1800000060.0,
+      "closed": null,
+      "revision": 2,
+      "severity": "down",
+      "related": [
+        "interface"
+      ],
+      "owner": {
+        "name": "Alex",
+        "at": 1800000060.0
+      },
+      "channels": [
+        {
+          "id": "ch-1",
+          "name": "Channel 1",
+          "state": "down",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "interface": "eth1",
+          "sender": "",
+          "began": 1800000000.0,
+          "ok_since": null
+        },
+        {
+          "id": "ch-3",
+          "name": "Channel 3",
+          "state": "down",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "interface": "eth1",
+          "sender": "",
+          "began": 1800000002.0,
+          "ok_since": null
+        }
+      ],
+      "title": "2 channels: No signal",
+      "note_count": 0,
+      "notes": [],
+      "links": [
+        {
+          "stream_id": "ch-1",
+          "other": "ch-2",
+          "relation": "backup",
+          "verdict": "main_bad",
+          "text": "Main bad, backup good"
+        }
+      ]
+    }
+  },
+  "release": {
+    "request": {
+      "method": "POST",
+      "path": "/api/incidents/142/own",
+      "content_type": "application/json",
+      "body": {
+        "name": ""
+      }
+    },
+    "status": 200,
+    "response": {
+      "v": 1,
+      "id": 142,
+      "state": "open",
+      "started": 1800000000.0,
+      "opened": 1800000012.0,
+      "updated": 1800000095.0,
+      "closed": null,
+      "revision": 4,
+      "severity": "down",
+      "related": [
+        "interface"
+      ],
+      "owner": null,
+      "channels": [
+        {
+          "id": "ch-1",
+          "name": "Channel 1",
+          "state": "down",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "interface": "eth1",
+          "sender": "",
+          "began": 1800000000.0,
+          "ok_since": null
+        },
+        {
+          "id": "ch-3",
+          "name": "Channel 3",
+          "state": "down",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "interface": "eth1",
+          "sender": "",
+          "began": 1800000002.0,
+          "ok_since": null
+        }
+      ],
+      "title": "2 channels: No signal",
+      "note_count": 1,
+      "notes": [
+        {
+          "id": 1,
+          "at": 1800000090.0,
+          "name": "Alex",
+          "text": "Switch port is down.\nNetwork team informed."
+        }
+      ],
+      "links": [
+        {
+          "stream_id": "ch-1",
+          "other": "ch-2",
+          "relation": "backup",
+          "verdict": "main_bad",
+          "text": "Main bad, backup good"
+        }
+      ]
+    }
+  },
+  "note_add": {
+    "request": {
+      "method": "POST",
+      "path": "/api/incidents/142/notes",
+      "content_type": "application/json",
+      "body": {
+        "name": "Alex",
+        "text": "Switch port is down.\nNetwork team informed."
+      }
+    },
+    "status": 201,
+    "response": {
+      "v": 1,
+      "id": 142,
+      "state": "open",
+      "started": 1800000000.0,
+      "opened": 1800000012.0,
+      "updated": 1800000090.0,
+      "closed": null,
+      "revision": 3,
+      "severity": "down",
+      "related": [
+        "interface"
+      ],
+      "owner": {
+        "name": "Alex",
+        "at": 1800000060.0
+      },
+      "channels": [
+        {
+          "id": "ch-1",
+          "name": "Channel 1",
+          "state": "down",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "interface": "eth1",
+          "sender": "",
+          "began": 1800000000.0,
+          "ok_since": null
+        },
+        {
+          "id": "ch-3",
+          "name": "Channel 3",
+          "state": "down",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "interface": "eth1",
+          "sender": "",
+          "began": 1800000002.0,
+          "ok_since": null
+        }
+      ],
+      "title": "2 channels: No signal",
+      "note_count": 1,
+      "notes": [
+        {
+          "id": 1,
+          "at": 1800000090.0,
+          "name": "Alex",
+          "text": "Switch port is down.\nNetwork team informed."
+        }
+      ],
+      "links": [
+        {
+          "stream_id": "ch-1",
+          "other": "ch-2",
+          "relation": "backup",
+          "verdict": "main_bad",
+          "text": "Main bad, backup good"
+        }
+      ]
+    }
+  },
+  "closed": {
+    "request": {
+      "method": "GET",
+      "path": "/api/incidents?state=closed"
+    },
+    "status": 200,
+    "response": {
+      "v": 1,
+      "open": 0,
+      "incidents": [
+        {
+          "v": 1,
+          "id": 142,
+          "state": "closed",
+          "started": 1800000000.0,
+          "opened": 1800000012.0,
+          "updated": 1800000500.0,
+          "closed": 1800000500.0,
+          "revision": 5,
+          "severity": "down",
+          "related": [
+            "interface"
+          ],
+          "owner": {
+            "name": "Alex",
+            "at": 1800000060.0
+          },
+          "channels": [
+            {
+              "id": "ch-1",
+              "name": "Channel 1",
+              "state": "ok",
+              "cause": "NO_SIGNAL",
+              "sentence": "No signal",
+              "interface": "eth1",
+              "sender": "",
+              "began": 1800000000.0,
+              "ok_since": 1800000200.0
+            },
+            {
+              "id": "ch-3",
+              "name": "Channel 3",
+              "state": "ok",
+              "cause": "NO_SIGNAL",
+              "sentence": "No signal",
+              "interface": "eth1",
+              "sender": "",
+              "began": 1800000002.0,
+              "ok_since": 1800000200.0
+            }
+          ],
+          "title": "2 channels: No signal",
+          "note_count": 1
+        }
+      ]
+    }
+  },
+  "errors": {
+    "unknown_id": {
+      "status": 404,
+      "response": {
+        "error": "unknown incident"
+      }
+    },
+    "own_closed": {
+      "status": 409,
+      "response": {
+        "error": "the incident is closed"
+      }
+    },
+    "bad_body": {
+      "status": 400,
+      "response": {
+        "error": "send an object with: name"
+      }
+    }
+  }
+}

@@ -1,0 +1,168 @@
+{
+  "note": "What a destination gets for one incident; `id` is the same on every retry. `sent` is the memory of incidents.message.",
+  "settings": {
+    "note": "Which notification rules and webhooks get incident messages (package 7C). Its own document; empty by default.",
+    "get": {
+      "request": {
+        "method": "GET",
+        "path": "/api/incident-messages"
+      },
+      "status": 200,
+      "response": {
+        "v": 1,
+        "rules": [],
+        "webhooks": []
+      }
+    },
+    "put": {
+      "request": {
+        "method": "PUT",
+        "path": "/api/incident-messages",
+        "content_type": "application/json",
+        "body": {
+          "rules": [
+            "rule-1"
+          ],
+          "webhooks": [
+            "wh1a2b3c4d"
+          ]
+        }
+      },
+      "status": 200,
+      "response": {
+        "v": 1,
+        "rules": [
+          "rule-1"
+        ],
+        "webhooks": [
+          "wh1a2b3c4d"
+        ]
+      }
+    }
+  },
+  "opened": {
+    "v": 1,
+    "type": "incident",
+    "event": "opened",
+    "id": "incident-142-1",
+    "title": "Incident #142: 2 channels: No signal",
+    "text": "Affected: Channel 1, Channel 3. Possibly related: same network interface.",
+    "incident": {
+      "id": 142,
+      "revision": 1,
+      "state": "open",
+      "severity": "down",
+      "started": 1800000000.0,
+      "closed": null,
+      "related": [
+        "interface"
+      ],
+      "owner": null,
+      "channels": [
+        {
+          "id": "ch-1",
+          "name": "Channel 1",
+          "state": "down",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "began": 1800000000.0
+        },
+        {
+          "id": "ch-3",
+          "name": "Channel 3",
+          "state": "down",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "began": 1800000002.0
+        }
+      ]
+    }
+  },
+  "updated": {
+    "v": 1,
+    "type": "incident",
+    "event": "updated",
+    "id": "incident-142-2",
+    "title": "Incident #142 updated: 2 channels: No signal",
+    "text": "Affected: Channel 1, Channel 3. Possibly related: same network interface. Alex is on it.",
+    "incident": {
+      "id": 142,
+      "revision": 3,
+      "state": "open",
+      "severity": "down",
+      "started": 1800000000.0,
+      "closed": null,
+      "related": [
+        "interface"
+      ],
+      "owner": "Alex",
+      "channels": [
+        {
+          "id": "ch-1",
+          "name": "Channel 1",
+          "state": "down",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "began": 1800000000.0
+        },
+        {
+          "id": "ch-3",
+          "name": "Channel 3",
+          "state": "down",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "began": 1800000002.0
+        }
+      ]
+    }
+  },
+  "cleared": {
+    "v": 1,
+    "type": "incident",
+    "event": "cleared",
+    "id": "incident-142-3",
+    "title": "Incident #142 cleared: 2 channels: No signal",
+    "text": "All channels have been OK for 5 min. The problem lasted 3 min.",
+    "incident": {
+      "id": 142,
+      "revision": 5,
+      "state": "closed",
+      "severity": "down",
+      "started": 1800000000.0,
+      "closed": 1800000500.0,
+      "related": [
+        "interface"
+      ],
+      "owner": "Alex",
+      "channels": [
+        {
+          "id": "ch-1",
+          "name": "Channel 1",
+          "state": "ok",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "began": 1800000000.0
+        },
+        {
+          "id": "ch-3",
+          "name": "Channel 3",
+          "state": "ok",
+          "cause": "NO_SIGNAL",
+          "sentence": "No signal",
+          "began": 1800000002.0
+        }
+      ]
+    }
+  },
+  "sent_after_cleared": {
+    "n": 3,
+    "at": 1800000505.0,
+    "severity": "down",
+    "owner": "Alex",
+    "done": true,
+    "channels": [
+      "ch-1",
+      "ch-3"
+    ]
+  }
+}

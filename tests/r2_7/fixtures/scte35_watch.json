@@ -1,0 +1,12 @@
+{
+  "note": "Package 7B: GET /api/scte35/watch, the state of the supervision for the channels with a check on. Alarm codes SCTE35_MISSING, SCTE35_NO_RETURN, SCTE35_BREAK_LONG.",
+  "request": {"method": "GET", "path": "/api/scte35/watch"},
+  "status": 200,
+  "response": {"v": 1, "channels": [
+    {"stream_id": "ch-1", "markers": {"v": 1, "no_marker_h": 6, "no_return_s": 600, "overrun_s": 30}, "watched_since": 1800000000.0,
+     "last_marker_at": 1800000100.0, "break": {"since": 1800000100.0, "announced_s": 120.0, "event_id": 7},
+     "alarms": [{"code": "SCTE35_BREAK_LONG", "since": 1800000250.0, "text": "The advertisement break runs 30 s longer than announced"}]},
+    {"stream_id": "ch-2", "markers": {"v": 1, "no_marker_h": 6, "no_return_s": null, "overrun_s": null}, "watched_since": 1800000000.0,
+     "last_marker_at": null, "break": null, "alarms": []}
+  ]}
+}

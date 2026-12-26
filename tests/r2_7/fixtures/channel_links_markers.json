@@ -1,0 +1,24 @@
+{
+  "note": "2.7.0 additions to the channel settings (GET/PUT /api/channel-settings/{id}) and the two routes over all channels. `links` null: none. `markers` is absent while every check is off.",
+  "put": {
+    "request": {"method": "PUT", "path": "/api/channel-settings/ch-1", "content_type": "application/json",
+                "body": {"revision": 0, "settings": {
+                  "links": {"items": [{"stream_id": "ch-2", "relation": "backup"}]},
+                  "markers": {"no_marker_h": 6, "no_return_s": 600, "overrun_s": null}}}},
+    "status": 200,
+    "response": {"id": "ch-1", "revision": 1, "settings": {
+      "v": 1, "contacts": {"sender": "", "network": "", "encoder": "", "admin": ""}, "profile": null, "content": null, "expected": null,
+      "links": {"v": 1, "items": [{"stream_id": "ch-2", "relation": "backup"}]},
+      "markers": {"v": 1, "no_marker_h": 6, "no_return_s": 600, "overrun_s": null}}}
+  },
+  "links": {"request": {"method": "GET", "path": "/api/channel-links"}, "status": 200,
+            "response": {"v": 1, "links": [{"stream_id": "ch-1", "other": "ch-2", "relation": "backup"}]}},
+  "markers": {"request": {"method": "GET", "path": "/api/channel-markers"}, "status": 200,
+              "response": {"v": 1, "markers": {"ch-1": {"v": 1, "no_marker_h": 6, "no_return_s": 600, "overrun_s": null}}}},
+  "off": {"request": {"method": "PUT", "path": "/api/channel-settings/ch-1", "content_type": "application/json",
+                      "body": {"revision": 1, "settings": {"links": null, "markers": null}}},
+          "status": 200,
+          "response": {"id": "ch-1", "revision": 2, "settings": {
+            "v": 1, "contacts": {"sender": "", "network": "", "encoder": "", "admin": ""}, "profile": null, "content": null, "expected": null,
+            "links": null}}}
+}
