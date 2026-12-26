@@ -94,6 +94,14 @@ paths:
       summary: Save them (LiveSource annotation streaminsight.io/settings, both modes)
       requestBody: {content: {application/json: {schema: {type: object, required: [revision, settings], properties: {revision: {type: integer}, settings: {type: object}}}}}}
       responses: {"200": {description: as GET}, "400": {description: validation (at most 16 KB)}, "404": {description: unknown input}, "409": {description: '{"error","revision","settings"} - changed since the revision'}}
+  /api/channel-settings/{id}/expected:
+    post:
+      summary: Save the current content as expected, also "accept the current state"; no revision needed
+      requestBody: {content: {application/json: {schema: {type: object, required: [service_info], properties: {service_info: {type: object, description: 'programs[{number, video[{pid,codec,width,height}], audio[{pid,codec,language}], captions, scte35}]'}}}}}}
+      responses: {"200": {description: as GET of the settings}, "400": {description: no picture or sound, or not a service_info}, "404": {description: unknown input}, "409": {description: changed again and again during the save}}
+    delete:
+      summary: Forget the expected content (no comparison)
+      responses: {"200": {description: as GET of the settings}, "404": {description: unknown input}}
   /healthz: {get: {responses: {"200": {description: alive}}}}
   /readyz: {get: {responses: {"200": {description: informer synced}, "503": {description: not synced}}}}
   /metrics: {get: {responses: {"200": {description: Prometheus text, incl. registry_shadow_mismatch_total and registry_follower_stale}}}}

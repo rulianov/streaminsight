@@ -73,14 +73,30 @@ class PrimaryTest(unittest.TestCase):
         self.assertEqual(call(self.rig, "PUT", PATH, save(0))[0], 503)
 
 
+    def test_expected_content_is_saved_and_removed_in_one_request(self) -> None:
+        info = {"programs": [{"number": 1, "video": [{"pid": 256, "codec": "H.264", "width": 1920, "height": 1080}]}]}
+        call(self.rig, "PUT", PATH, save(0))
+        status, body = call(self.rig, "POST", PATH + "/expected", {"service_info": info})
+        self.assertEqual((status, body["revision"], body["settings"]["contacts"]["encoder"]), (200, 2, "Example"))
+        self.assertEqual(call(self.rig, "GET", PATH)[1]["settings"]["expected"]["programs"][0]["video"][0]["height"], 1080)
+        self.assertEqual(call(self.rig, "DELETE", PATH + "/expected")[1]["settings"]["expected"], None)
+        self.assertEqual(call(self.rig, "POST", "/api/channel-settings/zz/expected", {"service_info": info})[0], 404)
+        self.assertEqual(call(self.rig, "POST", PATH + "/expected", {})[0], 400)
+
+
 class MirrorTest(unittest.TestCase):
     def test_answered_by_the_registry_and_kept_by_the_follower(self) -> None:
         rig = MirrorRig([stream("a")])
         self.addCleanup(rig.close)
         self.assertEqual(call(rig, "PUT", PATH, save(0))[0], 200)
         self.assertEqual(call(rig, "GET", PATH)[1]["revision"], 1)
+        info = {"programs": [{"number": 1, "audio": [{"pid": 257, "codec": "AC-3", "language": "eng"}]}]}
+        self.assertEqual(call(rig, "POST", PATH + "/expected", {"service_info": info})[0], 200)
+        self.assertEqual(call(rig, "DELETE", PATH + "/expected")[0], 200)
+        self.assertEqual(call(rig, "GET", PATH)[1]["revision"], 3)
+        self.assertEqual(call(rig, "PUT", PATH, save(3))[0], 200)
         self.assertEqual(call(rig, "POST", "/api/streams/a/enabled", {"enabled": True})[0], 200)
-        self.assertEqual(call(rig, "GET", PATH)[1]["revision"], 1)
+        self.assertEqual(call(rig, "GET", PATH)[1]["revision"], 4)
 
 
 if __name__ == "__main__":

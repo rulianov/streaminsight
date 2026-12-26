@@ -1,0 +1,280 @@
+{
+  "service_info": {
+    "programs": [
+      {
+        "number": 1,
+        "video": [{"pid": 256, "codec": "H.264", "width": 1920, "height": 1080}],
+        "audio": [{"pid": 257, "codec": "AC-3", "language": "eng"}, {"pid": 258, "codec": "AC-3", "language": "spa"}],
+        "captions": true,
+        "scte35": true
+      }
+    ]
+  },
+  "expected": {
+    "v": 1,
+    "saved_at": 1798000000.0,
+    "programs": [
+      {
+        "number": 1,
+        "video": [{"pid": 256, "codec": "H.264", "width": 1920, "height": 1080}],
+        "audio": [{"pid": 257, "codec": "AC-3", "language": "eng"}, {"pid": 258, "codec": "AC-3", "language": "spa"}],
+        "captions": true,
+        "scte35": true
+      }
+    ]
+  },
+  "cases": {
+    "unchanged": {
+      "service_info": {
+        "programs": [
+          {
+            "number": 1,
+            "video": [{"pid": 256, "codec": "H.264", "width": 1920, "height": 1080}],
+            "audio": [{"pid": 257, "codec": "AC-3", "language": "eng"}, {"pid": 258, "codec": "AC-3", "language": "spa"}],
+            "captions": true,
+            "scte35": true
+          }
+        ]
+      },
+      "differences": []
+    },
+    "hd_to_sd": {
+      "service_info": {
+        "programs": [
+          {
+            "number": 1,
+            "video": [{"pid": 256, "codec": "H.264", "width": 720, "height": 576}],
+            "audio": [{"pid": 257, "codec": "AC-3", "language": "eng"}, {"pid": 258, "codec": "AC-3", "language": "spa"}],
+            "captions": true,
+            "scte35": true
+          }
+        ]
+      },
+      "differences": [
+        {
+          "key": "video_resolution:1:256:1920x1080>720x576",
+          "code": "video_resolution",
+          "program": 1,
+          "pid": 256,
+          "language": null,
+          "expected": "1920x1080",
+          "actual": "720x576",
+          "text": "The picture size changed from 1920x1080 to 720x576."
+        }
+      ]
+    },
+    "lost_language": {
+      "service_info": {
+        "programs": [
+          {
+            "number": 1,
+            "video": [{"pid": 256, "codec": "H.264", "width": 1920, "height": 1080}],
+            "audio": [{"pid": 257, "codec": "AC-3", "language": "eng"}],
+            "captions": true,
+            "scte35": true
+          }
+        ]
+      },
+      "differences": [
+        {
+          "key": "audio_missing:1:spa:258",
+          "code": "audio_missing",
+          "program": 1,
+          "pid": 258,
+          "language": "spa",
+          "expected": "Spanish (AC-3)",
+          "actual": null,
+          "text": "A sound track is missing: Spanish (AC-3)."
+        }
+      ]
+    },
+    "several_changes": {
+      "service_info": {
+        "programs": [
+          {
+            "number": 1,
+            "video": [{"pid": 256, "codec": "HEVC", "width": 1280, "height": 720}],
+            "audio": [{"pid": 257, "codec": "AAC", "language": "eng"}, {"pid": 258, "codec": "AC-3", "language": "fre"}],
+            "captions": false,
+            "scte35": null
+          }
+        ]
+      },
+      "differences": [
+        {
+          "key": "video_codec:1:256:H.264>HEVC",
+          "code": "video_codec",
+          "program": 1,
+          "pid": 256,
+          "language": null,
+          "expected": "H.264",
+          "actual": "HEVC",
+          "text": "The picture format changed from H.264 to HEVC."
+        },
+        {
+          "key": "video_resolution:1:256:1920x1080>1280x720",
+          "code": "video_resolution",
+          "program": 1,
+          "pid": 256,
+          "language": null,
+          "expected": "1920x1080",
+          "actual": "1280x720",
+          "text": "The picture size changed from 1920x1080 to 1280x720."
+        },
+        {
+          "key": "audio_codec:1:257:AC-3>AAC",
+          "code": "audio_codec",
+          "program": 1,
+          "pid": 257,
+          "language": "eng",
+          "expected": "AC-3",
+          "actual": "AAC",
+          "text": "The sound format (English) changed from AC-3 to AAC."
+        },
+        {
+          "key": "audio_language:1:258:spa>fre",
+          "code": "audio_language",
+          "program": 1,
+          "pid": 258,
+          "language": "spa",
+          "expected": "Spanish",
+          "actual": "French",
+          "text": "The sound language changed from Spanish to French."
+        },
+        {
+          "key": "captions_missing:1:",
+          "code": "captions_missing",
+          "program": 1,
+          "pid": null,
+          "language": null,
+          "expected": null,
+          "actual": null,
+          "text": "Captions are missing."
+        }
+      ]
+    },
+    "size_not_known": {
+      "service_info": {
+        "programs": [
+          {
+            "number": 1,
+            "video": [{"pid": 256, "codec": "H.264", "width": null, "height": null}],
+            "audio": [{"pid": 257, "codec": "AC-3", "language": "eng"}, {"pid": 258, "codec": "AC-3", "language": "spa"}],
+            "captions": null,
+            "scte35": null
+          }
+        ]
+      },
+      "differences": []
+    },
+    "no_signal": {"service_info": {"programs": []}, "differences": []}
+  },
+  "api": {
+    "path": "/api/channel-settings/a/expected",
+    "save": {
+      "method": "POST",
+      "request": {
+        "service_info": {
+          "programs": [
+            {
+              "number": 1,
+              "video": [{"pid": 256, "codec": "H.264", "width": 1920, "height": 1080}],
+              "audio": [{"pid": 257, "codec": "AC-3", "language": "eng"}, {"pid": 258, "codec": "AC-3", "language": "spa"}],
+              "captions": true,
+              "scte35": true
+            }
+          ]
+        }
+      },
+      "status": 200,
+      "response": {
+        "id": "a",
+        "revision": 1,
+        "settings": {
+          "v": 1,
+          "contacts": {"sender": "", "network": "", "encoder": "", "admin": ""},
+          "profile": null,
+          "content": null,
+          "expected": {
+            "v": 1,
+            "saved_at": 1798000000.0,
+            "programs": [
+              {
+                "number": 1,
+                "video": [{"pid": 256, "codec": "H.264", "width": 1920, "height": 1080}],
+                "audio": [{"pid": 257, "codec": "AC-3", "language": "eng"}, {"pid": 258, "codec": "AC-3", "language": "spa"}],
+                "captions": true,
+                "scte35": true
+              }
+            ]
+          },
+          "links": null
+        }
+      }
+    },
+    "accept": {
+      "method": "POST",
+      "request": {
+        "service_info": {
+          "programs": [
+            {
+              "number": 1,
+              "video": [{"pid": 256, "codec": "H.264", "width": 720, "height": 576}],
+              "audio": [{"pid": 257, "codec": "AC-3", "language": "eng"}, {"pid": 258, "codec": "AC-3", "language": "spa"}],
+              "captions": true,
+              "scte35": true
+            }
+          ]
+        }
+      },
+      "status": 200,
+      "response": {
+        "id": "a",
+        "revision": 2,
+        "settings": {
+          "v": 1,
+          "contacts": {"sender": "", "network": "", "encoder": "", "admin": ""},
+          "profile": null,
+          "content": null,
+          "expected": {
+            "v": 1,
+            "saved_at": 1798000000.0,
+            "programs": [
+              {
+                "number": 1,
+                "video": [{"pid": 256, "codec": "H.264", "width": 720, "height": 576}],
+                "audio": [{"pid": 257, "codec": "AC-3", "language": "eng"}, {"pid": 258, "codec": "AC-3", "language": "spa"}],
+                "captions": true,
+                "scte35": true
+              }
+            ]
+          },
+          "links": null
+        }
+      }
+    },
+    "remove": {
+      "method": "DELETE",
+      "status": 200,
+      "response": {
+        "id": "a",
+        "revision": 3,
+        "settings": {
+          "v": 1,
+          "contacts": {"sender": "", "network": "", "encoder": "", "admin": ""},
+          "profile": null,
+          "content": null,
+          "expected": null,
+          "links": null
+        }
+      }
+    },
+    "nothing_to_save_400": {
+      "method": "POST",
+      "request": {"service_info": {"programs": []}},
+      "status": 400,
+      "response": {"error": "the expected state has no picture or sound"}
+    },
+    "unknown_input_404": {"status": 404, "response": {"error": "unknown input"}}
+  }
+}
