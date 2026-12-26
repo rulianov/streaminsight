@@ -607,7 +607,7 @@ function problemLines(s) {
   const input = inputProblems(s),
     monitoring = monitoringProblems(s);
   return (
-    (input.length ? `<p class="reason reason-input"><b>Input:</b> ${esc(input.join(' · '))}</p>` : '') +
+    (input.length ? `<p class="reason reason-input"><b>Channel:</b>${esc(input.join(' · '))}</p>` : '') +
     (monitoring.length ? `<p class="reason reason-monitoring"><b>Monitoring:</b> ${esc(monitoring.join(' · '))}</p>` : '')
   );
 }
