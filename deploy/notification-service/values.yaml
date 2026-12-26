@@ -93,6 +93,8 @@ networkPolicy:
   allowMail: true                            # cycle 17: SMTP submission / relay and Microsoft Graph (443 is already in internetPorts). false for sites without email.
                                              # Not rendered for a scratch release (its only way out is extraEgress, e.g. the mail catcher).
   mailPorts: [25, 465, 587]                  # add 2525 or 1025 here if a relay listens there (the application accepts 25, 465, 587, 2525, 1025)
+  webhookPorts: []                           # outgoing webhooks (/api/webhooks) reach internetPorts (443, 80). A receiver on another port needs it here,
+                                             # e.g. [8080, 8443]; loopback and link-local stay closed. Not rendered for a scratch release.
   exceptCidrs: ["10.42.0.0/16", "10.43.0.0/16"]
   extraEgress: []
 

@@ -57,6 +57,15 @@ CREATE INDEX IF NOT EXISTS deliveries_dead ON deliveries (channel_id) WHERE stat
 MIGRATIONS.append((4, """
 CREATE TABLE IF NOT EXISTS mutes (source_id text PRIMARY KEY, id text NOT NULL, start float8 NOT NULL, "end" float8 NOT NULL, reason text NOT NULL DEFAULT '');
 """))
+MIGRATIONS.append((5, """
+CREATE TABLE IF NOT EXISTS webhooks (id text PRIMARY KEY, doc jsonb NOT NULL, stamp text NOT NULL, created float8 NOT NULL);
+CREATE TABLE IF NOT EXISTS webhook_trackers (hook_id text NOT NULL, source_id text NOT NULL, doc jsonb NOT NULL, PRIMARY KEY (hook_id, source_id));
+CREATE TABLE IF NOT EXISTS webhook_events (seq bigserial PRIMARY KEY, hook_id text NOT NULL, id text NOT NULL, body text NOT NULL,
+  created float8 NOT NULL, attempts int NOT NULL DEFAULT 0, next_at float8 NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS webhook_events_hook ON webhook_events (hook_id, seq);
+CREATE TABLE IF NOT EXISTS webhook_status (hook_id text PRIMARY KEY, delivered bigint NOT NULL DEFAULT 0, dropped bigint NOT NULL DEFAULT 0,
+  last_ok float8, last_error text NOT NULL DEFAULT '', last_error_at float8);
+"""))
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
 
