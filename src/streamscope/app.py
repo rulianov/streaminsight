@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import api_ext, history, media, pestable, psi_export, spreadsheets
+from . import api_ext, history, media, pestable, psi_export, share, spreadsheets
 from .capturegroup import NoSuchGroup
 from .monitor import MonitorManager, clean_capture_meta, network_interfaces
 from .media_jobs import MediaJobs
@@ -1376,6 +1376,7 @@ def main() -> None:
         ExtApiHandler,
     )
     server.daemon_threads = True
+    share_server = share.start(manager)              # 2.5.0: the read-only page, only when a share port is configured
     stop = threading.Event()
 
     def shutdown(*_: object) -> None:
@@ -1392,6 +1393,7 @@ def main() -> None:
     try:
         server.serve_forever()
     finally:
+        share.stop(share_server)
         ApiHandler.inbox.stop()
         ApiHandler.upload_servers.stop()
         ApiHandler.ingest.stop()

@@ -3,7 +3,7 @@
 # NOT build-tested here (no Docker host was available when this was written): the first Kaniko build is the test.
 #
 # Build context: produced by packaging/docker/prepare-context.sh (pyproject.toml src tests packaging/upload-servers
-# constraints.txt si-healthcheck selftest.py VERSION).
+# constraints.txt si-healthcheck selftest.py share-page VERSION).
 # Build args (the first two have no defaults on purpose; an unpinned base or FFmpeg would change PQ timing and the media cache key):
 #   BASE_IMAGE   si-media-base pinned by digest, e.g. <ecr>/streaminsight/si-media-base@sha256:...
 #   FFMPEG_IMAGE scratch image holding the static ffmpeg/ffprobe (packaging/docker/ffmpeg-static), e.g.
@@ -45,6 +45,8 @@ COPY src ./src
 COPY tests ./tests
 COPY packaging/upload-servers ./packaging/upload-servers
 COPY selftest.py ./selftest.py
+# 2.5.0: the files of the read-only page (nothing listens for it unless a share port is configured)
+COPY share-page /usr/share/streaminsight/share
 RUN pip install --no-cache-dir -c constraints.txt ".[ingest,upload-servers,pdf]" \
  && python -m compileall -q "$(python -c 'import streamscope, os; print(os.path.dirname(streamscope.__file__))')"
 
@@ -71,7 +73,7 @@ RUN streamscope --help >/dev/null \
  && rm -rf /opt/streamscope/tests /opt/streamscope/src /opt/streamscope/packaging /opt/streamscope/selftest.py
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp XDG_CACHE_HOME=/tmp/.cache \
-    STREAMSCOPE_DEPLOYMENT=docker
+    STREAMSCOPE_DEPLOYMENT=docker STREAMSCOPE_SHARE_STATIC=/usr/share/streaminsight/share
 # No VOLUME, no baked config, no USER (the uid:gid comes from .env so files stay owned like the native install).
 WORKDIR /
 STOPSIGNAL SIGTERM

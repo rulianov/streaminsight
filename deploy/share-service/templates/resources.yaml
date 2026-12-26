@@ -1,0 +1,96 @@
+# The page's Service: ClusterIP, referenced by no route of this chart.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sh.fullname" . }}
+  labels: {{- include "sh.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "sh.selector" . | nindent 4 }}
+  ports:
+    - { name: page, port: {{ .Values.service.port }}, targetPort: page, protocol: TCP }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sh.fullname" . }}-admin
+  labels: {{- include "sh.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "sh.selector" . | nindent 4 }}
+  ports:
+    - { name: admin, port: {{ .Values.management.port }}, targetPort: admin, protocol: TCP }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "sh.fullname" . }}-data
+  labels: {{- include "sh.labels" . | nindent 4 }}
+  {{- if .Values.storage.keep }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.storage.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests: { storage: {{ .Values.storage.size }} }
+{{- if .Values.management.route.enabled }}
+---
+# Only /api/shares, only to the management Service.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ include "sh.fullname" . }}-admin
+  labels: {{- include "sh.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - name: {{ .Values.management.route.gatewayName }}
+      namespace: {{ .Values.management.route.gatewayNamespace }}
+  {{- with .Values.management.route.hostnames }}
+  hostnames: {{ toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /api/shares }
+      backendRefs:
+        - name: {{ include "sh.fullname" . }}-admin
+          port: {{ .Values.management.port }}
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "sh.fullname" . }}
+  labels: {{- include "sh.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "sh.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8080 }
+      {{- with .Values.networkPolicy.publicFrom }}
+      from: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.gatewayNamespace }} } }
+      ports:
+        - { protocol: TCP, port: 8081 }
+  egress:
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.networkPolicy.dnsNamespace }} } }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        {{- range .Values.networkPolicy.upstreams }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .namespace }} } }
+          podSelector: { matchLabels: { app.kubernetes.io/name: {{ .name }} } }
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.networkPolicy.upstreamPort }} }
+{{- end }}

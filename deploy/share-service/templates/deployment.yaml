@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sh.fullname" . }}
+  labels: {{- include "sh.labels" . | nindent 4 }}
+spec:
+  replicas: 1                                # one writer of shares.json
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: {{- include "sh.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sh.selector" . | nindent 8 }}
+        streaminsight.io/health-client: "true"   # health-service admits only labelled clients (channel status)
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.runAsUser }}
+        runAsGroup: {{ .Values.runAsUser }}
+        fsGroup: {{ .Values.runAsUser }}
+        seccompProfile: { type: RuntimeDefault }
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: share-service
+          image: "{{ required "image.repository is required" .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - { name: page, containerPort: 8080, protocol: TCP }
+            - { name: admin, containerPort: 8081, protocol: TCP }
+          env:
+            - { name: SHARE_PUBLIC_PORT, value: "8080" }
+            - { name: SHARE_ADMIN_PORT, value: "8081" }
+            - { name: SHARE_DATA_DIR, value: /data/shares }
+            - { name: SHARE_PUBLIC_URL, value: {{ .Values.page.publicUrl | quote }} }
+            - { name: SHARE_RATE_PER_MINUTE, value: {{ .Values.page.ratePerMinute | quote }} }
+            {{- if .Values.page.tlsSecretName }}
+            - { name: SHARE_TLS_CERT, value: /tls/tls.crt }
+            - { name: SHARE_TLS_KEY, value: /tls/tls.key }
+            {{- end }}
+            - { name: SHARE_STATUS_URL, value: {{ .Values.upstreams.statusUrl | quote }} }
+            - { name: SHARE_HISTORY_URL, value: {{ .Values.upstreams.historyUrl | quote }} }
+            - { name: SHARE_PICTURES_URL, value: {{ .Values.upstreams.picturesUrl | quote }} }
+            - { name: SHARE_REPORTS_URL, value: {{ .Values.upstreams.reportsUrl | quote }} }
+            - { name: SHARE_UPSTREAM_TIMEOUT_S, value: {{ .Values.upstreams.timeoutSeconds | quote }} }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          readinessProbe:
+            httpGet: { path: /readyz, port: admin }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: admin }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data/shares }
+            - { name: tmp, mountPath: /tmp }
+            {{- if .Values.page.tlsSecretName }}
+            - { name: tls, mountPath: /tls, readOnly: true }
+            {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: {{ include "sh.fullname" . }}-data }
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+        {{- if .Values.page.tlsSecretName }}
+        - name: tls
+          secret: { secretName: {{ .Values.page.tlsSecretName | quote }} }
+        {{- end }}

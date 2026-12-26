@@ -1,0 +1,34 @@
+:root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; --text: #16202a; --muted: #56636f; --line: #d8dde3;
+  --ok: #1f8a4c; --degraded: #b7791f; --down: #c53030; --none: #8a96a3; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #10151b; --card: #19212a; --text: #e7edf3; --muted: #9fadbb; --line: #2c3743;
+    --ok: #48bb78; --degraded: #e0a84a; --down: #f56565; --none: #6b7885; }
+}
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, sans-serif; }
+header, main { max-width: 70rem; margin: 0 auto; padding: 0 1rem; }
+h1 { font-size: 1.4rem; margin: 1rem 0 0; }
+h2 { font-size: 1.1rem; }
+#updated { color: var(--muted); margin: 0; }
+.bar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+ul { list-style: none; padding: 0; }
+#channels { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); }
+.channel { background: var(--card); border: 1px solid var(--line); border-left: .4rem solid var(--none); border-radius: .5rem;
+  padding: .75rem; min-width: 0; }
+.channel.ok { border-left-color: var(--ok); }
+.channel.degraded { border-left-color: var(--degraded); }
+.channel.down { border-left-color: var(--down); }
+.channel h3 { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.channel p { margin: .2rem 0; }
+.state { font-weight: 600; }
+.channel img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: .3rem; }
+.channel img:not([src]) { display: none; }
+svg.history { display: block; width: 100%; height: 1rem; margin-top: .5rem; }
+.history .ok { fill: var(--ok); }
+.history .degraded { fill: var(--degraded); }
+.history .down { fill: var(--down); }
+.history .unknown { fill: var(--none); }
+#report-list button { font: inherit; background: none; border: 0; padding: .3rem 0; color: inherit; text-decoration: underline;
+  cursor: pointer; text-align: left; }
+.table { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid var(--line); padding: .3rem .5rem; text-align: left; }

@@ -12,6 +12,8 @@
 #   media-storage        create PVC `si-media` + Job `si-media-init` (must finish before the first service that mounts si-media)
 #   install [release..]  first install in dependency order (db-init, routes OFF); default: all releases
 #   upgrade [release..]  helm upgrade --reset-then-reuse-values to the tags of the manifest; default: all except the 5 legacy-bridge
+#   Optional releases (share-service, the read-only page, 2.5.0+) are installed only when named:
+#                        MANIFEST=deploy/release/release-<version>.env deploy/si-release.sh install share-service
 #   status               desired tag (manifest) vs running tag, per release
 #
 # Settings (environment variables)
@@ -106,8 +108,10 @@ TABLE=(
 "health-service|health-service|$ING|health-service|y|-f $SITE_DIR/health-service.values.yaml --set route.enabled=true --set dbRoute.enabled=true --set config.eventSubject=live"
 "media-ingest|media-ingest|$ING|media-ingest|y|-f $SITE_DIR/media-ingest.values.yaml --set route.enabled=true"
 "report-service|report-service|$STG|report-service|y|--set route.enabled=true --set files.storageClassName=$REPORT_CLASS"
+"share-service|share-service|$STG|share-service|n|--set management.route.enabled=true"
 )
 fi
+OPTIONAL=" share-service "   # the read-only page: installed only when named; `upgrade` without names moves it only where installed
 SOAKED=" legacy-bridge legacy-bridge-scte35 legacy-bridge-metrics legacy-bridge-events legacy-bridge-status "
 
 wanted() { local r="$1"; shift; (($# == 0)) && return 0; local x; for x in "$@"; do [[ "$x" == "$r" ]] && return 0; done; return 1; }
@@ -119,6 +123,10 @@ each() { # each <mode> [release...]
     IFS='|' read -r rel chart ns img db extra <<<"$row"
     wanted "$rel" "$@" || continue
     if [[ "$mode" == upgrade && $# -eq 0 && "$SOAKED" == *" $rel "* ]]; then echo "-- skip $rel (soaked bridge: name it to upgrade it)"; continue; fi
+    if [[ "$OPTIONAL" == *" $rel "* && $# -eq 0 ]]; then
+      if [[ "$mode" == install ]]; then echo "-- skip $rel (optional: name it to install it)"; continue; fi
+      if ((DRY)) || ! "${H[@]}" status "$rel" -n "$ns" >/dev/null 2>&1; then echo "-- skip $rel (optional, not installed)"; continue; fi
+    fi
     tag="$(tag_of "$rel")"
     secret=(); [[ -n "$PULL_SECRET" ]] && secret=(--set "imagePullSecrets[0].name=$PULL_SECRET")
     echo "== $mode $rel  $img:$tag"
@@ -132,6 +140,7 @@ each() { # each <mode> [release...]
       [[ "$db" == y ]] && run "deploy/$chart/db-init.sh"
       # shellcheck disable=SC2206
       args=($extra)
+      [[ "$rel" == share-service && -f "$SITE_DIR/share-service.values.yaml" ]] && args+=(-f "$SITE_DIR/share-service.values.yaml")
       [[ "$rel" == source-controller ]] && args+=(--set "probeImage=$(image_of probe-worker):$(tag_of probe-worker)" --set "inputTestImage=$(image_of probe-worker):$(tag_of probe-worker)")
       [[ "$rel" == source-controller && -n "$(site_zone)" ]] && args+=(--set "contentCheck.timezone=$(site_zone)")
       if [[ "$PROFILE" == legacy-free && "$rel" == health-service ]]; then # clean-database owners without legacy-core (D12)
@@ -186,7 +195,8 @@ case "$CMD" in
     for row in "${TABLE[@]}"; do
       IFS='|' read -r rel chart ns img _ _ <<<"$row"
       cur="$("${H[@]}" get values "$rel" -n "$ns" -a -o json 2>/dev/null | python3 -c 'import sys,json;print(json.load(sys.stdin)["image"]["tag"])' 2>/dev/null || echo "not installed")"
-      printf '%-24s %-10s %-28s %s\n' "$rel" "${ns#streaminsight-}" "$(tag_of "$rel")" "$cur"
+      desired="TAG_${rel//-/_}"; desired="${!desired:--}"   # an older manifest has no tag for a newer optional release
+      printf '%-24s %-10s %-28s %s\n' "$rel" "${ns#streaminsight-}" "$desired" "$cur"
     done;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 2;;
 esac

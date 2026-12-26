@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "share-service"
+version = "2.4.0"
+description = "StreamInsight share-service: the read-only page (chosen channels: name, status, history, pictures, published one-page reports) on its own port, and the management of the shares"
+requires-python = ">=3.11"
+# streamscope (it must contain streamscope.share) is installed from the build context before this package.
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]

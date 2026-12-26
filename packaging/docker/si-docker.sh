@@ -135,6 +135,7 @@ cmd_preflight() {
     die "TCP port $hp is already in use on this host: set http_port in $SI_CONFIG (and SI_HTTP_PORT) to a free port"
   fi
   [[ "$(json_get "$d" http_port)" == "$hp" ]] || warn "SI_HTTP_PORT=$hp differs from http_port=$(json_get "$d" http_port) in $SI_CONFIG: the app listens on the config value; fix one of them"
+  [[ -z "${SI_SHARE_PORT:-}" ]] || log "read-only page: port $SI_SHARE_PORT is opened too (firewall: allow only who should read it)"
   if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
     warn "firewalld is active: open TCP $hp (and the FTP ports if used), e.g. firewall-cmd --add-port=$hp/tcp (runtime only unless --permanent). Host network = host firewall rules."
   fi
@@ -169,6 +170,11 @@ render_env() {   # $1 = tag
     echo "SI_PREFIX=$SI_PREFIX"; echo "SI_PROJECT=$SI_PROJECT"; echo "SI_CONF_DIR=$SI_CONF_DIR"
     echo "SI_HTTP_PORT=${SI_HTTP_PORT:-$(json_get "$d" http_port)}"; echo "SI_FTP_PORT=${SI_FTP_PORT:-21}"
     echo "SI_LABEL=${SI_PREFIX:-production}"
+    # read-only page (2.5.0): kept as set; nothing is written when it was never configured
+    local k
+    for k in SI_SHARE_PORT SI_SHARE_BIND SI_SHARE_PUBLIC_URL SI_SHARE_TLS_CERT SI_SHARE_TLS_KEY SI_SHARE_RATE_PER_MINUTE; do
+      [[ -z "${!k:-}" ]] || echo "$k=${!k}"
+    done
   } > "$SI_HOME/.env.new"
   mv "$SI_HOME/.env.new" "$SI_HOME/.env"; chmod 0644 "$SI_HOME/.env"
   local extras; extras="$(json_get "$d" extra_binds)"
