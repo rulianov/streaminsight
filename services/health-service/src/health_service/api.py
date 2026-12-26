@@ -28,7 +28,7 @@ from .log import log
 from .maintenance import Cleaner
 from .metrics import Metrics
 from .nodes import NodeCache, pod_accounting
-from .selection import SourceFeed, channel, compose
+from .selection import SourceFeed, channel, compose, with_content
 from .storage import StorageView, build_spec
 from .store import Busy, PgStore
 from .telemetry_vendored import TelemetryLossTracker
@@ -134,7 +134,7 @@ class Context:
         self.telemetry.observe([row["public"] for row in rows if row["enabled"]], now)
         streams = []
         for row in rows:
-            item = dict(row["public"])
+            item = with_content(row["settings"], row["public"])
             item["channel"] = channel(row["kind"], item, now, self.planned(item["id"], now))
             item["telemetry_drops_recent"] = self.telemetry.recent(item["id"], now)
             item["telemetry_drops_last_at"] = self.telemetry.last_at(item["id"])
@@ -416,8 +416,9 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._jsonh({"error": UNAVAILABLE_TEXT}, 503)
                 return
             now = ctx.clock()
-            items = [{**row["full"], "phase": row["phase"], "reason": row["reason"], "cr_name": row["name"], "engine": row["engine"], "record": row["record"],
-                      "kind": row["kind"], "channel": channel(row["kind"], row["full"], now, ctx.planned(row["id"], now))} for row in ctx.rows()]
+            items = [{**with_content(row["settings"], row["full"]), "phase": row["phase"], "reason": row["reason"], "cr_name": row["name"], "engine": row["engine"], "record": row["record"],
+                      "kind": row["kind"], "channel": channel(row["kind"], with_content(row["settings"], row["full"]), now, ctx.planned(row["id"], now))}
+                     for row in ctx.rows()]
             body: dict[str, Any] = {"items": items, "retention_days": ctx.cfg.retention_days}
             if shadow:
                 body["shadow"] = [e for e in ctx.feed.state.values() if e.get("shadow")]

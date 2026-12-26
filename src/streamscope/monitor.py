@@ -29,7 +29,7 @@ from .tsdetect import NOT_TS_MESSAGE as NON_TS_ANALYZE_MESSAGE, is_mpegts
 from .health import HealthSampler, StorageScanner, storage_spec
 from .notify import Notifier
 from .psi import SPLICE_COMMANDS
-from . import capturegroup, channel_status, history
+from . import capturegroup, channel_settings, channel_status, history, service_info
 from .receiver import ProcessWorker
 from .riststats import RIST_DEFAULT_BUFFER_MS, RistStats, parse_line as parse_rist_line
 from .service_state import NO_SIGNAL, ServiceTracker, second_flags, track_counts
@@ -547,6 +547,7 @@ class StreamWorker(threading.Thread):
             pcr_repetition_limit_ms=limit if limit in PCR_REPETITION_LIMITS_MS else PCR_DVB_INTERVAL_MS,
             psi_profile=config.psi_profile if config.psi_profile in PSI_PROFILES else DEFAULT_PSI_PROFILE,
         )
+        self.analyzer.pictures = service_info.Pictures()
         self.history: deque[dict[str, Any]] = deque(maxlen=HISTORY_SECONDS)
         self.minute_pids: dict[int, list[float]] = {}
         self.minute_started = time.time()
@@ -2120,7 +2121,9 @@ class StreamWorker(threading.Thread):
     def state(self) -> dict[str, Any]:
         with self.lock:
             service = self.service.snapshot()
+        info = service_info.build(self.analyzer)
         return {
+            **({"service_info": info} if info else {}),
             "service": service,
             "receive_loop_age_s": (
                 round(time.monotonic() - self.receive_progress_at, 3)
@@ -2226,6 +2229,8 @@ class MonitorManager:
 
         self.reports = ReportService(self)
         self.groups: dict[str, dict[str, Any]] = {}  # cycle 30: running or armed capture groups (coordinator state)
+        self._content_keys: dict[str, tuple[set[str], set[str]]] = {}  # 2.4.0: (seen, recorded) differences per input
+        self._content_at = 0.0
         self._idle_since: dict[str, float] = {}
         self._idle_failed: set[str] = set()
         self._idle_stop = threading.Event()
@@ -2274,6 +2279,7 @@ class MonitorManager:
         while not self._idle_stop.wait(1.0):
             try:
                 self.idle_samples(time.time())
+                self.content_alarms(time.time())
             except Exception:  # noqa: BLE001 - never stop the loop for one odd receiver state
                 pass
 
@@ -2322,7 +2328,7 @@ class MonitorManager:
 
     def streams(self) -> list[dict[str, Any]]:
         configured = {item["id"]: item for item in self.settings.get("streams", [])}
-        return [
+        items = [
             (
                 self.workers[stream_id].state()
                 if stream_id in self.workers
@@ -2333,6 +2339,45 @@ class MonitorManager:
             )
             for stream_id, item in configured.items()
         ]
+        expected = self._expected_content()
+        for item in items:
+            service_info.attach(item, expected.get(item.get("id")))
+        return items
+
+    def _expected_content(self) -> dict[str, Any]:
+        """The saved content of the channels that have one (the channel_settings table of channel_settings.SqliteSettings)."""
+        try:
+            with self.store.lock:
+                rows = self.store.db.execute("SELECT stream_id, data FROM channel_settings").fetchall()
+        except Exception:  # noqa: BLE001 - no table yet (nothing saved); the status must answer in any case
+            return {}
+        return {row[0]: channel_settings.decode(row[1])[1].get("expected") for row in rows}
+
+    # 2.4.0: one CONTENT_CHANGED alarm record per change. A change must be there at two checks, and counts as over only when
+    # a comparison no longer finds it, so a short loss of signal or a restarted receiver does not record it again.
+    CONTENT_CHECK_S = 5.0
+
+    def content_alarms(self, now: float) -> int:
+        if now - self._content_at < self.CONTENT_CHECK_S:
+            return 0
+        self._content_at = now
+        streams = self.streams()
+        written = 0
+        for item in streams:
+            content = item.get("content")
+            if content is None or "differences" not in content:
+                continue
+            current = {d["key"]: d for d in content["differences"]}
+            seen, recorded = self._content_keys.get(item["id"], (set(), set()))
+            new = [d for key, d in current.items() if key in seen and key not in recorded]
+            if new:
+                self.store.alarm(item["id"], 2, "CONTENT_CHANGED", " ".join(d["text"] for d in new)[:500],
+                                 pid=new[0]["pid"] if len(new) == 1 else None, timestamp=now)
+                written += 1
+            self._content_keys[item["id"]] = (set(current), (recorded & set(current)) | {d["key"] for d in new})
+        for gone in set(self._content_keys) - {item["id"] for item in streams}:
+            del self._content_keys[gone]
+        return written
 
     # /api/status (cycle 23 W4): per input the recent telemetry loss (cycle 19 tracker) and the errors of the last 15 minutes; `lite`
     # leaves out what only input Details and the analyzer views read (per-PID packet counts, PES timing, error PIDs, PID names).

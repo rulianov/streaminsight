@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from streamscope import channel_status
+from streamscope import channel_settings, channel_status, service_info
 
 from . import crmap
 
@@ -193,6 +193,14 @@ def channel(kind: str, item: dict[str, Any], now: float, planned: dict[str, Any]
     return channel_status.derive(item, now, planned=planned)
 
 
+def with_content(settings: str | None, item: dict[str, Any]) -> dict[str, Any]:
+    """A copy of a composed item with `content.differences` (2.4.0): what differs from the expected state saved in the
+    LiveSource's settings annotation (`settings`)."""
+    out = dict(item)
+    service_info.attach(out, channel_settings.decode(settings)[1].get("expected"))
+    return out
+
+
 def compose(crs: list[dict[str, Any]], feed: SourceFeed, now: float | None = None, include_shadow: bool = False) -> list[dict[str, Any]]:
     """One row per configured source in `spec.position` order: {name (CR), id, kind, enabled, public (the legacy `/api/status` item), full (item with the
     internal fields), engine, record, phase, reason}. Only CRs with a `sourceId`."""
@@ -210,7 +218,7 @@ def compose(crs: list[dict[str, Any]], feed: SourceFeed, now: float | None = Non
         status = cr.get("status") or {}
         base = crmap.public_config(spec)
         entry = feed.merged_entry(meta["name"])
-        row: dict[str, Any] = {"name": meta["name"], "id": sid, "enabled": enabled, "engine": ann.get(A_ENGINE), "record": ann.get(A_RECORD),
+        row: dict[str, Any] = {"settings": ann.get(channel_settings.ANNOTATION), "name": meta["name"], "id": sid, "enabled": enabled, "engine": ann.get(A_ENGINE), "record": ann.get(A_RECORD),
                                "phase": status.get("phase"), "reason": status.get("reason"), "shadow": ann.get("streaminsight.io/shadow"),
                                "conditions": status.get("conditions") or [], "pod_name": status.get("podName"), "node_name": status.get("nodeName"),
                                "container_restarts": int((status.get("restarts") or {}).get("count") or 0)}

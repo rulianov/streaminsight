@@ -307,6 +307,8 @@ class TsAnalyzer:
         self.last_cc: dict[int, int] = {}
         self.pat: dict[str, Any] | None = None
         self.pmts: dict[int, dict[str, Any]] = {}
+        # 2.4.0, live receivers only: looks at the start of every picture (service_info.Pictures)
+        self.pictures: Any = None
         self.pmt_pids: dict[int, int] = {}
         self.sdt: dict[str, Any] | None = None
         self.table_versions: list[dict[str, Any]] = []
@@ -466,6 +468,8 @@ class TsAnalyzer:
         payload = packet[offset:]
         payload_start = bool(packet[1] & 0x40)
         if pid in self.streams:
+            if self.pictures is not None and (payload_start or pid in self.pictures.open) and self.streams[pid]["kind"] == "video":
+                self.pictures.packet(pid, self.streams[pid].get("codec"), payload, payload_start)
             if self.keep_history and self.streams[pid]["kind"] != "scte35":
                 self._pes_bytes(pid, index, len(payload), payload_start, packet[5] if has_af else 0)
             if payload_start and payload[:3] == b"\x00\x00\x01" and len(payload) >= 14:
@@ -503,6 +507,8 @@ class TsAnalyzer:
         self.pcr_per_packet = 0.0
         self.last_main_pcr = None
         self._pcr_recovery.clear()
+        if self.pictures is not None:
+            self.pictures.reset()
         for stats in self.pes.values():
             stats["last_pts_at"] = None
 

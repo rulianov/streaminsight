@@ -28,6 +28,12 @@
       "additionalProperties": false
     },
     "passphrase_set": {"type": "boolean"},
+    "service_info": {
+      "type": "object",
+      "description": "2.4.0 (additive): {programs: [{number, video: [{pid, codec, width, height}], audio: [{pid, codec, language}], captions, scte35}]}. Left out until every PMT the PAT lists has been seen; unknown width, height and captions are null, unknown codec and language empty.",
+      "required": ["programs"],
+      "properties": {"programs": {"type": "array"}}
+    },
     "metrics": {"type": "object"},
     "recording": {"type": ["object", "null"]},
     "trigger": {"type": ["object", "null"]},

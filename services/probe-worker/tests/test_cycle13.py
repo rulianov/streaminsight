@@ -59,6 +59,10 @@ class CgroupTests(unittest.TestCase):
         schema = json.loads((API / "events" / "state.kv.schema.json").read_text())
         self.assertEqual(validate(json.loads(rt.encode_state(state)), schema), [])
         self.assertIn("cgroup", json.loads(rt.encode_state({**state, "last_recording": {"error": "x" * 200_000}})))   # survives the essential-fields fallback
+        info = {"programs": [{"number": 1, "video": [], "audio": [], "captions": None, "scte35": False}]}
+        big = json.loads(rt.encode_state({**state, "service_info": info, "content": {"v": 1, "differences": []},
+                                          "last_recording": {"error": "x" * 200_000}}))
+        self.assertEqual((big["truncated"], big["service_info"], big["content"]), (True, info, {"v": 1, "differences": []}))
 
 
 class ControlTests(unittest.TestCase):
