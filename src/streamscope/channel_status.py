@@ -41,7 +41,7 @@ PHRASES = {
     "NO_VIDEO": ("No picture", "Picture is back", "It was missing"),
     "NO_AUDIO": ("No sound", "Sound is back", "It was missing"),
     "NO_PICTURE_NO_SOUND": ("No picture and no sound", "Picture and sound are back", "They were missing"),
-    "HEAVY_LOSS": ("Heavy packet loss", "The heavy packet loss has stopped", "It lasted"),
+    "HEAVY_LOSS": ("Heavy packet loss", "The heavy packet loss stopped", "It lasted"),
     "PARTIAL": ("Part of the picture or sound is missing", "All picture and sound are back", "A part was missing"),
     "ERRORED": ("Packets are being lost or damaged", "Packets are arriving complete", "Errors lasted"),
 }

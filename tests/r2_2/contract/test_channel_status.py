@@ -70,7 +70,7 @@ class Rules(unittest.TestCase):
         got, _ = live((30, 0), (600, S.NO_SIGNAL))
         self.assertEqual((got["sentence"], got["since"]), ("No signal for 10 min", T0 + 30))
         got, _ = live((30, 0), (20, S.HEAVY_LOSS), (4, 0))
-        self.assertEqual(got["sentence"], "The heavy packet loss has stopped 4 s ago. It lasted for 20 s")
+        self.assertEqual(got["sentence"], "The heavy packet loss stopped 4 s ago. It lasted for 20 s")
 
     def test_cause_order(self):
         got, _ = live((30, 0), (20, S.HEAVY_LOSS | S.NO_PAT | S.PARTIAL))
