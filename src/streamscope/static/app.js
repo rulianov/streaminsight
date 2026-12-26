@@ -417,6 +417,7 @@ function show(view) {
   if (view === 'notifications') loadNotifications();
   if (view === 'quality') loadPq();
   window.siViews?.[view]?.show?.();
+  window.siHelp?.page(view);
   syncTabAria();
 }
 /* Cycle 23 X1: ARIA tab pattern on the main nav. Roles and ids are set here (the nav markup stays as the cycle 18 tests read it);
@@ -514,7 +515,7 @@ const NET_LIMITS = {
     10,
     'RTP jitter (RFC 3550)',
     'ms',
-    'Smoothed variation of RTP transit time computed from the RTP timestamps. Only available for RTP inputs.',
+    'Smoothed variation of RTP transit time computed from the RTP timestamps. Only available for RTP channels.',
   ],
   pcr_oj_ms: [
     25,
@@ -599,7 +600,7 @@ function activeAlarmChips(s, max = 3) {
   const list = s.active_alarms || [];
   if (!list.length) return '';
   const chip = (a) =>
-    `<span class="active-alarm" title="${esc(a.message || '')}${a.since ? ` · since ${esc(fmtTime(a.since))}` : ''}"><span class="priority p${a.priority}">P${a.priority}</span>${esc(a.code)}${a.pid != null ? ` · PID ${a.pid}` : ''}</span>`;
+    `<span class="active-alarm" title="${esc(a.message || '')}${a.since ? ` · since ${esc(fmtTime(a.since))}` : ''}"><span class="priority p${a.priority}">P${a.priority}</span>${siStatus.nameHtml(a.code)}${a.pid != null ? ` · PID ${a.pid}` : ''}</span>`;
   return `<div class="active-alarms" aria-label="Active alarms"><span class="active-alarms-label">Active now</span>${list.slice(0, max).map(chip).join('')}${list.length > max ? `<span class="active-alarm more">+${list.length - max} more</span>` : ''}</div>`;
 }
 function problemLines(s) {
@@ -657,26 +658,41 @@ function srtChip(s) {
     state = {good: 'link good', warn: 'link warning', bad: 'link problem', off: 'no link statistics'}[verdict];
   return `<button class="srt-chip ${verdict}" data-act="srt" title="Open ${name} link statistics (${state})" aria-label="${esc(`${state}: ${text}. Open ${name} link statistics`)}"><i aria-hidden="true">${verdict === 'bad' || verdict === 'warn' ? '!' : ''}</i>${esc(text)}</button>`;
 }
-function streamCard(s) {
-  const disabled = s.status === 'disabled';
+// The channel status of one item (ui/status.js); the page's own checks stand in when the server sends no `channel`.
+const channelModel = (s) =>
+  siStatus.channelOf(s, { problems: inputProblems(s), signalLoss: hasSignalLoss(s) });
+const channelRank = (s) => siStatus.rank(channelModel(s), monitoringProblems(s).length > 0);
+const techOpen = new Set(); // cards whose "Technical details" the person opened; kept across refreshes
+function techSection(s) {
   const m = s.metrics || {},
     n = m.network || {},
-    signalLoss = !disabled && hasSignalLoss(s);
-  const bad = !disabled && isDegraded(s);
-  const attention = !disabled && isAttention(s);
-  const link = isSrt(s),
+    link = isSrt(s),
     cc = ccErrors(s);
-  const statusText = disabled
-    ? 'disabled'
-    : s.status === 'reconnecting'
+  const receiver =
+    s.status === 'reconnecting'
       ? `reconnecting (${s.reconnects || 0})`
-      : signalLoss
+      : hasSignalLoss(s)
         ? 'signal loss'
         : s.status;
   const cell = (label, value, warn, title = '') =>
     `<div class="metric${warn ? ' metric-warn' : ''}"${title ? ` title="${esc(title)}"` : ''}><span>${label}</span><strong style="${warn ? 'color:var(--red)' : ''}">${value}${warn ? '<b class="warn-mark" aria-hidden="true">!</b><span class="sr-only"> (above the limit)</span>' : ''}</strong></div>`;
-  const ipCell = (label, value, limit) =>
-    link && value == null ? cell(label, 'n/a', false, LINK_NA_TEXT) : cell(label, value != null ? value : '—', limit);
+  const ipCell = (label, value, limit, term) =>
+    cell(label + siHelp.q(term), link && value == null ? 'n/a' : value != null ? value : '—', link && value == null ? false : limit,
+      link && value == null ? LINK_NA_TEXT : '');
+  const disabled = s.status === 'disabled';
+  return `<details class="ch-tech"${techOpen.has(s.id) ? ' open' : ''}><summary>Technical details</summary>
+<p class="url">${esc(s.url)} · ${esc(s.interface || 'default NIC')}</p>
+<p class="muted-text">Receiver: ${esc(receiver)}</p>
+${disabled ? '' : `${s.error && s.status !== 'running' ? `<div class="rec-line"><span class="err">${esc(s.error)}</span></div>` : ''}${problemLines(s)}${activeAlarmChips(s, 8)}
+<div class="metrics">${cell('TS bitrate' + siHelp.q('Bitrate'), fmtRate(m.bitrate_bps || 0))}${cell('Lost pkts/s' + siHelp.q('Packet loss'), fmtNum(m.mlr_pps ?? 0, 1), m.mlr_pps > 0)}${cell(cc.label + siHelp.q('CC'), cc.value, cc.warn, cc.title)}</div>
+<div class="metrics">${ipCell('MDI DF', n.df_ms != null ? fmtNum(n.df_ms, 1) + ' ms' : null, n.df_ms > netLimit('df_ms', s), 'MDI')}${ipCell('PCR jitter', n.pcr_oj_ms != null ? fmtNum(n.pcr_oj_ms, 2) + ' ms' : null, n.pcr_oj_ms > netLimit('pcr_oj_ms', s), 'PCR')}${ipCell('IAT jitter', n.iat_jitter_ms != null ? fmtNum(n.iat_jitter_ms, 2) + ' ms' : null, false, 'Jitter')}</div>
+${srtChip(s)}`}</details>`;
+}
+function streamCard(s) {
+  const disabled = s.status === 'disabled';
+  const model = channelModel(s),
+    monitoring = monitoringProblems(s);
+  const tone = model.state === 'down' ? 'failed' : model.state === 'degraded' || monitoring.length ? 'attention' : '';
   const rec = s.recording,
     last = s.last_recording,
     trg = s.trigger;
@@ -689,7 +705,7 @@ function streamCard(s) {
     ? `<div class="stream-thumb no-thumb"><span class="thumb-glyph">Ⅱ</span><span>Monitoring disabled</span></div>`
     : service.eligible
       ? `<div class="stream-thumb live-thumb"><img data-thumb="${esc(s.id)}" alt="Live frame from ${esc(s.name)}"${previewUrl ? ` src="${esc(previewUrl)}" class="ready"` : ''}></div>`
-      : `<div class="stream-thumb no-thumb"><span class="thumb-glyph">TS</span><span>${esc(service.reason || 'Preview available for single-program feeds')}</span></div>`;
+      : `<div class="stream-thumb no-thumb"><span class="thumb-glyph">TS</span><span>${esc(service.reason || 'Preview available for single-program channels')}</span></div>`;
   const recLine = rec
     ? `<div class="rec-line"><span class="rec-dot"></span>REC ${fmtSec(rec.elapsed_s).slice(0, 8)}${rec.duration_s ? ' / ' + fmtSec(rec.duration_s).slice(0, 8) : ' (until stopped)'} · ${fmtBytes(rec.bytes)}${rec.kind === 'trigger' ? ` · triggered by ${esc(rec.trigger_reason)}` : ''}${trg?.rearm ? ` · trigger stays armed (fired ${trg.fired}×, waits ${fmtNum(trg.cooldown_s, 0)} s after each capture)` : ''}${groupNote(rec.group)}
 ${rec.duration_s ? `<progress max="${rec.duration_s}" value="${rec.elapsed_s}"></progress>` : ''}</div>`
@@ -698,17 +714,38 @@ ${rec.duration_s ? `<progress max="${rec.duration_s}" value="${rec.elapsed_s}"><
       : last
         ? `<div class="rec-line muted">Last recording: ${esc(last.name)} · ${fmtBytes(last.bytes)} · ${esc(last.reason)}${last.trigger_reason ? ` · triggered by ${esc(last.trigger_reason)}` : ''}${last.analysis_id ? ` · <a href="#" data-analysis="${last.analysis_id}">analysis #${last.analysis_id}</a>` : ''}</div>`
         : '';
+  const head = `<div class="stream-title"><div><button class="stream-open" data-act="details"><strong>${esc(s.name)}</strong></button></div>${siStatus.badge(model.state)}</div>
+${siStatus.block(model, s, { fmtSince, monitoring })}`;
   if (disabled)
     return `<article class="stream-card disabled" data-id="${esc(s.id)}">
-${thumb}<div class="stream-card-main"><div class="stream-title"><div><button class="stream-open" data-act="details"><strong>${esc(s.name)}</strong><span class="url">${esc(s.url)} · ${esc(s.interface || 'default NIC')}</span></button></div><span class="status">disabled</span></div>
-<p class="muted-text">Monitoring is off: no alarms, metrics or captures for this input. History is kept.</p>
-<div class="card-actions"><button data-act="enable" class="primary">Enable</button><button data-act="edit">Edit</button><button data-act="delete" title="Delete input">×</button></div></div></article>`;
-  return `<article class="stream-card ${bad ? 'failed' : ''} ${attention ? 'attention' : ''}" data-id="${esc(s.id)}">
-${thumb}<div class="stream-card-main"><div class="stream-title"><div><button class="stream-open" data-act="details"><strong>${esc(s.name)}</strong><span class="url">${esc(s.url)} · ${esc(s.interface || 'default NIC')}</span></button></div><span class="status" title="${esc(s.error || '')}">${esc(statusText)}</span></div>
-${s.error && s.status !== 'running' ? `<div class="rec-line"><span class="err">${esc(s.error)}</span></div>` : ''}${problemLines(s)}${activeAlarmChips(s)}
-<div class="metrics">${cell('TS bitrate', fmtRate(m.bitrate_bps || 0))}${cell('Lost pkts/s', fmtNum(m.mlr_pps ?? 0, 1), m.mlr_pps > 0)}${cell(cc.label, cc.value, cc.warn, cc.title)}</div>
-<div class="metrics" style="margin-top:-14px">${ipCell('MDI DF', n.df_ms != null ? fmtNum(n.df_ms, 1) + ' ms' : null, n.df_ms > netLimit('df_ms', s))}${ipCell('PCR jitter', n.pcr_oj_ms != null ? fmtNum(n.pcr_oj_ms, 2) + ' ms' : null, n.pcr_oj_ms > netLimit('pcr_oj_ms', s))}${ipCell('IAT jitter', n.iat_jitter_ms != null ? fmtNum(n.iat_jitter_ms, 2) + ' ms' : null, false)}</div>
-${srtChip(s)}${recLine}<div class="card-actions"><button data-act="details">Details</button><button data-act="graph">Graph</button>${rec ? (rec.group ? `<button data-act="stop-group" class="danger" title="Stop every stream of the group &quot;${esc(rec.group.name || rec.group.id)}&quot;">■ Stop group (${rec.group.size})</button>` : '<button data-act="stop" class="danger">■ Stop recording</button>') : '<button data-act="capture">Capture…</button>'}${trg ? (rec ? `<button data-act="${trg.group ? 'stop-disarm-group' : 'stop-disarm'}" class="danger" title="Stop this recording and disarm the trigger: no further captures">■ Stop &amp; disarm${trg.group ? ' group' : ''}</button>` : trg.group ? `<button data-act="disarm-group" title="Disarm the trigger on every stream of the group">Disarm group (${trg.group.size})</button>` : '<button data-act="disarm">Disarm</button>') : ''}<button data-act="edit">Edit</button><button data-act="disable" title="Stop monitoring this input but keep its settings">Disable</button><button data-act="delete" title="Delete input">×</button></div></div></article>`;
+${thumb}<div class="stream-card-main">${head}
+<p class="muted-text">Monitoring is off: no alarms, metrics or captures for this channel. History is kept.</p>
+${techSection(s)}<div class="card-actions"><button data-act="enable" class="primary">Enable</button><button data-act="edit">Edit</button><button data-act="delete" title="Delete channel" aria-label="Delete channel">×</button></div></div></article>`;
+  return `<article class="stream-card ${tone}" data-id="${esc(s.id)}">
+${thumb}<div class="stream-card-main">${head}
+${techSection(s)}${recLine}<div class="card-actions"><button data-act="details">Details</button><button data-act="graph">Graph</button>${rec ? (rec.group ? `<button data-act="stop-group" class="danger" title="Stop every stream of the group &quot;${esc(rec.group.name || rec.group.id)}&quot;">■ Stop group (${rec.group.size})</button>` : '<button data-act="stop" class="danger">■ Stop recording</button>') : '<button data-act="capture">Capture…</button>'}${trg ? (rec ? `<button data-act="${trg.group ? 'stop-disarm-group' : 'stop-disarm'}" class="danger" title="Stop this recording and disarm the trigger: no further captures">■ Stop &amp; disarm${trg.group ? ' group' : ''}</button>` : trg.group ? `<button data-act="disarm-group" title="Disarm the trigger on every stream of the group">Disarm group (${trg.group.size})</button>` : '<button data-act="disarm">Disarm</button>') : ''}<button data-act="edit">Edit</button><button data-act="disable" title="Stop monitoring this channel but keep its settings">Disable</button><button data-act="delete" title="Delete channel" aria-label="Delete channel">×</button></div></div></article>`;
+}
+// Time of day for today, date and time otherwise, in the zone chosen for the page.
+function fmtSince(t) {
+  const date = new Date(t * 1000);
+  return statusNow() - t > 20 * 3600 ? fmtTime(t) : fmtClock(date);
+}
+// Re-drawing the cards must not move the keyboard focus or close what the person opened.
+function cardFocus() {
+  const e = document.activeElement,
+    card = e?.closest?.('#streams .stream-card');
+  if (!card) return null;
+  const same = (sel) => [...card.querySelectorAll(sel)].indexOf(e);
+  for (const sel of ['button', 'summary', 'a'])
+    if (same(sel) >= 0) return { id: card.dataset.id, sel, index: same(sel), act: e.dataset.act };
+  return null;
+}
+function restoreCardFocus(mark) {
+  if (!mark) return;
+  const card = [...$$('#streams .stream-card')].find((c) => c.dataset.id === mark.id);
+  if (!card) return;
+  const list = [...card.querySelectorAll(mark.sel)];
+  (list.find((e) => mark.act && e.dataset.act === mark.act) || list[mark.index])?.focus({ preventScroll: true });
 }
 const fmtDur = (s) =>
   s >= 120 ? `${+(s / 60).toFixed(1)} min` : `${+(+s).toFixed(1)} s`;
@@ -728,12 +765,10 @@ function triggerText(t) {
   return `${parts.join(' or ')} → ${fmtDur(t.pre_s)} before + ${fmtDur(t.post_s)} after${t.rearm ? ', re-arms' : ''}`;
 }
 function renderStatus() {
-  const running = state.streams.filter(
-    (s) => s.status === 'running' && !hasSignalLoss(s),
-  ).length;
-  const degraded = state.streams.filter(isDegraded).length;
-  const attentionCount = state.streams.filter(isAttention).length;
-  const monitoringOnly = attentionCount - degraded;
+  const models = state.streams.map(channelModel);
+  const counts = siStatus.counts(models);
+  const attentionCount = state.streams.filter((s) => channelRank(s) >= 2).length;
+  const monitoringOnly = attentionCount - counts.bad;
   const recording = state.streams.filter((s) => s.recording).length;
   const armed = state.streams.filter((s) => s.trigger).length;
   const bitrate = state.streams.reduce(
@@ -749,18 +784,28 @@ function renderStatus() {
     0,
   );
   const disabled = state.streams.filter((s) => s.status === 'disabled').length;
-  $('#summary').textContent =
-    `${running} live · ${state.streams.filter((s) => s.thumbnail?.eligible).length} single-program previews`;
-  $('#fleet-running').textContent = `${running} / ${state.streams.length}`;
-  $('#fleet-total').textContent = `${disabled} disabled`;
-  $('#fleet-degraded').textContent = degraded;
-  $('#fleet-degraded-note').textContent = monitoringOnly
-    ? `signal, loss or P1 alarms · ${monitoringOnly} more with monitoring problems`
-    : 'signal, loss or P1 alarms';
+  $('#summary').textContent = !state.streams.length
+    ? 'No channels yet.'
+    : counts.bad
+      ? `${counts.bad} channel${counts.bad > 1 ? 's' : ''} down or degraded now.`
+      : counts.ok
+        ? 'No channel is down or degraded.'
+        : 'No channel is monitored right now.';
+  $('#fleet-running').textContent = `${counts.ok} / ${state.streams.length}`;
+  $('#fleet-total').textContent = `${counts.not_monitored} not monitored (${disabled} switched off)`;
+  $('#fleet-degraded').textContent = counts.bad;
+  $('#fleet-degraded-note').textContent =
+    `${counts.down} down · ${counts.degraded} degraded` +
+    (monitoringOnly ? ` · ${monitoringOnly} more with monitor problems` : '');
+  const badge = $('#alarm-count');
+  badge.textContent = counts.bad;
+  badge.title = 'Channels down or degraded now';
+  badge.classList.toggle('badge-hot', counts.bad > 0);
+  badge.setAttribute('aria-label', `${counts.bad} channels down or degraded now`);
   $('#fleet-recording').textContent = recording;
   $('#fleet-armed').textContent = `${armed} triggers armed`;
   $('#fleet-bitrate').textContent = fmtRate(bitrate);
-  $('#fleet-pids').textContent = `${activePids} active PID/input pairs`;
+  $('#fleet-pids').textContent = `${activePids} active PID/channel pairs`;
   $('#filter-all-count').textContent = state.streams.length;
   $('#filter-attention-count').textContent = attentionCount;
   $('#filter-disabled-count').textContent = disabled;
@@ -776,7 +821,7 @@ function renderStatus() {
       return (
         matches &&
         (state.streamFilter === 'all' ||
-          (state.streamFilter === 'attention' && isAttention(s)) ||
+          (state.streamFilter === 'attention' && channelRank(s) >= 2) ||
           (state.streamFilter === 'disabled' && s.status === 'disabled'))
       );
     })
@@ -785,30 +830,41 @@ function renderStatus() {
         ? a.name.localeCompare(b.name)
         : state.streamSort === 'bitrate'
           ? (b.metrics?.bitrate_bps || 0) - (a.metrics?.bitrate_bps || 0)
-          : attentionRank(b) - attentionRank(a) ||
+          : channelRank(b) - channelRank(a) ||
             a.name.localeCompare(b.name),
     );
+  const focus = cardFocus();
   $('#streams').innerHTML =
     visible.map(streamCard).join('') ||
-    `<div class="fleet-empty"><span>∅</span><strong>${state.streams.length ? 'No feeds match these filters' : 'No inputs configured'}</strong><p>${state.streams.length ? 'Change the search or status filter.' : 'Use + Add input to start monitoring.'}</p></div>`;
+    `<div class="fleet-empty"><span>∅</span><strong>${state.streams.length ? 'No channels match these filters' : 'No channels configured'}</strong><p>${state.streams.length ? 'Change the search or status filter.' : 'Use + Add channel to start monitoring.'}</p></div>`;
   renderGroupStrip();
-  $$('#streams .stream-card').forEach(
-    (card) =>
-      (card.onclick = (event) => {
-        if (!event.target.closest('button, a, input, select'))
-          openStreamDetails(card.dataset.id);
-      }),
-  );
+  $$('#streams .stream-card').forEach((card) => {
+    card.onclick = (event) => {
+      if (!event.target.closest('button, a, input, select, details'))
+        openStreamDetails(card.dataset.id);
+    };
+    const tech = card.querySelector('.ch-tech');
+    if (tech)
+      tech.ontoggle = () => techOpen[tech.open ? 'add' : 'delete'](card.dataset.id);
+  });
   const sel = $('#graph-stream'),
     current = sel.value;
   sel.innerHTML = state.streams
     .map((s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`)
     .join('');
   if (current) sel.value = current;
-  $$('.stream-card button').forEach(
+  $$('.stream-card button[data-act]').forEach(
     (b) =>
       (b.onclick = () =>
         cardAction(b.closest('.stream-card').dataset.id, b.dataset.act)),
+  );
+  $$('.stream-card [data-tech]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        const tech = b.closest('.stream-card').querySelector('.ch-tech');
+        tech.open = true;
+        tech.querySelector('summary').focus();
+      }),
   );
   $$('.stream-card [data-analysis]').forEach(
     (a) =>
@@ -818,6 +874,7 @@ function renderStatus() {
         await loadAnalyses();
       }),
   );
+  restoreCardFocus(focus);
   renderNetTable();
 }
 async function refreshThumbnails() {
@@ -930,10 +987,11 @@ ${[...scte]
   const previewUrl = thumbnailUrls.get(id);
   const image = t.eligible
     ? `<div class="detail-image"><img data-thumb="${esc(id)}" alt="Live preview from ${esc(s.name)}"${previewUrl ? ` src="${esc(previewUrl)}" class="ready"` : ''}></div>`
-    : `<div class="detail-no-image">${esc(t.reason || 'Live preview available for single-program, single-video feeds.')}</div>`;
+    : `<div class="detail-no-image">${esc(t.reason || 'Live preview available for single-program, single-video channels.')}</div>`;
   $('#stream-detail-body').innerHTML =
-    `<div class="detail-head"><div><p class="eyebrow">INPUT DETAIL · ${esc(id)}</p><h2>${esc(s.name)}</h2><p class="url">${esc(s.url)} · ${esc(s.interface || 'default NIC')}</p></div><button id="detail-close" class="icon" aria-label="Close">×</button></div>
-<div class="detail-content">${image}<div class="detail-health"><span class="detail-status ${isDegraded(s) ? 'bad' : isAttention(s) ? 'warn' : s.status === 'disabled' ? 'off' : 'good'}">${esc(hasSignalLoss(s) ? 'signal loss' : s.status)}</span>${s.error ? `<p class="detail-error">${esc(s.error)}</p>` : ''}${fresh ? '' : `<p class="detail-error">Could not refresh this input: showing the state from ${esc(fmtClock(new Date(STATUS.okAt || Date.now())))}.</p>`}
+    `<div class="detail-head"><div><p class="eyebrow">CHANNEL DETAIL · ${esc(id)}</p><h2>${esc(s.name)}</h2><p class="url">${esc(s.url)} · ${esc(s.interface || 'default NIC')}</p></div><button id="detail-close" class="icon" aria-label="Close">×</button></div>
+<div class="detail-content">${image}<div class="detail-health">${siStatus.badge(channelModel(s).state)}${siStatus.block(channelModel(s), s, { fmtSince, monitoring: monitoringProblems(s) })}${fresh ? '' : `<p class="detail-error">Could not refresh this input: showing the state from ${esc(fmtClock(new Date(STATUS.okAt || Date.now())))}.</p>`}
+<details class="ch-tech"><summary>Technical details</summary><p class="muted-text">Receiver: ${esc(hasSignalLoss(s) ? 'signal loss' : s.status)}</p>${s.error ? `<p class="detail-error">${esc(s.error)}</p>` : ''}
 <div class="detail-reasons">${problemLines(s)}</div>
 <div class="kpis">${detailKpis(s)
       .map(
@@ -948,14 +1006,23 @@ ${[...scte]
         .slice(0, 8)
         .map(
           (a) =>
-            `<div><span class="priority p${a.priority}">P${a.priority}</span><span class="mono">${fmtTime(a.ts)}</span><b>${esc(a.code)}${a.pid != null ? ` · PID ${a.pid} (${hex(a.pid)})` : ''}</b><span>${esc(a.message)}</span></div>`,
+            `<div><span class="priority p${a.priority}">P${a.priority}</span><span class="mono">${fmtTime(a.ts)}</span><b>${siStatus.nameHtml(a.code)}${a.pid != null ? ` · PID ${a.pid} (${hex(a.pid)})` : ''}</b><span>${esc(a.message)}</span></div>`,
         )
         .join('') ||
       '<p class="muted-text">No alarms in the last 15 minutes.</p>'
-    }</div>
-<div class="detail-actions"><button data-detail-action="graph">Open graphs</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit input</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `${s.recording?.group ? `<button data-detail-action="stop-group">■ Stop group (${s.recording.group.size})</button><button data-detail-action="stop">Stop only this stream</button>` : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button>`}<button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
+    }</div></details>
+<div class="detail-actions"><button data-detail-action="graph">Open graphs</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit channel</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `${s.recording?.group ? `<button data-detail-action="stop-group">■ Stop group (${s.recording.group.size})</button><button data-detail-action="stop">Stop only this stream</button>` : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button>`}<button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
+  siStatus.loadCatalog();
   $('#stream-detail').showModal();
   $('#detail-close').onclick = () => $('#stream-detail').close();
+  $$('#stream-detail [data-tech]').forEach(
+    (button) =>
+      (button.onclick = () => {
+        const tech = $('#stream-detail .ch-tech');
+        tech.open = true;
+        tech.querySelector('summary').focus();
+      }),
+  );
   $$('#stream-detail [data-detail-action]').forEach(
     (button) =>
       (button.onclick = async () => {
@@ -994,7 +1061,7 @@ function activeAlarmTable(s) {
   return `<div class="detail-alarms">${list
     .map(
       (a) =>
-        `<div><span class="priority p${a.priority}">P${a.priority}</span><span class="mono">since ${esc(fmtTime(a.since))}</span><b>${esc(a.code)}${a.pid != null ? ` · PID ${a.pid} (${hex(a.pid)})` : ''}</b><span>${esc(a.message || '')}${a.reports ? ` · ${a.reports} report(s)` : ''}</span></div>`,
+        `<div><span class="priority p${a.priority}">P${a.priority}</span><span class="mono">since ${esc(fmtTime(a.since))}</span><b>${siStatus.nameHtml(a.code)}${a.pid != null ? ` · PID ${a.pid} (${hex(a.pid)})` : ''}</b><span>${esc(a.message || '')}${a.reports ? ` · ${a.reports} report(s)` : ''}</span></div>`,
     )
     .join('')}</div>`;
 }
@@ -1254,9 +1321,9 @@ function renderNetTable() {
   );
   const value = (k) => (k in m ? m[k] : n[k]);
   $('#net-table').innerHTML = !s
-    ? '<tr><td colspan="5">Select an input.</td></tr>'
+    ? '<tr><td colspan="5">Select a channel.</td></tr>'
     : (link
-        ? `<tr class="net-na"><td colspan="5" class="wrap"><b>${linkName(s)} input.</b> ${esc(LINK_NA_TEXT)}</td></tr>`
+        ? `<tr class="net-na"><td colspan="5" class="wrap"><b>${linkName(s)} channel.</b> ${esc(LINK_NA_TEXT)}</td></tr>`
         : '') +
       Object.entries(limits)
         .map(([k, [limit, name, unit, text]]) => {
@@ -1303,7 +1370,7 @@ async function cardAction(id, act) {
       pre.value = Math.min(30, rolling);
       const mib = (((s?.metrics?.bitrate_bps || 0) / 8) * rolling) / (1 << 20);
       $('#trigger-note').textContent =
-        `This input keeps a rolling buffer of ${rolling} s (input setting "Rolling capture"), so "before" cannot be longer. It is held in server memory${mib ? `: about ${mib.toFixed(0)} MiB at the current bitrate` : ''}. The trigger arms immediately; the SCTE-35 check runs once per second.`;
+        `This channel keeps a rolling buffer of ${rolling} s (channel setting "Rolling capture"), so "before" cannot be longer. It is held in server memory${mib ? `: about ${mib.toFixed(0)} MiB at the current bitrate` : ''}. The trigger arms immediately; the SCTE-35 check runs once per second.`;
       const known = [
         'PACKET_LOSS',
         'CC_ERROR',
@@ -1383,7 +1450,7 @@ async function cardAction(id, act) {
       await loadFiles();
       await loadAnalyses();
     }
-    if (act === 'delete' && confirm('Delete this input?')) {
+    if (act === 'delete' && confirm('Delete this channel?')) {
       await api('/api/streams/' + encodeURIComponent(id), { method: 'DELETE' });
       await refresh();
     }
@@ -1609,7 +1676,7 @@ function typesSummary() {
   const g = [...AF.sel.priorities].sort().map((p) => `P${p}`),
     n = AF.sel.codes.size;
   if (!g.length && !n) return 'All types';
-  if (!g.length && n === 1) return [...AF.sel.codes][0];
+  if (!g.length && n === 1) return siStatus.alarmName([...AF.sel.codes][0]);
   return [
     g.length ? `${g.join(' + ')} (all types)` : '',
     n ? `${n} type${n > 1 ? 's' : ''}` : '',
@@ -1628,7 +1695,7 @@ function renderTypePicker() {
     .map((p) => {
       const items = AF.codes.filter(
         (c) =>
-          c.priority === p && (!term || c.code.toLowerCase().includes(term)),
+          c.priority === p && (!term || `${c.code} ${siStatus.alarmName(c.code)}`.toLowerCase().includes(term)),
       );
       const all = codesOf(p),
         picked = AF.sel.priorities.has(p)
@@ -1640,7 +1707,7 @@ function renderTypePicker() {
         .reduce((s, c) => s + c.count, 0);
       return `<div class="picker-group"><label class="picker-head p${p}"><input type="checkbox" data-group="${p}" ${AF.sel.priorities.has(p) ? 'checked' : ''} ${!AF.sel.priorities.has(p) && picked ? 'data-mixed="1"' : ''}>
 <span class="priority p${p}">P${p}</span> ${esc(PRIORITY_NAMES[p].split(' · ')[1])}<span class="mono count">${total}</span></label>
-${items.map((c) => `<label class="picker-item"><input type="checkbox" data-code="${esc(c.code)}" ${codeSelected(c) ? 'checked' : ''}>${esc(c.code)}<span class="mono count">${c.count}</span></label>`).join('') || '<span class="hint-text picker-item">No alarms of this priority in the range</span>'}</div>`;
+${items.map((c) => `<label class="picker-item"><input type="checkbox" data-code="${esc(c.code)}" ${codeSelected(c) ? 'checked' : ''}><span>${siStatus.nameHtml(c.code)}</span><span class="mono count">${c.count}</span></label>`).join('') || '<span class="hint-text picker-item">No alarms of this priority in the range</span>'}</div>`;
     })
     .join('');
   $('#af-types-list').innerHTML =
@@ -1664,12 +1731,12 @@ function typesChanged() {
 function renderChips() {
   const chips = selectedInputs().map((id) => [
     'i:' + id,
-    `Input: ${inputLabel(id)}`,
+    `Channel: ${inputLabel(id)}`,
   ]);
   [...AF.sel.priorities]
     .sort()
     .forEach((p) => chips.push(['p' + p, `All P${p} types`]));
-  [...AF.sel.codes].sort().forEach((c) => chips.push(['c:' + c, c]));
+  [...AF.sel.codes].sort().forEach((c) => chips.push(['c:' + c, siStatus.alarmName(c)]));
   if (AF.pid !== '') chips.push(['pid', `PID ${AF.pid} (${hex(+AF.pid)})`]);
   $('#af-chips').innerHTML =
     chips
@@ -1744,10 +1811,10 @@ function renderInputPicker() {
   const term = $('#af-inputs-search').value.trim().toLowerCase(),
     ids = selectedInputs();
   $('#af-inputs-summary').textContent = !ids.length
-    ? 'All inputs'
+    ? 'All channels'
     : ids.length === 1
       ? inputName(ids[0])
-      : `${ids.length} inputs`;
+      : `${ids.length} channels`;
   $('#af-inputs-btn').classList.toggle('active', ids.length > 0);
   $('#af-inputs-list').innerHTML =
     inputOrder()
@@ -1761,7 +1828,7 @@ function renderInputPicker() {
         (id) =>
           `<label class="picker-item"><input type="checkbox" data-input="${esc(id)}" ${AF.inputs.has(id) ? 'checked' : ''}>${inputCell(id, inputLabel(id))}<span class="mono count">${AF.inputCounts.get(id) || 0}</span></label>`,
       )
-      .join('') || '<p class="hint-text">No input matches.</p>';
+      .join('') || '<p class="hint-text">No channel matches.</p>';
   $$('#af-inputs-list [data-input]').forEach(
     (cb) =>
       (cb.onchange = () => {
@@ -1813,8 +1880,6 @@ async function loadFacets() {
     /* keep all-time */
   }
   const f = await api('/api/alarms/facets' + (since ? `?since=${since}` : ''));
-  $('#alarm-count').textContent = f.p1_last_hour;
-  $('#alarm-count').title = 'P1 alarms in the last hour';
   AF.inputCounts = new Map(f.streams.map((s) => [s.stream_id, s.count]));
   // Keep selected types in the list even when they have no alarms in this range.
   const counts = new Map(f.codes.map((c) => [c.code, c]));
@@ -1859,6 +1924,20 @@ async function loadAlarms() {
   try {
     await loadFacets();
     q = alarmQuery();
+    siEpisodes.load({
+      box: $('#alarm-episodes'),
+      api,
+      query: q,
+      inputName,
+      fmtTime,
+      openDetails: (id) => openStreamDetails(id),
+      changeLimit: (id) => {
+        const s = state.streams.find((x) => x.id === id);
+        if (s) openStreamDialog(s).catch((e) => toast(e.message));
+        else toast('This channel is no longer configured');
+      },
+      unavailable: () => ($('#alarm-records').open = true),
+    });
     // The Timeline loads on its own: a slow table never holds the graph back.
     const [summary, list, timeline] = await Promise.all([
       api('/api/alarms/summary?' + q),
@@ -1877,7 +1956,7 @@ async function loadAlarms() {
         .map(
           (
             r,
-          ) => `<tr class="clickable" title="Show only these alarms" data-rstream="${esc(r.stream_id)}" data-rcode="${esc(r.code)}" data-rpid="${r.pid ?? ''}"><td><span class="priority p${r.priority}">P${r.priority}</span></td><td>${inputCell(r.stream_id)}</td><td><b>${esc(r.code)}</b></td><td>${pidCell(r.pid)}</td>
+          ) => `<tr class="clickable" title="Show only these alarms" data-rstream="${esc(r.stream_id)}" data-rcode="${esc(r.code)}" data-rpid="${r.pid ?? ''}"><td><span class="priority p${r.priority}">P${r.priority}</span></td><td>${inputCell(r.stream_id)}</td><td>${siStatus.nameHtml(r.code)}</td><td>${pidCell(r.pid)}</td>
 <td class="num"><b>${r.count}</b></td><td class="num">${fmtNum(r.count / hours, 1)}</td><td class="mono">${fmtTime(r.first_ts)}</td><td class="mono">${fmtTime(r.last_ts)}</td><td class="wrap">${esc(r.last_message)}</td></tr>`,
         )
         .join('') +
@@ -1905,7 +1984,7 @@ function renderAlarms() {
     state.alarms
       .map(
         (x) =>
-          `<tr><td class="mono">${fmtTime(x.ts)}</td><td><span class="priority p${x.priority}">P${x.priority}</span></td><td>${inputCell(x.stream_id)}</td><td>${esc(x.code)}</td><td>${pidCell(x.pid)}</td><td class="detail">${esc(x.message)}</td></tr>`,
+          `<tr><td class="mono">${fmtTime(x.ts)}</td><td><span class="priority p${x.priority}">P${x.priority}</span></td><td>${inputCell(x.stream_id)}</td><td>${siStatus.nameHtml(x.code)}</td><td>${pidCell(x.pid)}</td><td class="detail">${esc(x.message)}</td></tr>`,
       )
       .join('') || '<tr><td colspan="6">No alarms.</td></tr>';
 }
@@ -1940,7 +2019,7 @@ function renderCompare() {
         common = [...codes].sort((a, b) => b[1] - a[1])[0],
         first = rows.length ? Math.min(...rows.map((r) => r.first_ts)) : null,
         last = rows.length ? Math.max(...rows.map((r) => r.last_ts)) : null;
-      return `<tr><td>${inputCell(id, inputLabel(id))}</td>${[1, 2, 3].map((p) => `<td class="num">${by[p] ? `<span class="priority p${p}">${by[p]}</span>` : '0'}</td>`).join('')}<td class="num"><b>${total}</b></td><td class="num">${fmtNum(total / hours, 1)}</td><td>${common ? `${esc(common[0])} ×${common[1]}` : '—'}</td><td class="num">${shared.get(id) || 0}</td><td class="mono">${first ? fmtTime(first) : '—'}</td><td class="mono">${last ? fmtTime(last) : '—'}</td></tr>`;
+      return `<tr><td>${inputCell(id, inputLabel(id))}</td>${[1, 2, 3].map((p) => `<td class="num">${by[p] ? `<span class="priority p${p}">${by[p]}</span>` : '0'}</td>`).join('')}<td class="num"><b>${total}</b></td><td class="num">${fmtNum(total / hours, 1)}</td><td>${common ? `${siStatus.nameHtml(common[0])} ×${common[1]}` : '—'}</td><td class="num">${shared.get(id) || 0}</td><td class="mono">${first ? fmtTime(first) : '—'}</td><td class="mono">${last ? fmtTime(last) : '—'}</td></tr>`;
     })
     .join('');
 }
@@ -2489,7 +2568,7 @@ async function openDatabaseDialog(scope = 'analysis', streamId = '') {
     if (state.report?.status !== 'running' && state.report?.id)
       $('#database-record').value = String(state.report.id);
     $('#database-stream').innerHTML =
-      '<option value="">Choose an input</option>' +
+      '<option value="">Choose a channel</option>' +
       state.streams
         .map(
           (s) =>
@@ -4461,6 +4540,8 @@ function renderAudio(result) {
       kpi = (k, v, bad) =>
         `<div class="kpi"><span>${k}</span><strong style="${bad ? 'color:var(--red)' : ''}">${esc(v)}</strong></div>`;
     const issues = [];
+    const silent = s.channel_levels.length > 0 && s.channel_levels.every((c) => c.dead);
+    if (silent) issues.push('No sound: every channel of this audio track is silent for the whole file.');
     s.channel_levels.forEach((c) => {
       if (c.dead)
         issues.push(
@@ -4491,14 +4572,14 @@ function renderAudio(result) {
 <div class="kpis" style="padding:10px 12px">${[
       kpi(
         'Integrated loudness',
-        L.integrated_lufs != null
+        silent ? 'no sound' : L.integrated_lufs != null
           ? fmtNum(L.integrated_lufs, 1) + ' LUFS'
           : '—',
       ),
       kpi('Loudness range', fmtNum(L.range_lu, 1) + ' LU'),
       kpi(
         'True peak',
-        fmtNum(L.true_peak_dbtp, 1) + ' dBTP',
+        silent || L.true_peak_dbtp <= -119.9 ? 'no sound' : fmtNum(L.true_peak_dbtp, 1) + ' dBTP',
         L.true_peak_dbtp > -1,
       ),
       kpi('Momentary max', fmtNum(L.momentary_max_lufs, 1) + ' LUFS'),
@@ -6578,11 +6659,11 @@ async function openStreamDialog(s) {
       )
       .join('');
   form.dataset.mode = s ? 'edit' : 'add';
-  $('#stream-title').textContent = s ? `Edit input · ${s.name}` : 'Add input';
-  $('#stream-submit').textContent = s ? 'Save changes' : 'Add input';
+  $('#stream-title').textContent = s ? `Edit channel · ${s.name}` : 'Add channel';
+  $('#stream-submit').textContent = s ? 'Save changes' : 'Add channel';
   form.elements.id.readOnly = !!s;
   $('#stream-note').textContent = s
-    ? 'Saving restarts monitoring of this input: live counters, the rolling buffer and the 1-hour bitrate graph start again. Stored alarms and history are kept.'
+    ? 'Saving restarts monitoring of this channel: live counters, the rolling buffer and the 1-hour bitrate graph start again. Stored alarms and history are kept.'
     : '';
   if (s) {
     if (
@@ -6809,7 +6890,7 @@ function pickerKey(key, st) {
 }
 const capOptionName = (o) => `${o.name}, ${o.url}${o.bitrate ? ', ' + fmtRate(o.bitrate) : ''}, ${o.state}${o.reason && o.reason !== o.state ? ': ' + o.reason : ''}${o.notes.length ? '. ' + o.notes.join('; ') : ''}`;
 function pickerHtml(options, active, listId) {
-  if (!options.length) return '<li class="cs-empty" role="presentation">No input matches.</li>';
+  if (!options.length) return '<li class="cs-empty" role="presentation">No channel matches.</li>';
   return options
     .map(
       (o, i) =>
@@ -7374,7 +7455,7 @@ function staleText(nowMs = Date.now()) {
   if (nowMs - since <= STALE_AFTER_MS) return '';
   const reason = STATUS.error ? ` Last error: ${STATUS.error}.` : '';
   return STATUS.okAt
-    ? `Live data is stale: the last update was at ${fmtClock(new Date(STATUS.okAt))} (${fmtAgo((nowMs - STATUS.okAt) / 1000)} ago). Input states below are from that time.${reason} Retrying every 5 s.`
+    ? `Live data is stale: the last update was at ${fmtClock(new Date(STATUS.okAt))} (${fmtAgo((nowMs - STATUS.okAt) / 1000)} ago). Channel states below are from that time.${reason} Retrying every 5 s.`
     : `No live data yet: the server has not answered for ${fmtAgo((nowMs - since) / 1000)}.${reason} Retrying every 5 s.`;
 }
 function renderStale() {
@@ -7436,6 +7517,7 @@ Insp.setMode('split');
 setupTimelines();
 renderZoneLabels();
 refresh();
+siStatus.loadCatalog().then((catalog) => catalog && state.streams.length && renderStatus());
 loadFiles();
 loadServerZone();
 
@@ -7848,7 +7930,7 @@ async function loadHealth() {
       ) +
       stat('Minimum disk free', fmtBytes(minDisk), 'configured storage paths') +
       stat(
-        'Inputs live',
+        'Channels live',
         `${h.inputs.live} / ${h.inputs.enabled}`,
         `${h.inputs.configured} configured · ${fmtRate(h.inputs.bitrate_bps)}`,
       );
@@ -8084,7 +8166,7 @@ function renderNotifications() {
 <footer><span class="spacer"></span><button type="button" data-rule-edit="${r.id}">Edit</button><button type="button" data-rule-copy="${r.id}">Duplicate</button><button type="button" class="danger-text" data-rule-del="${r.id}">Delete</button></footer></article>`;
       })
       .join('') ||
-    `<div class="nt-empty">No rules yet. A good start: <b>all inputs · P1 alarms · input down/restored · server health · repeats once per 15 min</b>.</div>`;
+    `<div class="nt-empty">No rules yet. A good start: <b>all channels · P1 alarms · channel down/restored · server health · repeats once per 15 min</b>.</div>`;
   if (!NT.generalDirty) {
     const form = $('#nt-general');
     for (const key of ['instance_name', 'public_url', 'input_down_after_s', 'group_window_s', 'max_per_minute', 'heartbeat_url', 'heartbeat_interval_s'])
@@ -8599,7 +8681,7 @@ $('#nt-rule-form').onsubmit = async (ev) => {
     status = $('#nt-rule-status');
   if (f.input_scope.value === 'some' && !rule.inputs.length) {
     status.className = 'nt-bad';
-    status.textContent = '✕ Select at least one input, or choose All inputs.';
+    status.textContent = '✕ Select at least one channel, or choose All channels.';
     return;
   }
   const next = ntClone(),
@@ -11202,9 +11284,9 @@ window.addEventListener('resize', drawPqChart);
 async function loadAdminInputs() {
   try {
     const n = (await api('/api/status')).streams.length;
-    $('#admin-input-count').textContent = `${n} input${n === 1 ? '' : 's'} configured.`;
+    $('#admin-input-count').textContent = `${n} channel${n === 1 ? '' : 's'} configured.`;
   } catch (error) {
-    $('#admin-input-count').textContent = 'Input count unavailable: ' + error.message;
+    $('#admin-input-count').textContent = 'Channel count unavailable: ' + error.message;
   }
 }
 async function loadAdminServer() {

@@ -1,1 +1,104 @@
-// Help texts, "?" and "How to read this page" (2.2.0): filled by the page package.
+// Help inside the page (2.2.0): "?" beside technical words, the alarm explanation window and "How to read this page".
+// Words and alarm texts come from alarm-catalog.json (through ui/status.js).
+(function (root) {
+  'use strict';
+  const PAGES = {
+    overview: [
+      'Each box is one channel. The label says OK, Degraded (worse than normal), Down (viewers cannot watch) or Not monitored (nobody is checking).',
+      'Read the sentence under the name. It says what is wrong and since when, then what viewers notice, what to do first and whom to tell.',
+      'Numbers for engineers are under "Technical details". "+3 technical" means timing or table alarms that do not change the status.',
+      'OK means the stream is delivered correctly. Black, frozen or silent content is not checked.',
+    ],
+    alarms: [
+      'Each line is one problem of one channel, from its start to its end, however many records were stored for it.',
+      '"Viewer impact" problems can be seen or heard. "Technical" ones usually cannot and are hidden until you ask for them. "Monitor" means StreamInsight itself has a problem.',
+      'A problem that has lasted more than a day can be accepted: it is hidden in this browser only. Nothing is deleted.',
+    ],
+    scte35: [
+      'SCTE-35 markers say where an advertisement break starts and ends. This page lists the markers that arrived; it does not warn when they are missing.',
+    ],
+    analysis: ['Checks a recorded file and lists what it contains and what is wrong. Start with the findings at the top of a report.'],
+    inspector: ['Shows a recorded file picture by picture. It is meant for engineers.'],
+    quality: ['Compares a processed video file with its original and scores how close they are. It does not measure live channels.'],
+    health: ['Shows whether the computer that runs StreamInsight is coping. A problem here is a problem of the monitor, not of a channel.'],
+    reports: ['Shows how long each channel worked in a period and lists the interruptions. Figures without data are not counted as good.'],
+    notifications: ['Choose where messages go (destinations) and what is sent (rules). Without a rule nobody is told about a fault.'],
+    admin: ['Settings for this browser and for the server. Changes marked "Server-wide" affect everyone.'],
+  };
+  const PAGE_WORDS = {
+    overview: ['Transport stream', 'Packet loss', 'Bitrate', 'PID'],
+    alarms: ['P1', 'PID', 'TR 101 290'],
+    scte35: ['SCTE-35'],
+    analysis: ['Transport stream', 'PID', 'PCR', 'PTS'],
+    quality: ['VMAF'],
+  };
+  const st = () => root.siStatus;
+  const esc = (v) => st().esc(v);
+  const q = (term) =>
+    `<button type="button" class="word-help" data-word="${esc(term)}" title="What is ${esc(term)}?" aria-label="What is ${esc(term)}?">?</button>`;
+
+  function show(title, html) {
+    const doc = root.document,
+      dialog = doc.getElementById('help-dialog');
+    if (!dialog) return;
+    doc.getElementById('help-title').textContent = title;
+    doc.getElementById('help-body').innerHTML = html;
+    if (!dialog.open) dialog.showModal();
+  }
+  function openWord(term) {
+    st().loadCatalog().then(() => show(term, `<p>${esc(st().word(term) || 'No explanation is available yet.')}</p>`));
+  }
+  // The full explanation of one alarm.
+  function explanation(code, variant) {
+    const e = st().entry(code, variant);
+    if (!e) return '<p>No explanation is available for this alarm yet. Give the code and the message to an engineer.</p>';
+    const rows = [
+      ['What it is', e.plain],
+      ['Viewers notice', e.viewers],
+      ['Likely cause', String(e.cause || '').replace(/^Likely:\s*(\w?)/i, (_, c) => c.toUpperCase())],
+      ['First step', e.first_step],
+      ['Tell', st().role(e.tell)],
+    ];
+    return `${st().draft() ? '<p class="draft-tag">Draft text: an engineer has not yet approved it.</p>' : ''}<dl class="ch-advice">${rows
+      .filter(([, value]) => value)
+      .map(([k, value]) => `<dt>${k}</dt><dd>${esc(value)}</dd>`)
+      .join('')}</dl><p class="code">Code ${esc(code)}${e.standard ? ' · ' + esc(e.standard) : ''}</p>`;
+  }
+  function explain(code, variant) {
+    st().loadCatalog().then(() => show(st().alarmName(code, variant), explanation(code, variant)));
+  }
+  function pageHtml(view) {
+    const key = view.startsWith('admin') ? 'admin' : view,
+      text = PAGES[key];
+    if (!text) return '';
+    const words = (PAGE_WORDS[key] || []).map((w) => `<span class="help-word">${esc(w)} ${q(w)}</span>`).join('');
+    return `<ul>${text.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>${words ? `<p class="help-words"><b>Words:</b> ${words}</p>` : ''}`;
+  }
+  // One box above the current page; it closes when the page changes.
+  function page(view) {
+    const box = root.document.getElementById('page-help');
+    if (!box) return;
+    const html = pageHtml(view);
+    box.classList.toggle('hidden', !html);
+    if (box.dataset.view === view) return;
+    box.dataset.view = view;
+    box.open = false;
+    root.document.getElementById('page-help-body').innerHTML = html;
+  }
+  function init() {
+    const doc = root.document;
+    doc.addEventListener('click', (ev) => {
+      const t = ev.target.closest?.('[data-word], [data-explain]');
+      if (!t) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (t.dataset.word) openWord(t.dataset.word);
+      else explain(t.dataset.explain, t.dataset.variant);
+    }, true);
+    const close = doc.getElementById('help-close');
+    if (close) close.onclick = () => doc.getElementById('help-dialog').close();
+    page('overview');
+  }
+  root.siHelp = { PAGES, q, explain, explanation, openWord, page, pageHtml };
+  if (root.document) init();
+})(typeof window === 'undefined' ? globalThis : window);
