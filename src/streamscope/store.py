@@ -610,6 +610,9 @@ class Store:
                 (*values, limit),
             ).fetchall()
         result = [dict(row) for row in rows]
+        if table == "metrics":  # ses_flags is input for reports only; this response keeps the 2.1.0 columns
+            for item in result:
+                item.pop("ses_flags", None)
         if table == "scte35":
             for item in result:
                 item["data"] = json.loads(item["data"])

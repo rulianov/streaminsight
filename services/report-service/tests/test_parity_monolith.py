@@ -299,7 +299,10 @@ class GoldenParity(unittest.TestCase):
         s = mono["summary"]
         self.assertEqual(s["inputs"], 4)
         self.assertGreater(s["outages"], 4)
-        self.assertGreaterEqual(s["incidents"], 1)                     # the common-cause outage of the two UDP inputs
+        # The common-cause outage of the two UDP inputs (about 30 min). The maintenance windows are relative to the clock, so at
+        # some times of day they cover it; it is then planned work and rightly no incident.
+        if not any(o["input"] == "hbo" and o["duration_s"] > 1000 and o["planned"] == "yes" for o in mono["outages"]):
+            self.assertGreaterEqual(s["incidents"], 1)
         self.assertGreater(s["unknown_raw_s"], 0)                      # the monitor gap
         self.assertTrue(any(o["reason"] == "SRT/RIST reconnecting" for o in mono["outages"]))
         self.assertTrue(mono["alarms"]["total"] > 0 and mono["scte35"]["total"] > 0 and mono["transport"])
