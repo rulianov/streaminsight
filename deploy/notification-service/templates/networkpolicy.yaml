@@ -20,6 +20,10 @@ spec:
       ports:
         - { protocol: TCP, port: 4222 }
         - { protocol: TCP, port: 5432 }
+    - to:                                    # report-service (2.3.0: the maintenance calendar), same namespace
+        - podSelector: { matchLabels: { app.kubernetes.io/name: report-service } }
+      ports:
+        - { protocol: TCP, port: 8080 }
     {{- with .Values.networkPolicy.apiServerCidrs }}
     - to:                                    # kube-apiserver (Leases, LiveSources, the webhook Secret)
         {{- range . }}

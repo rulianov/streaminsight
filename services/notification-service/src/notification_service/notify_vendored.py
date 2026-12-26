@@ -356,6 +356,16 @@ def _input_step(state: dict[str, Any], stream: dict[str, Any], now: float, ref: 
     return True, _reason(stream, now), {**_advice(code), "cause_code": code}
 
 
+def _hush(windows: dict[tuple[str, ...], dict[str, Any]], active: set[tuple[str, ...]], state: dict[str, Any] | None, sid: str) -> None:
+    """A muted or planned channel: forget what was reported about it, its repeat windows included, so that a fault which is
+    still there when the silence ends is announced once."""
+    for full in [full for full in windows if full[1:3] in (("input", sid), ("alarm", sid))]:
+        windows.pop(full)
+    active.difference_update({key for key in active if key[1:] == ("input", sid)})
+    if state:
+        state["down"] = False
+
+
 def render(channel: dict[str, Any], items: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Platform payload for one notification or a grouped burst."""
     if channel["type"] == "email":

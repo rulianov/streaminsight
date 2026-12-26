@@ -136,7 +136,7 @@ class MainRelease(unittest.TestCase):
         self.assertNotIn("HTTPRoute/notification-service", self.k)
         r = kinds(template("--set", "route.enabled=true"))["HTTPRoute/notification-service"]
         paths = [m["path"]["value"] for rule in r["spec"]["rules"] for m in rule["matches"]]
-        self.assertEqual(paths, ["/api/notifications", "/v1/notifications"])
+        self.assertEqual(paths, ["/api/notifications", "/v1/notifications", "/api/mutes"])
         self.assertEqual(r["spec"]["rules"][0]["backendRefs"][0]["name"], "notification-service")
 
     def test_required_values_and_option_toggles(self):

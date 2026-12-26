@@ -5,6 +5,8 @@ import threading
 import time
 from typing import Any
 
+from streamscope.reporting.maintenance import Feed
+
 from . import httpc
 from .alarms import AlarmSource
 from .api import Context, serve_http
@@ -61,8 +63,10 @@ def serve(cfg: Config, store: PgStore, kube: Any) -> int:
                             detail_bucket=cfg.kv_source_detail)
         watcher.start()
     runtime = Runtime(cfg, store, kube, metrics, nodes, feed, kcache, publisher, tz, pvc)
+    maintenance = Feed(cfg.reports_url)
+    maintenance.start()
     ctx = Context(cfg, store, runtime, metrics, nodes, feed, kcache, AlarmSource(cfg.alarm_url), Cleaner(cfg, store), tz, pvc, ProcessInfo(),
-                  AnalysisStats(cfg.analysis_url))
+                  AnalysisStats(cfg.analysis_url), planned=maintenance.planned)
     httpd = serve_http(cfg.http_port, ctx)
     threading.Thread(target=httpd.serve_forever, name="http", daemon=True).start()
     stop = threading.Event()

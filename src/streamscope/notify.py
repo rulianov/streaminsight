@@ -32,6 +32,7 @@ from typing import Any, Callable
 from urllib.parse import quote, urlencode, urlparse
 
 from . import alarm_catalog, channel_status
+from .mutes import FileMutes
 
 # code -> (priority, short human label); mirrors the codes monitor.StreamWorker stores: TR 101 290 codes are upper-cased there
 # (CC_ERROR, PAT_ERROR, ...), so the catalogue and saved rules use that form too (cycle 23 A6).
@@ -360,6 +361,16 @@ def _input_step(state: dict[str, Any], stream: dict[str, Any], now: float, ref: 
     code = {"failed": "INPUT_FAILED", "reconnecting": "INPUT_RECONNECT", "restarting": "RECEIVER_RESTART",
             "unresponsive": "RECEIVER_RESTART"}.get(status, "NO_SIGNAL")
     return True, _reason(stream, now), {**_advice(code), "cause_code": code}
+
+
+def _hush(windows: dict[tuple[str, ...], dict[str, Any]], active: set[tuple[str, ...]], state: dict[str, Any] | None, sid: str) -> None:
+    """A muted or planned channel: forget what was reported about it, its repeat windows included, so that a fault which is
+    still there when the silence ends is announced once."""
+    for full in [full for full in windows if full[1:3] in (("input", sid), ("alarm", sid))]:
+        windows.pop(full)
+    active.difference_update({key for key in active if key[1:] == ("input", sid)})
+    if state:
+        state["down"] = False
 
 
 # ------------------------------------------------------------------ rendering
@@ -1429,6 +1440,8 @@ class Notifier:
         self.last_heartbeat = 0.0
         self.shutting_down = False
         self.stop_event = threading.Event()
+        self.mutes = FileMutes(self.path.with_name("mutes.json"))
+        self.planned: Callable[[str, float], dict[str, Any] | None] = lambda sid, now: None  # ReportService: maintenance
         self.senders: dict[str, queue.Queue[Any]] = {}
         self.sender_threads: list[threading.Thread] = []
         self.thread = threading.Thread(target=self._run, name="notifier", daemon=True)
@@ -1550,6 +1563,10 @@ class Notifier:
             self.last_heartbeat = now
             self._submit_send("heartbeat", lambda: self._beat(cfg["heartbeat_url"]))
 
+    def silent(self, sid: str, now: float) -> bool:
+        """No message about this channel: muted, or inside a maintenance window."""
+        return self.mutes.muted(sid, now) or self.planned(sid, now) is not None
+
     def _rules(self, cfg: dict[str, Any]) -> list[dict[str, Any]]:
         return [r for r in cfg["rules"] if r["enabled"]]
 
@@ -1581,6 +1598,8 @@ class Notifier:
 
     def _alarm(self, cfg: dict[str, Any], record: dict[str, Any], now: float) -> None:
         sid, code, priority = record["stream_id"], record["code"], int(record["priority"])
+        if self.silent(sid, now):
+            return
         pid = record.get("pid")
         match = str(code).upper()  # case-insensitive: codes are stored upper case, older senders used "CC_error"
         meta = [f"P{priority} · {code}"]
@@ -1657,7 +1676,10 @@ class Notifier:
                 continue
             seen.add(sid)
             state = self.inputs.setdefault(sid, {"down": False, "bad_since": None, "good_since": now})
-            step = _input_step(state, stream, now, now, cfg["input_down_after_s"], now - self.started >= STARTUP_GRACE_S)
+            silent = self.silent(sid, now)
+            if silent:
+                _hush(self.windows, self.active, state, sid)
+            step = _input_step(state, stream, now, now, cfg["input_down_after_s"], not silent and now - self.started >= STARTUP_GRACE_S)
             if step:
                 self._input_event(cfg, sid, step[0], step[1], now, step[2])
         for sid in set(self.inputs) - seen:
@@ -1700,7 +1722,8 @@ class Notifier:
             if now < window["until"]:
                 continue
             rule = rules.get(full[0])
-            if not rule or not window["count"]:
+            muted = full[1] in ("input", "alarm") and self.silent(full[2], now)
+            if muted or not rule or not window["count"]:
                 self.windows.pop(full)
                 continue
             if rule["repeat_digest"]:

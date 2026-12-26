@@ -49,10 +49,12 @@ class Manager:
 class Context:
     def __init__(self, cfg: Config, store: PgStore, runtime: Any, metrics: Metrics, nodes: NodeCache, feed: SourceFeed, kcache: KubeCache,
                  alarm_source: A.AlarmSource, cleaner: Cleaner, tz: TimezoneProvider, pvc: Any, procinfo: Any,
-                 analyses_running: Callable[[], int], clock: Callable[[], float] = time.time, ready: Callable[[], list[str]] | None = None) -> None:
+                 analyses_running: Callable[[], int], clock: Callable[[], float] = time.time, ready: Callable[[], list[str]] | None = None,
+                 planned: Callable[[str, float], dict[str, Any] | None] = lambda sid, now: None) -> None:
         self.cfg, self.store, self.runtime, self.metrics, self.nodes, self.feed, self.kcache = cfg, store, runtime, metrics, nodes, feed, kcache
         self.alarms, self.cleaner, self.tz, self.pvc, self.procinfo, self.analyses_running, self.clock = alarm_source, cleaner, tz, pvc, procinfo, analyses_running, clock
         self.ready = ready or self._ready
+        self.planned = planned                                         # 2.3.0: maintenance windows (a label on `channel`)
         self.started = clock()
         from .cachemgmt import CacheOrchestrator                       # cycle 24: /api/cache* over the cache owners
         self.cache = CacheOrchestrator(list(cfg.cache_owners), store, cfg.cache_timeout_s, cfg.cache_clean_timeout_s) \
@@ -133,7 +135,7 @@ class Context:
         streams = []
         for row in rows:
             item = dict(row["public"])
-            item["channel"] = channel(row["kind"], item, now)
+            item["channel"] = channel(row["kind"], item, now, self.planned(item["id"], now))
             item["telemetry_drops_recent"] = self.telemetry.recent(item["id"], now)
             item["telemetry_drops_last_at"] = self.telemetry.last_at(item["id"])
             window = self.feed.errors.window(row["name"], now) if item.get("status") != "disabled" else None
@@ -415,7 +417,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 return
             now = ctx.clock()
             items = [{**row["full"], "phase": row["phase"], "reason": row["reason"], "cr_name": row["name"], "engine": row["engine"], "record": row["record"],
-                      "kind": row["kind"], "channel": channel(row["kind"], row["full"], now)} for row in ctx.rows()]
+                      "kind": row["kind"], "channel": channel(row["kind"], row["full"], now, ctx.planned(row["id"], now))} for row in ctx.rows()]
             body: dict[str, Any] = {"items": items, "retention_days": ctx.cfg.retention_days}
             if shadow:
                 body["shadow"] = [e for e in ctx.feed.state.values() if e.get("shadow")]

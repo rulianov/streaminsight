@@ -5,14 +5,17 @@ import threading
 import time
 from typing import Any
 
+from streamscope.reporting.maintenance import Feed
+
 from .api import Context, serve_http
 from .config import Config
 from .feeds import Feeds
+from .kube import KubeError
 from .log import log
 from .metrics import Metrics
 from .nats_source import NatsSource
 from .runtime import Runtime
-from .service import SettingsService
+from .service import DependencyError, SettingsService
 from .shutdown import Shutdown
 from .store import PgStore
 
@@ -24,9 +27,19 @@ def serve(cfg: Config, store: PgStore, kube: Any, webhooks: Any) -> int:
     if cfg.nats_url:
         sources = {"alarm": NatsSource(cfg.nats_url, cfg.stream, cfg.alarm_subject, "notification-service-alarm"),
                    "health": NatsSource(cfg.nats_url, cfg.stream, cfg.health_subject, "notification-service-health")}
-    runtime = Runtime(cfg, store, kube, metrics, feeds, sources, webhooks)
+    maintenance = Feed(cfg.reports_url)                            # every replica keeps a copy: a take-over starts with it
+    maintenance.start()
+    runtime = Runtime(cfg, store, kube, metrics, feeds, sources, webhooks, planned=maintenance.planned)
+
+    def known(stream_id: str) -> bool:
+        try:
+            crs = kube.list_livesources(cfg.ingest_namespace)
+        except KubeError:
+            raise DependencyError("the list of inputs is unavailable") from None
+        return any((cr.get("spec") or {}).get("sourceId") == stream_id for cr in crs)
+
     svc = SettingsService(cfg, store, webhooks)
-    httpd = serve_http(cfg.http_port, Context(svc, store, metrics, runtime.problems))
+    httpd = serve_http(cfg.http_port, Context(svc, store, metrics, runtime.problems, known=known))
     threading.Thread(target=httpd.serve_forever, name="http", daemon=True).start()
     stop = threading.Event()
     shutdown = Shutdown(stop, runtime.drain)

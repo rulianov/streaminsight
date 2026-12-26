@@ -63,6 +63,7 @@ class Config:
     batch_max: int
     cr_poll_s: float
     drain_s: float
+    reports_url: str                                       # report-service: the maintenance calendar ("" = none)
     version: str
     pod_name: str
 
@@ -135,6 +136,7 @@ class Config:
             batch_max=int(e.get("NT_BATCH_MAX", "500")),
             cr_poll_s=float(e.get("NT_CR_POLL_S", "5")),
             drain_s=float(e.get("NT_DRAIN_S", "10")),
+            reports_url=e.get("NT_REPORTS_URL", "http://report-service.streaminsight-staging.svc"),
             version=e.get("NT_VERSION") or _version(),
             pod_name=pod,
         )

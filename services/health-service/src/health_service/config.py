@@ -121,6 +121,7 @@ class Config:
     storage_max_entries: int = 2_000_000
     storage_postgres: bool = True
     storage_jetstream: bool = True
+    reports_url: str = "http://report-service.streaminsight-staging.svc"     # 2.3.0: the maintenance calendar ("" = none)
     cache_owners: tuple[dict[str, Any], ...] = ()     # cycle 24: media-cache owners (HS_CACHE_OWNERS), Admin > Maintenance
     cache_timeout_s: float = 30.0
     cache_clean_timeout_s: float = 600.0
@@ -183,6 +184,7 @@ class Config:
             notification_url=e.get("HS_NOTIFICATION_URL", "http://notification-service.streaminsight-staging.svc"),
             alarm_url=e.get("HS_ALARM_URL", "http://alarm-service-api.streaminsight-staging.svc"),
             analysis_url=e.get("HS_ANALYSIS_URL", "http://ts-analysis-api.streaminsight-ingest.svc"),
+            reports_url=e.get("HS_REPORTS_URL", "http://report-service.streaminsight-staging.svc"),
             registry_url=e.get("HS_REGISTRY_URL", "http://source-registry-api.streaminsight-staging.svc"),
             owners=tuple(owners),
             disks=tuple(disks),

@@ -55,6 +55,7 @@ config:
   retry: parity                              # Q1: parity (3 attempts, then a visible dead letter) | extended (2,4,8.. s up to 300 s, at most 1 h)
   heartbeatRequiresHealthy: true             # Q3 (proposal): ping only while NATS and the feeds are healthy; false = legacy behaviour (ping while alive)
   drainSeconds: 10
+  reportsUrl: http://report-service.streaminsight-staging.svc   # 2.3.0: the maintenance calendar, read every 30 s ("" = none)
   httpsProxy: ""                             # Q10: urllib honours it, as legacy does
 
 # Test mode (scratch release only): every outgoing webhook scheme and host is rewritten to `redirect`, path and query are kept. Cycle 17: email is redirected the same way,
