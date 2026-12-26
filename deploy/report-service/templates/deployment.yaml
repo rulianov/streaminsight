@@ -17,7 +17,9 @@ spec:
     matchLabels: {{- include "rp.selector" . | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "rp.labels" . | nindent 8 }}
+      labels:
+        {{- include "rp.labels" . | nindent 8 }}
+        streaminsight.io/health-client: "true"   # health-service admits only labelled clients (reports: monitoring events, host CPU and memory)
       {{- with .Values.podAnnotations }}
       annotations: {{- toYaml . | nindent 8 }}
       {{- end }}

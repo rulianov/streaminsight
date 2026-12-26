@@ -38,7 +38,7 @@ config:
   metricsUrl: http://metrics-service-api.streaminsight-staging.svc
   alarmsUrl: http://alarm-service-api.streaminsight-staging.svc
   scte35Url: http://scte35-service-api.streaminsight-staging.svc
-  healthUrl: http://health-service.streaminsight-staging.svc
+  healthUrl: http://health-service.streaminsight-ingest.svc   # health-service runs with the node, in the ingest namespace
   notifyUrl: http://notification-service.streaminsight-staging.svc
   sourcesUrl: http://source-registry-api.streaminsight-staging.svc
   serverTimezone: America/New_York    # used only while notification-service cannot say `timezone.effective` (answer 22 / Q5 of cycle 10)
@@ -79,7 +79,7 @@ networkPolicy:
   enabled: true
   dataNamespace: streaminsight-data
   dnsNamespace: kube-system
-  serviceNamespaces: [streaminsight-staging]
+  serviceNamespaces: [streaminsight-staging, streaminsight-ingest]
   servicePorts: [80, 8080]
 
 # Gateway route (strangler): DEFAULT FALSE until the cluster gates pass; the main session decides (Appendix A row /api/reports/*).

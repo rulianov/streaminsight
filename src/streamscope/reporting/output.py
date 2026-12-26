@@ -299,6 +299,7 @@ def document(report: dict[str, Any]) -> str:
             body.append(r.section(SECTION_TITLES[sid], *parts, id=f"rp-{sid}"))
     body.append(r.definitions([tuple(p) for p in meta["definitions"]]))
     return r.document(f"{meta['name']}: {meta['period']['label']}", *body, paper=r.paper_for_zone(tz),
+                      orientation="landscape",  # the per-input table has up to 17 columns
                       header_right=f"{meta['period']['label']}, {tz}", footer_left=meta["instance"] or "StreamInsight")
 
 
