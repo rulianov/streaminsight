@@ -94,6 +94,7 @@ class Ctx:
     restart_at: str = ""                  # the CR's streaminsight.io/restart-at (empty = none requested)
     content: dict[str, Any] | None = None  # 2.4.0: picture and sound checks wanted on this source
     over_limit: bool = False              # ... but the trial limit is reached
+    expected: str | None = None            # 2.4.0: the saved expected content, as the pod annotation
 
 
 def unschedulable_class(status: dict[str, Any]) -> str:
@@ -214,11 +215,12 @@ class Reconciler:
         image = self.image()
         version = image.rsplit(":", 1)[-1] if ":" in image.rsplit("/", 1)[-1] else "unknown"
         content = contentcheck.wanted(cr) if record and want else None   # a shadow probe's state is not used
+        expected = contentcheck.expected(cr) if record and want else None
         over_limit = content is not None and meta["name"] not in self._content_admitted()
         if over_limit:
             w.later(30.0)                                                # a slot may become free
         return Ctx(meta["name"], cr, spec, engine, record_req, record, shadow, enabled, cls, want, image, version,
-                   template_hash(spec, cls or "", record), ann.get(C.A_RESTART_AT) or "", content, over_limit)
+                   template_hash(spec, cls or "", record), ann.get(C.A_RESTART_AT) or "", content, over_limit, expected)
 
     # ------------------------------------------------------------------ picture and sound checks (2.4.0)
     def _content_admitted(self) -> set[str]:
@@ -326,6 +328,8 @@ class Reconciler:
         content = self._content_annotation(ctx, None)
         if content:
             extra[C.A_CONTENT] = content
+        if ctx.expected:
+            extra[C.A_EXPECTED] = ctx.expected
         if floor:
             extra[C.A_LIMIT_FLOOR] = str(floor)
         if ctx.restart_at:
@@ -444,10 +448,10 @@ class Reconciler:
 
     def _sync_spec_annotation(self, ctx: Ctx, pod: dict[str, Any], w: Work) -> dict[str, Any]:
         """Only `position` can differ here (the hash covers the rest): patch the annotation in place, the probe reads the spec once.
-        The content annotation (2.4.0) is patched the same way; the probe follows its file."""
+        The content and expected annotations (2.4.0) are patched the same way; the probe follows their files."""
         ann = pv.annotations(pod)
         want = {C.A_SPEC: self._expected_spec_json(ctx, pod), C.A_SPEC_GENERATION: str(ctx.cr["metadata"].get("generation", 1)),
-                C.A_CONTENT: self._content_annotation(ctx, pod)}
+                C.A_CONTENT: self._content_annotation(ctx, pod), C.A_EXPECTED: ctx.expected}
         if all(ann.get(k) == v for k, v in want.items()):
             return pod
         return self._patch_annotations(pod, want)

@@ -165,7 +165,7 @@ class PodBuilder:
         config = next(v for v in pspec["volumes"] if v["name"] == "config")
         config["projected"]["sources"][0]["downwardAPI"]["items"] += [
             {"path": path, "fieldRef": {"fieldPath": f"metadata.annotations['{annotation}']"}}
-            for path, annotation in (("active", C.A_ACTIVE), ("content", C.A_CONTENT))]
+            for path, annotation in (("active", C.A_ACTIVE), ("content", C.A_CONTENT), ("expected", C.A_EXPECTED))]
         extra = self.templates.variants
         if probe_class == C.CLASS_MULTICAST:
             pspec.update(_fill(copy.deepcopy(extra["multicast-host"]), {"@INTERFACE@": spec["interface"]})["podSpec"])

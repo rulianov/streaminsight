@@ -2211,6 +2211,29 @@ class StreamWorker(threading.Thread):
         }
 
 
+def record_content_changes(keys: dict[str, tuple[set[str], set[str]]], streams: list[dict[str, Any]], store: Any,
+                           now: float) -> int:
+    """One CONTENT_CHANGED alarm record per change of `content.differences` (2.4.0), for the single application and for a
+    Kubernetes probe. A change must be there at two checks, and counts as over only when a comparison no longer finds it.
+    `keys` holds (seen, recorded) differences per input between calls; `streams` are status items."""
+    written = 0
+    for item in streams:
+        content = item.get("content")
+        if content is None or "differences" not in content:
+            continue
+        current = {d["key"]: d for d in content["differences"]}
+        seen, recorded = keys.get(item["id"], (set(), set()))
+        new = [d for key, d in current.items() if key in seen and key not in recorded]
+        if new:
+            store.alarm(item["id"], 2, "CONTENT_CHANGED", " ".join(d["text"] for d in new)[:500],
+                        pid=new[0]["pid"] if len(new) == 1 else None, timestamp=now)
+            written += 1
+        keys[item["id"]] = (set(current), (recorded & set(current)) | {d["key"] for d in new})
+    for gone in set(keys) - {item["id"] for item in streams}:
+        del keys[gone]
+    return written
+
+
 class MonitorManager:
     def __init__(self, config_path: str | Path) -> None:
         self.config_path = Path(config_path)
@@ -2437,23 +2460,7 @@ class MonitorManager:
         if now - self._content_at < self.CONTENT_CHECK_S:
             return 0
         self._content_at = now
-        streams = self.streams()
-        written = 0
-        for item in streams:
-            content = item.get("content")
-            if content is None or "differences" not in content:
-                continue
-            current = {d["key"]: d for d in content["differences"]}
-            seen, recorded = self._content_keys.get(item["id"], (set(), set()))
-            new = [d for key, d in current.items() if key in seen and key not in recorded]
-            if new:
-                self.store.alarm(item["id"], 2, "CONTENT_CHANGED", " ".join(d["text"] for d in new)[:500],
-                                 pid=new[0]["pid"] if len(new) == 1 else None, timestamp=now)
-                written += 1
-            self._content_keys[item["id"]] = (set(current), (recorded & set(current)) | {d["key"] for d in new})
-        for gone in set(self._content_keys) - {item["id"] for item in streams}:
-            del self._content_keys[gone]
-        return written
+        return record_content_changes(self._content_keys, self.streams(), self.store, now)
 
     # /api/status (cycle 23 W4): per input the recent telemetry loss (cycle 19 tracker) and the errors of the last 15 minutes; `lite`
     # leaves out what only input Details and the analyzer views read (per-PID packet counts, PES timing, error PIDs, PID names).

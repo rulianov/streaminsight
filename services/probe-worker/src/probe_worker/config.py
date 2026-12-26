@@ -115,6 +115,19 @@ class Settings:
             doc, zone, blocked = {}, "UTC", None
         return content_check.worker_settings(doc, str(zone), str(blocked) if blocked else None)
 
+    @property
+    def expected_file(self) -> Path:
+        """2.4.0: the downward-API projection of the pod annotation `streaminsight.io/expected` (the saved expected content)."""
+        return Path(self.spec_file).with_name("expected")
+
+    def expected_from_file(self) -> dict[str, Any] | None:
+        """The expected content of the channel; None without the projection, without a saved state, or unreadable."""
+        try:
+            doc = json.loads(self.expected_file.read_text())
+        except (OSError, ValueError):
+            return None
+        return doc if isinstance(doc, dict) else None
+
     def active_from_file(self) -> bool | None:
         """True/False when the annotation file says so, None when it is absent, empty or unreadable (then PROBE_ACTIVE decides)."""
         try:
