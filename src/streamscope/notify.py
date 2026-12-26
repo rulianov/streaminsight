@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, urlencode, urlparse
 
-from . import alarm_catalog, channel_status
+from . import alarm_catalog, channel_status, webhooks
 from .mutes import FileMutes
 
 # code -> (priority, short human label); mirrors the codes monitor.StreamWorker stores: TR 101 290 codes are upper-cased there
@@ -1529,6 +1529,9 @@ class Notifier:
         self.stop_event = threading.Event()
         self.mutes = FileMutes(self.path.with_name("mutes.json"))
         self.planned: Callable[[str, float], dict[str, Any] | None] = lambda sid, now: None  # ReportService: maintenance
+        # 2.6.0: outgoing webhooks have their own document, loop and threads; they work with notifications switched off
+        self.webhooks = webhooks.Dispatch(webhooks.FileWebhooks(self.path.with_name("webhooks.json")), streams, self.silent,
+                                          clock=clock, threaded=threaded)
         self.senders: dict[str, queue.Queue[Any]] = {}
         self.sender_threads: list[threading.Thread] = []
         self.thread = threading.Thread(target=self._run, name="notifier", daemon=True)
@@ -1590,12 +1593,15 @@ class Notifier:
     def start(self) -> None:
         if self.threaded:
             self.thread.start()
+            self.webhooks.start()
 
     def begin_shutdown(self) -> None:
         self.shutting_down = True
+        self.webhooks.stop_event.set()                  # receivers that stop with the server must not be reported as down
 
     def stop(self) -> None:
         self.shutting_down = True
+        self.webhooks.stop()
         if self.threaded and self.thread.is_alive():
             self.stop_event.set()
             self.thread.join(timeout=3)

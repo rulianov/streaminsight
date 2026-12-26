@@ -44,6 +44,16 @@ spec:
         - { protocol: TCP, port: {{ . }} }
         {{- end }}
     {{- end }}
+    {{- if and .Values.networkPolicy.allowInternet .Values.networkPolicy.webhookPorts (not .Values.scratch) }}
+    - to:                                    # outgoing webhooks (2.6.0) on other ports than internetPorts: LAN or internet, NOT the pod and service CIDRs, loopback or link-local
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{ concat .Values.networkPolicy.exceptCidrs (list "127.0.0.0/8" "169.254.0.0/16") | uniq | toYaml | nindent 14 }}
+      ports:
+        {{- range .Values.networkPolicy.webhookPorts }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
+    {{- end }}
     {{- if and .Values.networkPolicy.allowMail (not .Values.scratch) }}
     - to:                                    # email (cycle 17): SMTP relay or submission on the LAN or the internet, NOT the pod and service CIDRs (SSRF guard)
         - ipBlock:

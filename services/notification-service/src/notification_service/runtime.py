@@ -11,6 +11,8 @@ import threading
 import time
 from typing import Any, Callable
 
+from streamscope import webhooks as webhooks_mod
+
 from .config import Config
 from .dispatcher import Dispatcher
 from .feeds import CrPoller, Feeds, KvWatcher
@@ -21,6 +23,7 @@ from .notify_vendored import DeliveryError, http_request
 from .secrets import SecretCache, WebhookSecrets
 from .sender import Sender, redirect_url
 from .store import PgStore
+from .webhook_store import PgWebhooks, silence
 
 
 def _exit_now(reason: str) -> None:
@@ -37,6 +40,8 @@ class Runtime:
         self.cfg, self.store, self.kube, self.metrics, self.feeds, self.sources, self.clock = cfg, store, kube, metrics, feeds, sources, clock
         self.on_lost = on_lost
         self.send = send
+        self.webhook_secrets = webhooks
+        self.hooks: webhooks_mod.Dispatch | None = None
         self.planned = planned
         self.send_email = send_email
         self.start_background = start_background
@@ -95,6 +100,10 @@ class Runtime:
             self.poller = CrPoller(self.kube, self.cfg.ingest_namespace, self.feeds, self.cfg.cr_poll_s)
             self.kv.start()
             self.poller.start()
+        if self.start_background:                                  # 2.6.0: outgoing webhooks, on their own threads
+            self.hooks = webhooks_mod.Dispatch(PgWebhooks(self.store, self.webhook_secrets, self.clock, dispatcher.epoch), self.feeds.streams,
+                                               silence(self.store, self.planned), clock=self.clock)
+            self.hooks.start()
         t = threading.Thread(target=dispatcher.run, name="dispatcher", daemon=True)
         t.start()
         self.threads.append(t)
@@ -108,9 +117,13 @@ class Runtime:
 
     def drain(self) -> None:
         """SIGTERM: see the module docstring."""
+        if self.hooks:
+            self.hooks.stop_event.set()                            # no new webhook sends; what is in flight may end while the dispatcher drains
         d = self.dispatcher
         if self.active and d is not None:
             d.drain(self.cfg.drain_s + 5)
+        if self.hooks:
+            self.hooks.stop(2.0)                                   # an interrupted send is repeated by the next leader
         if self.kv:
             self.kv.stop()
         if self.poller:

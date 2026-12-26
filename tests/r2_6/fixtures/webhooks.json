@@ -1,0 +1,52 @@
+{
+  "note": "Management API contract of /api/webhooks (2.6.0). Addresses and secrets are invented. url and secret are write-only; POST test only on an explicit user action.",
+  "list": {
+    "request": {"method": "GET", "path": "/api/webhooks"},
+    "status": 200,
+    "response": {
+      "v": 1,
+      "webhooks": [
+        {"id": "wh1a2b3c4d", "name": "Control room system", "enabled": true, "address": "https://alarms.example.org/…abcd", "secret_set": true,
+         "inputs": [], "degraded": false, "delay_s": 15,
+         "status": {"queued": 0, "delivered": 12, "dropped": 0, "last_ok": 1798300000.0, "last_error": "", "last_error_at": null}},
+        {"id": "wh5e6f7a8b", "name": "Test bench", "enabled": false, "address": "http://192.0.2.10:8080", "secret_set": true,
+         "inputs": ["channel-1", "channel-2"], "degraded": true, "delay_s": 30,
+         "status": {"queued": 2, "delivered": 0, "dropped": 0, "last_ok": null, "last_error": "HTTP 500", "last_error_at": 1798300100.0}}
+      ],
+      "limits": {"webhooks": 20, "secret_min": 16, "secret_max": 256, "delay_s_max": 3600, "delay_s_default": 15}
+    }
+  },
+  "create": {
+    "request": {"method": "POST", "path": "/api/webhooks", "content_type": "application/json",
+                "body": {"name": "Control room system", "url": "https://alarms.example.org/hooks/si-abcd", "secret": "example-signing-secret-1234",
+                         "enabled": true, "inputs": [], "degraded": false, "delay_s": 15}},
+    "required": ["name", "url", "secret"],
+    "status": 201,
+    "response": {"id": "wh1a2b3c4d", "name": "Control room system", "enabled": true, "address": "https://alarms.example.org/…abcd", "secret_set": true,
+                 "inputs": [], "degraded": false, "delay_s": 15,
+                 "status": {"queued": 0, "delivered": 0, "dropped": 0, "last_ok": null, "last_error": "", "last_error_at": null}}
+  },
+  "update": {
+    "request": {"method": "PUT", "path": "/api/webhooks/wh1a2b3c4d", "content_type": "application/json", "body": {"delay_s": 60, "url": "", "secret": ""}},
+    "note": "Any subset of the create fields; an omitted or empty url or secret is kept. The response is the webhook, as in create.",
+    "status": 200
+  },
+  "delete": {"request": {"method": "DELETE", "path": "/api/webhooks/wh1a2b3c4d"}, "status": 200, "response": {"deleted": true}},
+  "test": {
+    "request": {"method": "POST", "path": "/api/webhooks/wh1a2b3c4d/test", "content_type": "application/json", "body": {}},
+    "status": 200,
+    "response": {"ok": true, "detail": "HTTP 204"},
+    "failure": {"status": 400, "response": {"error": "the test message was not accepted: HTTP 500"}}
+  },
+  "errors": {
+    "refused": {"status": 400, "response": {"error": "this address cannot be used (loopback, link-local, unspecified or multicast)"}},
+    "unknown": {"status": 404, "response": {"error": "webhook not found"}},
+    "unavailable_kubernetes": {"status": 503, "response": {"error": "database unavailable"}}
+  },
+  "message": {
+    "headers": {"Content-Type": "application/json", "X-StreamInsight-Event": "0f1e2d3c4b5a69780f1e2d3c4b5a6978", "X-StreamInsight-Timestamp": "1798300000",
+                "X-StreamInsight-Signature": "sha256=<hex HMAC-SHA256 of the secret over: timestamp + \".\" + body>"},
+    "body": {"v": 1, "id": "0f1e2d3c4b5a69780f1e2d3c4b5a6978", "channel": {"id": "channel-1", "name": "Channel 1"}, "state": "down",
+             "previous": "ok", "cause": "NO_SIGNAL", "sentence": "No signal for 15 s.", "since": 1798299985.0}
+  }
+}

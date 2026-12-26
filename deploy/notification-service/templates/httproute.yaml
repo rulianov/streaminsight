@@ -19,6 +19,7 @@ spec:
         - path: { type: PathPrefix, value: /api/notifications }
         - path: { type: PathPrefix, value: /v1/notifications }
         - path: { type: PathPrefix, value: /api/mutes }
+        - path: { type: PathPrefix, value: /api/webhooks }
       backendRefs:
         - name: {{ include "nt.fullname" . }}
           port: {{ .Values.service.port }}

@@ -7,6 +7,27 @@ info:
     /v1/notifications API. Every replica serves it; only the Lease holder sends. The route is OFF until the cluster gates pass.
     1.1.0 adds the `email` destination type (SMTP or Microsoft 365 Graph) and POST /api/notifications/preview; the shapes of every existing route are unchanged.
 paths:
+  /api/webhooks:
+    get:
+      summary: "Outgoing webhooks: {v: 1, webhooks: [{id, name, enabled, address, secret_set, inputs, degraded, delay_s, status}], limits}. URL and secret are never returned."
+      responses: {"200": {description: ok}, "503": {description: database or webhook Secret unavailable}}
+    post:
+      summary: "Add a webhook {name, url, secret (16-256), enabled?, inputs?, degraded?, delay_s?}. Content-Type must be application/json."
+      responses: {"201": {description: the webhook}, "400": {description: refused}, "503": {description: database or webhook Secret unavailable}}
+  /api/webhooks/{id}:
+    put:
+      summary: Change any of the fields; an omitted or empty url or secret is kept
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: the webhook}, "400": {description: refused}, "404": {description: webhook not found}}
+    delete:
+      summary: Delete a webhook and its queued messages
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: "{deleted: true}"}, "404": {description: webhook not found}}
+  /api/webhooks/{id}/test:
+    post:
+      summary: "Send one test message now (one attempt). Body {}; Content-Type application/json. At most 10 per minute per replica."
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: "{ok: true, detail}"}, "400": {description: "not accepted ({error})"}, "404": {description: webhook not found}}
   /api/mutes:
     get:
       summary: "Running mutes: {v: 1, mutes: [{id, stream_id, start, end, reason}]}"

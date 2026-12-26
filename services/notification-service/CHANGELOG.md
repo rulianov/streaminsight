@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Outgoing webhooks: `/api/webhooks` (database schema 5; address and signing secret in the webhook Secret; new egress rule `webhookPorts`).
+
 ## 2.5.0
 - No changes of its own; released with the product version.
 
