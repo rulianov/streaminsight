@@ -38,6 +38,7 @@ class Gone(KubeError):
 
 class Kube(Protocol):
     def list_livesources(self, ns: str) -> tuple[list[dict[str, Any]], str]: ...
+    def get_livesource(self, ns: str, name: str) -> dict[str, Any] | None: ...
     def watch_livesources(self, ns: str, resource_version: str, timeout_s: float) -> Iterator[tuple[str, dict[str, Any]]]: ...
     def apply_livesource(self, ns: str, name: str, body: dict[str, Any], field_manager: str) -> dict[str, Any]: ...
     def delete_livesource(self, ns: str, name: str) -> None: ...
@@ -89,6 +90,12 @@ class KubeApi:
     def list_livesources(self, ns: str) -> tuple[list[dict[str, Any]], str]:
         data = self._call(self.custom.list_namespaced_custom_object, GROUP, VERSION, ns, PLURAL)
         return data.get("items", []), data["metadata"]["resourceVersion"]
+
+    def get_livesource(self, ns: str, name: str) -> dict[str, Any] | None:
+        try:
+            return self._call(self.custom.get_namespaced_custom_object, GROUP, VERSION, ns, PLURAL, name)
+        except NotFound:
+            return None
 
     def watch_livesources(self, ns: str, resource_version: str, timeout_s: float) -> Iterator[tuple[str, dict[str, Any]]]:
         from kubernetes import watch

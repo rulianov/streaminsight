@@ -86,6 +86,14 @@ paths:
         "400": {description: unknown input}
         "501": {description: restarting a probe input is not available yet (engine=probe, reset_counters)}
         "502": {description: "legacy-core is unavailable; nothing was deleted | <owner> is unavailable; history was partly deleted, retry"}
+  /api/channel-settings/{id}:
+    get:
+      summary: Settings of a channel that are not input settings (contacts); revision 0 when nothing is saved
+      responses: {"200": {description: '{"id","revision","settings":{"v":1,"contacts":{"sender","network","encoder","admin"},"profile","content","expected","links"}}'}, "404": {description: unknown input}}
+    put:
+      summary: Save them (LiveSource annotation streaminsight.io/settings, both modes)
+      requestBody: {content: {application/json: {schema: {type: object, required: [revision, settings], properties: {revision: {type: integer}, settings: {type: object}}}}}}
+      responses: {"200": {description: as GET}, "400": {description: validation (at most 16 KB)}, "404": {description: unknown input}, "409": {description: '{"error","revision","settings"} - changed since the revision'}}
   /healthz: {get: {responses: {"200": {description: alive}}}}
   /readyz: {get: {responses: {"200": {description: informer synced}, "503": {description: not synced}}}}
   /metrics: {get: {responses: {"200": {description: Prometheus text, incl. registry_shadow_mismatch_total and registry_follower_stale}}}}

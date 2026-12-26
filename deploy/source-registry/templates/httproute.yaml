@@ -3,6 +3,7 @@
 # Exact beats PathPrefix, then the longest prefix wins, then a method match; every match below beats legacy-core's PathPrefix /.
 #   /api/streams POST + DELETE here, GET + HEAD in probe-gateway (disjoint by method; OPTIONS/PUT/PATCH stay with legacy-core).
 #   PathPrefix matches whole path elements: /api/streamsX and /v1/sourcesX stay with legacy-core.
+# /api/channel-settings/{id} (2.3.0) is new and belongs to this service only.
 # NOT claimed (other owners): PathPrefix /api, /v1, /api/inputs, /api/capture*, /api/status, /api/database ... (docs/design/cycle11-source-registry.md section 7.1).
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -28,6 +29,7 @@ spec:
         - path: { type: Exact, value: /api/inputs/import }
         - path: { type: Exact, value: /api/inputs/apply }
         - path: { type: PathPrefix, value: /v1/sources }
+        - path: { type: PathPrefix, value: /api/channel-settings }
       backendRefs:
         - name: source-registry-api
           port: {{ .Values.api.service.port }}

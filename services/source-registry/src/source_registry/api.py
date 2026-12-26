@@ -1,4 +1,5 @@
-"""source-registry API: the input CRUD, import/export and history-delete fan-out of the monolith (app.py), plus the additive /v1/sources.
+"""source-registry API: the input CRUD, import/export and history-delete fan-out of the monolith (app.py), plus the additive /v1/sources
+and the channel settings (/api/channel-settings/{id}, both modes; settings.py).
 
 The handler SUBCLASSES the unmodified streamscope `ApiHandler` and reuses `_send`, `_json`, `_query`, `_static` unchanged. Branches are
 copied from do_GET/do_POST/do_DELETE (line references in docs/design/cycle11-source-registry.md section 1).
@@ -22,7 +23,7 @@ from types import SimpleNamespace
 from typing import Any, Iterator
 from urllib.parse import unquote
 
-from streamscope import spreadsheets
+from streamscope import channel_settings, spreadsheets
 from streamscope.app import ApiHandler
 
 from . import fanout, shadow
@@ -33,6 +34,7 @@ from .log import log
 from .manager import RegistryManager
 from .metrics import Metrics
 from .mirror import READ_TIMEOUT_APPLY_S, READ_TIMEOUT_S, LegacyClient, LegacyUnavailable, public_expected, wait_for_projection
+from .settings import AnnotationSettings
 from .writer import CrWriter, LeaseBusy, WriterLease
 
 MAX_BODY = 1 << 20
@@ -155,6 +157,7 @@ class Context:
 
 def make_handler(ctx: Context) -> type[ApiHandler]:
     cfg, cache, legacy, metrics = ctx.cfg, ctx.cache, ctx.legacy, ctx.metrics
+    settings_store = AnnotationSettings(ctx.kube, cfg.namespace, cache)
 
     class Handler(ApiHandler):
         server_version = "source-registry"
@@ -270,6 +273,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._export(query, v1=False)
             elif path == "/v1/sources/-/export":
                 self._export(query, v1=True)
+            elif channel_settings.serve(self, settings_store, "GET", path):
+                pass
             elif path == "/v1/sources/-/mirror":
                 state = ctx.follower.get()
                 self._json({"mode": cfg.mode, **state, "informer_synced": ctx.informer.synced if ctx.informer else True})
@@ -420,6 +425,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
 
         def _put(self) -> None:
             path, _ = self._query()
+            if channel_settings.serve(self, settings_store, "PUT", path):
+                return
             parts = path.split("/")
             if len(parts) == 4 and parts[:3] == ["", "v1", "sources"] and parts[3] != "-":
                 source_id = unquote(parts[3])

@@ -22,6 +22,12 @@ rules:
     resources: [leases]
     resourceNames: [source-registry-follower]
     verbs: [get]
+{{- if and .Values.rbac.settings (not .Values.rbac.write) }}
+  # Channel settings (2.3.0) are an annotation of the LiveSource, also in mirror mode. With rbac.write this is granted below.
+  - apiGroups: [streaminsight.io]
+    resources: [livesources]
+    verbs: [patch]
+{{- end }}
 {{- if .Values.rbac.write }}
   - apiGroups: [streaminsight.io]
     resources: [livesources]

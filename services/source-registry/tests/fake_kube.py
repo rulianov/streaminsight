@@ -77,6 +77,12 @@ class FakeKube:
             items = [copy.deepcopy(o) for (n, _), o in self.livesources.items() if n == ns]
             return items, str(self.rv)
 
+    def get_livesource(self, ns: str, name: str) -> dict[str, Any] | None:
+        with self.lock:
+            self._maybe_fail("get_livesource")
+            current = self.livesources.get((ns, name))
+            return copy.deepcopy(current) if current else None
+
     def watch_livesources(self, ns: str, resource_version: str, timeout_s: float) -> Iterator[tuple[str, dict[str, Any]]]:
         with self.lock:
             if self.gone_next_watch:
@@ -103,6 +109,9 @@ class FakeKube:
             if body["metadata"]["name"] != name or body["kind"] != "LiveSource":
                 raise KubeError(400, "bad body")
             current = self.livesources.get((ns, name))
+            wanted = body["metadata"].get("resourceVersion")           # optimistic concurrency of an apply
+            if wanted is not None and (current is None or current["metadata"]["resourceVersion"] != wanted):
+                raise Conflict("the object has been modified")
             new = copy.deepcopy(body)
             new["metadata"]["namespace"] = ns
             ann_in = dict((body["metadata"].get("annotations") or {}))

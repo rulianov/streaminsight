@@ -87,6 +87,8 @@ rbac:
   # Primary mode only (scratch namespaces in this cycle): livesources create/patch/update/delete, Secret create/patch/delete (limited by
   # the admission policy to the label streaminsight.io/component=source-passphrase), get on the journal Secret, writer Lease.
   write: false
+  # Channel settings (contacts) are saved as an annotation of the LiveSource: patch on livesources. false: they can only be read.
+  settings: true
 
 # --- Gateway route (strangler) ---------------------------------------------------------------------------------------
 # DEFAULT FALSE: deploy, run the gates against the Service, THEN --set route.enabled=true. Lives next to Service source-registry-api in
