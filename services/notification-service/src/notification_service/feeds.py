@@ -18,10 +18,13 @@ import threading
 import time
 from typing import Any, Callable
 
+from streamscope import channel_settings, service_info
+
 from .log import log
 
 A_ENGINE = "streaminsight.io/engine"
 A_RECORD = "streaminsight.io/record"
+A_SETTINGS = "streaminsight.io/settings"          # channel settings (2.3.0); only `expected` is read here, never the contacts
 
 
 class FeedUnavailable(Exception):
@@ -102,8 +105,11 @@ class Feeds:
                     probes += 1
                     if entry and entry.get("engine_hint") == "probe" and entry.get("active") and not entry.get("shadow") \
                             and now - float(entry.get("published_at") or 0.0) <= self.probe_stale_s:
-                        out.append({**entry, "id": sid, "name": entry.get("name") or label, "enabled": enabled and entry.get("enabled", True),
-                                    "snapshot_at": float(entry["published_at"])})
+                        item = {**entry, "id": sid, "name": entry.get("name") or label, "enabled": enabled and entry.get("enabled", True),
+                                "snapshot_at": float(entry["published_at"])}
+                        # as health-service: what differs from the saved expected content becomes the "content changed" message
+                        service_info.attach(item, channel_settings.decode(ann.get(A_SETTINGS))[1].get("expected"))
+                        out.append(item)
                     else:
                         last = entry.get("last_packet_at") if entry and entry.get("engine_hint") == "probe" else None
                         out.append({"id": sid, "name": label, "enabled": enabled, "status": "restarting", "last_packet_at": last, "snapshot_at": now})

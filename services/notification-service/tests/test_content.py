@@ -1,6 +1,11 @@
 """2.4.0 content messages on PostgreSQL: one per fault, one when it ends, kept across a take-over; mutes are respected."""
 from __future__ import annotations
 
+import json
+import unittest
+
+from notification_service.feeds import Feeds
+
 from .helpers import SLACK, StackTest, needs_db
 
 
@@ -41,3 +46,25 @@ class Content(StackTest):
         self.h.dispatcher.engine.silent = lambda sid, now: True
         self.run_for(40, "fault", self.h.now)
         self.assertEqual(self.h.sent, [])
+
+
+class FeedExpectedContentTests(unittest.TestCase):
+    """The feed adds `content.differences` from the LiveSource settings annotation (2.4.0)."""
+
+    def item(self, annotation):
+        feeds = Feeds(clock=lambda: 100.0)
+        ann = {"streaminsight.io/record": "probe", "streaminsight.io/engine": "probe", **({"streaminsight.io/settings": annotation} if annotation else {})}
+        feeds.set_crs([{"metadata": {"name": "ls-a", "annotations": ann}, "spec": {"sourceId": "a"}}])
+        info = {"programs": [{"number": 1, "video": [{"pid": 256, "codec": "H.264", "width": 720, "height": 576}], "audio": [], "captions": None, "scte35": None}]}
+        feeds.on_state("ls-a", {"engine_hint": "probe", "active": True, "published_at": 100.0, "status": "running", "service_info": info})
+        feeds.set_kv(True, True)
+        return feeds.streams()[0]
+
+    def test_a_smaller_picture_is_reported(self):
+        saved = {"v": 1, "saved_at": 1.0, "programs": [{"number": 1, "video": [{"pid": 256, "codec": "H.264", "width": 1920, "height": 1080}],
+                                                        "audio": [], "captions": None, "scte35": None}]}
+        item = self.item(json.dumps({"revision": 1, "contacts": {}, "expected": saved}))
+        self.assertEqual([d["code"] for d in item["content"]["differences"]], ["video_resolution"])
+
+    def test_nothing_saved_says_nothing(self):
+        self.assertNotIn("content", self.item(None))
