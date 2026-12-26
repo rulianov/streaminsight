@@ -1,0 +1,360 @@
+[
+ {
+  "name": "ok",
+  "now": 1798000060.0,
+  "item": {
+   "id": "a",
+   "status": "running",
+   "enabled": true,
+   "last_packet_at": 1798000060.0,
+   "service": {
+    "v": 1,
+    "state": "up",
+    "since": 1798000000.0,
+    "flags": 0,
+    "severe_s": 0,
+    "good_s": 60,
+    "errored_60s": 0,
+    "partial_since": null,
+    "samples": 60,
+    "at": 1798000060.0,
+    "severe_at": null,
+    "severe_since": null,
+    "severe_flags": 0,
+    "errored_since": null,
+    "tracks": {
+     "video": [
+      0,
+      1
+     ],
+     "audio": [
+      0,
+      2
+     ]
+    }
+   },
+   "active_alarms": [
+    {
+     "code": "PCR_ACCURACY",
+     "pid": 256,
+     "priority": 2,
+     "message": "example",
+     "since": 1798000000.0,
+     "last_seen": 1798000000.0,
+     "raised_at": 1798000002.0,
+     "reports": 5
+    }
+   ]
+  },
+  "channel": {
+   "v": 1,
+   "state": "ok",
+   "since": 1798000000.0,
+   "recovering": false,
+   "cause": "",
+   "causes": [],
+   "code": "",
+   "sentence": "Picture and sound are arriving",
+   "monitor_problem": "",
+   "technical": 1,
+   "basis": "flags"
+  }
+ },
+ {
+  "name": "degraded_one_sound_track",
+  "now": 1798000090.0,
+  "item": {
+   "id": "a",
+   "status": "running",
+   "enabled": true,
+   "last_packet_at": 1798000090.0,
+   "service": {
+    "v": 1,
+    "state": "up",
+    "since": 1798000000.0,
+    "flags": 128,
+    "severe_s": 0,
+    "good_s": 90,
+    "errored_60s": 0,
+    "partial_since": 1798000060.0,
+    "samples": 90,
+    "at": 1798000090.0,
+    "severe_at": null,
+    "severe_since": null,
+    "severe_flags": 0,
+    "errored_since": null,
+    "tracks": {
+     "video": [
+      0,
+      1
+     ],
+     "audio": [
+      1,
+      2
+     ]
+    }
+   },
+   "active_alarms": [
+    {
+     "code": "PID_ERROR",
+     "pid": 258,
+     "priority": 1,
+     "message": "example",
+     "since": 1798000000.0,
+     "last_seen": 1798000000.0,
+     "raised_at": 1798000002.0,
+     "reports": 5
+    }
+   ]
+  },
+  "channel": {
+   "v": 1,
+   "state": "degraded",
+   "since": 1798000060.0,
+   "recovering": false,
+   "cause": "PARTIAL",
+   "causes": [
+    "PARTIAL"
+   ],
+   "code": "PID_ERROR",
+   "sentence": "1 of 2 sound tracks is missing for 30 s",
+   "monitor_problem": "",
+   "technical": 0,
+   "basis": "flags"
+  }
+ },
+ {
+  "name": "down_no_sound",
+  "now": 1798000112.0,
+  "item": {
+   "id": "a",
+   "status": "running",
+   "enabled": true,
+   "last_packet_at": 1798000112.0,
+   "service": {
+    "v": 1,
+    "state": "down",
+    "since": 1798000060.0,
+    "flags": 64,
+    "severe_s": 52,
+    "good_s": 0,
+    "errored_60s": 0,
+    "partial_since": null,
+    "samples": 112,
+    "at": 1798000112.0,
+    "severe_at": 1798000112.0,
+    "severe_since": 1798000060.0,
+    "severe_flags": 64,
+    "errored_since": null,
+    "tracks": {
+     "video": [
+      0,
+      1
+     ],
+     "audio": [
+      2,
+      2
+     ]
+    }
+   },
+   "active_alarms": [
+    {
+     "code": "PID_ERROR",
+     "pid": 257,
+     "priority": 1,
+     "message": "example",
+     "since": 1798000000.0,
+     "last_seen": 1798000000.0,
+     "raised_at": 1798000002.0,
+     "reports": 5
+    },
+    {
+     "code": "PID_ERROR",
+     "pid": 258,
+     "priority": 1,
+     "message": "example",
+     "since": 1798000000.0,
+     "last_seen": 1798000000.0,
+     "raised_at": 1798000002.0,
+     "reports": 5
+    }
+   ]
+  },
+  "channel": {
+   "v": 1,
+   "state": "down",
+   "since": 1798000060.0,
+   "recovering": false,
+   "cause": "NO_AUDIO",
+   "causes": [
+    "NO_AUDIO"
+   ],
+   "code": "PID_ERROR",
+   "sentence": "No sound for 52 s",
+   "monitor_problem": "",
+   "technical": 0,
+   "basis": "flags"
+  }
+ },
+ {
+  "name": "down_recovering",
+  "now": 1798000118.0,
+  "item": {
+   "id": "a",
+   "status": "running",
+   "enabled": true,
+   "last_packet_at": 1798000118.0,
+   "service": {
+    "v": 1,
+    "state": "down",
+    "since": 1798000060.0,
+    "flags": 0,
+    "severe_s": 0,
+    "good_s": 6,
+    "errored_60s": 0,
+    "partial_since": null,
+    "samples": 118,
+    "at": 1798000118.0,
+    "severe_at": 1798000112.0,
+    "severe_since": 1798000060.0,
+    "severe_flags": 64,
+    "errored_since": null,
+    "tracks": {
+     "video": [
+      0,
+      1
+     ],
+     "audio": [
+      0,
+      2
+     ]
+    }
+   },
+   "active_alarms": []
+  },
+  "channel": {
+   "v": 1,
+   "state": "down",
+   "since": 1798000060.0,
+   "recovering": true,
+   "cause": "NO_AUDIO",
+   "causes": [
+    "NO_AUDIO"
+   ],
+   "code": "PID_ERROR",
+   "sentence": "Sound is back for 6 s. It was missing for 52 s",
+   "monitor_problem": "",
+   "technical": 0,
+   "basis": "flags"
+  }
+ },
+ {
+  "name": "not_monitored_just_started",
+  "now": 1798000003.0,
+  "item": {
+   "id": "a",
+   "status": "running",
+   "enabled": true,
+   "last_packet_at": 1798000003.0,
+   "service": {
+    "v": 1,
+    "state": "up",
+    "since": 1798000000.0,
+    "flags": 0,
+    "severe_s": 0,
+    "good_s": 3,
+    "errored_60s": 0,
+    "partial_since": null,
+    "samples": 3,
+    "at": 1798000003.0,
+    "severe_at": null,
+    "severe_since": null,
+    "severe_flags": 0,
+    "errored_since": null,
+    "tracks": {
+     "video": [
+      0,
+      1
+     ],
+     "audio": [
+      0,
+      2
+     ]
+    }
+   },
+   "active_alarms": []
+  },
+  "channel": {
+   "v": 1,
+   "state": "not_monitored",
+   "since": null,
+   "recovering": false,
+   "cause": "",
+   "causes": [],
+   "code": "",
+   "sentence": "Monitoring has just started",
+   "monitor_problem": "",
+   "technical": 0,
+   "basis": "flags"
+  }
+ },
+ {
+  "name": "not_monitored_disabled",
+  "now": 1798000000.0,
+  "item": {
+   "id": "a",
+   "status": "disabled",
+   "enabled": false
+  },
+  "channel": {
+   "v": 1,
+   "state": "not_monitored",
+   "since": null,
+   "recovering": false,
+   "cause": "",
+   "causes": [],
+   "code": "",
+   "sentence": "Monitoring is switched off",
+   "monitor_problem": "",
+   "technical": 0,
+   "basis": "fallback"
+  }
+ },
+ {
+  "name": "fallback_older_probe",
+  "now": 1798000060.0,
+  "item": {
+   "id": "a",
+   "status": "running",
+   "enabled": true,
+   "last_packet_at": 1798000060.0,
+   "active_alarms": [
+    {
+     "code": "PACKET_LOSS",
+     "pid": null,
+     "priority": 1,
+     "message": "example",
+     "since": 1798000040.0,
+     "last_seen": 1798000040.0,
+     "raised_at": 1798000042.0,
+     "reports": 5
+    }
+   ]
+  },
+  "channel": {
+   "v": 1,
+   "state": "degraded",
+   "since": 1798000040.0,
+   "recovering": false,
+   "cause": "ERRORED",
+   "causes": [
+    "ERRORED"
+   ],
+   "code": "PACKET_LOSS",
+   "sentence": "Packets are being lost or damaged for 20 s",
+   "monitor_problem": "",
+   "technical": 0,
+   "basis": "fallback"
+  }
+ }
+]

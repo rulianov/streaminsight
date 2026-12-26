@@ -1,0 +1,132 @@
+{
+ "ok": {
+  "v": 1,
+  "state": "up",
+  "since": 1798000000.0,
+  "flags": 0,
+  "severe_s": 0,
+  "good_s": 60,
+  "errored_60s": 0,
+  "partial_since": null,
+  "samples": 60,
+  "at": 1798000060.0,
+  "severe_at": null,
+  "severe_since": null,
+  "severe_flags": 0,
+  "errored_since": null,
+  "tracks": {
+   "video": [
+    0,
+    1
+   ],
+   "audio": [
+    0,
+    2
+   ]
+  }
+ },
+ "degraded_one_sound_track": {
+  "v": 1,
+  "state": "up",
+  "since": 1798000000.0,
+  "flags": 128,
+  "severe_s": 0,
+  "good_s": 90,
+  "errored_60s": 0,
+  "partial_since": 1798000060.0,
+  "samples": 90,
+  "at": 1798000090.0,
+  "severe_at": null,
+  "severe_since": null,
+  "severe_flags": 0,
+  "errored_since": null,
+  "tracks": {
+   "video": [
+    0,
+    1
+   ],
+   "audio": [
+    1,
+    2
+   ]
+  }
+ },
+ "down_no_sound": {
+  "v": 1,
+  "state": "down",
+  "since": 1798000060.0,
+  "flags": 64,
+  "severe_s": 52,
+  "good_s": 0,
+  "errored_60s": 0,
+  "partial_since": null,
+  "samples": 112,
+  "at": 1798000112.0,
+  "severe_at": 1798000112.0,
+  "severe_since": 1798000060.0,
+  "severe_flags": 64,
+  "errored_since": null,
+  "tracks": {
+   "video": [
+    0,
+    1
+   ],
+   "audio": [
+    2,
+    2
+   ]
+  }
+ },
+ "down_recovering": {
+  "v": 1,
+  "state": "down",
+  "since": 1798000060.0,
+  "flags": 0,
+  "severe_s": 0,
+  "good_s": 6,
+  "errored_60s": 0,
+  "partial_since": null,
+  "samples": 118,
+  "at": 1798000118.0,
+  "severe_at": 1798000112.0,
+  "severe_since": 1798000060.0,
+  "severe_flags": 64,
+  "errored_since": null,
+  "tracks": {
+   "video": [
+    0,
+    1
+   ],
+   "audio": [
+    0,
+    2
+   ]
+  }
+ },
+ "not_monitored_just_started": {
+  "v": 1,
+  "state": "up",
+  "since": 1798000000.0,
+  "flags": 0,
+  "severe_s": 0,
+  "good_s": 3,
+  "errored_60s": 0,
+  "partial_since": null,
+  "samples": 3,
+  "at": 1798000003.0,
+  "severe_at": null,
+  "severe_since": null,
+  "severe_flags": 0,
+  "errored_since": null,
+  "tracks": {
+   "video": [
+    0,
+    1
+   ],
+   "audio": [
+    0,
+    2
+   ]
+  }
+ }
+}

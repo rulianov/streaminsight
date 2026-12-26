@@ -1,0 +1,18 @@
+{
+ "v": 1,
+ "since": 1797913600.0,
+ "until": 1798000000.0,
+ "truncated": false,
+ "totals": {"viewer": 1, "technical": 1, "monitor": 1, "records": 8712},
+ "rows": [
+  {"stream_id": "a", "code": "PTS_ERROR", "pid": 257, "priority": 2, "class": "technical",
+   "start": 1797481600.0, "end": null, "active": true, "duration_s": 518400, "records": 8640,
+   "last_message": "PTS repetition above 700 ms on PID 257"},
+  {"stream_id": "a", "code": "PID_ERROR", "pid": 258, "priority": 1, "class": "viewer",
+   "start": 1797990000.0, "end": 1797990600.0, "active": false, "duration_s": 600, "records": 60,
+   "last_message": "No packets for 600.0 s on PID 258"},
+  {"stream_id": "b", "code": "RECEIVER_DROPS", "pid": null, "priority": 1, "class": "monitor",
+   "start": 1797995000.0, "end": 1797995110.0, "active": false, "duration_s": 110, "records": 12,
+   "last_message": "Linux dropped 4 UDP datagram(s) inside this receiver"}
+ ]
+}

@@ -1,0 +1,284 @@
+{
+ "v": 1,
+ "reviewed": false,
+ "alarms": {
+  "NO_SIGNAL": {
+   "name": "No signal",
+   "class": "viewer",
+   "plain": "Nothing is arriving from this channel.",
+   "viewers": "Probably a black screen or an error message.",
+   "cause": "Likely: the sender has stopped, or the network path to the monitor is broken.",
+   "first_step": "Check whether other channels from the same sender work. If they do not, check the network.",
+   "tell": "sender"
+  },
+  "INPUT_FAILED": {
+   "name": "Input could not be started",
+   "class": "viewer",
+   "plain": "The monitor could not open this input, so nothing is received.",
+   "viewers": "Unknown: the monitor cannot see the channel. If the sender is at fault, nothing is shown.",
+   "cause": "Likely: a wrong address, port, password or network interface in the input settings.",
+   "first_step": "Open the input settings and compare the address with what the sender gave you. Read the error text on the input.",
+   "tell": "admin"
+  },
+  "INPUT_RECONNECT": {
+   "name": "Connection lost",
+   "class": "viewer",
+   "plain": "The SRT or RIST connection broke and is being set up again.",
+   "viewers": "The picture and sound stop until the connection returns.",
+   "cause": "Likely: a network interruption, or the sender restarted or stopped.",
+   "first_step": "Ask the sender whether their side is running, then check the network path.",
+   "tell": "sender"
+  },
+  "PACKET_LOSS": {
+   "name": "Packets lost",
+   "class": "viewer",
+   "plain": "Parts of the stream are lost on the way.",
+   "viewers": "Blocks in the picture, clicks in the sound or short freezes.",
+   "cause": "Likely: a congested or faulty network link, or a multicast problem.",
+   "first_step": "Check whether other channels on the same network are affected too.",
+   "tell": "network"
+  },
+  "SRT_DROPPED": {
+   "name": "SRT packets lost for good",
+   "class": "viewer",
+   "plain": "The SRT link could not repair some lost packets in time.",
+   "viewers": "Blocks in the picture, clicks in the sound or short freezes.",
+   "cause": "Likely: more loss or delay on the link than the SRT delay buffer can cover.",
+   "first_step": "Check the link quality. A longer SRT latency on both ends gives more time to repair.",
+   "tell": "network"
+  },
+  "RIST_LOST": {
+   "name": "RIST packets lost for good",
+   "class": "viewer",
+   "plain": "The RIST link could not repair some lost packets in time.",
+   "viewers": "Blocks in the picture, clicks in the sound or short freezes.",
+   "cause": "Likely: more loss or delay on the link than the RIST buffer can cover.",
+   "first_step": "Check the link quality. A larger RIST buffer on both ends gives more time to repair.",
+   "tell": "network"
+  },
+  "TS_SYNC_LOSS": {
+   "name": "Stream unreadable",
+   "class": "viewer",
+   "plain": "The data arriving cannot be read as a transport stream.",
+   "viewers": "Picture and sound may break up or stop.",
+   "cause": "Likely: damaged data on the way, or the sender sends something other than a transport stream.",
+   "first_step": "Check the address and the sender's output format.",
+   "tell": "sender",
+   "standard": "TR 101 290 1.1"
+  },
+  "PAT_ERROR": {
+   "name": "Channel list missing",
+   "class": "viewer",
+   "plain": "The table that lists what the stream contains is missing or wrong.",
+   "viewers": "Receivers may not find the channel, or take long to start it.",
+   "cause": "Likely: a fault or a change at the encoder or multiplexer.",
+   "first_step": "Ask the encoder team to check the multiplexer output.",
+   "tell": "encoder",
+   "standard": "TR 101 290 1.3"
+  },
+  "PMT_ERROR": {
+   "name": "Programme description missing",
+   "class": "viewer",
+   "plain": "The table that says which parts are picture and which are sound is missing or wrong.",
+   "viewers": "Receivers may show nothing, or play without picture or sound.",
+   "cause": "Likely: a fault or a change at the encoder or multiplexer.",
+   "first_step": "Ask the encoder team to check the multiplexer output.",
+   "tell": "encoder",
+   "standard": "TR 101 290 1.5"
+  },
+  "CC_ERROR": {
+   "name": "Packets missing or out of order",
+   "class": "viewer",
+   "plain": "The counter in the packets jumps, so packets are missing, repeated or in the wrong order.",
+   "viewers": "Possibly blocks in the picture or clicks in the sound.",
+   "cause": "Likely: packet loss on the network, or a fault where streams are combined.",
+   "first_step": "If it comes together with packet loss, check the network. If not, ask the encoder team.",
+   "tell": "network",
+   "standard": "TR 101 290 1.4"
+  },
+  "PID_ERROR": {
+   "name": "Picture or sound missing",
+   "class": "viewer",
+   "plain": "A picture or sound track that the stream announces is not arriving.",
+   "viewers": "No picture, no sound, or a missing language.",
+   "cause": "Likely: the encoder lost its video or audio source.",
+   "first_step": "Check the source that feeds the encoder.",
+   "tell": "encoder",
+   "standard": "TR 101 290 1.6",
+   "variants": {
+    "video": {
+     "name": "Picture missing",
+     "viewers": "No picture: a black or frozen screen."
+    },
+    "audio": {
+     "name": "Sound missing",
+     "viewers": "No sound, or one language is missing."
+    }
+   }
+  },
+  "TRANSPORT_ERROR": {
+   "name": "Damaged packets",
+   "class": "viewer",
+   "plain": "Packets arrive already marked as damaged by equipment before this point.",
+   "viewers": "Blocks in the picture or clicks in the sound.",
+   "cause": "Likely: poor reception or a faulty receiver at an earlier stage, for example a satellite downlink.",
+   "first_step": "Ask whoever delivers the signal to check their reception.",
+   "tell": "sender",
+   "standard": "TR 101 290 2.1"
+  },
+  "MDI_DELAY_FACTOR": {
+   "name": "Uneven packet arrival",
+   "class": "technical",
+   "plain": "Packets arrive in bursts instead of evenly.",
+   "viewers": "Usually nothing. Receivers with a small buffer may stutter.",
+   "cause": "Likely: network equipment that queues traffic, or a sender that sends in bursts.",
+   "first_step": "Note it. Look further only if viewers report stutter.",
+   "tell": "network",
+   "standard": "RFC 4445"
+  },
+  "PCR_ACCURACY": {
+   "name": "Imprecise stream clock",
+   "class": "technical",
+   "plain": "The clock inside the stream is less exact than the standard asks.",
+   "viewers": "Usually nothing.",
+   "cause": "Likely: the encoder or multiplexer writes the clock inaccurately.",
+   "first_step": "Note it; no urgent action.",
+   "tell": "encoder",
+   "standard": "TR 101 290 2.4"
+  },
+  "PCR_REPETITION_ERROR": {
+   "name": "Stream clock sent too rarely",
+   "class": "technical",
+   "plain": "The clock inside the stream is sent less often than the standard asks.",
+   "viewers": "Usually nothing. Some receivers may be slow to start or drift.",
+   "cause": "Likely: an encoder or multiplexer setting.",
+   "first_step": "Ask the encoder team to check the clock (PCR) interval in office hours.",
+   "tell": "encoder",
+   "standard": "TR 101 290 2.3"
+  },
+  "PCR_DISCONTINUITY_ERROR": {
+   "name": "Stream clock jumps",
+   "class": "technical",
+   "plain": "The clock inside the stream jumped without saying so.",
+   "viewers": "Possibly a short freeze or a click.",
+   "cause": "Likely: the source was switched or the encoder restarted.",
+   "first_step": "Check whether a switch or restart happened at that time.",
+   "tell": "encoder",
+   "standard": "TR 101 290 2.3"
+  },
+  "PCR_JITTER": {
+   "name": "Stream clock arrives unevenly",
+   "class": "technical",
+   "plain": "The clock values and their arrival times do not match well.",
+   "viewers": "Usually nothing. Sensitive receivers may drift or stutter.",
+   "cause": "Likely: uneven delay on the network.",
+   "first_step": "Note it. Compare with other channels on the same network.",
+   "tell": "network"
+  },
+  "PTS_ERROR": {
+   "name": "Picture or sound timing gap",
+   "class": "technical",
+   "plain": "The time stamps that say when to show or play arrive too far apart.",
+   "viewers": "Usually nothing. With large gaps, picture and sound may stutter or drift apart.",
+   "cause": "Likely: an encoder setting, or packet loss just before.",
+   "first_step": "Note it. If viewers report that sound and picture are apart, ask the encoder team.",
+   "tell": "encoder",
+   "standard": "TR 101 290 2.5"
+  },
+  "CRC_ERROR": {
+   "name": "Damaged stream table",
+   "class": "technical",
+   "plain": "A description table in the stream failed its checksum and was ignored.",
+   "viewers": "Usually nothing, because the table is sent again shortly.",
+   "cause": "Likely: a damaged packet, or a fault in the multiplexer.",
+   "first_step": "If it repeats without packet loss, ask the encoder team to check the multiplexer.",
+   "tell": "encoder",
+   "standard": "TR 101 290 2.2"
+  },
+  "BITRATE": {
+   "name": "Data rate out of range",
+   "class": "technical",
+   "plain": "The amount of data differs from the value expected for this input.",
+   "viewers": "Usually nothing. A much lower rate can mean a poorer picture.",
+   "cause": "Likely: the encoder settings changed, or the expected value is out of date.",
+   "first_step": "Compare with the agreed data rate and correct the encoder or the input setting.",
+   "tell": "encoder"
+  },
+  "SDT_ERROR": {
+   "name": "Service name table missing",
+   "class": "technical",
+   "plain": "The table with the channel's name is missing.",
+   "viewers": "The channel may show without a name.",
+   "cause": "Likely: the multiplexer does not send the table.",
+   "first_step": "Ask the encoder team whether the table should be there.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.5"
+  },
+  "UNREFERENCED_PID": {
+   "name": "Unlisted data in the stream",
+   "class": "technical",
+   "plain": "The stream carries data that its own tables do not mention.",
+   "viewers": "Nothing.",
+   "cause": "Likely: a leftover or wrongly configured output of the multiplexer.",
+   "first_step": "Note it; no urgent action.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.4"
+  },
+  "RECEIVER_DROPS": {
+   "name": "Monitor dropped packets",
+   "class": "monitor",
+   "plain": "This monitor itself could not take in all packets.",
+   "viewers": "Probably nothing: the fault is in the monitor, not in the channel.",
+   "cause": "Likely: the monitoring server is overloaded or its network buffer is too small.",
+   "first_step": "Open System health and check processor load and buffer settings.",
+   "tell": "admin"
+  },
+  "RECEIVER_BACKLOG": {
+   "name": "Monitor is falling behind",
+   "class": "monitor",
+   "plain": "This monitor processes the packets later than they arrive.",
+   "viewers": "Probably nothing: the fault is in the monitor, not in the channel.",
+   "cause": "Likely: the monitoring server is overloaded.",
+   "first_step": "Open System health and check processor load.",
+   "tell": "admin"
+  },
+  "RECEIVER_RESTART": {
+   "name": "Monitor restarted the input",
+   "class": "monitor",
+   "plain": "The part of the monitor that receives this channel stopped and was started again.",
+   "viewers": "Probably nothing. Measurements have a short gap.",
+   "cause": "Likely: an upgrade, lack of memory or a software fault in the monitor.",
+   "first_step": "If it repeats, send the logs to the StreamInsight administrator.",
+   "tell": "admin"
+  }
+ },
+ "roles": {
+  "sender": "Sender of the stream",
+  "network": "Network team",
+  "encoder": "Encoder team",
+  "admin": "StreamInsight administrator"
+ },
+ "words": {
+  "Transport stream": "The container that carries a channel's picture, sound and data over a network, in small packets.",
+  "TS": "Short for transport stream.",
+  "PID": "The number that marks which packets are picture, sound or data.",
+  "Packet loss": "Packets that never arrived. Viewers see blocks or hear clicks.",
+  "PCR": "The clock inside the stream. If it is wrong, players drift or stutter.",
+  "PTS": "The time stamp that says when to show a picture or play a sound.",
+  "PAT": "The table that lists the programmes in the stream.",
+  "PMT": "The table that says which packets of a programme are picture and which are sound.",
+  "SDT": "The table that carries the channel's name.",
+  "CC": "Continuity counter: a number in each packet that shows when packets are missing.",
+  "Jitter": "Unevenness in when packets arrive.",
+  "MDI": "Media Delivery Index: how uneven the arrival is and how much is lost.",
+  "Bitrate": "How much data arrives per second.",
+  "SRT": "A way to send streams over the internet that repairs lost packets.",
+  "RIST": "Another way to send streams over the internet that repairs lost packets.",
+  "P1": "Alarm priority 1, the most serious.",
+  "P2": "Alarm priority 2.",
+  "P3": "Alarm priority 3, the least serious.",
+  "TR 101 290": "The European guideline that defines the usual transport stream checks.",
+  "SCTE-35": "Hidden markers that say where an advertisement break starts and ends.",
+  "VMAF": "A score from 0 to 100 for how close a compressed picture is to the original."
+ }
+}
