@@ -67,7 +67,7 @@ paths:
   # ---- cycle 22 (1.2.0): report aggregates for report-service (cluster-internal; the route does not claim /v1/reports)
   /v1/reports/states:
     get:
-      summary: report_intervals of the sources overlapping [from, to), clipped, plus the live tail and a not yet backfilled part (<= 2 days per source) computed from samples_1s without writing
+      summary: 'report_intervals of the sources overlapping [from, to), clipped, plus the live tail and a not yet backfilled part (<= 2 days per source) computed from samples_1s without writing; since 2.2.0 also ses: {source: [[start, end, flags]]} (severe seconds; flags 0 = no per-second flags) and coverage.ses_exact_from'
       parameters:
         - {name: sources, in: query, schema: {type: string}, description: 'comma separated, at most 500; omitted or * = every source'}
         - {name: from, in: query, required: true, schema: {type: number}}

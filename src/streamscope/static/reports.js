@@ -334,8 +334,9 @@
       </div></fieldset>
       <details class="report-details"><summary>Definitions and thresholds</summary>
         <div class="report-grid">
+          <label>Availability calculation<select name="availability_method"><option value="2"${String(o.availability_method) !== '1' ? ' selected' : ''}>2: signal, loss, PAT/PMT, picture and sound</option><option value="1"${String(o.availability_method) === '1' ? ' selected' : ''}>1: as 2.1.0 (signal loss only)</option></select></label>
           <label>Outage threshold (s)<input type="number" name="outage_min_s" min="1" max="300" value="${e(o.outage_min_s)}" /></label>
-          <label>Merge gap (s)<input type="number" name="merge_gap_s" min="0" max="60" value="${e(o.merge_gap_s)}" /></label>
+          <label class="report-method1">Merge gap (s)<input type="number" name="merge_gap_s" min="0" max="60" value="${e(o.merge_gap_s)}" /></label>
           <label>SLA target (%)<input type="number" name="sla_target_pct" min="0" max="100" step="0.001" value="${e(o.sla_target_pct)}" /></label>
           <label>Top offenders<input type="number" name="top_n" min="1" max="50" value="${e(o.top_n)}" /></label>
           <label>Unknown time<select name="unknown_as"><option value="excluded"${o.unknown_as === 'excluded' ? ' selected' : ''}>Excluded (monitor not running)</option><option value="down"${o.unknown_as === 'down' ? ' selected' : ''}>Counted as down (strict SLA)</option></select></label>
@@ -371,6 +372,7 @@
       form.querySelector('.report-scope').classList.toggle('hidden', form.querySelector('[name=scopeall]:checked').value === 'all');
       form.querySelector('.report-weekly').classList.toggle('hidden', form.freq.value !== 'weekly');
       form.querySelector('.report-monthly').classList.toggle('hidden', form.freq.value !== 'monthly');
+      form.querySelector('.report-method1').classList.toggle('hidden', form.availability_method.value !== '1');
     };
     form.onchange = sync;
     form.onsubmit = (ev) => ev.preventDefault();
@@ -395,6 +397,7 @@
       timezone,
       sections: ['summary', ...all('sections')],
       options: {
+        availability_method: Number(f.availability_method.value),
         outage_min_s: Number(f.outage_min_s.value),
         merge_gap_s: Number(f.merge_gap_s.value),
         sla_target_pct: Number(f.sla_target_pct.value),

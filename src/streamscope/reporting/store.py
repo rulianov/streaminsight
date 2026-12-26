@@ -14,7 +14,9 @@ Tables (additive; 0.15.0 ignores them):
 * ``rpt_source_history``: one row per change of an input's name/enabled/removed state (forward only).
 * ``rpt_definitions``, ``rpt_sets``, ``rpt_maintenance``: configuration documents (JSON), never pruned.
 * ``rpt_runs``: run log (period, trigger, status, files, delivery).
-* ``rpt_meta``: rollup cursors, backfill bounds, ``tr101290_exact_from``.
+* ``rpt_meta``: rollup cursors, backfill bounds, ``tr101290_exact_from``, ``ses_exact_from``.
+* ``rpt_ses(stream_id, start, end, flags)`` and ``rpt_15m.err_only_s`` (2.2.0, availability method 2, `reporting.ses`):
+  severe seconds, and time without per-second flags (flags 0). 2.1.0 ignores both and leaves ``err_only_s`` NULL.
 """
 from __future__ import annotations
 
@@ -56,6 +58,11 @@ CREATE TABLE IF NOT EXISTS rpt_codes_15m (
     PRIMARY KEY(stream_id, bucket, kind, code, priority)
 );
 CREATE INDEX IF NOT EXISTS rpt_codes_15m_bucket ON rpt_codes_15m(bucket);
+CREATE TABLE IF NOT EXISTS rpt_ses (
+    stream_id TEXT NOT NULL, start REAL NOT NULL, end REAL NOT NULL, flags INTEGER NOT NULL,
+    PRIMARY KEY(stream_id, start)
+);
+CREATE INDEX IF NOT EXISTS rpt_ses_end ON rpt_ses(end);
 CREATE TABLE IF NOT EXISTS rpt_source_history (
     ts REAL NOT NULL, stream_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
     removed INTEGER NOT NULL DEFAULT 0, protocol TEXT NOT NULL DEFAULT ''
@@ -80,18 +87,22 @@ CREATE INDEX IF NOT EXISTS rpt_runs_definition ON rpt_runs(definition_id, trigge
 CREATE INDEX IF NOT EXISTS rpt_runs_created ON rpt_runs(created);
 """
 
-DATA_TABLES = ("rpt_15m", "rpt_codes_15m", "rpt_intervals")  # per-input aggregates (cleared with the input's history)
+DATA_TABLES = ("rpt_15m", "rpt_codes_15m", "rpt_intervals", "rpt_ses")  # per-input aggregates (cleared with the input's history)
 CLEAN_TABLES = (*DATA_TABLES, "rpt_runs")                      # cleared by "clean database" (definitions are kept)
 DOC_TABLES = {"definitions": "rpt_definitions", "sets": "rpt_sets", "maintenance": "rpt_maintenance"}
 SRT_FIELDS = ("srt_n", "srt_unique", "srt_lost", "srt_dropped", "srt_retx", "srt_belated", "rtt_sum", "rtt_n", "rtt_min",
               "rtt_max")
 ALARM_FIELDS = ("alarms_p1", "alarms_p2", "alarms_p3", "scte35_n")
-ROW_FIELDS = (*BUCKET_FIELDS, *SRT_FIELDS, *ALARM_FIELDS)
+ROW_FIELDS = (*BUCKET_FIELDS, *SRT_FIELDS, *ALARM_FIELDS, "err_only_s")
+NULLABLE_FIELDS = ("br_min", "br_max", "df_max", "mlr_max", "pcr_oj_max", "rtt_min", "rtt_max", "err_only_s")
 
 
 def ensure_schema(db: Any) -> None:
     """Create the report tables (idempotent). Called from `Store.__init__` on the writer connection."""
     db.executescript(SCHEMA)
+    if not any(r[1] == "err_only_s" for r in db.execute("PRAGMA table_info(rpt_15m)")):
+        db.execute("ALTER TABLE rpt_15m ADD COLUMN err_only_s REAL")       # 2.2.0; nullable, no table rewrite
+    db.execute("INSERT OR IGNORE INTO rpt_meta(key, value) VALUES('ses_exact_from', ?)", (str(time.time()),))
     db.execute("INSERT OR IGNORE INTO rpt_meta(key, value) VALUES('schema', '1')")
     # exact TR 101 290 counts exist from the first start of a version that writes them (design G3)
     db.execute("INSERT OR IGNORE INTO rpt_meta(key, value) VALUES('tr101290_exact_from', ?)", (str(time.time()),))
@@ -132,7 +143,7 @@ class ReportStore:
     # ------------------------------------------------------------------ rollup writes
     def write_window(self, stream_id: str, start: int, end: int, intervals: list[list[Any]],
                      rows: dict[int, dict[str, Any]], codes: list[tuple[int, str, str, int, int]],
-                     meta: dict[str, Any]) -> None:
+                     meta: dict[str, Any], ses: Iterable[Any] = ()) -> None:
         """Replace the window [start, end) of one input in one short transaction, together with the cursor in `meta`.
 
         Intervals touching the stored neighbour at `start` (ending there) or at `end` (starting there) with the same state
@@ -147,9 +158,9 @@ class ReportStore:
                 cols = ",".join(ROW_FIELDS)
                 db.executemany(
                     f"INSERT INTO rpt_15m(stream_id,bucket,{cols}) VALUES(?,?,{','.join('?' * len(ROW_FIELDS))})",
-                    [(stream_id, b, *(row.get(f, 0 if f not in ("br_min", "br_max", "df_max", "mlr_max", "pcr_oj_max",
-                                                                 "rtt_min", "rtt_max") else None) for f in ROW_FIELDS))
+                    [(stream_id, b, *(row.get(f, None if f in NULLABLE_FIELDS else 0) for f in ROW_FIELDS))
                      for b, row in sorted(rows.items())])
+            self._replace_ses(db, stream_id, start, end, ses)
             if codes:
                 db.executemany("INSERT INTO rpt_codes_15m(stream_id,bucket,kind,code,priority,n) VALUES(?,?,?,?,?,?) "
                                "ON CONFLICT(stream_id,bucket,kind,code,priority) DO UPDATE SET n=excluded.n",
@@ -174,6 +185,38 @@ class ReportStore:
             if meta:
                 db.executemany("INSERT INTO rpt_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                                [(k, str(v)) for k, v in meta.items()])
+
+    @staticmethod
+    def _replace_ses(db: Any, stream_id: str, start: int, end: int, pieces: Iterable[Any]) -> None:
+        db.execute("DELETE FROM rpt_ses WHERE stream_id=? AND start>=? AND start<?", (stream_id, start, end))
+        db.executemany("INSERT OR REPLACE INTO rpt_ses(stream_id,start,end,flags) VALUES(?,?,?,?)",
+                       [(stream_id, s, e, int(flags)) for s, e, flags in pieces])
+
+    def write_ses(self, stream_id: str, start: int, end: int, pieces: Iterable[Any], err_only: dict[int, float]) -> None:
+        """Method 2 of already stored 15-minute rows: the pieces, and `err_only_s` (0 when the window has none)."""
+        db = self.store.db
+        with self.store.lock, db:
+            self._replace_ses(db, stream_id, start, end, pieces)
+            db.executemany("UPDATE rpt_15m SET err_only_s=? WHERE stream_id=? AND bucket=?",
+                           [(err_only.get(b, 0.0), stream_id, b) for b in range(start, end, BUCKET_S)])
+
+    def ses(self, start: float, end: float) -> dict[str, list[list[Any]]]:
+        """Stored pieces overlapping [start, end) per input."""
+        out: dict[str, list[list[Any]]] = {}
+        with self.store._reading() as db:
+            for sid, s, e, flags in db.execute("SELECT stream_id, start, end, flags FROM rpt_ses WHERE end > ? AND start < ? "
+                                               "ORDER BY stream_id, start", (start, end)):
+                out.setdefault(sid, []).append([s, e, flags])
+        return out
+
+    def processed(self, start: float, end: float) -> dict[str, set[int]]:
+        """15-minute buckets overlapping [start, end) that method 2 was computed for, per input."""
+        out: dict[str, set[int]] = {}
+        with self.store._reading() as db:
+            for sid, bucket in db.execute("SELECT stream_id, bucket FROM rpt_15m WHERE bucket > ? AND bucket < ? AND "
+                                          "err_only_s IS NOT NULL", (start - BUCKET_S, end)):
+                out.setdefault(sid, set()).add(bucket)
+        return out
 
     def append_history(self, rows: Iterable[tuple[float, str, str, bool, bool, str]]) -> None:
         rows = list(rows)
@@ -338,7 +381,7 @@ class ReportStore:
         """Delete report aggregates older than `cutoff` and runs older than `run_cutoff`, `batch` rows per transaction."""
         deleted: dict[str, int] = {}
         for table, where, arg in (("rpt_15m", "bucket < ?", cutoff), ("rpt_codes_15m", "bucket < ?", cutoff),
-                                  ("rpt_intervals", "end < ?", cutoff), ("rpt_runs", "created < ?", run_cutoff),
+                                  ("rpt_intervals", "end < ?", cutoff), ("rpt_ses", "end < ?", cutoff), ("rpt_runs", "created < ?", run_cutoff),
                                   ("rpt_source_history", "ts < ? AND rowid NOT IN (SELECT MAX(rowid) FROM "
                                    "rpt_source_history GROUP BY stream_id)", cutoff)):
             total = 0

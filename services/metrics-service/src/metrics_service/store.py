@@ -333,6 +333,7 @@ class PgStore:
                 c.execute(f"SELECT pg_advisory_xact_lock(hashtext('metrics-service-migrate-{self.schema}'))")
                 c.execute(S.SCHEMA_SQL)
                 c.execute(reports_schema())             # step 2 (cycle 22): report_15m, report_intervals, report_meta; expand only
+                                                        # step 3 (2.2.0): per-second flags and report_ses; expand only
             return int(c.execute("SELECT max(v) FROM schema_version").fetchone()[0])
 
     def drop_schema(self) -> None:
@@ -667,6 +668,8 @@ class PgStore:
             report = {}                                 # cycle 22: report aggregates, returned under their own key (the `deleted` keys stay as they were)
             for t in ("report_15m", "report_intervals"):
                 report[t] = c.execute(f"DELETE FROM {t}" + (" WHERE source_key = %s" if key is not None else ""), (key,) if key is not None else ()).rowcount
+            for t in ("report_ses", "report_dirty"):
+                c.execute(f"DELETE FROM {t}" + (" WHERE source_key = %s" if key is not None else ""), (key,) if key is not None else ())
             self.tl.report_purge = report               # per request thread; the API adds it as `report_aggregates_deleted`
             if key is None:
                 c.execute("DELETE FROM report_meta")
@@ -684,8 +687,8 @@ class PgStore:
 
 
 def reports_schema() -> str:
-    from .reports import SCHEMA_SQL
-    return SCHEMA_SQL
+    from .reports import SCHEMA_SQL, SCHEMA_SQL_3
+    return SCHEMA_SQL + SCHEMA_SQL_3
 
 
 def finite(value: Any) -> bool:

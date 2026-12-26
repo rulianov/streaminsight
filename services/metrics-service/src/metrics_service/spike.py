@@ -30,6 +30,8 @@ def ops_from_sqlite(path: Path | str) -> list[dict[str, Any]]:
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     ops: list[dict[str, Any]] = []
     cols = ["ts", "stream_id"] + list(S.ROW_COLUMNS)
+    if any(r[1] == "ses_flags" for r in db.execute("PRAGMA table_info(metrics)")):         # written by 2.2.0
+        cols.append("ses_flags")
     for r in db.execute(f"SELECT {', '.join(cols)} FROM metrics ORDER BY ts"):
         d = dict(zip(cols, r))
         ops.append({"op": "sample", "origin": 1, "source_id": d.pop("stream_id"), "ts": d["ts"], "row": d, "srt": None, "active": True, "boot": ""})

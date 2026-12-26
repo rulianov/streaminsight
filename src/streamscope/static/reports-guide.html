@@ -55,19 +55,36 @@
       </ol>
 
       <h2>What the numbers mean</h2>
+      <p>Every report, export and report mail names its <b>availability calculation</b>. <b>Method 2</b> is used unless a
+        report chooses otherwise (under <i>Definitions and thresholds</i>). <b>Method 1</b> is the calculation of version
+        2.1.0; choose it to reproduce older figures. Method 2 usually gives lower figures, because it also sees missing
+        picture, sound and heavy loss.</p>
       <dl>
         <dt>Up / No signal / Unknown</dt>
         <dd>Every second of an input is <i>up</i> (TS packets arrived), <i>no signal</i> (the monitor ran but no packets
           arrived: UDP silence, SRT/RIST reconnecting, input failed) or <i>unknown</i> (no sample at all: StreamInsight or
           the receiver was not running for more than 5 s).</dd>
+        <dt>Severe second (method 2)</dt>
+        <dd>No packets, sync loss, 30 % or more of the packets lost, no PAT or PMT, or all picture or all sound missing.
+          One program or one of several sound tracks missing is an error, not severe. Packets the monitor itself dropped
+          are not held against the input.</dd>
         <dt>Outage</dt>
-        <dd>At least 10 s without packets (configurable 1-300 s). Flaps separated by less than 5 s of signal count as one
-          outage. Shorter runs are <i>glitches</i>: counted, charged to health, not to availability.</dd>
+        <dd>Method 2: starts after 10 severe seconds in a row (configurable 1-300 s), which count as down, and ends after
+          as many seconds that are not severe, which count as up. Method 1: at least that long without packets; flaps
+          separated by less than 5 s of signal are one outage. Shorter problems are <i>glitches</i>: counted in error-free
+          time, not in availability.</dd>
         <dt>Availability</dt>
-        <dd>(monitored − planned − down) / (monitored − planned). Unknown time is excluded and shown as
-          <i>monitoring coverage</i>, unless the report counts unknown time as down (strict SLA).</dd>
-        <dt>Health</dt>
-        <dd>Share of up time without errored seconds (lost TS packets or new CC/TEI/sync errors).</dd>
+        <dd>(monitored − planned − unavailable) / (monitored − planned). Unknown time is excluded and shown as
+          <i>monitoring coverage</i>, unless the report counts unknown time as down (strict SLA). Method 2 cuts
+          percentages off and never rounds them up.</dd>
+        <dt>Error-free time (method 2) / Health (method 1)</dt>
+        <dd>Method 2: share of the available time without any error (loss, continuity or transport errors, a missing
+          program or sound track, short severe bursts). Method 1: share of up time without lost TS packets or new
+          CC/TEI/sync errors.</dd>
+        <dt>Low confidence</dt>
+        <dd>Monitoring covered less than 95 % of the period.</dd>
+        <dt>Headline (method 2)</dt>
+        <dd>How many inputs meet the target, then the worst one, then the time-weighted average.</dd>
         <dt>Incident</dt>
         <dd>Outages of two or more inputs that start within 60 s of each other: probably one common cause.</dd>
         <dt>Alarm events and TR 101 290</dt>
@@ -95,6 +112,10 @@
       <p>Reports read 15-minute aggregates and exact state intervals kept for 400 days, built from the per-second samples.
         After an upgrade the existing samples (about 30 days) are processed in the background, newest first; until it
         finishes, older periods say "being prepared". Report files are kept 90 days.</p>
+      <p>Method 2 needs flags recorded every second. Loss of signal and heavy loss are also worked out from stored
+        samples (about 30 days in the single container, 8 days on Kubernetes) and, for older time, from stored signal
+        outages. Missing PAT, PMT, picture and sound count only from the upgrade to 2.2.0 on; a report that reaches
+        further back says so.</p>
     </main>
   </body>
 </html>

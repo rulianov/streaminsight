@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import sqlite3
 import sys
@@ -120,6 +121,8 @@ def normalise(report: dict[str, Any]) -> dict[str, Any]:
     for key in ("version", "instance", "served_by", "generated"):        # generated: the run endpoint stamps its own clock
         report["meta"].pop(key, None)
     report["tr101290"].pop("exact_from", None)
+    # the date from which flags were recorded is each installation's own upgrade time
+    report["meta"]["data_notes"] = [re.sub(r" \(recorded from [^)]*\)", "", n) for n in report["meta"]["data_notes"]]
     return report
 
 
@@ -132,6 +135,7 @@ class GoldenParity(unittest.TestCase):
         cls.end = cls.now - 300
         cls.start = cls.end - DAYS * 86400
         cls.spec = synth.generate(cls.tmp / "streamscope.db", cls.start, DAYS, INPUTS)
+        cls._add_flags(cls.tmp / "streamscope.db", cls.start)
         # rist-test has data but is configured on neither side (an input deleted from the configuration without history)
         streams = [{**s, "enabled": True} for s in synth.config_streams(INPUTS) if s["id"] != "rist-test"]
         cls.streams = streams
@@ -216,6 +220,20 @@ class GoldenParity(unittest.TestCase):
                     assert status == 200, body
 
     @staticmethod
+    def _add_flags(path: Path, start: float) -> None:
+        """What the 2.2.0 receiver writes: `metrics.ses_flags`. Sound missing for 90 s (down) and one of two sound tracks
+        for 10 minutes (errored) on one input; the other inputs keep rows without flags, as from an older probe."""
+        db = sqlite3.connect(path)
+        if not any(r[1] == "ses_flags" for r in db.execute("PRAGMA table_info(metrics)")):
+            db.execute("ALTER TABLE metrics ADD COLUMN ses_flags INTEGER")
+        db.execute("UPDATE metrics SET ses_flags = CASE WHEN bitrate_bps > 0 THEN 0 ELSE 1 END WHERE stream_id = 'sports1'")
+        for a, length, flags in ((start + 0.2 * 86400, 90, 64), (start + 0.3 * 86400, 600, 128), (start + 86400 - 100, 90, 64)):
+            db.execute("UPDATE metrics SET ses_flags = ? WHERE stream_id = 'sports1' AND bitrate_bps > 0 AND ts >= ? AND ts < ?",
+                       (flags, a, a + length))
+        db.commit()
+        db.close()
+
+    @staticmethod
     def _local(ts: float) -> str:
         from datetime import datetime
         from zoneinfo import ZoneInfo
@@ -264,6 +282,17 @@ class GoldenParity(unittest.TestCase):
         return {"preset": "custom", "from": self._local(a), "to": self._local(b)}
 
     # ------------------------------------------------------------------ the golden comparisons
+    def test_method_2_sees_the_flags_on_both_sides(self):
+        definition = {"name": "Sound", "scope": {"inputs": ["sports1"]}, "range": self.custom(self.start + 1800, self.end - 3600)}
+        mono, _ = self.assert_same(definition)
+        sound = [o for o in mono["outages"] if o["reason"] == "no sound"]
+        self.assertEqual(len(sound), 2)
+        for o in sound:
+            self.assertAlmostEqual(o["duration_s"], 90, delta=3)
+        old, _ = self.assert_same({**definition, "options": {"availability_method": 1}})
+        self.assertFalse([o for o in old["outages"] if o["reason"] == "no sound"])
+        self.assertGreater(old["summary"]["availability_pct"], mono["summary"]["availability_pct"])
+
     def test_all_inputs_whole_history(self):
         mono, cluster = self.assert_same({"name": "All inputs", "scope": {"all": True}, "range": self.custom(self.start + 1800, self.end - 3600),
                                           "timezone": "settings"})

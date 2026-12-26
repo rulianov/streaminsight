@@ -12,6 +12,10 @@ transaction as the window; a resumable newest-first backfill of the raw rows alr
 * alarm and SCTE-35 counts are not here (alarm-service and scte35-service own them), and no outage reason is stored: report-service
   derives it from alarm-service at report time with the monolith's rule (input-state alarm within 15 s of the outage start).
 
+Since 2.2.0 (availability method 2, `streamscope.reporting.ses`): `report_ses` and `report_15m.err_only_s`, computed with every
+window; the same for rows written without them while the raw samples exist (`ses_backfill`); and quarter hours that got samples after
+they were rolled up (`report_dirty`, filled by the writer) are computed again.
+
 Reads add the not yet rolled tail (from the source's live cursor to the end of the requested range) and, while the backfill runs, a
 not yet backfilled part of at most 2 days per source, computed from the raw rows without writing: the monolith `ReportService.load()`.
 """
@@ -20,13 +24,16 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
+from streamscope.reporting import ses
+
 from . import report_state as st
 from .log import log
 
 COLUMNS = ",".join(f"s.{c}" if c != "ts" else "s.ts" for c in st.ROW_COLUMNS)
 SRT_FIELDS = ("srt_n", "srt_unique", "srt_lost", "srt_dropped", "srt_retx", "srt_belated", "rtt_sum", "rtt_n", "rtt_min", "rtt_max")
-ROW_FIELDS = (*st.BUCKET_FIELDS, *SRT_FIELDS)
-NULLABLE = ("br_min", "br_max", "df_max", "mlr_max", "pcr_oj_max", "rtt_min", "rtt_max")
+ROW_FIELDS = (*st.BUCKET_FIELDS, *SRT_FIELDS, "err_only_s")
+NULLABLE = ("br_min", "br_max", "df_max", "mlr_max", "pcr_oj_max", "rtt_min", "rtt_max", "err_only_s")
+SES_COLUMNS = ",".join(f"s.{c}" for c in ses.COLUMNS)
 INT_FIELDS = ("br_n", "loss_ts", "cc", "tei", "sync", "socket_drops", "srt_n", "srt_unique", "srt_lost", "srt_dropped", "srt_retx",
               "srt_belated", "rtt_n")
 RAW_PENDING_S = 2 * 86400
@@ -57,7 +64,38 @@ INSERT INTO schema_version VALUES (2) ON CONFLICT DO NOTHING;
 """
 
 
+# Schema step 3 (2.2.0, expand only: nullable columns without a table rewrite; metrics-service 2.1.0 names its columns and ignores these).
+# The columns are added only when missing: ALTER TABLE takes an exclusive lock even with IF NOT EXISTS.
+def _add_column(table: str, column: str, kind: str) -> str:
+    return (f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND "
+            f"table_name = '{table}' AND column_name = '{column}') THEN ALTER TABLE {table} ADD COLUMN {column} {kind}; END IF; END $$;")
+
+
+SCHEMA_SQL_3 = f"""
+{_add_column('samples_1s', 'ses_flags', 'int')}
+{_add_column('report_15m', 'err_only_s', 'float8')}
+CREATE INDEX IF NOT EXISTS report_15m_no_ses ON report_15m (source_key, bucket) WHERE err_only_s IS NULL;
+CREATE TABLE IF NOT EXISTS report_ses (
+  source_key int NOT NULL, start float8 NOT NULL, "end" float8 NOT NULL, flags int NOT NULL,
+  PRIMARY KEY (source_key, start)
+);
+CREATE INDEX IF NOT EXISTS report_ses_end ON report_ses (source_key, "end");
+CREATE TABLE IF NOT EXISTS report_dirty (source_key int NOT NULL, bucket bigint NOT NULL, PRIMARY KEY (source_key, bucket));
+INSERT INTO report_meta (key, value) VALUES ('ses_exact_from', extract(epoch FROM clock_timestamp())) ON CONFLICT DO NOTHING;
+INSERT INTO schema_version VALUES (3) ON CONFLICT DO NOTHING;
+"""
+
+
 # ------------------------------------------------------------------------------------------------ window computation
+def ses_window(cur: Any, key: int, start: float, end: float) -> tuple[list[list[Any]], dict[int, float]]:
+    """`rollup.ses_window` of the monolith on PostgreSQL."""
+    prev = cur.execute(f"SELECT {SES_COLUMNS} FROM samples_1s s WHERE s.source_key = %s AND s.ts <= %s ORDER BY s.ts DESC LIMIT 1",
+                       (key, start)).fetchone()
+    rows = cur.execute(f"SELECT {SES_COLUMNS} FROM samples_1s s WHERE s.source_key = %s AND s.ts > %s AND s.ts <= %s ORDER BY s.ts",
+                       (key, start, end + st.GAP_S + 1)).fetchall()
+    return ses.classify([tuple(r) for r in rows], start, end, tuple(prev) if prev else None)
+
+
 def compute_window(cur: Any, key: int, start: float, end: float) -> st.Window:
     """`streamscope.reporting.rollup.compute_window` on PostgreSQL (samples and SRT/RIST minutes; no alarms, no reasons)."""
     prev = cur.execute(f"SELECT {COLUMNS} FROM samples_1s s WHERE s.source_key = %s AND s.ts <= %s ORDER BY s.ts DESC LIMIT 1",
@@ -78,6 +116,9 @@ def compute_window(cur: Any, key: int, start: float, end: float) -> st.Window:
     for iv in window.intervals:
         if len(iv) < 4:
             iv.append("")
+    window.ses, err_only = ses_window(cur, key, start, end)
+    for b, row in buckets.items():
+        row["err_only_s"] = err_only.get(b, 0.0)
     return window
 
 
@@ -86,7 +127,7 @@ def _row_values(row: dict[str, Any]) -> list[Any]:
 
 
 def write_window(conn: Any, key: int, start: int, end: int, intervals: list[list[Any]], rows: dict[int, dict[str, Any]],
-                 meta: dict[str, float]) -> None:
+                 meta: dict[str, float], pieces: list[list[Any]] | None = None) -> None:
     """`ReportStore.write_window` of the monolith: replace the window of one source and merge the touching neighbours, with the cursor,
     in one transaction (the caller's)."""
     conn.execute("DELETE FROM report_15m WHERE source_key = %s AND bucket >= %s AND bucket < %s", (key, start, end))
@@ -96,6 +137,7 @@ def write_window(conn: Any, key: int, start: int, end: int, intervals: list[list
         with conn.cursor() as cur:
             cur.executemany(f"INSERT INTO report_15m (source_key, bucket, {cols}) VALUES (%s, %s, {','.join(['%s'] * len(ROW_FIELDS))})",
                             [(key, b, *_row_values(row)) for b, row in sorted(rows.items())])
+    _replace_ses(conn, key, start, end, pieces or [])
     pieces = [list(i) + ([""] if len(i) < 4 else []) for i in intervals]
     if pieces and pieces[0][0] == start:
         row = conn.execute('SELECT start, reason FROM report_intervals WHERE source_key = %s AND "end" = %s AND state = %s',
@@ -116,6 +158,28 @@ def write_window(conn: Any, key: int, start: int, end: int, intervals: list[list
                             [(key, s, e, state, reason or "") for s, e, state, reason in pieces])
     if meta:
         _set_meta(conn, meta)
+
+
+def _replace_ses(conn: Any, key: int, start: float, end: float, pieces: list[list[Any]]) -> None:
+    conn.execute("DELETE FROM report_ses WHERE source_key = %s AND start >= %s AND start < %s", (key, start, end))
+    if pieces:
+        with conn.cursor() as cur:
+            cur.executemany('INSERT INTO report_ses (source_key, start, "end", flags) VALUES (%s, %s, %s, %s) '
+                            'ON CONFLICT (source_key, start) DO UPDATE SET "end" = excluded."end", flags = excluded.flags',
+                            [(key, s, e, int(flags)) for s, e, flags in pieces])
+
+
+def _cut_intervals(conn: Any, key: int, start: float, end: float) -> None:
+    """Split stored intervals at the window edges, so that a window can be replaced."""
+    for s, e, state, reason in conn.execute('SELECT start, "end", state, reason FROM report_intervals WHERE source_key = %s AND "end" > %s '
+                                            "AND start < %s", (key, start, end)).fetchall():
+        if s >= start and e <= end:
+            continue
+        conn.execute("DELETE FROM report_intervals WHERE source_key = %s AND start = %s AND state = %s", (key, s, state))
+        for a, b in ((s, min(e, start)), (max(s, start), min(e, end)), (max(s, end), e)):
+            if b > a:
+                conn.execute('INSERT INTO report_intervals (source_key, start, "end", state, reason) VALUES (%s, %s, %s, %s, %s)',
+                             (key, a, b, state, reason))
 
 
 def _set_meta(conn: Any, values: dict[str, float]) -> None:
@@ -155,13 +219,14 @@ class ReportRollup:
         window = compute_window(conn, key, start, end)
         rows = {b: row for b, row in window.buckets.items() if start <= b < end}
         with conn.transaction():
-            write_window(conn, key, start, end, window.intervals, rows, meta)
+            write_window(conn, key, start, end, window.intervals, rows, meta, window.ses)
         return window.rows
 
     def run(self, budget_s: float = 100.0) -> dict[str, Any]:
         started = time.monotonic()
         now = self.clock()
-        out: dict[str, Any] = {"live_windows": 0, "backfill_steps": 0, "backfill_done": False, "pruned": {}, "complete": True, "locked": False}
+        out: dict[str, Any] = {"live_windows": 0, "backfill_steps": 0, "backfill_done": False, "pruned": {}, "complete": True, "locked": False,
+                               "late_windows": 0, "ses_steps": 0}
         with self.store._conn() as conn:
             if not conn.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (LOCK,)).fetchone()[0]:
                 out["locked"] = True                 # another run (a manual one) holds it
@@ -172,6 +237,8 @@ class ReportRollup:
                 if time.monotonic() - started < budget_s:
                     steps, done = self.backfill(conn, now, t0, started, budget_s)
                     out["backfill_steps"], out["backfill_done"] = steps, done
+                    out["late_windows"] = self.late(conn, started, budget_s)          # after backfill: its cursors exist
+                out["ses_steps"] = self.ses_backfill(conn, started, budget_s)
                 last_prune = _meta(conn, "last_prune").get("last_prune", 0.0)
                 if now - last_prune >= 3600 and time.monotonic() - started < budget_s:
                     out["pruned"] = self.prune(conn, now)
@@ -234,10 +301,77 @@ class ReportRollup:
             steps += 1
         return steps, False
 
+    def late(self, conn: Any, started: float, budget_s: float) -> int:
+        """Compute again the quarter hours that got samples after they were rolled up (`report_dirty`). Ones the live rollup or
+        the backfill has not reached are only dropped from the list; ones whose raw rows are partly pruned keep what they have."""
+        pending = conn.execute("SELECT source_key, bucket FROM report_dirty ORDER BY bucket DESC, source_key LIMIT %s",
+                               (self.max_windows,)).fetchall()
+        if not pending:
+            return 0
+        meta = _meta(conn)
+        ids = {key: sid for sid, key in _sources(conn).items()}
+        done = 0
+        for key, bucket in pending:
+            if time.monotonic() - started > budget_s:
+                break
+            sid, start, end = ids.get(key), int(bucket), int(bucket) + st.BUCKET_S
+            with conn.transaction():
+                conn.execute("DELETE FROM report_dirty WHERE source_key = %s AND bucket = %s", (key, start))
+                if sid is None or end > meta.get(f"live:{sid}", meta.get("backfill_until", 0.0)) or \
+                        (meta.get(f"bf:{sid}", 0.0) > meta.get(f"bf_lo:{sid}", 0.0) and start < meta[f"bf:{sid}"]):
+                    continue
+                first = conn.execute("SELECT min(ts) FROM samples_1s WHERE source_key = %s", (key,)).fetchone()[0]
+                if first is None or (start < first and conn.execute(
+                        'SELECT 1 FROM report_intervals WHERE source_key = %s AND "end" > %s AND start < %s AND state <> %s LIMIT 1',
+                        (key, start, first, st.UNKNOWN)).fetchone()):
+                    continue
+                window = compute_window(conn, key, start, end)
+                _cut_intervals(conn, key, start, end)
+                write_window(conn, key, start, end, window.intervals,
+                             {b: row for b, row in window.buckets.items() if start <= b < end}, {}, window.ses)
+                done += 1
+        return done
+
+    def ses_backfill(self, conn: Any, started: float, budget_s: float) -> int:
+        """Availability method 2 for rows written without it (before 2.2.0, or by 2.1.0 after a rollback) whose raw samples are
+        still there: one source-hour per step, newest first. Only `err_only_s` and `report_ses` are written; the rows left to do
+        are the ones with `err_only_s` NULL, so it resumes by itself."""
+        def top(key: int, floor_: int) -> int | None:
+            return conn.execute("SELECT max(bucket) FROM report_15m WHERE source_key = %s AND bucket >= %s AND err_only_s IS NULL",
+                                (key, floor_)).fetchone()[0]
+
+        todo: dict[int, tuple[int, int]] = {}           # source_key -> (newest bucket left, first whole bucket of the raw rows)
+        for key in _sources(conn).values():
+            first = conn.execute("SELECT min(ts) FROM samples_1s WHERE source_key = %s", (key,)).fetchone()[0]
+            if first is None:
+                continue
+            floor_ = st.bucket_of(first + st.BUCKET_S - 1e-6)           # a partly pruned quarter hour stays as it is
+            newest = top(key, floor_)
+            if newest is not None:
+                todo[key] = (int(newest), floor_)
+        steps = 0
+        while todo and time.monotonic() - started < budget_s:
+            key = max(todo, key=lambda k: todo[k][0])
+            newest, floor_ = todo[key]
+            start, end = max(floor_, newest + st.BUCKET_S - self.backfill_step_s), newest + st.BUCKET_S
+            pieces, err_only = ses_window(conn, key, start, end)
+            with conn.transaction():
+                _replace_ses(conn, key, start, end, pieces)
+                with conn.cursor() as cur:
+                    cur.executemany("UPDATE report_15m SET err_only_s = %s WHERE source_key = %s AND bucket = %s",
+                                    [(err_only.get(b, 0.0), key, b) for b in range(start, end, st.BUCKET_S)])
+            steps += 1
+            newest = top(key, floor_)
+            if newest is None:
+                del todo[key]
+            else:
+                todo[key] = (int(newest), floor_)
+        return steps
+
     def prune(self, conn: Any, now: float, batch: int = 5000) -> dict[str, int]:
         cutoff = now - self.retention_days * 86400
         out = {}
-        for table, where in (("report_15m", "bucket < %s"), ("report_intervals", '"end" < %s')):
+        for table, where in (("report_15m", "bucket < %s"), ("report_intervals", '"end" < %s'), ("report_ses", '"end" < %s')):
             total = 0
             while True:
                 n = conn.execute(f"DELETE FROM {table} WHERE ctid IN (SELECT ctid FROM {table} WHERE {where} LIMIT %s)", (cutoff, batch)).rowcount
@@ -270,7 +404,9 @@ def _merge_touching(intervals: list[list[Any]]) -> list[list[Any]]:
 
 def report_data(store: Any, sources: list[str] | None, start: float, end: float, now: float | None = None,
                 parts: tuple[str, ...] = ("intervals", "buckets")) -> dict[str, Any]:
-    """Intervals clipped to [start, end) and 15-minute rows of [bucket(start) - 15 min, bucket(end) + 30 min) per source, plus the
+    """With "intervals" also `ses`: the pieces of availability method 2 per source (`streamscope.reporting.ses`), clipped.
+
+    Intervals clipped to [start, end) and 15-minute rows of [bucket(start) - 15 min, bucket(end) + 30 min) per source, plus the
     live tail and a short not yet backfilled part computed from the raw rows (nothing written). `sources` None = every source."""
     now = time.time() if now is None else now
     b0, b1 = st.bucket_of(start) - st.BUCKET_S, st.bucket_of(end) + 2 * st.BUCKET_S
@@ -281,6 +417,8 @@ def report_data(store: Any, sources: list[str] | None, start: float, end: float,
         t0 = meta.get("backfill_until")
         intervals: dict[str, list[list[Any]]] = {}
         buckets: list[dict[str, Any]] = []
+        pieces: dict[str, list[list[Any]]] = {}
+        processed: dict[str, set[int]] = {}
         tail_from = None
         keys = [known[s] for s in ids]
         by_key = {known[s]: s for s in ids}
@@ -289,6 +427,12 @@ def report_data(store: Any, sources: list[str] | None, start: float, end: float,
                     'SELECT source_key, start, "end", state, reason FROM report_intervals WHERE source_key = ANY(%s) AND "end" > %s AND start < %s '
                     "ORDER BY source_key, start", (keys, start, end)).fetchall():
                 intervals.setdefault(by_key[k], []).append([max(s, start), min(e, end), state, reason])
+            for k, s, e, flags in conn.execute('SELECT source_key, start, "end", flags FROM report_ses WHERE source_key = ANY(%s) AND "end" > %s '
+                                               "AND start < %s ORDER BY source_key, start", (keys, start, end)).fetchall():
+                pieces.setdefault(by_key[k], []).append([s, e, flags])
+            for k, b in conn.execute("SELECT source_key, bucket FROM report_15m WHERE source_key = ANY(%s) AND bucket > %s AND bucket < %s "
+                                     "AND err_only_s IS NOT NULL", (keys, start - st.BUCKET_S, end)).fetchall():
+                processed.setdefault(by_key[k], set()).add(int(b))
         if keys and "buckets" in parts:
             cols = ",".join(ROW_FIELDS)
             for r in conn.execute(f"SELECT source_key, bucket, {cols} FROM report_15m WHERE source_key = ANY(%s) AND bucket >= %s AND bucket < %s "
@@ -316,6 +460,8 @@ def report_data(store: Any, sources: list[str] | None, start: float, end: float,
                     ivs = [[max(s0, start), min(e0, end), state, reason] for s0, e0, state, reason in window.intervals if e0 > start and s0 < end]
                     if ivs:
                         intervals[sid] = _merge_touching(intervals.get(sid, []) + ivs)
+                    pieces[sid] = [x for x in pieces.get(sid, []) if not a <= x[0] < b] + window.ses
+                    processed.setdefault(sid, set()).update(range(int(a), int(-(-b // 1)), st.BUCKET_S))
                 if "buckets" in parts:
                     for bucket, row in window.buckets.items():
                         buckets.append({"stream_id": sid, "bucket": bucket, **{f: row.get(f, None if f in NULLABLE else 0) for f in ROW_FIELDS}})
@@ -327,8 +473,11 @@ def report_data(store: Any, sources: list[str] | None, start: float, end: float,
                     last_sample[sid] = float(row[0])
         firsts = conn.execute("SELECT min(start) FROM report_intervals").fetchone()[0]
         coverage = {"data_from": firsts, "backfill": backfill_state(conn, now), "tail_from": tail_from,
-                    "lag_s": None, "tr101290_exact_from": None}
-    return {"sources": ids, "intervals": intervals, "buckets": buckets, "coverage": coverage, "last_sample": last_sample}
+                    "lag_s": None, "tr101290_exact_from": None, "ses_exact_from": meta.get("ses_exact_from")}
+    out = {"sources": ids, "intervals": intervals, "buckets": buckets, "coverage": coverage, "last_sample": last_sample}
+    if "intervals" in parts:
+        out["ses"] = {sid: ses.fill(pieces.get(sid, []), ivs, processed.get(sid, ()), start, end) for sid, ivs in intervals.items()}
+    return out
 
 
 def parse_sources(raw: str | None) -> list[str] | None:

@@ -16,6 +16,9 @@ through `load`), its notifier (-> notification-service `/deliver`), its config (
   that is not enabled), then clipped to the period;
 * 15-minute rows: metrics-service aggregates; codes: alarm-service and scte35-service counts (tr101290 exact counts: phase 2);
 * events and host statistics: health-service coverage.
+
+Availability method 2 (2.2.0) also reads the states with `ses.MARGIN_S` around the period and their `ses` pieces; from a
+metrics-service that does not send pieces (2.1.0) only signal loss is known, and the report says so.
 """
 from __future__ import annotations
 
@@ -27,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from streamscope.reporting import compute as cp
-from streamscope.reporting import output, periods
+from streamscope.reporting import output, periods, ses
 from streamscope.reporting import render as r
 from streamscope.reporting.api import DEFAULT_OPTIONS, FORMATS, LIMITS, MAX_ACTIVE_WINDOWS, ReportService
 from streamscope.reporting.state import BUCKET_S, NO_SIGNAL, UNKNOWN, bucket_of, merge_touching
@@ -243,23 +246,12 @@ class ClusterReportService(ReportService):
         intervals: dict[str, list[list[Any]]] = {}
         last_sample = states.get("last_sample") or {}
         for sid, ivs in (states.get("intervals") or {}).items():
-            ivs = [list(iv[:4]) + [""] * (4 - len(iv[:4])) for iv in ivs]
-            if sid not in configured and sid not in history:
-                # never configured as far as we know: no unknown time after its last sample (the monolith rolls such an input with
-                # enabled_now=False, so it writes no trailing unknown); gaps between samples stay unknown
-                last = last_sample.get(sid)
-                ivs = [iv for iv in ivs if not (iv[2] == UNKNOWN and (last is None or iv[0] >= last - 1e-6))]
-            assign_reasons(ivs, by_source.get(sid, []))
-            off = _spans_disabled(history.get(sid, []), lead, end)
-            kept: list[list[Any]] = []
-            for s, e, state, reason in ivs:
-                if state == UNKNOWN and off:
-                    kept += [[a, b, state, reason] for a, b in cp._subtract(s, e, off)]
-                else:
-                    kept.append([s, e, state, reason])
-            clipped = [[max(s, start), min(e, end), state, reason] for s, e, state, reason in kept if e > start and s < end]
+            clipped = self._intervals(sid, ivs, configured, history, last_sample, by_source, lead, start, end)
             if clipped:
-                intervals[sid] = merge_touching(clipped)
+                intervals[sid] = clipped
+        method2: dict[str, Any] = {}
+        if str((definition.get("options") or {}).get("availability_method", 2)) != "1":
+            method2 = self._load_method2([s for s in sids if s in known], configured, history, by_source, start, end, now, notes)
         streams: dict[str, dict[str, Any]] = {}
         for sid, rows in history.items():
             last = rows[-1]
@@ -277,13 +269,61 @@ class ClusterReportService(ReportService):
         if cov.get("events_truncated"):
             notes.append("More than 20,000 monitoring events in the period: the counts cover the first 20,000.")
         return {
+            "wide": method2.get("wide") or {}, "ses": method2.get("ses") or {},
             "now": now, "instance": self.instance(), "version": self.cfg.version, "streams": streams, "intervals": intervals,
             "buckets": buckets, "codes": codes, "history": history, "sets": self.rs.docs("sets"), "maintenance": self.rs.docs("maintenance"),
             "events": [{k: e.get(k) for k in ("ts", "severity", "source", "code", "message")} for e in cov.get("events") or []],
             "host": {"cpu_p95": host.get("cpu_p95"), "cpu_max": host.get("cpu_max"), "memory_max": host.get("memory_max"), "n": host.get("n", 0)},
             "coverage": {"data_from": coverage.get("data_from"), "backfill": coverage.get("backfill") or {"done": True},
-                         "tr101290_exact_from": now, "tail_from": coverage.get("tail_from")},
+                         "tr101290_exact_from": now, "tail_from": coverage.get("tail_from"),
+                         "ses_exact_from": method2.get("ses_exact_from")},
         }
+
+    def _intervals(self, sid: str, ivs: list[list[Any]], configured: dict[str, Any], history: dict[str, Any],
+                   last_sample: dict[str, float], by_source: dict[str, list[list[Any]]], lead: float, start: float, end: float
+                   ) -> list[list[Any]]:
+        """One source's states as the monolith has them, clipped to [start, end); `lead`: where `ivs` begin."""
+        ivs = [list(iv[:4]) + [""] * (4 - len(iv[:4])) for iv in ivs]
+        if sid not in configured and sid not in history:
+            # never configured as far as we know: no unknown time after its last sample (the monolith rolls such an input with
+            # enabled_now=False, so it writes no trailing unknown); gaps between samples stay unknown
+            last = last_sample.get(sid)
+            ivs = [iv for iv in ivs if not (iv[2] == UNKNOWN and (last is None or iv[0] >= last - 1e-6))]
+        assign_reasons(ivs, by_source.get(sid, []))
+        off = _spans_disabled(history.get(sid, []), lead, end)
+        kept: list[list[Any]] = []
+        for s, e, state, reason in ivs:
+            if state == UNKNOWN and off:
+                kept += [[a, b, state, reason] for a, b in cp._subtract(s, e, off)]
+            else:
+                kept.append([s, e, state, reason])
+        clipped = [[max(s, start), min(e, end), state, reason] for s, e, state, reason in kept if e > start and s < end]
+        return merge_touching(clipped)
+
+    def _load_method2(self, sids: list[str], configured: dict[str, Any], history: dict[str, Any],
+                      by_source: dict[str, list[list[Any]]], start: float, end: float, now: float, notes: list[str]
+                      ) -> dict[str, Any]:
+        """`ReportService._load_method2` of the monolith on metrics-service states."""
+        lo, hi = bucket_of(start - ses.MARGIN_S), min(end + ses.MARGIN_S, max(end, now))
+        if not sids:
+            return {}
+        try:
+            states = self.up.states(sids, lo, hi)
+        except Missing as exc:
+            notes.append(f"Availability data around the period is {exc}.")
+            return {}
+        pieces = states.get("ses")
+        if pieces is None:
+            notes.append("metrics-service does not send per-second flags yet (an older release): availability counts signal loss only.")
+        wide: dict[str, list[list[Any]]] = {}
+        out: dict[str, list[list[Any]]] = {}
+        for sid, ivs in (states.get("intervals") or {}).items():
+            clipped = self._intervals(sid, ivs, configured, history, states.get("last_sample") or {}, by_source, lo, lo, hi)
+            if not clipped:
+                continue
+            wide[sid] = clipped
+            out[sid] = ses.fill([], clipped, [], lo, hi) if pieces is None else pieces.get(sid, [])
+        return {"wide": wide, "ses": out, "ses_exact_from": (states.get("coverage") or {}).get("ses_exact_from")}
 
     def report(self, definition: dict[str, Any], now: float | None = None, period: dict[str, Any] | None = None) -> dict[str, Any]:
         out = super().report(definition, now, period)

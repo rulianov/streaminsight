@@ -25,6 +25,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from . import ses
 from . import state as st
 from .store import ReportStore
 
@@ -52,6 +53,18 @@ def data_streams(db: Any) -> list[str]:
         "SELECT (SELECT MIN(stream_id) FROM metrics WHERE stream_id > s.id) FROM s WHERE s.id IS NOT NULL) "
         "SELECT id FROM s WHERE id IS NOT NULL").fetchall()
     return [r[0] for r in rows]
+
+
+def ses_window(db: Any, stream_id: str, start: int, end: float) -> tuple[list[list[Any]], dict[int, float]]:
+    """`ses.classify` of one window from `metrics`. `ses_flags` is written by the 2.2.0 receiver; a database without
+    the column gives flags derived from the counters."""
+    present = any(r[1] == "ses_flags" for r in db.execute("PRAGMA table_info(metrics)"))
+    columns = ",".join(c if c != "ses_flags" or present else "NULL" for c in ses.COLUMNS)
+    prev = db.execute(f"SELECT {columns} FROM metrics WHERE stream_id=? AND ts<=? ORDER BY ts DESC LIMIT 1",
+                      (stream_id, start)).fetchone()
+    rows = db.execute(f"SELECT {columns} FROM metrics WHERE stream_id=? AND ts>? AND ts<=? ORDER BY ts",
+                      (stream_id, start, end + st.GAP_S + 1)).fetchall()
+    return ses.classify(rows, start, end, prev)
 
 
 def compute_window(db: Any, stream_id: str, start: int, end: int, enabled_now: bool
@@ -110,6 +123,9 @@ def compute_window(db: Any, stream_id: str, start: int, end: int, enabled_now: b
     for iv in window.intervals:
         if len(iv) < 4:
             iv.append("")
+    window.ses, err_only = ses_window(db, stream_id, start, end)      # availability method 2 (2.2.0)
+    for b, row in buckets.items():
+        row["err_only_s"] = err_only.get(b, 0.0)
     return window, codes
 
 
@@ -157,6 +173,9 @@ class Rollup(threading.Thread):
                 if not self.backfill["done"] and self.backfill_once(now):
                     self.stop_event.wait(self.step_pause_s)
                     continue
+                if self.ses_backfill_once(now):
+                    self.stop_event.wait(self.step_pause_s)
+                    continue
             except Exception as exc:  # noqa: BLE001 - the rollup must survive a bad row or a locked database
                 self.last_error = f"{type(exc).__name__}: {exc}"
                 LOG.exception("report rollup failed")
@@ -178,7 +197,7 @@ class Rollup(threading.Thread):
         with self.store._reading() as db:
             window, codes = compute_window(db, stream_id, start, end, enabled_now)
         rows = {b: row for b, row in window.buckets.items() if start <= b < end}
-        self.rs.write_window(stream_id, start, end, window.intervals, rows, codes, cursor)
+        self.rs.write_window(stream_id, start, end, window.intervals, rows, codes, cursor, ses=window.ses)
         return window.rows
 
     def _t0(self, now: float) -> int:
@@ -262,6 +281,32 @@ class Rollup(threading.Thread):
             b["seconds"] += elapsed
             b["rate"] = b["rows"] / b["seconds"] if b["seconds"] else 0.0
             b["pct"] = round(100.0 * (covered + cur - lo) / total, 1)
+            return True
+
+    def ses_backfill_once(self, now: float) -> bool:
+        """Method 2 for 15-minute rows written without it (before 2.2.0, or by 2.1.0 after a rollback) whose raw samples
+        are still there: one input-hour, newest first. Only `err_only_s` and `rpt_ses` are written; the rows left to do
+        are the ones with `err_only_s` NULL, so it resumes by itself. False when there is nothing left."""
+        with self.lock:
+            found = []
+            streams = self.streams(now)
+            with self.store._reading() as db:
+                for sid in streams:
+                    first = db.execute("SELECT MIN(ts) FROM metrics WHERE stream_id=?", (sid,)).fetchone()[0]
+                    if first is None:
+                        continue
+                    floor = st.bucket_of(first + st.BUCKET_S - 1e-6)     # a partly pruned quarter hour stays as it is
+                    top = db.execute("SELECT MAX(bucket) FROM rpt_15m WHERE stream_id=? AND bucket>=? AND "
+                                     "err_only_s IS NULL", (sid, floor)).fetchone()[0]
+                    if top is not None:
+                        found.append((top, sid, floor))
+            if not found:
+                return False
+            top, sid, floor = max(found)
+            start, end = max(floor, top + st.BUCKET_S - self.backfill_step_s), top + st.BUCKET_S
+            with self.store._reading() as db:
+                pieces, err_only = ses_window(db, sid, start, end)
+            self.rs.write_ses(sid, start, end, pieces, err_only)
             return True
 
     def backfill_state(self, now: float) -> dict[str, Any]:

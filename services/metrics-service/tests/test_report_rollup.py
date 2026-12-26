@@ -194,7 +194,7 @@ class ReportRollupParity(unittest.TestCase):
             status, headers, body = req(base, f"/v1/reports/data?{q}")
             self.assertEqual(status, 200, body)
             doc = json.loads(body)
-            self.assertEqual(set(doc), {"from", "to", "step", "sources", "intervals", "buckets", "coverage", "last_sample"})
+            self.assertEqual(set(doc), {"from", "to", "step", "sources", "intervals", "buckets", "coverage", "last_sample", "ses"})
             self.assertEqual(set(doc["intervals"]), {"sports1", "tsn"})
             status, _, body = req(base, f"/v1/reports/states?{q}")
             self.assertNotIn("buckets", json.loads(body))
@@ -244,7 +244,7 @@ class ReportRollupUnit(unittest.TestCase):
             c.execute("INSERT INTO report_15m (source_key, bucket) SELECT source_key, 900 FROM sources")
             c.execute('INSERT INTO report_intervals (source_key, start, "end", state) SELECT source_key, 0, 900, \'up\' FROM sources')
             pruned = roll.prune(c, now)
-        self.assertEqual(pruned, {"report_15m": 1, "report_intervals": 1})
+        self.assertEqual(pruned, {"report_15m": 1, "report_intervals": 1, "report_ses": 0})
         ctx = make_context(Config.from_env({"MS_DB_URL": "x", "MS_LEGACY_URL": "", "MS_PROBE_URL": ""}), self.store)
         httpd, base = _serve(make_handler(ctx))
         try:

@@ -38,6 +38,14 @@ def _zone_text(meta: dict[str, Any]) -> str:
     return f"{p['zone']} (UTC{', UTC'.join(p['offsets'])})"
 
 
+METHOD_NAMES = {1: "1 (as 2.1.0: signal loss only)", 2: "2 (Down state: signal, loss, PAT/PMT, picture, sound)"}
+
+
+def _method(meta: dict[str, Any]) -> int:
+    """Availability method of a report; stored runs of 2.1.0 have no field and used method 1."""
+    return int(meta["options"].get("availability_method", 1))
+
+
 # ------------------------------------------------------------------------------------------------ tables
 def tables(report: dict[str, Any]) -> list[tuple[str, r.Table]]:
     """(section id, Table) in report order. CSV gets one file per table, XLSX one sheet per table."""
@@ -46,25 +54,31 @@ def tables(report: dict[str, Any]) -> list[tuple[str, r.Table]]:
     sections = meta["sections"]
     out: list[tuple[str, r.Table]] = []
     pct = lambda v: "–" if v is None else f"{v:.3f} %"  # noqa: E731
+    two = _method(meta) == 2
+    worst = ("Worst input", f"{summary['worst_input']} ({pct(summary['worst_availability_pct'])})" if summary["worst_input"] else "–")
+    meeting = ("Inputs meeting SLA", f"{summary['inputs_meeting_sla']} of {summary['inputs_with_data']}")
+    aim = ("SLA target", f"{target:g} %")
+    head = [meeting, aim, worst, ("Average availability", pct(summary["availability_pct"]))] if two else \
+        [("Availability", pct(summary["availability_pct"])), aim, meeting, worst]
     out.append(("summary", r.kv_table("Summary", [
         ("Report", meta["name"]), ("Period", _period_text(meta)), ("Time zone", _zone_text(meta)),
         ("Period length", f"{meta['period']['hours']:g} h"),
+        ("Availability calculation", METHOD_NAMES[_method(meta)]),
         ("Inputs", summary["inputs"]),
-        ("Availability", pct(summary["availability_pct"])),
-        ("SLA target", f"{target:g} %"),
-        ("Inputs meeting SLA", f"{summary['inputs_meeting_sla']} of {summary['inputs_with_data']}"),
-        ("Worst input", f"{summary['worst_input']} ({pct(summary['worst_availability_pct'])})" if summary["worst_input"] else "–"),
+        *head,
         ("Outages", summary["outages"]), ("Down time", fmt_duration(summary["down_s"])),
         ("Longest outage", fmt_duration(summary["longest_outage_s"])),
         ("MTBF", fmt_duration(summary["mtbf_s"]) if summary["mtbf_s"] is not None else "> period"),
         ("MTTR", fmt_duration(summary["mttr_s"]) if summary["mttr_s"] is not None else "–"),
         ("Incidents (common cause)", summary["incidents"]),
         ("Glitches", summary["glitches"]),
-        ("Health (error-free)", pct(summary["health_pct"])),
-        ("Monitoring coverage", pct(summary["coverage_pct"])),
+        ("Error-free time" if two else "Health (error-free)", pct(summary["health_pct"])),
+        ("Monitoring coverage", pct(summary["coverage_pct"]) +
+         (" (low confidence)" if two and summary.get("low_confidence") else "")),
         ("Unknown time", fmt_duration(summary["unknown_raw_s"])),
         ("Planned (maintenance)", fmt_duration(summary["planned_s"])),
         ("Alarm events P1 / P2 / P3", "{p1} / {p2} / {p3}".format(**report["alarms"]["by_severity"])),
+        ("Outage threshold (start and end)", f"{meta['options']['outage_min_s']} s") if two else
         ("Outage threshold / merge gap", f"{meta['options']['outage_min_s']} s / {meta['options']['merge_gap_s']} s"),
         ("Unknown time", "counted as down" if meta["options"]["unknown_as"] == "down" else "excluded"),
         ("Generated", fmt_datetime(meta["generated"], meta["period"]["zone"])),
@@ -76,9 +90,12 @@ def tables(report: dict[str, Any]) -> list[tuple[str, r.Table]]:
                 r.Column("down_s", "Down", "duration"), r.Column("outages", "Outages", "int"),
                 r.Column("longest_outage_s", "Longest", "duration"), r.Column("mtbf_s", "MTBF", "duration"),
                 r.Column("mttr_s", "MTTR", "duration"), r.Column("glitches", "Glitches", "int"),
-                r.Column("health_pct", "Health", "pct", 3), r.Column("errored_s", "Errored", "duration"),
+                r.Column("health_pct", "Error-free" if two else "Health", "pct", 3),
+                r.Column("errored_s", "Errored", "duration"),
                 r.Column("coverage_pct", "Coverage", "pct", 2), r.Column("unknown_raw_s", "Unknown", "duration"),
                 r.Column("planned_s", "Planned", "duration"), r.Column("status_now", "Status now")]
+        if two:
+            cols.insert(-1, r.Column("confidence", "Confidence"))
         rows = []
         for i in report["inputs"]:
             st = _status_avail(i["availability_pct"], target)
@@ -86,7 +103,8 @@ def tables(report: dict[str, Any]) -> list[tuple[str, r.Table]]:
                          "availability_pct": r.Cell(i["availability_pct"], st),
                          "sla": r.Cell("met" if i["sla_met"] else ("missed" if i["sla_met"] is False else "no data"),
                                        "ok" if i["sla_met"] else ("bad" if i["sla_met"] is False else "unknown")),
-                         "status_now": i.get("status_now") or ""})
+                         "status_now": i.get("status_now") or "",
+                         "confidence": r.Cell("low", "warn") if i.get("low_confidence") else ""})
         out.append(("availability", r.Table("Inputs", cols, rows, title="Per input",
                                             note="Unknown time is excluded from availability unless the report counts it as down.")))
         if report["sets"]:
@@ -99,8 +117,9 @@ def tables(report: dict[str, Any]) -> list[tuple[str, r.Table]]:
                 for s in report["sets"]], title="Per input set")))
     if "outages" in sections:
         cols = [r.Column("name", "Input"), r.Column("start", "Start", "datetime"), r.Column("end", "End", "datetime"),
-                r.Column("duration_s", "Duration", "duration"), r.Column("down_s", "No signal", "duration"),
-                r.Column("planned", "Planned"), r.Column("flaps", "Flaps merged", "int"), r.Column("reason", "Reason")]
+                r.Column("duration_s", "Duration", "duration"),
+                r.Column("down_s", "Down" if two else "No signal", "duration"), r.Column("planned", "Planned"),
+                r.Column("flaps", "Flaps merged", "int"), r.Column("reason", "Cause" if two else "Reason")]
         rows = [{**o, "end": r.Cell(o["end"], "bad", "ongoing") if o["ongoing"] else o["end"]} for o in report["outages"]]
         out.append(("outages", r.Table("Outages", cols, rows, title="Outages")))
     if "incidents" in sections:
@@ -188,6 +207,23 @@ def tables(report: dict[str, Any]) -> list[tuple[str, r.Table]]:
 def _tiles(report: dict[str, Any]) -> list[dict[str, Any]]:
     s = report["summary"]
     target = float(report["meta"]["options"]["sla_target_pct"])
+    if _method(report["meta"]) == 2:        # the target first, then the worst, then the average (without a target mark)
+        worst = s["worst_availability_pct"]
+        return [
+            {"label": "Inputs meeting target", "value": f"{s['inputs_meeting_sla']} / {s['inputs_with_data']}",
+             "status": "ok" if s["inputs_with_data"] and s["inputs_meeting_sla"] == s["inputs_with_data"] else
+             ("unknown" if not s["inputs_with_data"] else "warn"), "note": f"target {target:g} %"},
+            {"label": "Worst input", "value": worst, "column": r.Column("w", "", "pct", 3),
+             "status": _status_avail(worst, target), "note": s["worst_input"] or ""},
+            {"label": "Average availability", "value": s["availability_pct"], "column": r.Column("a", "", "pct", 3),
+             "note": "availability method 2"},
+            {"label": "Down time", "value": fmt_duration(s["down_s"]), "note": f"{s['outages']} outage(s)"},
+            {"label": "Incidents", "value": s["incidents"], "note": "common cause"},
+            {"label": "Error-free time", "value": s["health_pct"], "column": r.Column("h", "", "pct", 3),
+             "note": "of available time"},
+            {"label": "Coverage", "value": s["coverage_pct"], "column": r.Column("c", "", "pct", 2),
+             "note": "low confidence" if s.get("low_confidence") else "monitoring was running"},
+        ]
     return [
         {"label": "Availability", "value": s["availability_pct"], "column": r.Column("a", "", "pct", 3),
          "status": _status_avail(s["availability_pct"], target), "note": f"target {target:g} %"},
@@ -249,7 +285,8 @@ def document(report: dict[str, Any]) -> str:
     body: list[Any] = [
         r.title_block(meta["name"], "Live-stream health report", [
             ("Period", _period_text(meta)), ("Time zone", _zone_text(meta)), ("Length", f"{meta['period']['hours']:g} h"),
-            ("Generated", fmt_datetime(meta["generated"], tz)), ("Instance", meta["instance"] or "–")]),
+            ("Generated", fmt_datetime(meta["generated"], tz)), ("Instance", meta["instance"] or "–"),
+            ("Availability calculation", METHOD_NAMES[_method(meta)])]),
         r.kpi_tiles(_tiles(report)),
         r.notes(meta["data_notes"]),
     ]
@@ -314,8 +351,12 @@ def email(report: dict[str, Any], link: str = "", files: list[str] | None = None
     inputs = sorted(report["inputs"], key=lambda i: (i["availability_pct"] if i["availability_pct"] is not None else 101,
                                                      i["name"]))
     lines = [f"{meta['name']}", f"Period: {_period_text(meta)} ({_zone_text(meta)})", "",
-             f"Availability: {pct(s['availability_pct'])} (target {target:g} %)",
-             f"Inputs meeting SLA: {s['inputs_meeting_sla']} of {s['inputs_with_data']}",
+             f"Availability calculation: {METHOD_NAMES[_method(meta)]}",
+             *([f"Inputs meeting SLA: {s['inputs_meeting_sla']} of {s['inputs_with_data']} (target {target:g} %)",
+                f"Worst input: {s['worst_input'] or '–'} {pct(s['worst_availability_pct'])}",
+                f"Average availability: {pct(s['availability_pct'])}"] if _method(meta) == 2 else
+               [f"Availability: {pct(s['availability_pct'])} (target {target:g} %)",
+                f"Inputs meeting SLA: {s['inputs_meeting_sla']} of {s['inputs_with_data']}"]),
              f"Outages: {s['outages']}, down {fmt_duration(s['down_s'])}, incidents {s['incidents']}",
              f"Monitoring coverage: {pct(s['coverage_pct'])}", ""]
     lines += [f"  {i['name'][:40]:<40} {pct(i['availability_pct']):>12}  down {fmt_duration(i['down_s'])}  "
@@ -349,6 +390,14 @@ def email(report: dict[str, Any], link: str = "", files: list[str] | None = None
            f"{s['inputs_meeting_sla']} of {s['inputs_with_data']} inputs met the SLA &middot; {s['outages']} outage(s), "
            f"down {e(fmt_duration(s['down_s']))} &middot; {s['incidents']} incident(s) &middot; coverage "
            f"{e(pct(s['coverage_pct']))}</p>")
+    if _method(meta) == 2:
+        kpi = (f"<p style=\"font-size:15px;margin:12px 0\"><b>{s['inputs_meeting_sla']} of {s['inputs_with_data']} inputs met "
+               f"the target</b> ({target:g} %) &middot; worst {e(s['worst_input'] or '–')} "
+               f"<b style=\"color:{_E[_status_avail(s['worst_availability_pct'], target)]}\">"
+               f"{e(pct(s['worst_availability_pct']))}</b> &middot; average {e(pct(s['availability_pct']))} &middot; "
+               f"{s['outages']} outage(s), down {e(fmt_duration(s['down_s']))} &middot; {s['incidents']} incident(s) "
+               f"&middot; coverage {e(pct(s['coverage_pct']))}</p>")
+    kpi += f"<p style=\"font-size:12px;color:{_E['muted']}\">Availability calculation: {METHOD_NAMES[_method(meta)]}</p>"
     notes = "".join(f"<li>{e(n)}</li>" for n in meta["data_notes"])
     more = f"<p style=\"color:{_E['muted']}\">{len(inputs) - 50} more inputs in the attached report.</p>" if len(inputs) > 50 else ""
     att = f"<p style=\"color:{_E['muted']};font-size:12px\">Attached: {e(', '.join(files))}</p>" if files else ""

@@ -18,7 +18,8 @@ def data(intervals, **extra):
 
 
 def run(intervals, options=None, scope=None, **extra):
-    d = {"name": "Test", "options": options or {}, "scope": scope or {"all": True}}
+    # the figures of availability method 1 (2.1.0); method 2 is tested in tests/r2_2/reports
+    d = {"name": "Test", "options": {"availability_method": 1, **(options or {})}, "scope": scope or {"all": True}}
     return cp.compute(d, {"from": T, "to": T + DAY, "label": "x", "preset": "custom"}, "UTC", data(intervals, **extra))
 
 
