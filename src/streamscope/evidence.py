@@ -324,7 +324,7 @@ class Evidence:
         (self.root / f"{package}.json").unlink(missing_ok=True)
         shutil.rmtree(self.root / f".work-{package}", ignore_errors=True)
 
-    def prune(self, spare: int = 0) -> int:
+    def prune(self, spare: int = 0, keep: str = "") -> int:
         """Remove the oldest packages that are not pinned until the limits hold (with room for `spare` more)."""
         with self.locked():
             items = self._all()
@@ -332,7 +332,7 @@ class Evidence:
             for meta in items:
                 if count + spare <= self.max_packages and size <= self.max_bytes:
                     break
-                if meta["pinned"] or meta["state"] == "running":
+                if meta["pinned"] or meta["state"] == "running" or meta["id"] == keep:
                     continue
                 self._remove(meta["id"])
                 count, size = count - 1, size - meta.get("size_bytes", 0)
@@ -402,6 +402,8 @@ class Evidence:
                 raise ValueError("not enough free disk space for an evidence package")
             if self.prune(spare=1) >= self.max_packages:
                 raise ValueError("all stored packages are pinned; unpin or delete one")
+            if sum(m.get("size_bytes", 0) for m in self._all() if m["pinned"]) >= self.max_bytes:
+                raise ValueError("the pinned packages fill the space for evidence; unpin or delete one")
             package = os.urandom(4).hex()
             meta = {"id": package, "stream_id": stream_id, "created": now, "state": "running", "pinned": False,
                     "automatic": automatic, "size_bytes": 0, "cause": channel.get("cause", ""),
@@ -429,7 +431,7 @@ class Evidence:
         finally:
             shutil.rmtree(work, ignore_errors=True)
             self._touch(meta)
-            self.prune()
+            self.prune(keep=meta["id"])
 
     def _collect(self, meta: dict[str, Any], item: dict[str, Any], work: Path) -> None:
         stream_id, created = meta["stream_id"], meta["created"]

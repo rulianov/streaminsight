@@ -214,6 +214,17 @@ class LimitTest(Base):
         second = self.evidence.create("a")
         self.assertEqual([p["id"] for p in self.evidence.list()["packages"]], [second])
 
+    def test_pinned_fill_the_space(self) -> None:
+        self.source.seconds = 2
+        first = self.evidence.create("a", now=time.time() - 5)
+        self.evidence.max_bytes = self.evidence.get(first)["size_bytes"] * 3 // 2
+        self.evidence.pin(first, True)
+        second = self.evidence.create("a")                       # over the limit, but the newest is not removed at once
+        self.assertEqual(self.evidence.get(second)["state"], "done")
+        self.evidence.pin(second, True)
+        with self.assertRaisesRegex(ValueError, "pinned packages fill"):
+            self.evidence.create("a")
+
     def test_free_space(self) -> None:
         self.evidence.min_free = 1 << 62
         with self.assertRaisesRegex(ValueError, "disk space"):
