@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.0
+- Schema 3 (additive): per-second state flags, severe intervals, late-data recompute. `GET /v1/reports/states` also returns `ses`.
+- Fixed a test that depended on the time of day.
+- One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.
+
 ## 2.1.0
 - `/bitrates` and `/series` accept `format=columns` (with `step`, `fields`); long windows read the 1-minute roll-ups. Answers without the new parameters are unchanged.
 

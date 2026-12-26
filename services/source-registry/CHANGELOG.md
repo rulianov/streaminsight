@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.2.0
+- One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.
+
 ## 2.1.0
 - Fix: two writes at the same time in one pod could remove a source; writes to the primary store are now serialised (a waiting write gets 503 after 20 s).
 

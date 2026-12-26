@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.0
+- Fixed: measuring audio levels failed on a completely silent file.
+- One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.
+
 ## 2.1.0
 - Fix: A/B registration could pick the wrong crop candidate.
 

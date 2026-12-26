@@ -2,5 +2,5 @@ apiVersion: v2
 name: probe-gateway
 description: StreamInsight probe gateway (Deployment in streaminsight-staging), strangler step for the per-source command routes (thumbnail, pidstats, capture, record, trigger); routes per LiveSource engine to legacy-core or to probe pods over NATS
 type: application
-version: 2.1.0
-appVersion: "2.1.0"
+version: 2.2.0
+appVersion: "2.2.0"

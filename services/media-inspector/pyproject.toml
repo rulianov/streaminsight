@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "media-inspector"
-version = "2.1.0"
+version = "2.2.0"
 description = "StreamInsight media inspector service (frame stepping, index, probe, metrics, playback proxies): API + proxy workers over the unmodified streamscope code"
 requires-python = ">=3.11"
 # streamscope 0.14.0 (baseline 1eab3b9) is installed from the build context before this package.

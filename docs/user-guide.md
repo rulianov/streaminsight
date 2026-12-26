@@ -459,6 +459,24 @@ API:
 - SCTE-35 history: `GET /api/scte35?stream_id=&pid=&command=&event_id=&segmentation=&immediate=1|0&out_of_network=1|0&crc_bad=1&q=&since=&until=&limit=` and `GET /api/scte35/facets`.
 - Recording progress: the `recording`, `last_recording`, `trigger` and `last_trigger` fields of each stream in `/api/status`.
 
+## Channel status
+
+Each channel card shows one status with a sentence saying what is wrong and since when:
+
+| Status | Meaning |
+|---|---|
+| OK | Picture and sound are arriving. Black, frozen or silent content is not checked yet. |
+| Degraded | It works with faults: some packet loss or errors, or one of several sound tracks or programmes is missing. |
+| Down | For 10 seconds or more: nothing arrives, loss is 30 % or more, or tables, picture or all sound are missing. |
+| Not monitored | The channel is switched off, or there is no current data from the monitor. |
+
+The card also says what viewers notice, the first thing to check and whom to tell. These texts are drafts until an engineer has
+approved them. Technical numbers are under "Technical details". The number beside **Alarms** is the channels Down or Degraded now.
+The Alarms page shows one line for each continuing problem; timing and table problems are hidden until you ask for them.
+
+**Reports** use the same Down rule (availability method 2). Availability figures can be lower than before. Choose method 1 in a report
+to get the figures as version 2.1.0 calculated them.
+
 ## Alarm priorities
 
 | Priority | Meaning                    | Default alarms                                                                                                                                                                                                               |

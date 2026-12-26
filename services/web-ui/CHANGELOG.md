@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.0
+- Channel status cards, alarm episodes, help, "channel" wording; serves `static/ui/` under `/ui/` (upgrade without `--reuse-values`).
+- One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.
+
 ## 2.1.0
 - One Timeline on Overview and Alarms replaces the alarm, bitrate and network graphs: shared time window, crosshair and pinned time with a readout of every value, zoom/pan by mouse, touch and keyboard, table view. The SRT/RIST charts use the same drawing code. New file `timeline.js` (in `route.exactPaths`; upgrade without `--reuse-values`).
 

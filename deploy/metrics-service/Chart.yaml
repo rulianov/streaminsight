@@ -2,6 +2,6 @@ apiVersion: v2
 name: metrics-service
 description: StreamInsight metrics service (metrics-service-api Deployment, metrics-service-writer Deployment, rollup and partition CronJobs), strangler step for GET /api/streams/{id}/series|bitrates|srt and GET /api/metrics plus the additive /v1/metrics API; fed by legacy-bridge-metrics and probe telemetry from NATS JetStream
 type: application
-version: 2.1.0
-appVersion: "2.1.0"
+version: 2.2.0
+appVersion: "2.2.0"
 # Namespace: streaminsight-staging (default AppArmor, no PVC). Cycle 9, design: docs/design/cycle9-metrics-service.md

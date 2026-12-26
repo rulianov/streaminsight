@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: probe-gateway
-  version: 2.1.0
+  version: 2.2.0
   description: >
     Per-source commands of the monolith (legacy paths: same status codes, JSON bytes and error texts, docs/design/cycle11-source-registry.md section 1.2)
     routed per LiveSource engine: `legacy` (default; all sources in cycle 11) is relayed verbatim from legacy-core, `probe` is answered over NATS

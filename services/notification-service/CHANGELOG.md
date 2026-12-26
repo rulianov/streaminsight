@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.0
+- "Input down" uses the channel status (also no picture, no sound, heavy loss). Messages show a plain name, sentence, first step and whom to tell.
+- One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.
+
 ## 2.0.0
 - First release under the one product version. Built from the repository's current `src/` (no pinned commit). The shared code moves from 0.16.0.
 

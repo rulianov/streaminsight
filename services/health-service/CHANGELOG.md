@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.0
+- `/api/status` and `/v1/status`: every input has a `channel` status (OK, Degraded, Down, Not monitored) with a sentence. Older probes give an estimate (`basis: fallback`).
+- One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.
+
 ## 2.0.0
 - First release under the one product version. Built from the repository's current `src/` (no pinned commit). `/api/health` gains `deployment` ("kubernetes") and `image`, as the monolith reports them since 0.21; vendored `diskusage.py` updated (filesystem label).
 
