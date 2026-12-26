@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.6.0
+- `GET /metrics/channels`: channel status in Prometheus format, no addresses.
+
 ## 2.5.0
 - Status items carry the channel instance, so a re-created channel never appears on old share links.
 

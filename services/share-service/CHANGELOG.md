@@ -1,5 +1,8 @@
 # share-service
 
+## 2.6.0
+- No changes of its own; released with the product version.
+
 ## 2.5.0
 - New: read-only page for chosen channels on its own port, with expiring links. Not installed by default.
 

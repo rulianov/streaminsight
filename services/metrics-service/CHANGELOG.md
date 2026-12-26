@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.6.0
+- "Learn normal": `/api/learn-normal/{id}` proposes limits from stored measurements.
+
 ## 2.5.0
 - `GET /api/channels/history`: ok, degraded, down and unknown periods of every channel, up to 7 days.
 

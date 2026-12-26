@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.6.0
+- No changes of its own; released with the product version.
+
 ## 2.5.0
 - Writes the "Content changed" alarm record (upgrade source-controller first).
 - A picture and sound checker that stops responding is restarted after about 10 seconds, with that reason.

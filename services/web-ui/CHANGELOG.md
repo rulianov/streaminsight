@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.6.0
+- Grouped menu (Watch, Investigate, Set up) with a Channels entry; old links still work.
+- Webhooks, alarm-limit profiles and "Learn normal" forms; picture quality results also described in words.
+
 ## 2.5.0
 - Simple view is the default (Expert is one click and remembered); wall and phone views; 24-hour history bar per channel.
 - Admin > Channels manages the links of the read-only page.

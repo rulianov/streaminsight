@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.6.0
+- Four channel profiles for alarm limits: `/api/channel-profiles`.
+
 ## 2.5.0
 - No changes of its own; released with the product version.
 

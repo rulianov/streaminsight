@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.6.0
+- Outgoing webhooks: signed JSON (HMAC-SHA256), retried with the same event id; `/api/webhooks`, database schema 5.
+
 ## Unreleased
 - Outgoing webhooks: `/api/webhooks` (database schema 5; address and signing secret in the webhook Secret; new egress rule `webhookPorts`).
 

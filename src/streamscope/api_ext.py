@@ -9,6 +9,7 @@ Kubernetes service can call the same function from its own handler.
 """
 from __future__ import annotations
 
+import logging
 import math
 import time
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 from . import channel_metrics, channel_settings, evidence, expected_content, history, input_test, mutes, profiles, share, webhooks
 from .reporting import channel_history
 
+LOG = logging.getLogger(__name__)
 EPISODE_PATHS = ("/api/alarms/episodes", "/v1/alarms/episodes")
 MODULES = (expected_content, channel_settings, input_test, mutes, evidence, channel_history, share, webhooks, channel_metrics, profiles)
 
@@ -78,14 +80,30 @@ class ExtRoutes:
             super().do_PUT()
 
     def do_DELETE(self) -> None:
-        if not self._module("DELETE"):
-            channel = self.path.startswith("/api/streams/")
-            before = self._input_ids() if channel else set()
+        if self._module("DELETE"):
+            return
+        if not self.path.startswith("/api/streams/"):
             super().do_DELETE()
-            if channel:
-                channel_settings.SqliteSettings(self.manager).forget_removed()
-                share.forget_removed(self.manager)
-                channel_history.mark_removed(self.manager, before - self._input_ids())
+            return
+        before, answer = self._input_ids(), self._json
+
+        def clean_then_answer(data: object, *args: Any, **kwargs: Any) -> None:
+            # Before the answer: whoever is told "deleted" must not find the channel's settings or share links still there.
+            # Each on its own, and none may lose the answer: the channel is already deleted.
+            for cleanup in (lambda: channel_settings.SqliteSettings(self.manager).forget_removed(),
+                            lambda: share.forget_removed(self.manager),
+                            lambda: channel_history.mark_removed(self.manager, before - self._input_ids())):
+                try:
+                    cleanup()
+                except Exception:  # noqa: BLE001
+                    LOG.warning("clean-up after deleting a channel failed", exc_info=True)
+            answer(data, *args, **kwargs)
+
+        self._json = clean_then_answer
+        try:
+            super().do_DELETE()
+        finally:
+            del self._json
 
     def _input_ids(self) -> set[str]:
         return {str(item.get("id")) for item in self.manager.settings.get("streams", [])}

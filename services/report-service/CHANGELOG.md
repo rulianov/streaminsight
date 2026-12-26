@@ -1,5 +1,8 @@
 # report-service changelog
 
+## 2.6.0
+- No changes of its own; released with the product version.
+
 ## 2.5.0
 - New "One-page summary" report section with the same figures as the technical report.
 
