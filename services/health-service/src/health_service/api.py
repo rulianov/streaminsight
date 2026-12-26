@@ -2,7 +2,7 @@
 
 Legacy routes, same shapes, status codes and error texts as the monolith (app.py:123-127, 464-486): GET /api/health, /api/interfaces, /api/status and
 DELETE /api/database. Additive /v1: health, health/nodes, health/events, health/settings, health/dead-letter, interfaces, status, maintenance/*.
-Plus /healthz /readyz /metrics. The handler SUBCLASSES the unmodified streamscope ApiHandler (response framing: `_send`, `_query`, `_request_json`).
+Plus /healthz /readyz /metrics (this process) and /metrics/channels (2.6.0, the channels). The handler SUBCLASSES the unmodified streamscope ApiHandler (response framing: `_send`, `_query`, `_request_json`).
 
 Partial answers (design 7.1): alarm-service down -> events without the merged alarms and `X-SI-Partial: alarm-service`; PostgreSQL down -> the latest
 report and receivers from memory, `history: []`, `events: []`, `X-SI-Partial: health-db`; a stale sample is served as it is (the UI says "stale" after
@@ -17,6 +17,7 @@ from http.server import ThreadingHTTPServer
 from typing import Any, Callable
 
 import psycopg
+from streamscope import channel_metrics
 from streamscope.app import ApiHandler
 
 from . import alarms as A
@@ -52,6 +53,7 @@ class Context:
                  analyses_running: Callable[[], int], clock: Callable[[], float] = time.time, ready: Callable[[], list[str]] | None = None,
                  planned: Callable[[str, float], dict[str, Any] | None] = lambda sid, now: None) -> None:
         self.cfg, self.store, self.runtime, self.metrics, self.nodes, self.feed, self.kcache = cfg, store, runtime, metrics, nodes, feed, kcache
+        self.episodes = A.EpisodeSource(alarm_source)                  # 2.6.0: viewer episodes of /metrics/channels
         self.alarms, self.cleaner, self.tz, self.pvc, self.procinfo, self.analyses_running, self.clock = alarm_source, cleaner, tz, pvc, procinfo, analyses_running, clock
         self.ready = ready or self._ready
         self.planned = planned                                         # 2.3.0: maintenance windows (a label on `channel`)
@@ -249,6 +251,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._json({"status": "ready" if not problems else "unavailable", "problems": problems}, 200 if not problems else 503)
             elif path == "/metrics":
                 self._metrics()
+            elif path == channel_metrics.PATH:
+                self._channel_metrics()
             elif path == "/api/health":
                 self._health(query, v1=False)
             elif path in ("/api/cache", "/api/cache/results", "/api/cache/pins"):
@@ -306,6 +310,16 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             except psycopg.Error:
                 pass                                              # the process metrics are still worth serving while the database is down
             self._send(ctx.metrics.render().encode(), "text/plain; version=0.0.4")
+
+        def _channel_metrics(self) -> None:
+            """2.6.0: the channel states of /api/status in the Prometheus text format (streamscope.channel_metrics)."""
+            if not ctx.kcache.crs_at:
+                self._jsonh({"error": UNAVAILABLE_TEXT}, 503)
+                return
+            items = ctx.status(lite=True)["streams"]
+            rows = ctx.episodes.rows(channel_metrics.episode_query(ctx.clock()))
+            episodes = None if rows is None else channel_metrics.count_rows(rows)
+            self._send(channel_metrics.render(items, episodes).encode(), channel_metrics.CONTENT_TYPE)
 
         # ------------------------------------------------------------------ health
         def _history_events(self, node: str, range_s: float, v1: bool) -> tuple[list, list, list[str]]:
