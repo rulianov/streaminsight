@@ -1,5 +1,6 @@
 """source-registry API: the input CRUD, import/export and history-delete fan-out of the monolith (app.py), plus the additive /v1/sources
-and the channel settings (/api/channel-settings/{id}[/expected], both modes; settings.py).
+the channel settings (/api/channel-settings/{id}[/expected], both modes; settings.py)
+and the channel profiles (/api/channel-profiles[/{id}], both modes; streamscope/profiles.py).
 
 The handler SUBCLASSES the unmodified streamscope `ApiHandler` and reuses `_send`, `_json`, `_query`, `_static` unchanged. Branches are
 copied from do_GET/do_POST/do_DELETE (line references in docs/design/cycle11-source-registry.md section 1).
@@ -23,11 +24,12 @@ from types import SimpleNamespace
 from typing import Any, Iterator
 from urllib.parse import unquote
 
-from streamscope import channel_settings, expected_content, spreadsheets
+from streamscope import channel_settings, expected_content, profiles, spreadsheets
 from streamscope.app import ApiHandler
 
 from . import fanout, shadow
 from .config import Config
+from .crmap import saved
 from .informer import Informer, SourceCache
 from .k8s import Kube, KubeError
 from .log import log
@@ -253,6 +255,34 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             if not ok:
                 metrics.inc("registry_mirror_pending_total")
 
+        # ---- channel profiles (2.6.0): the backend of streamscope.profiles.serve
+        def current(self, source_id: str) -> dict[str, Any]:
+            for item in cache.legacy_dicts(saved):
+                if item["id"] == source_id:
+                    return item
+            raise channel_settings.UnknownChannel(source_id)
+
+        def save(self, source_id: str, values: dict[str, Any]) -> dict[str, Any]:
+            """Save some input settings the way POST /api/streams does, without answering the request."""
+            data = {"id": source_id, **values}
+            if ctx.primary:
+                with ctx.session() as mgr:
+                    mgr.save_stream(data)
+                return values
+            sh = shadow.save(cache, data)
+            problem = shadow.precheck(sh)
+            if problem:
+                metrics.inc("registry_precheck_rejected_total")
+                raise ValueError(problem)
+            status, _, payload = legacy.request("POST", "/api/streams", json.dumps(data).encode(), "application/json")
+            answer = self._json_of(payload)
+            shadow.record(metrics, "save", source_id, shadow.compare_save(sh, status, answer))
+            if status not in (200, 201) or not isinstance(answer, dict):
+                text = answer.get("error") if isinstance(answer, dict) else None
+                raise ValueError(text or "legacy-core did not save the input")
+            self._wait({source_id: public_expected(answer)})
+            return values
+
         # ------------------------------------------------------------------ GET / HEAD
         def do_GET(self) -> None:
             self._guard(self._get, (KeyError, ValueError, OSError, json.JSONDecodeError, StopIteration))
@@ -274,6 +304,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif path == "/v1/sources/-/export":
                 self._export(query, v1=True)
             elif channel_settings.serve(self, settings_store, "GET", path):
+                pass
+            elif profiles.serve(self, settings_store, self, "GET", path):
                 pass
             elif path == "/v1/sources/-/mirror":
                 state = ctx.follower.get()
@@ -311,6 +343,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
         def _post(self) -> None:
             path, _ = self._query()
             if expected_content.serve(self, settings_store, "POST", path):
+                return
+            if profiles.serve(self, settings_store, self, "POST", path):
                 return
             if path == "/api/streams":
                 self._save(self._parse(self._body()), None, v1=False)

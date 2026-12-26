@@ -22,6 +22,7 @@ spec:
         - path: { type: Exact, value: /api/metrics }
         - path: { type: PathPrefix, value: /v1/metrics }
         - path: { type: Exact, value: /api/channels/history }   # 2.5.0: history bars of every channel
+        - path: { type: PathPrefix, value: /api/learn-normal }  # 2.6.0: proposed limits from stored samples
       backendRefs:
         - name: metrics-service-api
           port: {{ .Values.api.service.port }}

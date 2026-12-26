@@ -9,6 +9,7 @@ with its own server-side-apply field manager so that an edit of the input (which
 
 `content` switches the black, frozen and silent checks of the channel on (2.4.0): content_check.py.
 `expected` is the saved content of the channel (2.4.0): expected_content.py, which also has the one-click routes for it.
+`profile` records the profile whose limits were applied (2.6.0): profiles.py. The limits themselves are input settings.
 
 GET /api/channel-settings/{id}  -> {"id", "revision", "settings"}
 PUT /api/channel-settings/{id}  {"revision": n, "settings": {...}} -> the same; 409 {"error","revision","settings"} on conflict.
@@ -23,14 +24,14 @@ import time
 from typing import Any
 from urllib.parse import unquote
 
-from . import content_check, expected_content
+from . import content_check, expected_content, profiles
 
 PREFIX = "/api/channel-settings/"
 VERSION = 1
 MAX_BYTES = 16 * 1024                       # the whole stored document, UTF-8
 ROLES = ("sender", "network", "encoder", "admin")     # the roles of static/ui/alarm-catalog.json
 MAX_CONTACT = 200
-RESERVED = ("profile", "content", "expected", "links")     # set by later releases; an object or null
+RESERVED = ("profile", "content", "expected", "links")     # an object or null (`links`: a later release)
 ANNOTATION = "streaminsight.io/settings"
 FIELD_MANAGER = "source-registry-settings"  # must differ from the managers that apply the input itself
 
@@ -76,6 +77,8 @@ def merge(stored: dict[str, Any], change: Any) -> dict[str, Any]:
             if change[key] is not None:
                 if key == "expected":
                     out[key] = expected_content.clean(change[key])
+                elif key == "profile":
+                    out[key] = profiles.clean(change[key])
                 elif key == "content":
                     out[key] = content_check.clean(change[key])
     return out
