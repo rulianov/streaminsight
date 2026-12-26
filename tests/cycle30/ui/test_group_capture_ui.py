@@ -208,7 +208,7 @@ console.log(JSON.stringify({{html: pickerHtml(opts, 1, 'cs-opt'), empty: pickerH
         self.assertIn('aria-selected="true"', html)
         self.assertIn('aria-disabled="true"', html)
         self.assertRegex(html, r'aria-label="NY-1[^"]*recording now"')
-        self.assertIn("No input matches", out["empty"])
+        self.assertIn("No channel matches", out["empty"])
 
     def test_keyboard_model(self):
         out = run_js("""

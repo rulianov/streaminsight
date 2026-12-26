@@ -39,10 +39,11 @@
       </button>
       <button class="tab" data-view="admin">Admin</button>
       </div>
-      <button id="add-stream" class="primary">+ Add input</button>
+      <button id="add-stream" class="primary">+ Add channel</button>
     </nav>
     <main>
       <div id="stale-banner" class="stale-banner hidden" role="status" aria-live="polite"></div>
+      <details id="page-help" class="page-help"><summary>How to read this page</summary><div id="page-help-body"></div></details>
       <!-- Admin (cycle 18): shared heading and sub-nav, shown only while an Admin view is active.
            Adding a sub-section: docs/cycle18-implementation.md, "Adding an Admin sub-section". -->
       <div id="admin-head" class="admin-head hidden">
@@ -58,7 +59,7 @@
         </div>
         <nav id="admin-nav" class="subnav" aria-label="Admin sections">
           <button type="button" data-admin="display">This browser</button
-          ><button type="button" data-admin="inputs">Inputs</button
+          ><button type="button" data-admin="inputs">Channels</button
           ><button type="button" data-admin="maintenance">Maintenance</button
           ><button type="button" data-admin="server">Server</button
           ><button type="button" data-admin="uploads">Upload servers</button
@@ -69,8 +70,8 @@
         <div class="fleet-head">
           <div>
             <p class="eyebrow">TRANSPORT OPERATIONS</p>
-            <h2 class="view-title">Stream wall</h2>
-            <p id="summary">Loading stream state…</p>
+            <h2 class="view-title">Channels</h2>
+            <p id="summary">Loading channel state…</p>
           </div>
           <div class="fleet-head-actions">
             <span id="overview-updated" class="mono"></span
@@ -79,12 +80,12 @@
         </div>
         <div id="fleet-summary" class="fleet-summary">
           <div class="fleet-stat">
-            <span>Inputs running</span><strong id="fleet-running">—</strong
+            <span>Channels OK</span><strong id="fleet-running">—</strong
             ><small id="fleet-total">— configured</small>
           </div>
           <div class="fleet-stat">
-            <span>Degraded</span><strong id="fleet-degraded">—</strong
-            ><small id="fleet-degraded-note">signal, loss or P1 alarms</small>
+            <span>Down or degraded</span><strong id="fleet-degraded">—</strong
+            ><small id="fleet-degraded-note">now</small>
           </div>
           <div class="fleet-stat">
             <span>Active captures</span><strong id="fleet-recording">—</strong
@@ -97,7 +98,7 @@
         </div>
         <div class="fleet-toolbar">
           <label class="fleet-search"
-            ><span>Find a feed</span
+            ><span>Find a channel</span
             ><input
               id="stream-search"
               type="search"
@@ -139,7 +140,7 @@
           <div id="tl-overview">
             <p class="muted-text">The graphs could not be loaded: <code>timeline.js</code> is not being served. On Kubernetes, the web-ui
               route needs the new file (upgrade without <code>--reuse-values</code>).</p>
-            <select id="graph-stream" aria-label="Input shown in the timeline"></select>
+            <select id="graph-stream" aria-label="Channel shown in the timeline"></select>
             <select id="net-metric" aria-label="Network and clock metric">
               <option value="df_ms">MDI delay factor (ms)</option>
               <option value="mlr_pps">Media loss rate (TS pkt/s)</option>
@@ -155,7 +156,7 @@
               <option value="pcr_interval_max_ms">Max PCR interval (ms)</option>
             </select>
           </div>
-          <h3>Live network &amp; timing health</h3>
+          <details class="ch-tech net-details"><summary>Live network &amp; timing numbers (technical)</summary>
           <div class="table-wrap">
             <table>
               <thead>
@@ -170,6 +171,7 @@
               <tbody id="net-table"></tbody>
             </table>
           </div>
+          </details>
         </div>
       </section>
 
@@ -346,7 +348,7 @@
             <table>
               <thead>
                 <tr>
-                  <th>Input</th>
+                  <th>Channel</th>
                   <th>Status</th>
                   <th class="num">PID</th>
                   <th class="num">CPU</th>
@@ -371,7 +373,7 @@
             <p class="eyebrow">ALERTING</p>
             <h2 class="view-title">Notifications</h2>
             <p>
-              Send live alarms, input outages and server health to Microsoft
+              Send live alarms, channel outages and server health to Microsoft
               Teams, Slack, Telegram and email.
               <a href="/notifications-guide.html" target="_blank" rel="noopener"
                 >Step-by-step setup guide</a
@@ -407,8 +409,7 @@
             <div>
               <h2>Rules</h2>
               <span class="muted-text"
-                >What is sent, from which inputs, and how repeats are
-                suppressed. An event matching several rules is sent once per
+                >What is sent, from which channels, and how repeats are suppressed. An event matching several rules is sent once per
                 destination.</span
               >
             </div>
@@ -444,13 +445,13 @@
               ></label
             >
             <label
-              >Input down after (seconds)<input
+              >Channel down after (seconds)<input
                 name="input_down_after_s"
                 type="number"
                 min="5"
                 max="3600"
               /><span class="muted-text"
-                >No packets for this long sends “Input down”.</span
+                >How long a channel must be down before the message is sent.</span
               ></label
             >
             <label
@@ -561,7 +562,7 @@
         <div class="admin-actions">
           <button type="button" id="admin-reset-filters">Reset saved view filters</button>
           <span class="muted-text"
-            >Forgets the saved Alarms filters (range, inputs, types, layout) and
+            >Forgets the saved Alarms filters (range, channels, types, layout) and
             the last Admin section. Theme, clock format and time zone are kept.</span
           >
         </div>
@@ -569,15 +570,15 @@
 
       <section id="admin-inputs" class="view admin-view">
         <div class="admin-section-head">
-          <h2>Inputs <span class="scope-chip">Server-wide</span></h2>
+          <h2>Channels <span class="scope-chip">Server-wide</span></h2>
           <p class="muted-text">
-            Bulk import and export of the input list. Single inputs are added
-            with <b>+ Add input</b> and edited from their card on the Overview.
+            Bulk import and export of the channel list. Single channels are added
+            with <b>+ Add channel</b> and edited from their card on the Overview.
           </p>
           <p id="admin-input-count" class="mono"></p>
         </div>
         <div class="admin-actions">
-          <button id="import-inputs" type="button">↑ Import inputs</button>
+          <button id="import-inputs" type="button">↑ Import channels</button>
           <span class="muted-text"
             >Upload an XLS or XLSX sheet. The changes are previewed and applied
             only after you confirm.</span
@@ -590,7 +591,7 @@
               <option value="xls">XLS</option>
               <option value="xlsx">XLSX</option></select
             ></label
-          ><button id="export-inputs" type="button">↓ Export inputs</button>
+          ><button id="export-inputs" type="button">↓ Export channels</button>
           <span class="muted-text"
             >URLs can contain SRT passphrases or other credentials. Keep the
             spreadsheet private.</span
@@ -603,19 +604,19 @@
           <h2>Maintenance <span class="scope-chip">Server-wide</span></h2>
           <p class="muted-text">
             Delete stored records from the database, and manage the media cache.
-            Capture files and input settings are kept; monitoring continues.
+            Capture files and channel settings are kept; monitoring continues.
           </p>
         </div>
         <div class="admin-actions">
           <button id="clean-database" type="button">Clean database</button>
           <span class="muted-text"
-            >Delete one analysis report, the history of one input, or all
+            >Delete one analysis report, the history of one channel, or all
             analyses, alarms, SCTE-35 events and metrics. You confirm by typing
             DELETE.</span
           >
         </div>
         <p class="muted-text">
-          The history of a single input can also be deleted from its details on
+          The history of a single channel can also be deleted from its details on
           the Overview (<b>Delete history…</b>).
         </p>
         <div id="media-cache" class="mc-card" aria-labelledby="mc-title">
@@ -857,45 +858,43 @@
           <div>
             <h2 class="view-title">Alarms</h2>
             <p>
-              Priority 1 is service-affecting; priority 3 is advisory (TR 101
-              290 priorities). The same alarm on the same input and PID is
-              raised at most once every 10 s.
+              One line per problem, from start to end. A continuing fault counts once, however often it was stored. <button type="button" class="word-help" data-word="P1" title="What is P1?" aria-label="What is P1?">?</button>
             </p>
           </div>
         </div>
         <div class="alarm-filters">
           <div class="type-picker" id="af-inputs">
-            <span class="picker-label">Inputs</span>
+            <span class="picker-label">Channels</span>
             <button
               type="button"
               id="af-inputs-btn"
               aria-haspopup="true"
               aria-expanded="false"
             >
-              <span id="af-inputs-summary">All inputs</span> ▾
+              <span id="af-inputs-summary">All channels</span> ▾
             </button>
             <div
               class="picker-panel hidden"
               id="af-inputs-panel"
               role="dialog"
-              aria-label="Choose inputs"
+              aria-label="Choose channels"
             >
               <div class="picker-quick">
-                <button type="button" data-iquick="all">All inputs</button
+                <button type="button" data-iquick="all">All channels</button
                 ><button type="button" data-iquick="alarming">
-                  Inputs with alarms</button
+                  Channels with alarms</button
                 ><button type="button" data-iquick="none">Clear</button>
               </div>
               <input
                 type="search"
                 id="af-inputs-search"
-                placeholder="Find input…"
+                placeholder="Find channel…"
                 autocomplete="off"
               />
               <div id="af-inputs-list" class="picker-list"></div>
               <p class="hint-text">
-                Pick two or more inputs to compare them in per-input lanes.
-                No selection means all inputs combined. Counts are for the
+                Pick two or more channels to compare them in per-channel lanes.
+                No selection means all channels combined. Counts are for the
                 selected time range.
               </p>
             </div>
@@ -951,19 +950,19 @@
           </div>
         </div>
         <div id="alarm-compare-wrap" class="hidden">
-          <h3>Input comparison</h3>
+          <h3>Channel comparison</h3>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Input</th>
+                  <th>Channel</th>
                   <th class="num">P1</th>
                   <th class="num">P2</th>
                   <th class="num">P3</th>
                   <th class="num">Total</th>
                   <th class="num">Per hour</th>
                   <th>Most frequent type</th>
-                  <th class="num" title="Time buckets in which this input and at least one other selected input both raised alarms">Shared-time buckets</th>
+                  <th class="num" title="Time buckets in which this channel and at least one other selected channel both raised alarms">Shared-time buckets</th>
                   <th>First <span class="tz" data-tz-label></span></th>
                   <th>Last <span class="tz" data-tz-label></span></th>
                 </tr>
@@ -972,13 +971,16 @@
             </table>
           </div>
         </div>
-        <h3>Report — alarms per input, type and PID</h3>
+        <h3>Problems in this time range</h3>
+        <div id="alarm-episodes" class="episodes"></div>
+        <details id="alarm-records" class="ch-tech"><summary>All stored alarm records (technical)</summary>
+        <h3>Report — alarms per channel, type and PID <button type="button" class="word-help" data-word="PID" title="What is PID?" aria-label="What is PID?">?</button></h3>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
                 <th>Priority</th>
-                <th>Input</th>
+                <th>Channel</th>
                 <th>Alarm type</th>
                 <th>PID</th>
                 <th class="num">Count</th>
@@ -1001,7 +1003,7 @@
               <tr>
                 <th>Time <span class="tz" data-tz-label></span></th>
                 <th>Priority</th>
-                <th>Input</th>
+                <th>Channel</th>
                 <th>Alarm</th>
                 <th>PID</th>
                 <th>Detail</th>
@@ -1010,6 +1012,7 @@
             <tbody id="alarm-table"></tbody>
           </table>
         </div>
+        </details>
       </section>
 
       <section id="scte35" class="view">
@@ -1017,7 +1020,7 @@
           <div>
             <h2 class="view-title">SCTE-35 events</h2>
             <p>
-              Decoded splice_info_sections from live inputs and analyzed files.
+              Decoded splice_info_sections from live channels and analyzed files.
               Filters apply to the whole stored history, not just the rows on
               screen.
             </p>
@@ -1213,8 +1216,7 @@
             <p>
               Score encodes or captures against their master: VMAF, PSNR, SSIM
               and MS-SSIM with automatic deinterlacing, scaling and frame
-              alignment. One comparison runs at a time at low priority; live
-              inputs are not affected.
+              alignment. One comparison runs at a time at low priority; live channels are not affected.
             </p>
           </div>
           <div class="toolbar-actions pq-head-actions">
@@ -1773,6 +1775,10 @@
         <div class="dialog-actions"><button type="button" id="align-run">Find alignment</button><button type="button" id="align-follow" disabled title="The offset of the adjusted video follows the per-frame map while stepping and in frame-by-frame playback; proxy playback keeps the offset of the current segment">Follow per-frame map</button><button type="button" id="align-apply" class="primary" disabled>Apply constant offset</button></div>
       </div>
     </dialog>
+    <dialog id="help-dialog" class="help-dialog" aria-labelledby="help-title">
+      <div class="help-head"><h2 id="help-title">Help</h2><button type="button" id="help-close" class="icon" aria-label="Close">×</button></div>
+      <div id="help-body"></div>
+    </dialog>
     <dialog id="stream-detail" class="stream-detail-dialog">
       <div id="stream-detail-body"></div>
     </dialog>
@@ -1796,7 +1802,7 @@
     <dialog id="import-dialog" class="import-dialog">
       <form id="import-form">
         <div class="dialog-head">
-          <h2>Import inputs</h2>
+          <h2>Import channels</h2>
           <button
             id="import-close"
             type="button"
@@ -1815,14 +1821,14 @@
         /></label>
         <p class="muted-text">
           Required columns: id, name, url. Expected bitrate is in bit/s; SRT
-          latency is in ms. Unlisted inputs are kept. Each active input uses an
+          latency is in ms. Unlisted channels are kept. Each active channel uses an
           isolated receiver process.
         </p>
         <p id="import-message" role="status"></p>
         <div id="import-preview" class="table-wrap hidden"></div>
         <label id="import-confirm-label" class="check hidden"
           ><input id="import-confirm" type="checkbox" /> Apply these changes.
-          Updated active inputs restart; stored history is kept.</label
+          Updated active channels restart; stored history is kept.</label
         >
         <div class="dialog-actions">
           <button id="import-check" type="submit">Preview</button
@@ -1836,7 +1842,7 @@
       <form id="stream-form">
         <div class="dialog-head">
           <div>
-            <h2 id="stream-title">Add input</h2>
+            <h2 id="stream-title">Add channel</h2>
             <p>UDP, RTP, SRT or RIST MPEG transport stream</p>
           </div>
           <button type="button" id="close-dialog" class="icon">×</button>
@@ -1986,7 +1992,7 @@
         <p class="muted" id="stream-note"></p>
         <div class="dialog-actions">
           <button type="button" id="cancel-dialog">Cancel</button
-          ><button class="primary" id="stream-submit">Save input</button>
+          ><button class="primary" id="stream-submit">Save channel</button>
         </div>
       </form>
     </dialog>
@@ -2316,7 +2322,7 @@
         <div class="dialog-head">
           <div>
             <h2 id="nt-rule-title">Add rule</h2>
-            <p>Choose what to send, from which inputs, and to which destinations.</p>
+            <p>Choose what to send, from which channels, and to which destinations.</p>
           </div>
           <button type="button" class="icon" data-close>×</button>
         </div>
@@ -2337,14 +2343,14 @@
           <div id="nt-rule-channels" class="nt-checks"></div>
         </fieldset>
         <fieldset>
-          <legend>Inputs</legend>
+          <legend>Channels</legend>
           <div class="nt-inline">
             <label class="check"
               ><input type="radio" name="input_scope" value="all" checked /> All
-              inputs, including inputs added later</label
+              channels, including channels added later</label
             ><label class="check"
               ><input type="radio" name="input_scope" value="some" /> Selected
-              inputs</label
+              channels</label
             >
           </div>
           <div id="nt-rule-inputs" class="nt-checks nt-scroll hidden"></div>
@@ -2354,7 +2360,7 @@
           <label class="check"
             ><input name="input_state" type="checkbox" checked />
             <span
-              ><b>Input down / restored</b> — one message when an input stops
+              ><b>Channel down / restored</b> — one message when a channel stops
               receiving, one when it is back</span
             ></label
           >
@@ -2417,7 +2423,7 @@
         <fieldset>
           <legend>Repeated alarms</legend>
           <label class="nt-inline-label"
-            >Send the same alarm on the same input at most once per
+            >Send the same alarm on the same channel at most once per
             <select name="repeat_window_s">
               <option value="0">no limit (every alarm)</option>
               <option value="60">1 minute</option>
@@ -2580,7 +2586,7 @@
           <button type="button" id="cs-add" class="cs-add" aria-expanded="false" aria-controls="cs-picker">+ Add companion stream</button>
           <div id="cs-picker" class="cs-picker hidden">
             <input id="cs-search" type="search" role="combobox" aria-expanded="false" aria-controls="cs-list" aria-autocomplete="list" aria-haspopup="listbox" aria-label="Search inputs by name or address" placeholder="Search inputs by name or address..." autocomplete="off" />
-            <ul id="cs-list" class="cs-list" role="listbox" aria-label="Inputs that can join this capture"></ul>
+            <ul id="cs-list" class="cs-list" role="listbox" aria-label="Channels that can join this capture"></ul>
           </div>
           <datalist id="cs-label-list"></datalist>
           <p id="cs-summary" class="cs-summary hidden" aria-live="polite"></p>
@@ -2919,11 +2925,11 @@
           history, alarms and SCTE-35 events</label
         >
         <label
-          >Input<select id="database-stream" name="stream_id" required></select
+          >Channel<select id="database-stream" name="stream_id" required></select
         ></label>
         <label class="check" id="database-reset-label"
           ><input type="checkbox" name="reset_counters" /> Also reset live
-          counters (restarts monitoring of this input)</label
+          counters (restarts monitoring of this channel)</label
         >
         <label class="check"
           ><input type="radio" name="scope" value="all" /> Entire database

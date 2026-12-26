@@ -5608,3 +5608,280 @@ label.tl-row:hover { background: var(--chip-bg); }
 @media (prefers-reduced-motion: reduce) { .tl-data { transition: none; } }
 @media (forced-colors: active) { .tl-swatch { forced-color-adjust: none; } }
 .tl-message > .mono { flex: none; white-space: nowrap; }
+
+/* 2.2.0: channel status (word, mark and colour together), its advice, help and the episode list. */
+.ch-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.ch-badge i {
+  font-style: normal;
+}
+.ch-badge.ch-ok {
+  background: var(--good-bg);
+  border-color: var(--green);
+}
+.ch-badge.ch-ok i {
+  color: var(--green);
+}
+.ch-badge.ch-degraded {
+  background: var(--warn-bg);
+  border-color: var(--amber);
+}
+.ch-badge.ch-degraded i {
+  color: var(--warn-ink);
+}
+.ch-badge.ch-down {
+  background: var(--bad-bg);
+  border-color: var(--red);
+}
+.ch-badge.ch-down i {
+  color: var(--red);
+}
+.ch-badge.ch-not_monitored {
+  background: var(--off-bg);
+}
+.ch-sentence {
+  margin: 8px 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.ch-since {
+  font-weight: 400;
+  color: var(--muted);
+}
+.ch-advice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 10px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.ch-advice dt {
+  color: var(--muted);
+}
+.ch-advice dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ch-monitor {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--warn-ink);
+  line-height: 1.45;
+}
+.ch-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+.ch-links .link,
+.ep-links .link {
+  font-size: 12px;
+}
+.draft-tag {
+  color: var(--muted);
+  font-size: 11px;
+  font-style: italic;
+}
+details.ch-tech {
+  margin: 4px 0 8px;
+}
+details.ch-tech > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 3px 0;
+}
+.ch-tech .metrics + .metrics {
+  margin-top: -10px;
+}
+.ch-tech .url {
+  margin: 4px 0;
+}
+.stream-card .ch-tech .url {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.code {
+  font: 10px var(--mono);
+  color: var(--muted);
+  font-weight: 400;
+}
+.badge.badge-hot {
+  background: var(--red);
+  color: var(--panel);
+}
+.word-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  margin: 0 0 0 4px;
+  padding: 0;
+  border: 1px solid var(--input-border);
+  border-radius: 50%;
+  background: var(--btn-bg);
+  color: var(--ink);
+  font: 700 11px/1 system-ui, sans-serif;
+  text-transform: none;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.page-help {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.page-help > summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.page-help ul {
+  margin: 8px 0;
+  padding-left: 20px;
+  max-width: 80ch;
+}
+.help-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.help-dialog {
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(100vh - 40px);
+  overflow: auto;
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+}
+.help-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+.help-head h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+.ep-summary {
+  margin: 8px 0;
+  font-size: 14px;
+}
+.ep-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.ep-toggles label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ep-toggles input {
+  width: auto;
+}
+.ep-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ep {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) 190px;
+  gap: 6px 14px;
+  padding: 10px 12px;
+  margin-bottom: 6px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--line);
+  border-radius: 5px;
+  background: var(--panel);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.ep-viewer.ep-active {
+  border-left-color: var(--red);
+}
+.ep-monitor.ep-active {
+  border-left-color: var(--amber);
+}
+.ep-class {
+  font-weight: 700;
+  font-size: 12px;
+}
+.ep-class i {
+  font-style: normal;
+}
+.ep-viewer .ep-class i {
+  color: var(--red);
+}
+.ep-monitor .ep-class i {
+  color: var(--warn-ink);
+}
+.ep-main p {
+  margin: 3px 0;
+  overflow-wrap: anywhere;
+}
+.ep-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.ep-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--warn-ink);
+}
+.ep-actions span {
+  flex-basis: 100%;
+}
+.ep-when {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+}
+.picker-item .code {
+  margin-left: 2px;
+}
+@media (max-width: 720px) {
+  .ep {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+nav button.primary {
+  white-space: nowrap;
+}
+/* On a phone the status matters more than an empty preview. */
+@media (max-width: 600px) {
+  .stream-card .no-thumb {
+    aspect-ratio: auto;
+    gap: 8px;
+    padding: 6px;
+  }
+  .stream-card .no-thumb .thumb-glyph {
+    display: none;
+  }
+}
