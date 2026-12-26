@@ -955,6 +955,7 @@ async function openStreamDetails(id) {
   // The Overview refresh is lite (no per-PID maps): Details reads the full /api/status first, and says so when it could not (U2, P5).
   let fresh = true;
   const contacts = siCare.loadContacts(id, undefined, true); // beside the status; it never throws
+  const channelSettings = siContent.load(id);
   try {
     applyStatus(await api('/api/status'));
   } catch (e) {
@@ -975,7 +976,8 @@ async function openStreamDetails(id) {
           `/api/streams/${encodeURIComponent(id)}/pidstats?seconds=900`,
         ).catch(() => null),
   ]);
-  const saved = await contacts;
+  const saved = await contacts,
+    stored = await channelSettings;
   const span = stats?.samples
     ? `last ${stats.span_s >= 120 ? Math.round(stats.span_s / 60) + ' min' : Math.round(stats.span_s) + ' s'} · ${stats.samples} one-second samples`
     : '';
@@ -1028,9 +1030,11 @@ ${[...scte]
         .join('') ||
       '<p class="muted-text">No alarms in the last 15 minutes.</p>'
     }</div></details>
+<div id="detail-content-checks"></div>
 ${siCare.state.contactOk === false ? '' : `<h3>Who to call</h3>${saved?.revision == null ? '<p class="muted-text">The contacts could not be read.</p>' : siCare.contactsHtml(saved.contacts)}`}
 <div class="detail-actions">${siCare.state.contactOk === false ? '' : '<button data-detail-action="contacts">Edit contacts</button>'}${careButtons(s, 'data-detail-action')}${siCare.state.evidenceOk ? '<button data-detail-action="evidence-list">Saved evidence</button>' : ''}<button data-detail-action="planned">Plan work…</button><button data-detail-action="graph">Open graphs</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit channel</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `${s.recording?.group ? `<button data-detail-action="stop-group">■ Stop group (${s.recording.group.size})</button><button data-detail-action="stop">Stop only this stream</button>` : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button>`}<button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
   siStatus.loadCatalog();
+  siContent.mount($('#detail-content-checks'), s, stored);
   $('#stream-detail').showModal();
   $('#detail-close').onclick = () => $('#stream-detail').close();
   $$('#stream-detail [data-tech]').forEach(
@@ -7620,6 +7624,7 @@ siCare.init({
   streams: () => state.streams,
   changed: () => renderStatus(),
 });
+siContent.init({ fmtTime, toast, streams: () => state.streams, changed: () => renderStatus() });
 siForm.attach(() => state.streams, () => {
   siSetup.markTested();
   renderSetup();
