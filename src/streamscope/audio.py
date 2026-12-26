@@ -38,6 +38,15 @@ def _db(value: str | None) -> float:
         return FLOOR_DB
 
 
+def _peak_db(value: str | None) -> float:
+    """A linear peak as printed by ebur128 ("0.000" for silence) in dB, never below the floor."""
+    try:
+        peak = float(value)
+    except (TypeError, ValueError):
+        return FLOOR_DB
+    return max(round(20 * math.log10(peak), 2), FLOOR_DB) if peak > 0 else FLOOR_DB
+
+
 def _mean_db(values: list[float]) -> float:
     power = sum(10 ** (v / 10) for v in values) / len(values)
     return round(max(10 * math.log10(power), FLOOR_DB) if power > 0 else FLOOR_DB, 2)
@@ -144,7 +153,7 @@ def _summarize(stream: dict[str, Any], all_frames: list[dict[str, Any]]) -> dict
         "loudness": {
             "integrated_lufs": round(_db(last.get("I")), 1) if last.get("I") else None,
             "range_lu": round(float(last.get("LRA", 0) or 0), 1),
-            "true_peak_dbtp": round(20 * math.log10(float(last.get("true_peak", 0) or 1e-6)), 2),
+            "true_peak_dbtp": _peak_db(last.get("true_peak")),
             "momentary_max_lufs": round(max((_db(f.get("M")) for f in settled), default=FLOOR_DB), 1),
             "short_term_max_lufs": round(max((_db(f.get("S")) for f in settled), default=FLOOR_DB), 1),
         },
