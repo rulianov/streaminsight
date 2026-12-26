@@ -168,7 +168,7 @@
     byId('share-link-label').textContent = link ? 'Link' : 'Code';
     byId('share-link').value = link ? made.link : made.token;
     byId('share-link-how').textContent = link ? ''
-      : `No public address is set, so there is no complete link. Viewers open the address of the read-only page followed by /# and this code (port ${SH.data?.port ?? 'of the read-only page'} on a single server).`;
+      : 'No public address is set, so there is no complete link. Viewers open the address of the read-only page followed by /# and this code. The person who installed StreamInsight knows that address.';
     byId('share-copied').textContent = '';
     byId('share-link-dialog').showModal();
     byId('share-link').select();

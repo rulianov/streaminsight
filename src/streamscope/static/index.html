@@ -27,20 +27,27 @@
     </header>
     <nav>
       <div class="tablist" role="tablist" aria-label="Views">
-      <button class="tab active" data-view="overview">Overview</button>
-      <button class="tab" data-view="alarms">
+      <span class="tab-group" role="presentation"><span class="tab-group-label" id="nav-watch" aria-hidden="true">Watch</span><span class="tab-group-tabs" role="presentation">
+      <button class="tab active" data-view="overview" aria-describedby="nav-watch">Overview</button>
+      <button class="tab" data-view="reports" aria-describedby="nav-watch">Reports</button>
+      </span></span>
+      <span class="tab-group" role="presentation"><span class="tab-group-label" id="nav-investigate" aria-hidden="true">Investigate</span><span class="tab-group-tabs" role="presentation">
+      <button class="tab" data-view="alarms" aria-describedby="nav-investigate">
         Alarms <span id="alarm-count" class="badge">0</span>
       </button>
-      <button class="tab" data-view="scte35">SCTE-35</button>
-      <button class="tab" data-view="analysis">TS Analyzer</button>
-      <button class="tab" data-view="inspector">Video Inspector</button>
-      <button class="tab" data-view="quality">Picture quality</button>
-      <button class="tab" data-view="health">Health</button>
-      <button class="tab" data-view="reports">Reports</button>
-      <button class="tab" data-view="notifications">
+      <button class="tab" data-view="analysis" aria-describedby="nav-investigate">TS Analyzer</button>
+      <button class="tab" data-view="inspector" aria-describedby="nav-investigate">Video Inspector</button>
+      <button class="tab" data-view="quality" aria-describedby="nav-investigate">Picture quality</button>
+      <button class="tab" data-view="scte35" aria-describedby="nav-investigate">Ad markers (SCTE-35)</button>
+      </span></span>
+      <span class="tab-group" role="presentation"><span class="tab-group-label" id="nav-setup" aria-hidden="true">Set up</span><span class="tab-group-tabs" role="presentation">
+      <button class="tab" data-view="admin-inputs" aria-describedby="nav-setup">Channels</button>
+      <button class="tab" data-view="notifications" aria-describedby="nav-setup">
         Notifications <span id="nt-badge" class="badge hidden">off</span>
       </button>
-      <button class="tab" data-view="admin">Admin</button>
+      <button class="tab" data-view="health" aria-describedby="nav-setup">System health</button>
+      <button class="tab" data-view="admin" aria-describedby="nav-setup">Admin</button>
+      </span></span>
       </div>
       <button id="add-stream" class="primary">+ Add channel</button>
     </nav>
@@ -189,7 +196,7 @@
         <div class="fleet-head">
           <div>
             <p class="eyebrow">SERVER OPERATIONS</p>
-            <h2 class="view-title">Health</h2>
+            <h2 class="view-title">System health</h2>
             <p id="health-host">Loading server state…</p>
           </div>
           <div class="fleet-head-actions">
@@ -434,6 +441,20 @@
           </div>
           <div id="nt-rules" class="nt-grid"></div>
         </section>
+        <section class="health-band" id="webhooks" aria-labelledby="webhooks-title">
+          <div class="graph-head">
+            <div>
+              <h2 id="webhooks-title">Webhooks</h2>
+              <span class="muted-text"
+                >Tell another system when a channel goes down and comes back: a JSON message, signed with your secret
+                (HMAC-SHA256). Webhooks have their own settings; the rules and the master switch above do not apply to them.</span
+              >
+            </div>
+            <button type="button" id="webhook-add" class="primary" disabled>+ Add webhook</button>
+          </div>
+          <p id="webhook-error" class="share-alert" role="alert"></p>
+          <div id="webhook-list" class="share-list"></div>
+        </section>
         <section class="health-band">
           <div class="graph-head">
             <div>
@@ -611,6 +632,15 @@
             >URLs can contain SRT passphrases or other credentials. Keep the
             spreadsheet private.</span
           >
+        </div>
+        <h3 id="limits-heading">Alarm limits</h3>
+        <p class="muted-text">
+          Set the limits of a channel from a ready-made profile, or learn them from what the channel normally does. You see the
+          values before anything is saved.
+        </p>
+        <div class="admin-actions">
+          <label class="admin-inline"><span>Channel</span><select id="limits-channel"></select></label>
+          <button type="button" id="limits-open">Show limits</button>
         </div>
         <h3 id="share-heading">Read-only page</h3>
         <p class="muted-text share-intro">
@@ -1046,7 +1076,7 @@
       <section id="scte35" class="view">
         <div class="section-head">
           <div>
-            <h2 class="view-title">SCTE-35 events</h2>
+            <h2 class="view-title">Ad markers (SCTE-35)</h2>
             <p>
               Decoded splice_info_sections from live channels and analyzed files.
               Filters apply to the whole stored history, not just the rows on
@@ -1520,6 +1550,7 @@
               <button type="button" id="pq-close-result" aria-label="Close the results">Close</button>
             </div>
           </div>
+          <div id="pq-verdict" class="pq-verdict"></div>
           <canvas id="pq-chart" height="300" role="img" tabindex="0" aria-label="Per-picture score of each encode over the encode's time; click a point to see that pair of pictures in the frame viewer below"></canvas>
           <canvas id="pq-chart-rq" class="pq-alt-chart hidden" height="300" role="img" aria-label="Mean score of each encode against its bitrate"></canvas>
           <canvas id="pq-chart-cdf" class="pq-alt-chart hidden" height="300" role="img" aria-label="Share of pictures at or below each score, per encode"></canvas>
@@ -1892,6 +1923,9 @@
           </div>
           <button type="button" id="close-dialog" class="icon">×</button>
         </div>
+        <p id="stream-limits-row" class="hidden">
+          <button type="button" id="stream-limits">Alarm limits: profiles and “Learn normal”…</button>
+        </p>
         <label
           >Name<input name="name" required placeholder="News HD"
         /></label>
@@ -3037,6 +3071,59 @@
         </div>
       </form>
     </dialog>
+    <dialog id="webhook-dialog" aria-labelledby="webhook-form-title">
+      <form id="webhook-form" autocomplete="off">
+        <div class="dialog-head"><h2 id="webhook-form-title">Add webhook</h2></div>
+        <label>Name<input name="name" required maxlength="60" /></label>
+        <label>Address (URL)<input name="url" type="url" maxlength="2000" spellcheck="false" /></label>
+        <label>Secret<input name="secret" type="password" autocomplete="new-password" spellcheck="false" /></label>
+        <p class="muted-text">
+          At least 16 characters. The receiving system uses the same secret to check the signature. The address and the secret
+          are stored on the server and never shown again.
+        </p>
+        <label>Channels<select name="scope">
+          <option value="all">All channels</option>
+          <option value="some">Only chosen channels</option>
+        </select></label>
+        <fieldset id="webhook-pick" class="share-pick hidden">
+          <legend>Chosen channels</legend>
+          <div id="webhook-channels" class="share-channels"></div>
+        </fieldset>
+        <label class="share-check"><input type="checkbox" name="degraded" /> <span>Also report “Degraded”, not only “Down”</span></label>
+        <label>Wait before reporting (seconds)<input name="delay_s" type="number" min="0" step="1" required /></label>
+        <label class="share-check"><input type="checkbox" name="enabled" checked /> <span>Switched on</span></label>
+        <p id="webhook-form-error" class="share-alert" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" id="webhook-cancel">Cancel</button><button type="submit" class="primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="profile-dialog" class="profile-dialog" aria-labelledby="profile-title">
+      <div class="profile-box">
+        <div class="dialog-head"><h2 id="profile-title">Alarm limits</h2></div>
+        <p id="profile-status" role="status" class="muted-text"></p>
+        <p id="profile-error" class="share-alert" role="alert"></p>
+        <div id="profile-body" class="hidden">
+          <p id="profile-effect"></p>
+          <p id="profile-record"></p>
+          <h3>Ready-made profiles</h3>
+          <div id="profile-choices" class="profile-choices"></div>
+          <h3>Learn normal</h3>
+          <p class="muted-text">Proposes limits from the stored measurements of this channel. Time when it was down or had a fault is left out.</p>
+          <div class="admin-actions">
+            <label class="admin-inline"><span>Look at the last</span><select id="profile-hours">
+              <option value="24">24 hours</option>
+              <option value="168">7 days</option>
+            </select></label>
+            <button type="button" id="profile-learn">Learn normal</button>
+          </div>
+          <div id="profile-preview"></div>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" id="profile-close">Close</button><button type="button" id="profile-save" class="primary" disabled>Save these limits</button>
+        </div>
+      </div>
+    </dialog>
     <dialog id="share-dialog" aria-labelledby="share-form-title">
       <form id="share-form">
         <div class="dialog-head"><h2 id="share-form-title">Share channels</h2></div>
@@ -3095,6 +3182,9 @@
     <script src="/ui/setup.js"></script>
     <script src="/ui/simple.js"></script>
     <script src="/ui/shares.js"></script>
+    <script src="/ui/verdict.js"></script>
+    <script src="/ui/profiles.js"></script>
+    <script src="/ui/webhooks.js"></script>
     <script src="/app.js"></script>
     <script src="/reports.js" defer></script>
   </body>

@@ -6406,3 +6406,178 @@ label.share-check.hidden { display: none; }
 .share-warning { padding: 8px 12px; border: 1px solid var(--line); border-left: 4px solid var(--red); border-radius: 4px; }
 #share-dialog, #share-link-dialog, #share-report-dialog { max-height: 90vh; }
 #share-link, #share-run { width: 100%; }
+
+/* 2.6.0: the menu in three groups. The names sit above their tabs; a menu wider than the window scrolls sideways. */
+nav:has(.tab-group) {
+  height: 60px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  gap: 0;
+}
+nav > .tablist {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+}
+.tab-group {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+}
+.tab-group + .tab-group {
+  border-left: 1px solid var(--line);
+  margin-left: 8px;
+  padding-left: 8px;
+}
+.tab-group-label {
+  padding: 5px 10px 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.tab-group-tabs {
+  display: flex;
+  align-items: stretch;
+  flex: 1;
+}
+.tab-group .tab {
+  padding: 0 10px;
+  white-space: nowrap;
+  scroll-margin: 0 24px;
+}
+.tab-group .tab:focus-visible {
+  outline-offset: -3px;
+}
+nav:has(.tab-group) > .primary {
+  flex: none;
+  margin-top: 13px;
+  margin-bottom: 13px;
+}
+
+/* 2.6.0: the picture-quality result in words */
+.pq-verdict:empty {
+  display: none;
+}
+.pq-verdict-title {
+  margin: 8px 0 6px;
+  font-size: 15px;
+}
+.pq-verdict-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.pq-verdict-list li {
+  border-left: 4px solid var(--line);
+  padding: 2px 0 2px 10px;
+  overflow-wrap: anywhere;
+}
+.pq-verdict-list li b {
+  font-size: 16px;
+  margin-right: 8px;
+}
+.pq-verdict-list li small {
+  display: block;
+}
+.pq-verdict-list li.pq-verdict-ok {
+  border-color: var(--green);
+}
+.pq-verdict-list li.pq-verdict-warn {
+  border-color: var(--amber-fill);
+}
+.pq-verdict-list li.pq-verdict-bad {
+  border-color: var(--red-fill);
+}
+
+/* 2.6.0: alarm limits (profiles and "Learn normal") */
+.profile-dialog {
+  width: min(760px, calc(100% - 24px));
+}
+.profile-box {
+  padding: 20px;
+}
+.profile-box h3 {
+  margin: 16px 0 6px;
+  font-size: 15px;
+}
+.profile-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 8px;
+}
+.profile-choices button {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  white-space: normal;
+  height: auto;
+  padding: 8px 10px;
+}
+.profile-choices button small {
+  color: var(--muted);
+}
+.profile-choices button[aria-pressed='true'] {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+.profile-table {
+  width: 100%;
+  margin-top: 10px;
+}
+.profile-table th[scope='row'] {
+  text-align: left;
+  text-transform: none;
+  white-space: normal;
+}
+.profile-table th small {
+  display: block;
+  font-weight: 400;
+}
+.profile-warnings {
+  border-left: 4px solid var(--amber-fill);
+  padding-left: 22px;
+}
+@media (max-width: 600px) {
+  .profile-table thead {
+    display: none;
+  }
+  .profile-table tr,
+  .profile-table th,
+  .profile-table td {
+    display: block;
+  }
+  .profile-table td::before {
+    color: var(--muted);
+    content: 'Now: ';
+  }
+  .profile-table td:nth-child(3)::before {
+    content: 'After saving: ';
+  }
+  .profile-table td:nth-child(4)::before {
+    content: 'Measured: ';
+  }
+}
+@media (max-width: 1360px) {
+  .tab-group .tab {
+    padding: 0 7px;
+  }
+}
+@media (min-width: 721px) {
+  nav:has(.tab-group) {
+    overflow: visible;
+  }
+  nav > .tablist {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+  }
+  nav:has(.tab-group) > .primary {
+    margin-left: auto;
+  }
+}
