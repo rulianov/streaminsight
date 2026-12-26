@@ -47,7 +47,7 @@ class TakeoverTests(Base):
         h2.dispatcher.step()
         h2.drain_outbox()
         self.assertEqual(len(h.sent), 2)
-        self.assertIn("Continuity errors repeated 4× in 5 min", h.texts()[1])
+        self.assertIn("Packets missing or out of order repeated 4× in 5 min", h.texts()[1])
         h2.tick(400)
         self.assertEqual(len(h.sent), 2)
 

@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, urlencode, urlparse
 
+from . import alarm_catalog, channel_status
+
 # code -> (priority, short human label); mirrors the codes monitor.StreamWorker stores: TR 101 290 codes are upper-cased there
 # (CC_ERROR, PAT_ERROR, ...), so the catalogue and saved rules use that form too (cycle 23 A6).
 ALARMS: dict[str, tuple[int, str]] = {
@@ -246,6 +248,120 @@ def _hint(value: str) -> str:
     return f"{value.split(':')[0]}:…{value[-4:]}"
 
 
+# ------------------------------------------------------------------ what a message says (2.2.0); services/notification-service vendors these
+def _pid_variant(message: Any) -> str | None:
+    """"video" or "audio" from a PID_ERROR message ("... on PID 257 (0x0101) AAC (ADTS), which the PMT ..."); None when it does not say."""
+    found = re.search(r"\(0x[0-9A-Fa-f]{4}\) (.*?), which", str(message or ""))
+    label = found.group(1) if found else ""
+    if "video" in label:
+        return "video"
+    return "audio" if any(word in label for word in ("audio", "AAC", "AC-3")) else None
+
+
+def _advice(code: str, variant: str | None = None) -> dict[str, str]:
+    """``action`` (first step and whom to tell) and ``tell`` from the alarm catalogue; empty for an unknown code."""
+    entry = alarm_catalog.entry(code, variant)
+    if not entry:
+        return {}
+    role = alarm_catalog.role_name(entry["tell"])
+    return {"action": f"First step: {entry['first_step']} Tell: {role}.", "tell": role}
+
+
+def _alarm_texts(code: str, priority: int, message: Any) -> dict[str, str]:
+    """Title and text of one alarm: readable name, plain sentence, advice, and the measured message as small print (``detail``).
+    A code the catalogue does not know keeps its label and message."""
+    match = code.upper()
+    variant = _pid_variant(message) if match == "PID_ERROR" else None
+    entry = alarm_catalog.entry(match, variant)
+    if not entry:
+        return {"title": ALARMS.get(match, (priority, code))[1], "text": _short(message)}
+    return {"title": entry["name"], "text": entry["plain"], "detail": _short(message), **_advice(match, variant)}
+
+
+def _channel_of(stream: dict[str, Any], now: float) -> dict[str, Any] | None:
+    """The channel status of a stream when it rests on the per-second flags; None means: judge the stream by its status and packets."""
+    channel = stream.get("channel")
+    try:
+        if not isinstance(channel, dict):
+            service = stream.get("service")
+            if not isinstance(service, dict) or "samples" not in service:
+                return None
+            channel = channel_status.derive(stream, now)
+    except (KeyError, TypeError, ValueError):  # a malformed state must not stop the watch of the other inputs
+        return None
+    return channel if channel.get("basis") == "flags" and channel.get("state") != channel_status.NOT_MONITORED else None
+
+
+def _reason(stream: dict[str, Any], now: float) -> str:
+    status, last = stream.get("status"), stream.get("last_packet_at")
+    error = _short(stream.get("error"), 120)
+    if status == "failed":
+        return f"Input failed: {error}" if error else "Input failed"
+    if status == "reconnecting":
+        return "SRT/RIST connection lost; reconnecting"
+    if status == "restarting":
+        return "Receiver restarting"
+    if status == "unresponsive":
+        return "Receiver unresponsive"
+    if status in ("starting", "connecting"):
+        return "Waiting for the source to connect"
+    return f"No packets for {_duration(now - last)}" if last else "No packets received since start"
+
+
+def _input_step(state: dict[str, Any], stream: dict[str, Any], now: float, ref: float, delay: float,
+                may_report: bool) -> tuple[bool, str, dict[str, str]] | None:
+    """One look at one input. Updates the detector ``state`` and returns ``(down, text, extra item fields)`` when a message is due.
+    Down is the channel status when it rests on flags, else no fresh packets (``ref`` is the time the packets are compared with)."""
+    service = stream.get("service") if isinstance(stream.get("service"), dict) else {}
+    if state["down"] and service.get("samples", channel_status.MIN_SAMPLES) < channel_status.MIN_SAMPLES:
+        state["good_since"] = None  # a receiver that just started cannot tell yet whether the fault is over
+        return None
+    channel = _channel_of(stream, now)
+    if channel:
+        if channel["state"] == channel_status.DOWN:
+            since = channel.get("since") or now
+            state["good_since"], state["bad_since"] = None, since
+            if state["down"] or channel.get("recovering") or now - since < delay or not may_report:
+                return None
+            state["down"], state["down_since"] = True, since
+            code, causes = channel.get("code") or "NO_SIGNAL", channel.get("causes") or []
+            sides = [side for side, cause in (("video", "NO_VIDEO"), ("audio", "NO_AUDIO")) if cause in causes]
+            variant = sides[0] if code == "PID_ERROR" and len(sides) == 1 else None
+            extra = {**_advice(code, variant), "cause_code": code}
+            if stream.get("error"):
+                extra["detail"] = _short(stream["error"], 120)  # why an input could not be opened or the link broke
+            return True, f"{channel['sentence']}.", extra
+        state["bad_since"] = None
+        state["good_since"] = state["good_since"] or now
+        if not state["down"]:
+            return None
+        state["down"] = False
+        end = service.get("since") if service.get("state") == "up" else None
+        if not end or end < state["down_since"]:
+            end = now
+        return False, f"{channel['sentence']}. Down for {_duration(end - state['down_since'])}", {}
+    last = stream.get("last_packet_at")
+    status = stream.get("status")
+    good = status == "running" and bool(last) and ref - last <= SIGNAL_LOSS_S
+    if good:
+        state["bad_since"] = None
+        state["good_since"] = state["good_since"] or now
+        if state["down"] and now - state["good_since"] >= RESTORE_AFTER_S:
+            state["down"] = False
+            return False, f"Receiving again after {_duration(now - state['down_since'])}", {}
+        return None
+    state["good_since"] = None
+    if not state["bad_since"]:
+        state["bad_since"] = last if last and status == "running" and now - last < 3600 else now
+    if state["down"] or now - state["bad_since"] < delay or not may_report:
+        return None
+    state["down"] = True
+    state["down_since"] = state["bad_since"]
+    code = {"failed": "INPUT_FAILED", "reconnecting": "INPUT_RECONNECT", "restarting": "RECEIVER_RESTART",
+            "unresponsive": "RECEIVER_RESTART"}.get(status, "NO_SIGNAL")
+    return True, _reason(stream, now), {**_advice(code), "cause_code": code}
+
+
 # ------------------------------------------------------------------ rendering
 def render(channel: dict[str, Any], items: list[dict[str, Any]], cfg: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Platform payload for one notification or a grouped burst."""
@@ -253,14 +369,16 @@ def render(channel: dict[str, Any], items: list[dict[str, Any]], cfg: dict[str, 
         return "", render_email(channel, items, cfg)
     if len(items) == 1:
         item = items[0]
-        head, lines, meta, link = f"{item['subject']} — {item['title']}", [item["text"]] if item["text"] else [], item["meta"], item["link"]
+        head, lines, link = f"{item['subject']} — {item['title']}", [item[k] for k in ("text", "action") if item.get(k)], item["link"]
+        meta = [item["detail"], *item["meta"]] if item.get("detail") else item["meta"]
         severity = item["severity"]
     else:
         severity = min((i["severity"] for i in items), key=ORDER.index)
         subjects = {i["subject"] for i in items}
         head = f"{len(items)} notifications" + (f" · {len(subjects)} sources" if len(subjects) > 1 else "")
         ordered = sorted(items, key=lambda i: (ORDER.index(i["severity"]), i["ts"]))
-        lines = [f"{STYLE[i['severity']][0]} {i['subject']} — {i['title']}" for i in ordered[:GROUP_LINES]]
+        lines = [f"{STYLE[i['severity']][0]} {i['subject']} — {i['title']}" + (f" (tell: {i['tell']})" if i.get("tell") else "")
+                 for i in ordered[:GROUP_LINES]]
         if len(items) > GROUP_LINES:
             lines.append(f"+{len(items) - GROUP_LINES} more")
         first, last = min(i["ts"] for i in items), max(i["ts"] for i in items)
@@ -663,6 +781,9 @@ def _email_text(channel: dict[str, Any], items: list[dict[str, Any]], cfg: dict[
             lines += textwrap.wrap(f"{stamp}  {source} — {_header_text(item['title'], 120)}", 78, initial_indent="  ", subsequent_indent=" " * 12) or [""]
             if item.get("text"):
                 lines += textwrap.wrap(_header_text(item["text"], MAX_TEXT), 78, initial_indent=" " * 12, subsequent_indent=" " * 12)
+            for key in ("action", "detail"):
+                if item.get(key):
+                    lines += textwrap.wrap(_header_text(item[key], MAX_TEXT), 78, initial_indent=" " * 12, subsequent_indent=" " * 12)
             detail = " · ".join(p for p in (_email_code(item), _email_duration(item)) if p and p != "–")
             if detail:
                 lines.append(" " * 12 + detail)
@@ -760,11 +881,15 @@ def _email_html(channel: dict[str, Any], items: list[dict[str, Any]], cfg: dict[
             if _is_server(item):
                 source += f' <span class="si-muted" style="color:{muted};">(server)</span>'
             text = _header_text(item["text"], MAX_TEXT) if item.get("text") else ""
+            action = _header_text(item["action"], MAX_TEXT) if item.get("action") else ""
+            detail = _header_text(item["detail"], MAX_TEXT) if item.get("detail") else ""
             parts.append(
                 f'<tr><td valign="top" class="si-muted si-line" style="{cell}{mono}color:{muted};">{stamp}</td>\n'
                 f'<td valign="top" class="si-line" style="{cell}">{source}</td>\n'
                 f'<td valign="top" class="si-line" style="{cell}"><b>{e(_header_text(item["title"], 120))}</b>'
                 + (f'<br><span class="si-muted" style="color:{muted};">{e(text)}</span>' if text else "")
+                + (f"<br>{e(action)}" if action else "")
+                + (f'<br><span class="si-muted" style="color:{muted};font-size:11px;">{e(detail)}</span>' if detail else "")
                 + "</td>\n"
                 f'<td valign="top" class="si-muted si-line" style="{cell}{mono}font-size:12px;color:{muted};">{e(_email_code(item))}</td>\n'
                 f'<td valign="top" align="right" class="si-muted si-line" style="{cell}color:{muted};">{e(_email_duration(item))}</td></tr>'
@@ -820,25 +945,35 @@ def _sample_items(cfg: dict[str, Any], sample: str, now: float) -> list[dict[str
     link = lambda view: f"{base}/#{view}" if base else ""  # noqa: E731
     inst = instance(cfg)
 
-    def item(severity: str, ago: float, subject: str, title: str, text: str, code: str, priority: int | None = None, since: float | None = None) -> dict[str, Any]:
+    def item(severity: str, ago: float, subject: str, title: str, text: str, code: str, priority: int | None = None, since: float | None = None,
+             **extra: str) -> dict[str, Any]:
         found = {"severity": severity, "subject": subject, "title": title, "text": text, "meta": [code, _when(now - ago), inst], "ts": now - ago,
-                 "link": link("health" if subject == inst else "alarms"), "code": code}
+                 "link": link("health" if subject == inst else "alarms"), "code": code, **extra}
         if priority:
             found["priority"] = priority
         if since is not None:
             found["since"] = since
         return found
 
+    def down(ago: float, subject: str, text: str, cause: str, since: float, variant: str | None = None) -> dict[str, Any]:
+        return item("critical", ago, subject, "Input down", text, "INPUT_DOWN", since=since, **_advice(cause, variant))
+
+    def alarm(severity: str, ago: float, subject: str, code: str, priority: int, message: str) -> dict[str, Any]:
+        texts = _alarm_texts(code, priority, message)
+        return item(severity, ago, subject, texts.pop("title"), texts.pop("text"), code, priority, **texts)
+
     if sample == "single":
-        return [item("critical", 0, "Sports 1 HD", "Input down", "No packets for 15 s", "INPUT_DOWN", since=now - 15)]
+        return [down(0, "Sports 1 HD", "No sound for 15 s.", "PID_ERROR", now - 15, "audio")]
+    repeated = alarm("repeat", 33, "Movies East", "CC_error", 1, "CC discontinuity on PID 256 (0x0100)")
+    repeated.update(title=f"{repeated['title']} repeated 14× in 15 min", text=f"Last: {repeated.pop('detail', '')}", since=now - 33 - 900)
     return [
-        item("critical", 173, "Sports 1 HD", "Input down", "No packets for 15 s", "INPUT_DOWN", since=now - 188),
-        item("critical", 94, "News 24", "Input down", "SRT/RIST connection lost; reconnecting", "INPUT_DOWN", since=now - 109),
-        item("critical", 72, "Movies East", "Continuity errors", "CC discontinuity on PID 256 (0x0100), 12 packets", "CC_error", 1),
-        item("warning", 136, "Kids Channel", "PCR accuracy", "PCR accuracy 620 ns exceeds 500 ns on PID 4097 (0x1001)", "PCR_ACCURACY", 2),
+        down(173, "Sports 1 HD", "No sound for 15 s.", "PID_ERROR", now - 188, "audio"),
+        down(94, "News 24", "No signal for 15 s.", "NO_SIGNAL", now - 109),
+        alarm("critical", 72, "Movies East", "CC_error", 1, "CC discontinuity on PID 256 (0x0100), 12 packets"),
+        alarm("warning", 136, "Kids Channel", "PCR_ACCURACY", 2, "PCR accuracy 620 ns exceeds 500 ns on PID 4097 (0x1001)"),
         item("warning", 44, inst, "High CPU", "CPU 93% for 2 min (threshold 90%)", "HIGH_CPU"),
-        item("repeat", 33, "Movies East", "Continuity errors repeated 14× in 15 min", "Last: CC discontinuity on PID 256 (0x0100)", "CC_error", 1, since=now - 33 - 900),
-        item("ok", 109, "Weather Now", "Input restored", "Receiving again after 4 min", "INPUT_RESTORED", since=now - 109 - 240),
+        repeated,
+        item("ok", 109, "Weather Now", "Input restored", "Picture and sound are arriving. Down for 4 min", "INPUT_RESTORED", since=now - 109 - 240),
         item("ok", 19, inst, "Disk space low — recovered", "/data 71% used", "DISK_LOW_OK"),
     ]
 
@@ -1341,7 +1476,7 @@ class Notifier:
                 "path": str(self.path),
                 "default_instance": platform.node(),
                 "catalog": {
-                    "alarms": [{"code": c, "priority": p, "label": label} for c, (p, label) in ALARMS.items()],
+                    "alarms": [{"code": c, "priority": p, "label": alarm_catalog.name(c)} for c, (p, _label) in ALARMS.items()],
                     "health": [{"code": c, "label": label} for c, label in HEALTH.items()],
                 },
                 "log": list(self.log)[::-1],
@@ -1455,8 +1590,7 @@ class Notifier:
         item = {
             "severity": PRIORITY_SEVERITY.get(priority, "info"),
             "subject": self.names.get(sid, sid),
-            "title": ALARMS.get(match, (priority, code))[1],
-            "text": _short(record.get("message")),
+            **_alarm_texts(str(code), priority, record.get("message")),
             "meta": meta,
             "ts": record["ts"],
             "link": self._link(cfg, f"alarms/{sid}"),
@@ -1522,55 +1656,25 @@ class Notifier:
                 self.inputs.pop(sid, None)
                 continue
             seen.add(sid)
-            last = stream.get("last_packet_at")
-            status = stream.get("status")
-            good = status == "running" and bool(last) and now - last <= SIGNAL_LOSS_S
             state = self.inputs.setdefault(sid, {"down": False, "bad_since": None, "good_since": now})
-            if good:
-                state["bad_since"] = None
-                state["good_since"] = state["good_since"] or now
-                if state["down"] and now - state["good_since"] >= RESTORE_AFTER_S:
-                    state["down"] = False
-                    self._input_event(cfg, sid, False, f"Receiving again after {_duration(now - state['down_since'])}", now)
-                continue
-            state["good_since"] = None
-            if not state["bad_since"]:
-                state["bad_since"] = last if last and status == "running" and now - last < 3600 else now
-            if (
-                not state["down"]
-                and now - state["bad_since"] >= cfg["input_down_after_s"]
-                and now - self.started >= STARTUP_GRACE_S
-            ):
-                state["down"] = True
-                state["down_since"] = state["bad_since"]
-                self._input_event(cfg, sid, True, self._reason(stream, now), now)
+            step = _input_step(state, stream, now, now, cfg["input_down_after_s"], now - self.started >= STARTUP_GRACE_S)
+            if step:
+                self._input_event(cfg, sid, step[0], step[1], now, step[2])
         for sid in set(self.inputs) - seen:
             self.inputs.pop(sid)
 
-    @staticmethod
-    def _reason(stream: dict[str, Any], now: float) -> str:
-        status, last = stream.get("status"), stream.get("last_packet_at")
-        error = _short(stream.get("error"), 120)
-        if status == "failed":
-            return f"Input failed: {error}" if error else "Input failed"
-        if status == "reconnecting":
-            return "SRT/RIST connection lost; reconnecting"
-        if status == "restarting":
-            return "Receiver restarting"
-        if status == "unresponsive":
-            return "Receiver unresponsive"
-        if status in ("starting", "connecting"):
-            return "Waiting for the source to connect"
-        return f"No packets for {_duration(now - last)}" if last else "No packets received since start"
-
-    def _input_event(self, cfg: dict[str, Any], sid: str, down: bool, text: str, now: float) -> None:
+    def _input_event(self, cfg: dict[str, Any], sid: str, down: bool, text: str, now: float, extra: dict[str, str]) -> None:
         state = self.inputs[sid]
+        extra = dict(extra)
+        cause = extra.pop("cause_code", "")
         item = {
             "severity": "critical" if down else "ok",
             "subject": self.names.get(sid, sid),
             "title": "Input down" if down else "Input restored",
             "text": text,
-            "meta": [f"since {_when(state['down_since'])}" if down else f"down {_when(state['down_since'])} – {time.strftime('%H:%M:%S', time.localtime(now))}", instance(cfg)],
+            "meta": [f"since {_when(state['down_since'])}" if down else f"down {_when(state['down_since'])} – {time.strftime('%H:%M:%S', time.localtime(now))}",
+                     *([cause] if cause else []), instance(cfg)],
+            **extra,
             "ts": now,
             "link": self._link(cfg, f"alarms/{sid}"),
             "code": "INPUT_DOWN" if down else "INPUT_RESTORED",
@@ -1612,11 +1716,14 @@ class Notifier:
             title = f"Input unstable — {count} more outage{'s' if count > 1 else ''} in {span}"
             text = "Currently down" if down else "Currently receiving"
             first_meta = "INPUT_DOWN"
+            sample = {k: v for k, v in sample.items() if down or k not in ("action", "tell", "detail")}
         else:
             label = sample["title"]
             title = f"{label} repeated {count}× in {span}"
-            text = f"Last: {sample['text']}" if sample["text"] else ""
+            last = sample.get("detail") or sample["text"]
+            text = f"Last: {last}" if last else ""
             first_meta = sample["meta"][0]
+            sample = {k: v for k, v in sample.items() if k != "detail"}
         meta = [first_meta, f"{_when(window['first'])} – {time.strftime('%H:%M:%S', time.localtime(window['last']))}", instance(cfg)]
         ts = window["last"] or sample["ts"]
         return {**sample, "severity": "repeat", "title": title, "text": text, "meta": meta, "ts": ts, "since": ts - rule["repeat_window_s"]}

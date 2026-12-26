@@ -1,4 +1,4 @@
-"""Gate G2: offline replay parity. 22 scripted scenarios run on the UNMODIFIED monolith `Notifier` (`threaded=False`, fake clock; imported from ./src) and on the
+"""Gate G2: offline replay parity. 23 scripted scenarios run on the UNMODIFIED monolith `Notifier` (`threaded=False`, fake clock; imported from ./src) and on the
 service `Engine` with the same fake clock. The sequence of `(url, json.dumps(body))` must be identical, scenario by scenario. No database needed."""
 from __future__ import annotations
 
@@ -107,6 +107,13 @@ def scenarios() -> dict[str, tuple[dict[str, Any], list[tuple]]]:
     s["22 input removed and source disabled"] = (cfg(rule(alarms=False, priorities=[], input_state=True, resolved=True)),
                                                  [streams(stream("a", "A"), stream("b", "B")), tick(31), tick(12), tick(3), streams(stream("a", "A", status="disabled", enabled=False), stream("b", "B")), tick(5),
                                                   streams(), tick(5), streams(stream("b", "B", last="now")), tick(2), tick(6)])
+    flags = stream(last="now")
+    s["23 input down from the channel status"] = (
+        cfg(rule(alarms=False, priorities=[], input_state=True, resolved=True)),
+        [x for down_s, state in ((0, "up"), (20, "down"), (40, "down"), (0, "up"))
+         for x in (streams({**flags, "channel": {"basis": "flags", "state": "ok" if state == "up" else "down", "since": T0 + 31 - down_s,
+                                                 "recovering": False, "code": "PID_ERROR", "causes": ["NO_AUDIO"],
+                                                 "sentence": "Picture and sound are arriving" if state == "up" else "No sound for 20 s"}}), tick(31))])
     return s
 
 
@@ -185,7 +192,8 @@ class ReplayParity(unittest.TestCase):
         self.assertEqual(counts["11 disabled"], 0)
         self.assertGreater(counts["14 public url off, platform node name"], 0)
         self.assertGreater(counts["22 input removed and source disabled"], 0)
-        self.assertEqual(len(scenarios()), 22)
+        self.assertGreater(counts["23 input down from the channel status"], 0)
+        self.assertEqual(len(scenarios()), 23)
 
 
 if __name__ == "__main__":

@@ -357,7 +357,7 @@ class EndToEnd(unittest.TestCase):
         ok = self.run_notifier(smtp(host="mail.test", ca_pem=self.certs.ca_text), smtp_override=server.target)
         self.assertEqual(ok.notifier.log[-1]["status"], "sent")
         self.assertEqual(len(server.messages), 1)
-        self.assertIn("Continuity errors", server.messages[0]["data"].decode())
+        self.assertIn("Packets missing or out of order", server.messages[0]["data"].decode())
         server.users = {"alerts@corp.com": "other"}
         connections = server.connections
         bad = self.run_notifier(smtp(host="mail.test", ca_pem=self.certs.ca_text), smtp_override=server.target)

@@ -289,7 +289,7 @@ class NotificationCodes(unittest.TestCase):
         n.submit("alarm", alarms[0])
         n.tick()
         self.assertEqual(len(self.sent), 1)
-        self.assertIn("Continuity errors", json.dumps(self.sent[0]))
+        self.assertIn("Packets missing or out of order", json.dumps(self.sent[0]))
 
     def test_saved_rule_with_mixed_case_code_is_migrated_and_matches(self):
         path = Path(self.tmp.name) / "n.json"
@@ -303,7 +303,7 @@ class NotificationCodes(unittest.TestCase):
                            "pid": 257, "value": 1})
         n.tick()
         self.assertEqual(len(self.sent), 1)                 # one grouped message carrying both
-        self.assertIn("PTS repetition", json.dumps(self.sent[0]))
+        self.assertIn("Picture or sound timing gap", json.dumps(self.sent[0]))
 
 
 class InputSettings(unittest.TestCase):

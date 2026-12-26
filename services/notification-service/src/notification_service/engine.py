@@ -1,4 +1,4 @@
-"""The monolith's `Notifier` engine (src/streamscope/notify.py:_alarm, _health, _gate, _route, _watch_inputs, _reason, _input_event, _expire,
+"""The monolith's `Notifier` engine (src/streamscope/notify.py:_alarm, _health, _gate, _route, _watch_inputs, _input_event, _expire,
 _digest, _flush), ported line by line over an explicit `State` object. No I/O, no threads: the clock is injected, the dispatcher persists the state
 once per tick and sends the `Delivery` objects through the outbox.
 
@@ -22,8 +22,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from . import tzclock as time          # `time.time` / `localtime` / `strftime`: the runtime timezone hook (tzclock.py)
-from .notify_vendored import (ALARMS, DEFAULTS, HEALTH, INPUT_STATE_CODES, PRIORITY_SEVERITY, RANK, RESTORE_AFTER_S, SIGNAL_LOSS_S, STARTUP_GRACE_S,
-                              STATEFUL_HEALTH, SECRET_FIELDS, _duration, _short, _when, instance, render)
+from .notify_vendored import (DEFAULTS, HEALTH, INPUT_STATE_CODES, PRIORITY_SEVERITY, RANK, STARTUP_GRACE_S, STATEFUL_HEALTH, SECRET_FIELDS,
+                              _alarm_texts, _duration, _input_step, _short, _when, instance, render)
 
 QUEUE_MAX = 10000
 
@@ -213,8 +213,7 @@ class Engine:
         item = {
             "severity": PRIORITY_SEVERITY.get(priority, "info"),
             "subject": self.state.names.get(sid, sid),
-            "title": ALARMS.get(match, (priority, code))[1],
-            "text": _short(record.get("message")),
+            **_alarm_texts(str(code), priority, record.get("message")),
             "meta": meta,
             "ts": record["ts"],
             "link": self._link(cfg, f"alarms/{sid}"),
@@ -286,56 +285,26 @@ class Engine:
                 inputs.pop(sid, None)
                 continue
             seen.add(sid)
-            last = stream.get("last_packet_at")
-            status = stream.get("status")
             ref = stream.get("snapshot_at", now)           # deviation 1: freshness against the snapshot, not the service clock
-            good = status == "running" and bool(last) and ref - last <= SIGNAL_LOSS_S
             state = inputs.setdefault(sid, {"down": False, "bad_since": None, "good_since": now})
-            if good:
-                state["bad_since"] = None
-                state["good_since"] = state["good_since"] or now
-                if state["down"] and now - state["good_since"] >= RESTORE_AFTER_S:
-                    state["down"] = False
-                    self._input_event(cfg, sid, False, f"Receiving again after {_duration(now - state['down_since'])}", now)
-                continue
-            state["good_since"] = None
-            if not state["bad_since"]:
-                state["bad_since"] = last if last and status == "running" and now - last < 3600 else now
-            if (
-                not state["down"]
-                and now - state["bad_since"] >= cfg["input_down_after_s"]
-                and (not self.cold or now - self.started >= STARTUP_GRACE_S)
-            ):
-                state["down"] = True
-                state["down_since"] = state["bad_since"]
-                self._input_event(cfg, sid, True, self._reason(stream, now), now)
+            step = _input_step(state, stream, now, ref, cfg["input_down_after_s"], not self.cold or now - self.started >= STARTUP_GRACE_S)
+            if step:
+                self._input_event(cfg, sid, step[0], step[1], now, step[2])
         for sid in set(inputs) - seen:
             inputs.pop(sid)
 
-    @staticmethod
-    def _reason(stream: dict[str, Any], now: float) -> str:
-        status, last = stream.get("status"), stream.get("last_packet_at")
-        error = _short(stream.get("error"), 120)
-        if status == "failed":
-            return f"Input failed: {error}" if error else "Input failed"
-        if status == "reconnecting":
-            return "SRT/RIST connection lost; reconnecting"
-        if status == "restarting":
-            return "Receiver restarting"
-        if status == "unresponsive":
-            return "Receiver unresponsive"
-        if status in ("starting", "connecting"):
-            return "Waiting for the source to connect"
-        return f"No packets for {_duration(now - last)}" if last else "No packets received since start"
-
-    def _input_event(self, cfg: dict[str, Any], sid: str, down: bool, text: str, now: float) -> None:
+    def _input_event(self, cfg: dict[str, Any], sid: str, down: bool, text: str, now: float, extra: dict[str, str]) -> None:
         state = self.state.inputs[sid]
+        extra = dict(extra)
+        cause = extra.pop("cause_code", "")
         item = {
             "severity": "critical" if down else "ok",
             "subject": self.state.names.get(sid, sid),
             "title": "Input down" if down else "Input restored",
             "text": text,
-            "meta": [f"since {_when(state['down_since'])}" if down else f"down {_when(state['down_since'])} – {time.strftime('%H:%M:%S', time.localtime(now))}", instance(cfg)],
+            "meta": [f"since {_when(state['down_since'])}" if down else f"down {_when(state['down_since'])} – {time.strftime('%H:%M:%S', time.localtime(now))}",
+                     *([cause] if cause else []), instance(cfg)],
+            **extra,
             "ts": now,
             "link": self._link(cfg, f"alarms/{sid}"),
             "code": "INPUT_DOWN" if down else "INPUT_RESTORED",
@@ -378,11 +347,14 @@ class Engine:
             title = f"Input unstable — {count} more outage{'s' if count > 1 else ''} in {span}"
             text = "Currently down" if down else "Currently receiving"
             first_meta = "INPUT_DOWN"
+            sample = {k: v for k, v in sample.items() if down or k not in ("action", "tell", "detail")}
         else:
             label = sample["title"]
             title = f"{label} repeated {count}× in {span}"
-            text = f"Last: {sample['text']}" if sample["text"] else ""
+            last = sample.get("detail") or sample["text"]
+            text = f"Last: {last}" if last else ""
             first_meta = sample["meta"][0]
+            sample = {k: v for k, v in sample.items() if k != "detail"}
         meta = [first_meta, f"{_when(window['first'])} – {time.strftime('%H:%M:%S', time.localtime(window['last']))}", instance(cfg)]
         ts = window["last"] or sample["ts"]
         key = f"d:{rule['id']}:{':'.join(window['key'])}:{window['until']!r}"

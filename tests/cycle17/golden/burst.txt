@@ -6,17 +6,28 @@ Server: High CPU (warning)
 
 CRITICAL (3)
   17:10:27  Sports 1 HD — Input down
-            No packets for 15 s
+            No sound for 15 s.
+            First step: Check the source that feeds the encoder. Tell: Encoder
+            team.
             INPUT_DOWN · ongoing
   17:11:46  News 24 — Input down
-            SRT/RIST connection lost; reconnecting
+            No signal for 15 s.
+            First step: Check whether other channels from the same sender
+            work. If they do not, check the network. Tell: Sender of the
+            stream.
             INPUT_DOWN · ongoing
-  17:12:08  Movies East — Continuity errors
+  17:12:08  Movies East — Packets missing or out of order
+            The counter in the packets jumps, so packets are missing, repeated
+            or in the wrong order.
+            First step: If it comes together with packet loss, check the
+            network. If not, ask the encoder team. Tell: Network team.
             CC discontinuity on PID 256 (0x0100), 12 packets
             P1 · CC_error
 
 WARNING (2)
-  17:11:04  Kids Channel — PCR accuracy
+  17:11:04  Kids Channel — Imprecise stream clock
+            The clock inside the stream is less exact than the standard asks.
+            First step: Note it; no urgent action. Tell: Encoder team.
             PCR accuracy 620 ns exceeds 500 ns on PID 4097 (0x1001)
             P2 · PCR_ACCURACY
   17:12:36  lab-ny-01 (server) — High CPU
@@ -24,13 +35,16 @@ WARNING (2)
             HIGH_CPU · ongoing
 
 REPEATED (1)
-  17:12:47  Movies East — Continuity errors repeated 14× in 15 min
+  17:12:47  Movies East — Packets missing or out of order repeated 14× in 15
+            min
             Last: CC discontinuity on PID 256 (0x0100)
+            First step: If it comes together with packet loss, check the
+            network. If not, ask the encoder team. Tell: Network team.
             P1 · CC_error · 15 min
 
 RECOVERED (2)
   17:11:31  Weather Now — Input restored
-            Receiving again after 4 min
+            Picture and sound are arriving. Down for 4 min
             INPUT_RESTORED · 4 min
   17:13:01  lab-ny-01 (server) — Disk space low — recovered
             /data 71% used
