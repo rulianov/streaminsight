@@ -612,6 +612,19 @@
             spreadsheet private.</span
           >
         </div>
+        <h3 id="share-heading">Read-only page</h3>
+        <p class="muted-text share-intro">
+          Give people outside the team a link that shows the channels you choose:
+          their names, status and history, pictures if you allow them, and reports
+          you publish. They cannot change anything.
+        </p>
+        <div id="share-off" class="share-off hidden" role="status"></div>
+        <p id="share-error" class="share-alert" role="alert"></p>
+        <div class="admin-actions">
+          <button type="button" id="share-new" class="primary" disabled>+ Share channels</button>
+          <span id="share-note" class="muted-text"></span>
+        </div>
+        <div id="share-list" class="share-list" aria-labelledby="share-heading"></div>
       </section>
 
       <section id="admin-maintenance" class="view admin-view">
@@ -3024,6 +3037,53 @@
         </div>
       </form>
     </dialog>
+    <dialog id="share-dialog" aria-labelledby="share-form-title">
+      <form id="share-form">
+        <div class="dialog-head"><h2 id="share-form-title">Share channels</h2></div>
+        <label>Name (viewers see it)<input name="name" required maxlength="80" autocomplete="off" /></label>
+        <fieldset class="share-pick">
+          <legend>Channels</legend>
+          <input type="search" id="share-filter" placeholder="Filter channels" aria-label="Filter channels" />
+          <div class="share-pick-bar">
+            <button type="button" id="share-all">Select all</button>
+            <button type="button" id="share-none">Clear</button>
+            <span id="share-count" class="muted-text" role="status"></span>
+          </div>
+          <div id="share-channels" class="share-channels"></div>
+        </fieldset>
+        <label>Link works for (days)<input name="days" type="number" min="1" step="1" /></label>
+        <p id="share-days-hint" class="muted-text"></p>
+        <label class="share-check"><input type="checkbox" name="pictures" /> <span>Show pictures from the channels</span></label>
+        <p id="share-form-error" class="share-alert" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" data-share-close>Cancel</button><button type="submit" class="primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="share-link-dialog" aria-labelledby="share-link-title" aria-describedby="share-link-warning">
+      <form method="dialog">
+        <div class="dialog-head"><h2 id="share-link-title">Link</h2></div>
+        <p id="share-link-warning" class="share-warning"><b>Anyone who has it can see the shared channels.</b>
+          Send it only to people who should. It is shown only now: copy it before you close this window.</p>
+        <label><span id="share-link-label">Link</span><input id="share-link" class="mono" readonly /></label>
+        <p id="share-link-how" class="muted-text"></p>
+        <p id="share-copied" role="status"></p>
+        <div class="dialog-actions">
+          <button type="button" id="share-link-done">Done</button><button type="button" id="share-copy" class="primary">Copy</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="share-report-dialog" aria-labelledby="share-report-title">
+      <form id="share-report-form">
+        <div class="dialog-head"><h2 id="share-report-title">Publish a report</h2></div>
+        <p class="muted-text">Viewers see the one-page summary. Every channel in the report must be part of this share.</p>
+        <label>Finished report<select id="share-run"></select></label>
+        <p id="share-report-error" class="share-alert" role="alert"></p>
+        <div class="dialog-actions">
+          <button type="button" data-share-close>Cancel</button><button type="submit" id="share-report-submit" class="primary">Publish</button>
+        </div>
+      </form>
+    </dialog>
     <div id="toast"></div>
     <script src="/timeline.js"></script>
     <script src="/ui/status.js"></script>
@@ -3034,6 +3094,7 @@
     <script src="/ui/channel-form.js"></script>
     <script src="/ui/setup.js"></script>
     <script src="/ui/simple.js"></script>
+    <script src="/ui/shares.js"></script>
     <script src="/app.js"></script>
     <script src="/reports.js" defer></script>
   </body>

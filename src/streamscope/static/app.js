@@ -11451,6 +11451,7 @@ window.addEventListener('resize', drawPqChart);
 
 /* ------------------------------------------------------------ Admin (cycle 18) */
 async function loadAdminInputs() {
+  window.siShares?.load(); // 2.5.0: Read-only page, below the channel list (ui/shares.js)
   try {
     const n = (await api('/api/status')).streams.length;
     $('#admin-input-count').textContent = `${n} channel${n === 1 ? '' : 's'} configured.`;
