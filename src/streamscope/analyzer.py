@@ -58,6 +58,9 @@ DEFAULT_PSI_PROFILE = "atsc"
 # PIDs whose PES must repeat (PTS_error, live PID_error); subtitles, teletext, private data and SCTE-35 are sporadic.
 TIMED_KINDS = ("video", "audio")
 PTS_LIMIT_S = 0.7
+# Recovery of the analysis clock: this many undamaged PCR steps that agree within this share replace a different value.
+PCR_RECOVERY_STEPS = 3
+PCR_RECOVERY_SPREAD = 0.2
 # Live PID_error: a PMT-referenced video/audio PID without packets for longer than this (cycle 23, Q5).
 PID_TIMEOUT_S = 1.0
 # Longest gap the analysis clock bridges with the packet-position estimate after a PCR jump.
@@ -313,6 +316,12 @@ class TsAnalyzer:
         self.first_pcr: tuple[int, int] | None = None
         self.last_main_pcr: tuple[int, int] | None = None
         self.pcr_per_packet = 0.0
+        # Loss counters at the last main PCR, and the recent undamaged PCR steps that disagreed with `pcr_per_packet`
+        self._pcr_loss_mark = (0, 0, 0)
+        self._pcr_recovery: deque[float] = deque(maxlen=PCR_RECOVERY_STEPS)
+        # Valid PAT and PMT sections parsed so far: the monitor asks whether one arrived in the last second
+        self.pat_sections = 0
+        self.pmt_sections = 0
         self.pcr_count = 0
         self.pcr_interval_max_ms = 0.0
         self.pcr_over_40ms = 0
@@ -487,6 +496,42 @@ class TsAnalyzer:
             return None
         return self.clock_s + max(self.packets - 1 - self.clock_index, 0) * self.pcr_per_packet / 27_000_000
 
+    def reconnected(self) -> None:
+        """The input was re-established: nothing measured across the gap is a stream error, and the clock is learnt anew."""
+        self.last_cc.clear()
+        self.last_pcr.clear()
+        self.pcr_per_packet = 0.0
+        self.last_main_pcr = None
+        self._pcr_recovery.clear()
+        for stats in self.pes.values():
+            stats["last_pts_at"] = None
+
+    def _update_packet_time(self, step: int, packets: int, gap_like: bool, discontinuity: bool) -> None:
+        """`pcr_per_packet` from the step between two main PCRs `packets` apart.
+
+        An interval with CC, RTP or sync loss holds fewer packets than were sent, so it must not change the value: it
+        would ratchet up until no good step passes the 50 % window any more, and PTS_error would then fire for ever. A
+        value that is wrong anyway is replaced once three undamaged steps agree with each other but not with it."""
+        mark = (self.errors.get("CC_error", 0), self.rtp_loss, self.sync_errors)
+        damaged, self._pcr_loss_mark = mark != self._pcr_loss_mark, mark
+        if damaged or discontinuity:
+            self._pcr_recovery.clear()
+            return
+        if gap_like:
+            self.pcr_per_packet = step / packets
+            self._pcr_recovery.clear()
+            return
+        if not 0 < step <= PCR_DISCONTINUITY_MS * 27_000:
+            self._pcr_recovery.clear()
+            return
+        self._pcr_recovery.append(step / packets)
+        if len(self._pcr_recovery) == PCR_RECOVERY_STEPS:
+            low, high = min(self._pcr_recovery), max(self._pcr_recovery)
+            mean = sum(self._pcr_recovery) / PCR_RECOVERY_STEPS
+            if high <= low * (1 + PCR_RECOVERY_SPREAD) and abs(mean - self.pcr_per_packet) > self.pcr_per_packet * PCR_RECOVERY_SPREAD:
+                self.pcr_per_packet = mean
+                self._pcr_recovery.clear()
+
     def _pcr(self, pid: int, index: int, packet: bytes, discontinuity: bool) -> None:
         raw = packet[6:12]
         pcr = ((raw[0] << 25) | (raw[1] << 17) | (raw[2] << 9) | (raw[3] << 1) | (raw[4] >> 7)) * 300 + ((raw[4] & 1) << 8) + raw[5]
@@ -536,8 +581,7 @@ class TsAnalyzer:
                     # expected from the packet position so PAT/PMT/SDT/PTS ages do not jump with the PCR.
                     advance = min(estimate or 0.0, MAX_BRIDGE_S * 27_000_000)
                 self.clock_s = (self.clock_s or 0.0) + advance / 27_000_000
-                if not discontinuity and gap_like:
-                    self.pcr_per_packet = step / (index - self.last_main_pcr[0])
+                self._update_packet_time(step, index - self.last_main_pcr[0], gap_like, discontinuity)
             elif self.clock_s is None:
                 self.clock_s = 0.0
             self.clock_index = index
@@ -658,6 +702,7 @@ class TsAnalyzer:
             return
         if pid == 0:
             pat = parse_pat(section)
+            self.pat_sections += 1
             self.table_seen["PAT"] = now
             if not self.pat or self.pat["version"] != pat["version"]:
                 self._version("PAT", None, pat["version"], index)
@@ -672,6 +717,7 @@ class TsAnalyzer:
             pmt = parse_pmt(section)
             pmt["pmt_pid"] = pid
             number = pmt["program_number"]
+            self.pmt_sections += 1
             self.table_seen[("PMT", number)] = now
             if number not in self.pmts or self.pmts[number]["version"] != pmt["version"]:
                 self._version("PMT", number, pmt["version"], index)
@@ -2470,7 +2516,7 @@ def analyze_file(path: str | Path, progress: Callable[[float], None] | None = No
         "graphs": graphs,
         "ffprobe": probe,
         "pes_table": pes_table,
-        "analyzer_version": 7,
+        "analyzer_version": 8,
     })
     if progress:
         progress(1.0)
