@@ -13,11 +13,11 @@ import math
 import time
 from typing import Any
 
-from . import channel_settings, evidence, expected_content, history, input_test, mutes, share
+from . import channel_metrics, channel_settings, evidence, expected_content, history, input_test, mutes, profiles, share, webhooks
 from .reporting import channel_history
 
 EPISODE_PATHS = ("/api/alarms/episodes", "/v1/alarms/episodes")
-MODULES = (expected_content, channel_settings, input_test, mutes, evidence, channel_history, share)
+MODULES = (expected_content, channel_settings, input_test, mutes, evidence, channel_history, share, webhooks, channel_metrics, profiles)
 
 
 def alarm_filters(query: dict[str, str], now: float) -> dict[str, Any]:
