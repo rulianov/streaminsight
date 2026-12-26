@@ -84,7 +84,7 @@ class InputTests:
     # ------------------------------------------------------------------ the pod
     def _image(self) -> str:
         rollout = self.kube.get_rollout(self.ns, C.ROLLOUT_NAME)
-        return ((rollout or {}).get("spec") or {}).get("image") or self.cfg.default_image
+        return self.cfg.test_image or ((rollout or {}).get("spec") or {}).get("image") or self.cfg.default_image
 
     def build_pod(self, test_id: str, name: str, request: dict[str, Any], image: str) -> dict[str, Any]:
         link: dict[str, Any] = {"mode": request["link_mode"], "latencyMs": request["srt_latency_ms"],

@@ -2,5 +2,5 @@ apiVersion: v2
 name: report-service
 description: StreamInsight report-service (cycle 22) - live-stream availability and health reports in the cluster. Deployment (2 replicas, the scheduler runs in the holder of a PostgreSQL lease), HPA on CPU (2-4), database `report` (definitions, input sets, maintenance windows, runs, source history), report files on an NFS ReadWriteMany PVC. Composes metrics-service, alarm-service, scte35-service, health-service and source-registry data; mails through notification-service.
 type: application
-version: 2.2.0
-appVersion: "2.2.0"
+version: 2.3.0
+appVersion: "2.3.0"

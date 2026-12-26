@@ -31,6 +31,7 @@ class Config:
     lease_retry_s: float = 2.0
     pod_identity: str = field(default_factory=socket.gethostname)
     default_image: str = ""                            # used when no ProbeRollout object exists
+    test_image: str = ""                               # image of input-test pods; "" = the image new probes get
     template_dir: str = "/opt/source-controller/templates"
     test_inputs: bool = False                          # cycle 14: `file://` loopback test inputs (class cni); production keeps false
     apparmor_unconfined: bool = True                   # k3s value (plan 10.5)
@@ -155,6 +156,8 @@ class Config:
             overrides["namespace"] = env["SC_NAMESPACE"]
         if env.get("SC_SELF_NAMESPACE"):
             overrides["self_namespace"] = env["SC_SELF_NAMESPACE"]
+        if env.get("SC_TEST_IMAGE"):
+            overrides["test_image"] = env["SC_TEST_IMAGE"]
         if env.get("SC_DEFAULT_IMAGE"):
             overrides["default_image"] = env["SC_DEFAULT_IMAGE"]
         if env.get("SC_TEMPLATE_DIR"):

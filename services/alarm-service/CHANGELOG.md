@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.3.0
+- No changes of its own; released with the product version.
+
 ## 2.2.0
 - `GET /api/alarms/episodes` and `/v1/alarms/episodes`: alarms as episodes (records at most 25 s apart) with viewer / monitor / technical class. No schema change.
 - One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.

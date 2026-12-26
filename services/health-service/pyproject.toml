@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "health-service"
-version = "2.2.0"
+version = "2.3.0"
 description = "StreamInsight health-service: the monolith's host health feature (rules and events of health.py, host history, /api/health, /api/interfaces, /api/status, clean-database fan-out) on PostgreSQL state, the KV bucket NODE_STATE written by node-agent, the LiveSource status of the operator, a Lease leader with a database fencing epoch and a transactional outbox to the EVENTS stream"
 requires-python = ">=3.11"
 # streamscope 0.14.0 (baseline 1eab3b9) is installed from the build context before this package (ApiHandler is subclassed, public_config is reused).

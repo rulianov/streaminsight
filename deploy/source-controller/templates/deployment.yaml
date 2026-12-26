@@ -57,6 +57,9 @@ spec:
             - { name: SC_NAMESPACE, value: {{ .Values.ingestNamespace | quote }} }
             - { name: SC_SELF_NAMESPACE, value: {{ .Release.Namespace | quote }} }
             - { name: SC_DEFAULT_IMAGE, value: {{ required "probeImage is required" .Values.probeImage | quote }} }
+            {{- with .Values.inputTestImage }}
+            - { name: SC_TEST_IMAGE, value: {{ . | quote }} }
+            {{- end }}
             - { name: SC_NATS_URL, value: {{ .Values.nats.url | quote }} }
             - name: POD_NAME
               valueFrom: { fieldRef: { fieldPath: metadata.name } }

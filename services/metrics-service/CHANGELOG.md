@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.3.0
+- No changes of its own; released with the product version.
+
 ## 2.2.0
 - Schema 3 (additive): per-second state flags, severe intervals, late-data recompute. `GET /v1/reports/states` also returns `ses`.
 - Fixed a test that depended on the time of day.

@@ -10,6 +10,9 @@ image:
 # Default probe image when no ProbeRollout object exists: <account>.dkr.ecr.us-east-1.amazonaws.com/streaminsight/probe-worker:<tag> (required).
 # ProbeRollout.spec.image (namespace ingestNamespace, name `default`) overrides it at run time and is paced by the rollout.
 probeImage: ""
+# Image of the short-lived "test an input" pods; "" = the image new probes get. si-release.sh sets it to the release's
+# probe-worker on install and upgrade, so testing does not require restarting the running probes.
+inputTestImage: ""
 
 ingestNamespace: streaminsight-ingest
 replicaCount: 2                 # one leader, one hot standby (Lease)

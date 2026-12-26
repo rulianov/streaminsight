@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.3.0
+- Evidence packages (`/api/evidence`): the last 60 s of a channel as a zip with summary, report, picture, timeline, analysis and stream file; optional automatic saving (off by default).
+
 ## 2.2.0
 - Fixed: measuring audio levels failed on a completely silent file.
 - One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.

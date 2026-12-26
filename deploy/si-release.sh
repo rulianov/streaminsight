@@ -130,7 +130,7 @@ each() { # each <mode> [release...]
       [[ "$db" == y ]] && run "deploy/$chart/db-init.sh"
       # shellcheck disable=SC2206
       args=($extra)
-      [[ "$rel" == source-controller ]] && args+=(--set "probeImage=$(image_of probe-worker):$(tag_of probe-worker)")
+      [[ "$rel" == source-controller ]] && args+=(--set "probeImage=$(image_of probe-worker):$(tag_of probe-worker)" --set "inputTestImage=$(image_of probe-worker):$(tag_of probe-worker)")
       if [[ "$PROFILE" == legacy-free && "$rel" == health-service ]]; then # clean-database owners without legacy-core (D12)
         args+=(--set-json "config.owners=[{\"name\":\"ts-analysis\",\"url\":\"http://ts-analysis-api.$ING.svc\",\"kind\":\"purge\",\"map\":{\"analyses\":\"analyses\"}},{\"name\":\"alarm-service\",\"url\":\"http://alarm-service-api.$STG.svc\",\"kind\":\"purge\",\"map\":{\"alarms\":\"alarms\"}},{\"name\":\"scte35-service\",\"url\":\"http://scte35-service-api.$STG.svc\",\"kind\":\"purge\",\"map\":{\"scte35\":\"scte35\"}},{\"name\":\"metrics-service\",\"url\":\"http://metrics-service-api.$STG.svc\",\"kind\":\"purge\",\"map\":{\"samples_1s\":\"metrics\",\"pid_1m\":\"pid_metrics\",\"srt_1m\":\"srt_metrics\"}}]")
       fi
@@ -141,8 +141,10 @@ each() { # each <mode> [release...]
           "config.inUseUrls=[\"http://ts-analysis-api.$ING.svc.cluster.local\",\"http://probe-gateway.$STG.svc.cluster.local\"]"
       fi
     else
+      args=()
+      [[ "$rel" == source-controller ]] && args=(--set "inputTestImage=$(image_of probe-worker):$(tag_of probe-worker)")
       run "${H[@]}" upgrade "$rel" "deploy/$chart" -n "$ns" --reset-then-reuse-values --set "image.repository=$(image_of "$img")" \
-        --set "image.tag=$tag" ${secret[@]+"${secret[@]}"} ${upload[@]+"${upload[@]}"} --wait
+        --set "image.tag=$tag" ${secret[@]+"${secret[@]}"} ${args[@]+"${args[@]}"} ${upload[@]+"${upload[@]}"} --wait
       if [[ "$rel" == probe-worker ]]; then
         echo "   note: probes already running change image through ProbeRollout.spec.image (guide 7.2), not through this release"
       fi

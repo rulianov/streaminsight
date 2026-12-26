@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.3.0
+- Mute a channel for up to 7 days (`/api/mutes`, database schema 4); status and availability are unchanged.
+- Maintenance windows also keep messages quiet; a fault still there afterwards is announced once.
+
 ## 2.2.0
 - "Input down" uses the channel status (also no picture, no sound, heavy loss). Messages show a plain name, sentence, first step and whom to tell.
 - One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: ts-analysis
-  version: 2.2.0
+  version: 2.3.0
   description: >
     Legacy paths of the monolith (same shapes, status codes and error texts; docs/design/cycle6-ts-analysis.md section 1) plus the /v1 subset
     for later cycles. Every response carries X-Served-By: ts-analysis; answers forwarded to legacy-core also carry X-SI-Upstream: legacy-core.

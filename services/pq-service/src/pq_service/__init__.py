@@ -1,2 +1,2 @@
 """pq-service: picture-quality comparison API and worker over the unmodified streamscope PqJobs."""
-__version__ = "2.2.0"
+__version__ = "2.3.0"

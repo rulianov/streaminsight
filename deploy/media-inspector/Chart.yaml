@@ -2,5 +2,5 @@ apiVersion: v2
 name: media-inspector
 description: StreamInsight media inspector (media-inspector-api Deployment with frame affinity + KEDA ScaledJob media-inspector-proxy), strangler step for /api/media/{info,index,frame,metrics,proxy} and /media/proxy
 type: application
-version: 2.2.0
-appVersion: "2.2.0"
+version: 2.3.0
+appVersion: "2.3.0"

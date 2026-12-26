@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ts-analysis"
-version = "2.2.0"
+version = "2.3.0"
 description = "StreamInsight transport-stream file analysis service: API + job workers over the unmodified streamscope analyzer, SCTE-35 outbox to NATS JetStream"
 requires-python = ">=3.11"
 # streamscope (BASELINE of prepare-context.sh) is installed from the build context before this package.

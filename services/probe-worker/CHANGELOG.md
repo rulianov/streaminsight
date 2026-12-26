@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.3.0
+- New one-off command `test` for testing an input before it is saved.
+
 ## 2.2.0
 - Publishes `service` in its state and `ses_flags` in telemetry. An input whose receiver cannot start stays failed and becomes Down.
 - One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.

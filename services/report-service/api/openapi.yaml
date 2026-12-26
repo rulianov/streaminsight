@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: report-service
-  version: 2.2.0
+  version: 2.3.0
   description: >
     Live-stream reports (cycle 22, design docs/design/cycle22-live-stream-reports.md 5.1/5.2). The legacy paths /api/reports/* answer exactly as the
     monolith's (same validation, JSON shapes, status codes and error texts: the code is the monolith's streamscope.reporting.api.ReportService);

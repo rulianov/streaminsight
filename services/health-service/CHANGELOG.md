@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.3.0
+- Channel status shows planned maintenance.
+
 ## 2.2.0
 - `/api/status` and `/v1/status`: every input has a `channel` status (OK, Degraded, Down, Not monitored) with a sentence. Older probes give an estimate (`basis: fallback`).
 - One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.

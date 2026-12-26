@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.3.0
+- No changes of its own; released with the product version.
+
 ## 2.2.0
 - One product version. Includes the shared code of 2.2.0: per-second classification, channel status, alarm texts (draft) and the PTS_error clock fix.
 
