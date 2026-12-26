@@ -48,6 +48,8 @@ class AntiEntropy:
         return max(window, base)
 
     def tick(self, force: bool = False) -> None:
+        if not force and self.cfg.anti_entropy_s <= 0:      # 0 = off (an installation without legacy has nobody to compare with)
+            return
         now = self.clock()
         if force or now - self.last_recent >= self.cfg.anti_entropy_s:
             self.last_recent = now

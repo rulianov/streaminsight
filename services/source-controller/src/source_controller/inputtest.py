@@ -32,14 +32,15 @@ NAMES = ("input-test-0", "input-test-1")                # the limit of tests at 
 LIMIT_S = 45
 PENDING_S = 30                                          # no node by then: there will be none in time
 KEEP_S = 90                                             # a finished pod (and its result) is deleted after this
-READ_S = 20                                             # a finished pod younger than this is not taken over by a new test
+READ_S = 5                                              # a finished pod younger than this is not taken over by a new test
 CAPTURE_S = 10
 MAX_PASSPHRASE = 128
 
 BUSY_ERROR = "two tests are already running; try again in a moment"
 UNKNOWN_ERROR = "unknown test"
 UNAVAILABLE = "input tests are unavailable; try again"
-NO_NODE = "No node can run this test: the network interface is not available on any node, or the port is in use."
+NO_NODE = ("No node can run this test: the network interface is not available on any node, the port is in use, or "
+           "(for addresses that listen) no node is labelled streaminsight.io/listener=true.")
 TOO_LONG = f"The test did not finish within {LIMIT_S} seconds."
 NOT_RUN = "The test could not be run (is the probe image older than this version?)."
 

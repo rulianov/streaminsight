@@ -1,7 +1,7 @@
 # Changelog
 
 ## 2.3.0
-- No changes of its own; released with the product version.
+- Anti-entropy set to 0 is off again (it ran on every loop and flooded the log).
 
 ## 2.2.0
 - Schema 3 (additive): per-second state flags, severe intervals, late-data recompute. `GET /v1/reports/states` also returns `ses`.

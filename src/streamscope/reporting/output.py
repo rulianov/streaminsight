@@ -5,6 +5,8 @@ numbers. Rendering uses the shared renderer `streamscope.reporting.render` (docs
 """
 from __future__ import annotations
 
+import dataclasses
+
 import html as _html
 import math
 from typing import Any
@@ -275,6 +277,20 @@ def charts(report: dict[str, Any]) -> dict[str, list[r.Markup]]:
     return out
 
 
+PAGE_COLUMNS = 10                      # more than this does not fit a landscape page (PDF)
+
+
+def _fit_page(tbl: r.Table) -> list[r.Table]:
+    """A wide table as several narrower ones, each starting with the first (name) column. CSV and XLSX keep it whole."""
+    if len(tbl.columns) <= PAGE_COLUMNS:
+        return [tbl]
+    first, rest, step = tbl.columns[0], list(tbl.columns[1:]), PAGE_COLUMNS - 1
+    chunks = [rest[i:i + step] for i in range(0, len(rest), step)]
+    return [dataclasses.replace(tbl, columns=[first, *c], title=tbl.title if i == 0 else f"{tbl.title} (continued)",
+                                note=tbl.note if i == len(chunks) - 1 else "")
+            for i, c in enumerate(chunks)]
+
+
 def document(report: dict[str, Any]) -> str:
     meta = report["meta"]
     tz = meta["period"]["zone"]
@@ -294,7 +310,7 @@ def document(report: dict[str, Any]) -> str:
         if sid == "summary":
             continue
         parts: list[Any] = list(figs.get(sid, []))
-        parts += [r.table(t, tz, max_rows=HTML_MAX_ROWS) for t in grouped.get(sid, [])]
+        parts += [r.table(part, tz, max_rows=HTML_MAX_ROWS) for t in grouped.get(sid, []) for part in _fit_page(t)]
         if parts:
             body.append(r.section(SECTION_TITLES[sid], *parts, id=f"rp-{sid}"))
     body.append(r.definitions([tuple(p) for p in meta["definitions"]]))
