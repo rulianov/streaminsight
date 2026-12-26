@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.4.0
+- A checked probe gets 256 MiB and 100m CPU more, in place; new values `contentCheck.limit` and `contentCheck.timezone`.
+
 ## 2.3.0
 - Runs input tests as short probe pods (`inputTestImage`); may now create, not read, Secrets in the ingest namespace.
 

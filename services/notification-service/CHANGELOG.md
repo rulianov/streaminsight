@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.4.0
+- One message when a content fault or content change starts and one when it ends; mute and maintenance apply.
+
 ## 2.3.0
 - Mute a channel for up to 7 days (`/api/mutes`, database schema 4); status and availability are unchanged.
 - Maintenance windows also keep messages quiet; a fault still there afterwards is announced once.

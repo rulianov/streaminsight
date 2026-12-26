@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.4.0
+- No changes of its own; released with the product version.
+
 ## 2.3.0
 - Evidence packages (`/api/evidence`): the last 60 s of a channel as a zip with summary, report, picture, timeline, analysis and stream file; optional automatic saving (off by default).
 

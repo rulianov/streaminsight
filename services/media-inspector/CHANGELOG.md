@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.4.0
+- No changes of its own; released with the product version.
+
 ## 2.3.0
 - No changes of its own; released with the product version.
 

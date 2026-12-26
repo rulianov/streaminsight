@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4.0
+- Expected picture and sound per channel: save, see differences, accept in one click.
+- Black, frozen and silent checks (trial) switched on per channel; the processor cost is shown.
+
 ## 2.3.0
 - Add channel asks for name, address and network interface, with Test and Advanced; first-steps checklist; recommended notification rule.
 - Mute, planned work, "Save evidence" and contacts on the Channels page.

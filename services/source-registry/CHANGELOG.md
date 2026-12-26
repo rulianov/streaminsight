@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.4.0
+- Saves and accepts expected content; validates the content-check settings.
+
 ## 2.3.0
 - Channel settings (`GET/PUT /api/channel-settings/{id}`), stored on the LiveSource; new chart value `rbac.settings`.
 

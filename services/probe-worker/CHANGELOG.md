@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4.0
+- Publishes what each channel carries (`service_info`).
+- Black, frozen and silent checks: one low-priority FFmpeg per switched-on channel; off by default.
+
 ## 2.3.0
 - New one-off command `test` for testing an input before it is saved.
 

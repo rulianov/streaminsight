@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.4.0
+- Differences from the saved expected content are shown in the channel status.
+
 ## 2.3.0
 - Channel status shows planned maintenance.
 
