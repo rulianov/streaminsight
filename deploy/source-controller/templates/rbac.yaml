@@ -1,5 +1,5 @@
 {{- if .Values.rbac.create }}
-# Design 7. NO access to Secrets of any kind. The kubelet mounts the passphrase Secret into the probe pod; a missing Secret shows as a pod stuck in
+# Design 7. NO read, change or delete of Secrets; only `create`, for the passphrase of an input test (2.3.0). The kubelet mounts the passphrase Secret into the probe pod; a missing Secret shows as a pod stuck in
 # ContainerCreating (ConfigValid=False SecretMissing). Pod-create rights are narrowed further by templates/vap.yaml.
 apiVersion: v1
 kind: ServiceAccount
@@ -33,6 +33,9 @@ rules:
   - apiGroups: [""]
     resources: [pods/resize]
     verbs: [patch]                                # in-place resize (Kubernetes >= 1.33; stable 1.35)
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]                               # input test: the Secret is owned by the test pod and deleted with it
   - apiGroups: [events.k8s.io]
     resources: [events]
     verbs: [create, patch]

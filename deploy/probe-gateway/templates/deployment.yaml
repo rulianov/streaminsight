@@ -48,6 +48,7 @@ spec:
             - { name: PG_HISTORY_URL, value: {{ .Values.config.historyUrl | quote }} }
             - { name: PG_REGISTRY_URL, value: {{ .Values.config.registryUrl | quote }} }
             - { name: PG_NATS_URL, value: {{ .Values.config.natsUrl | quote }} }
+            - { name: PG_SOURCE_CONTROLLER_URL, value: {{ .Values.config.sourceControllerUrl | quote }} }
             - { name: PG_PROXY_TIMEOUT_S, value: {{ .Values.config.proxyTimeoutSeconds | quote }} }
             - { name: PG_FAST_TIMEOUT_S, value: {{ .Values.config.fastTimeoutSeconds | quote }} }
             - { name: PG_HISTORY_TIMEOUT_S, value: {{ .Values.config.historyTimeoutSeconds | quote }} }

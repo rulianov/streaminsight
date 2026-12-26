@@ -8,6 +8,15 @@ info:
     (api/probe-cmd.schema.json). Responses carry X-Served-By: probe-gateway, X-SI-Pod and X-SI-Upstream: legacy-core | history | probe.
     /bitrates, /srt and /series are forwarded to PG_HISTORY_URL (legacy-core now, metrics-service after cycle 9). No authentication (plan 12.1).
 paths:
+  /api/inputs/test:
+    post:
+      summary: Test an input before it is saved (2.3.0), checked like a saved input and run by source-controller; 202 {id}
+      requestBody: {content: {application/json: {schema: {type: object, required: [url], properties: {url: {type: string}, interface: {type: string}, link_mode: {type: string}, srt_latency_ms: {type: integer}, passphrase: {type: string}, encryption_bits: {type: integer}, rist_buffer_ms: {type: integer}}}}}}}
+      responses: {"202": {description: '{id}'}, "400": {description: refused}, "429": {description: two tests are already running}, "503": {description: input tests are unavailable}}
+  /api/inputs/test/{id}:
+    get:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: '{state, receiving, bitrate_bps, video, audio, psi_profile, suggested, error}'}, "404": {description: unknown test}}
   /api/streams/{id}/thumbnail:
     get:
       summary: JPEG with X-Thumbnail-Age / -Program / -PID (200), JSON profile while generating (202) or when ineligible/disabled (200); HEAD too

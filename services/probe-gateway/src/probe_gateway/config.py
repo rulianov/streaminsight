@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 DEFAULT_LEGACY_URL = "http://legacy-core.streaminsight-ingest.svc.cluster.local"
 DEFAULT_NATS_URL = "nats://nats.streaminsight-data.svc:4222"
+DEFAULT_CONTROLLER_URL = "http://source-controller:8080"      # same namespace
 
 
 def _version() -> str:
@@ -29,6 +30,7 @@ class Config:
     history_url: str = ""                         # history.url: /bitrates /srt /series (default legacy-core; metrics-service after cycle 9)
     registry_url: str = ""                        # route.methodSplit=false: POST/DELETE /api/streams* are handed to the registry
     nats_url: str = DEFAULT_NATS_URL
+    source_controller_url: str = DEFAULT_CONTROLLER_URL     # 2.3.0: input tests; "" = off
     http_port: int = 8080
     proxy_timeout_s: float = 75.0                 # capture/record: legacy's RPC timeout is 70 s (receiver.py:252)
     fast_timeout_s: float = 10.0                  # thumbnail, pidstats
@@ -57,6 +59,7 @@ class Config:
             history_url=env.get("PG_HISTORY_URL", "").rstrip("/"),
             registry_url=env.get("PG_REGISTRY_URL", "").rstrip("/"),
             nats_url=env.get("PG_NATS_URL", DEFAULT_NATS_URL),
+            source_controller_url=env.get("PG_SOURCE_CONTROLLER_URL", DEFAULT_CONTROLLER_URL).rstrip("/"),
             http_port=int(env.get("PG_HTTP_PORT") or 8080),
             proxy_timeout_s=_float(env, "PG_PROXY_TIMEOUT_S", 75.0),
             fast_timeout_s=_float(env, "PG_FAST_TIMEOUT_S", 10.0),
