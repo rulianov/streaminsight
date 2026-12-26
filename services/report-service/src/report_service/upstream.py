@@ -110,13 +110,18 @@ class Upstreams:
         return list((self.metrics.get("/v1/reports/sources") or {}).get("sources") or [])
 
     def states(self, sources: list[str], start: float, end: float) -> dict[str, Any]:
-        """Intervals per source (stored + live tail) and the coverage of the first page."""
+        """Intervals per source (stored + live tail) and the coverage of the first page. `ses` (method 2 pieces) is None when
+        metrics-service does not send them (2.1.0)."""
         def one(page: list[str] | None) -> dict[str, Any]:
             if page == []:
                 return {"intervals": {}, "coverage": {}}
             return self.metrics.get("/v1/reports/states", sources=",".join(page or []) or None, **{"from": repr(start), "to": repr(end)})
-        out: dict[str, Any] = {"intervals": {}, "coverage": {}, "last_sample": {}}
+        out: dict[str, Any] = {"intervals": {}, "coverage": {}, "last_sample": {}, "ses": {}}
         for doc in self._paged(one, sources):
+            if "ses" not in doc and doc.get("intervals"):
+                out["ses"] = None
+            elif out["ses"] is not None:
+                out["ses"].update(doc.get("ses") or {})
             out["intervals"].update(doc.get("intervals") or {})
             out["last_sample"].update(doc.get("last_sample") or {})
             cov = doc.get("coverage") or {}

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import platform
 import queue
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from . import compute as cp
-from . import output, periods
+from . import output, periods, ses
 from . import render as r
 from .rollup import Rollup, lower_priority
 from .schedule import Scheduler
@@ -47,7 +48,7 @@ MAX_ACTIVE_WINDOWS = 20
 RUN_BUDGET_S = 10.0
 RAW_PENDING_S = 2 * 86400  # not yet backfilled time computed from raw rows per report and input
 DEFAULT_OPTIONS = {"outage_min_s": 10, "merge_gap_s": 5, "unknown_as": "excluded", "maintenance": "exclude",
-                   "sla_target_pct": 99.9, "top_n": 10}
+                   "sla_target_pct": 99.9, "top_n": 10, "availability_method": 2}
 
 
 class NotFound(LookupError):
@@ -213,7 +214,10 @@ class ReportService:
             raise ValueError("unknown time must be 'excluded' or 'down'")
         if maintenance not in ("exclude", "ignore"):
             raise ValueError("maintenance must be 'exclude' or 'ignore'")
-        options = {"outage_min_s": _num(o, "outage_min_s", 1, 300, "Outage threshold"),
+        method = str(o.get("availability_method", 2))
+        if method not in ("1", "2"):
+            raise ValueError("availability calculation must be 1 (as 2.1.0) or 2")
+        options = {"availability_method": int(method), "outage_min_s": _num(o, "outage_min_s", 1, 300, "Outage threshold"),
                    "merge_gap_s": _num(o, "merge_gap_s", 0, 60, "Merge gap"),
                    "unknown_as": unknown_as, "maintenance": maintenance,
                    "sla_target_pct": _num(o, "sla_target_pct", 0, 100, "SLA target", integer=False),
@@ -375,14 +379,50 @@ class ReportService:
                                                 (start, end))]
             mem = db.execute("SELECT MAX(memory) FROM host_metrics WHERE ts>=? AND ts<?", (start, end)).fetchone()[0]
         firsts = self.rs.first_interval()
+        method2: dict[str, Any] = {}
+        if str((definition.get("options") or {}).get("availability_method", 2)) != "1":
+            method2 = self._load_method2(sids, configured, start, end, now)
         return {
+            **method2,
             "now": now, "instance": self.instance(), "version": _version(), "streams": streams, "intervals": intervals,
             "buckets": buckets, "codes": codes, "history": history, "sets": self.rs.docs("sets"),
             "maintenance": self.rs.docs("maintenance"), "events": events,
             "host": {"cpu_p95": cp._p95(cpu), "cpu_max": max(cpu) if cpu else None, "memory_max": mem, "n": len(cpu)},
             "coverage": {"data_from": min(firsts.values()) if firsts else None, "backfill": self.rollup.backfill_state(now),
-                         "tr101290_exact_from": float(self.rs.meta("tr101290_exact_from") or now), "tail_from": tail_from},
+                         "tr101290_exact_from": float(self.rs.meta("tr101290_exact_from") or now), "tail_from": tail_from,
+                         "ses_exact_from": float(self.rs.meta("ses_exact_from") or now)},
         }
+
+    def _load_method2(self, sids: set[str], configured: dict[str, dict[str, Any]], start: float, end: float, now: float
+                      ) -> dict[str, Any]:
+        """``wide`` (intervals) and ``ses`` (pieces) with `ses.MARGIN_S` around the period, for availability method 2."""
+        lo, hi = bucket_of(start - ses.MARGIN_S), min(end + ses.MARGIN_S, max(end, now))
+        wide = self.rs.intervals(lo, hi)
+        pieces, processed = self.rs.ses(lo, hi), self.rs.processed(lo, hi)
+        bf_meta = self.rs.meta_prefix("bf")
+        t0 = self.rollup._t0(now)
+        for sid in sorted(set(sids) | set(wide)):
+            enabled = bool(configured.get(sid, {}).get("enabled", False))
+            spans = []
+            cursor = self.rollup.live_cursor(sid, now)
+            if max(cursor, lo) < hi:
+                spans.append((max(cursor, lo), hi))
+            pending_hi = float(bf_meta[f"bf:{sid}"]) if f"bf:{sid}" in bf_meta else (t0 if "bf_init" not in bf_meta else None)
+            pending_lo = float(bf_meta.get(f"bf_lo:{sid}", 0))
+            if pending_hi is not None and lo < pending_hi and pending_hi > pending_lo:
+                a, b = max(lo, int(pending_lo)), min(int(pending_hi), bucket_of(hi) + BUCKET_S, cursor)
+                if a < b and b - a <= RAW_PENDING_S:
+                    spans.append((a, b))
+            for a, b in spans:
+                window, _ = self.rollup.tail(sid, a, b, enabled)
+                ivs = [[max(s0, lo), min(e0, hi), state, reason] for s0, e0, state, reason in window.intervals
+                       if e0 > lo and s0 < hi]
+                if ivs:
+                    wide[sid] = merge_touching(wide.get(sid, []) + ivs)
+                pieces[sid] = [p for p in pieces.get(sid, []) if not a <= p[0] < b] + window.ses
+                processed.setdefault(sid, set()).update(range(int(a), int(math.ceil(b)), BUCKET_S))
+        return {"wide": wide, "ses": {sid: ses.fill(pieces.get(sid, []), ivs, processed.get(sid, ()), lo, hi)
+                                      for sid, ivs in wide.items()}}
 
     def report(self, definition: dict[str, Any], now: float | None = None, period: dict[str, Any] | None = None
                ) -> dict[str, Any]:

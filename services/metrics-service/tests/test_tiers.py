@@ -68,7 +68,7 @@ class PartitionLifecycle(unittest.TestCase):
         self.assertEqual(avail, {S.align(S.RAW_TABLE, self.now - 3600)})
 
     def test_migrate_twice(self):
-        self.assertEqual((self.store.migrate(), self.store.migrate()), (2, 2))          # cycle 22: step 2 (report tables)
+        self.assertEqual((self.store.migrate(), self.store.migrate()), (3, 3))          # step 2 report tables, step 3 method 2
 
 
 @unittest.skipUnless(PG_URL, "MS_TEST_DB_URL is not set")
@@ -127,7 +127,8 @@ class Tiers(unittest.TestCase):
         try:
             load(store, self.ops)
             rollup.run(store, rollup_lag_s=0.0)
-            floor_ = float(int((self.base + 3600) // 3600) * 3600)
+            # an hour boundary at least 30 minutes after the first row: the windows below start under it whatever the time of the run
+            floor_ = float(int((self.base + 1800 + 3599) // 3600) * 3600)
             with store._conn() as c:
                 c.execute("DELETE FROM samples_1s WHERE ts < %s", (floor_,))
             store.set_meta("raw_floor", floor_)

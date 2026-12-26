@@ -18,7 +18,9 @@ from . import schema as S
 from .config import ORIGIN_LEGACY, ORIGIN_PROBE
 from .log import log
 
-RAW_COLS = ("source_key", "ts", "origin") + S.ROW_COLUMNS
+RAW_COLS = ("source_key", "ts", "origin") + S.ROW_COLUMNS + ("ses_flags",)       # ses_flags: report input only, not a legacy column
+REPORT_LAG_S = 90.0             # the report rollup's lag: older quarter hours may already be rolled up (`report_dirty`)
+QUARTER_S = 900
 SRT_VALUE_COLS = S.SRT_COLUMNS                                   # samples .. packets_belated
 SRT_ALL = ("source_key", "ts") + SRT_VALUE_COLS + ("origin", "last_t")
 PACKET_KEYS = ("packetsUnique", "packetsLost", "packetsDropped", "packetsRetransmitted", "packetsBelated")
@@ -69,6 +71,12 @@ def sample_values(row: dict[str, Any]) -> tuple:
         else:
             out.append(_num(row.get(col), col, nullable=col not in S.REQUIRED))
     return tuple(out)
+
+
+def ses_flags(row: dict[str, Any]) -> int | None:
+    """The per-second flags of a probe 2.2.0 sample; None (not measured) when absent or unusable. Never rejects a row."""
+    value = row.get("ses_flags")
+    return value if type(value) is int and 0 <= value < 2 ** 31 else None
 
 
 # ---------------------------------------------------------------------- SRT minute accumulation (Store.srt_metric, in Python)
@@ -296,7 +304,7 @@ class Applier:
         if not self._has_partition(S.RAW_TABLE, ts):
             res.reject("out_of_range")
             return
-        stage.samples.append((key, ts, origin) + values)
+        stage.samples.append((key, ts, origin) + values + (ses_flags(op["row"]),))
         res.applied_ts.append(ts)
         if cur["ts"] is None or ts >= cur["ts"]:
             cur["origin"], cur["ts"] = origin, ts
@@ -381,7 +389,7 @@ class Applier:
                 continue
             if table == "metrics":
                 try:
-                    stage.samples.append((key, ts, ORIGIN_LEGACY) + sample_values(dict(zip(S.ROW_COLUMNS, r[1:]))))
+                    stage.samples.append((key, ts, ORIGIN_LEGACY) + sample_values(dict(zip(S.ROW_COLUMNS, r[1:]))) + (None,))
                 except BadRow as exc:
                     res.reject(exc.reason)
             elif table == "pid_metrics":
@@ -409,6 +417,12 @@ class Applier:
                 if wm is not None:
                     cur.execute("INSERT INTO rollup_dirty (source_key, minute) SELECT DISTINCT source_key, floor(ts / 60) * 60 FROM stage_samples "
                                 "WHERE ts < %s ON CONFLICT DO NOTHING", (wm,))
+                rolled = math.floor((self.clock() - REPORT_LAG_S) / QUARTER_S) * QUARTER_S
+                if any(r[1] < rolled for r in stage.samples):
+                    # a sample also closes (or opens) a gap of up to 5 s on either side, maybe in the neighbouring quarter hour
+                    cur.execute("INSERT INTO report_dirty (source_key, bucket) SELECT DISTINCT source_key, "
+                                "(floor((ts + d) / 900) * 900)::bigint FROM stage_samples, (VALUES (-6), (0), (6)) AS v(d) "
+                                "WHERE ts < %s ON CONFLICT DO NOTHING", (rolled,))
                 cur.execute("TRUNCATE stage_samples")
             res.samples += inserted
             res.samples_conflict += len(stage.samples) - inserted
