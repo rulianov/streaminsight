@@ -28,7 +28,7 @@ from .log import log
 from .maintenance import Cleaner
 from .metrics import Metrics
 from .nodes import NodeCache, pod_accounting
-from .selection import SourceFeed, compose
+from .selection import SourceFeed, channel, compose
 from .storage import StorageView, build_spec
 from .store import Busy, PgStore
 from .telemetry_vendored import TelemetryLossTracker
@@ -126,13 +126,14 @@ class Context:
         """`MonitorManager.status(lite)` of the monolith (cycle 23 W4) over the composed rows: per input `telemetry_drops_recent` /
         `telemetry_drops_last_at` (this replica's tracker), `cc_errors_15m` / `sync_errors_15m` (ErrorWindows over the KV values this replica saw,
         left out like the monolith when there is no sample in the window); `lite` drops the per-PID detail and adds `metrics.pid_active`. Additive:
-        `server_time_zone` (the zone the UI's "Server" display uses; the monolith sends it in /api/health)."""
+        `channel` (2.2.0, `selection.channel`; the receiver's `service` object is served as published) and `server_time_zone` (the zone the UI's "Server" display uses; the monolith sends it in /api/health)."""
         now = self.clock()
         rows = self.rows()
         self.telemetry.observe([row["public"] for row in rows if row["enabled"]], now)
         streams = []
         for row in rows:
             item = dict(row["public"])
+            item["channel"] = channel(row["kind"], item, now)
             item["telemetry_drops_recent"] = self.telemetry.recent(item["id"], now)
             item["telemetry_drops_last_at"] = self.telemetry.last_at(item["id"])
             window = self.feed.errors.window(row["name"], now) if item.get("status") != "disabled" else None
@@ -412,8 +413,9 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             if not ctx.kcache.crs_at:
                 self._jsonh({"error": UNAVAILABLE_TEXT}, 503)
                 return
+            now = ctx.clock()
             items = [{**row["full"], "phase": row["phase"], "reason": row["reason"], "cr_name": row["name"], "engine": row["engine"], "record": row["record"],
-                      "kind": row["kind"]} for row in ctx.rows()]
+                      "kind": row["kind"], "channel": channel(row["kind"], row["full"], now)} for row in ctx.rows()]
             body: dict[str, Any] = {"items": items, "retention_days": ctx.cfg.retention_days}
             if shadow:
                 body["shadow"] = [e for e in ctx.feed.state.values() if e.get("shadow")]
