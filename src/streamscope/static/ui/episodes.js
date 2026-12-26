@@ -4,6 +4,8 @@
   'use strict';
   const KEY = 'streaminsight.acceptedEpisodes';
   const LIMIT = 500;
+  // The server may need about a second for this: it is asked on a new view or filter, else at most this often.
+  const REFRESH_MS = 30000;
   const DAY = 86400,
     MAX_BACK = 7 * DAY;
   const CLASS = {
@@ -11,7 +13,7 @@
     monitor: { word: 'Monitor', icon: '!', order: 1 },
     technical: { word: 'Technical', icon: '·', order: 2 },
   };
-  const state = { data: null, ctx: null, showTechnical: false, showAccepted: false, request: 0 };
+  const state = { data: null, ctx: null, showTechnical: false, showAccepted: false, request: 0, asked: '', askedAt: 0, failed: false };
   const st = () => root.siStatus;
   const esc = (v) => st().esc(v);
 
@@ -25,7 +27,7 @@
   }
   const longRunning = (r) => !!r.active && r.duration_s >= DAY;
   function durationText(r) {
-    if (r.active && r.duration_s >= MAX_BACK) return '7 days or more, still going';
+    if (r.duration_s >= MAX_BACK) return r.active ? '7 days or more, still going' : '7 days or more';
     if (longRunning(r)) return `constant for ${span(r.duration_s)}`;
     if (r.active) return `${span(r.duration_s)}, still going`;
     return span(r.duration_s);
@@ -55,6 +57,7 @@
     }
     return set;
   }
+  // Same order as the server: viewer, monitor, technical; within a class the running ones first, then the newest.
   function visible(rows, options = {}) {
     const hidden = options.accepted || new Set();
     return rows
@@ -62,8 +65,8 @@
       .filter((r) => options.showAccepted || !(longRunning(r) && hidden.has(key(r))))
       .sort(
         (a, b) =>
-          Number(b.active) - Number(a.active) ||
           (CLASS[a.class]?.order ?? 2) - (CLASS[b.class]?.order ?? 2) ||
+          Number(b.active) - Number(a.active) ||
           b.start - a.start,
       );
   }
@@ -130,25 +133,38 @@ ${known && r.class !== 'technical' ? `<p class="ep-advice">Viewers: ${esc(known.
     render();
   }
   // ctx: {box, api, query, inputName, fmtTime, changeLimit, openDetails, unavailable}
-  async function load(ctx) {
+  // A new view asks again at once.
+  const expire = () => {
+    state.askedAt = 0;
+  };
+  // A moving window differs only by rounding from one refresh to the next.
+  const askKey = (query) => query.replace(/minutes=([\d.]+)/, (_, m) => `minutes=${Math.round(m)}`);
+  async function load(ctx, now = Date.now()) {
     state.ctx = ctx;
     if (!ctx.box.dataset.bound) {
       ctx.box.dataset.bound = '1';
       ctx.box.addEventListener('click', onClick);
     }
+    const asked = askKey(ctx.query);
+    if (asked === state.asked && now - state.askedAt < REFRESH_MS) return;
+    state.asked = asked;
+    state.askedAt = now;
     const request = ++state.request;
     try {
       const [data] = await Promise.all([ctx.api(`/api/alarms/episodes?limit=${LIMIT}&${ctx.query}`), st().loadCatalog()]);
       if (request !== state.request) return;
       if (!data || !Array.isArray(data.rows)) throw new Error('unexpected answer');
       state.data = data;
+      state.failed = false;
       render();
     } catch (e) {
       if (request !== state.request) return;
       state.data = null;
       ctx.box.innerHTML = `<p class="muted-text">The list of problems is not available from this server (${esc(e.message)}). The stored alarm records are below.</p>`;
-      ctx.unavailable?.();
+      // Open the records once; the person may close them again.
+      if (!state.failed) ctx.unavailable?.();
+      state.failed = true;
     }
   }
-  root.siEpisodes = { load, render, span, durationText, longRunning, visible, rowHtml, prune, key };
+  root.siEpisodes = { load, expire, render, span, durationText, longRunning, visible, rowHtml, prune, key };
 })(typeof window === 'undefined' ? globalThis : window);

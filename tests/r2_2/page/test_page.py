@@ -101,6 +101,24 @@ class Episodes(unittest.TestCase):
         self.assertEqual(got, {"9 days": "7 days or more, still going", "constant": "constant for 6 days",
                                "going": "90 s, still going", "ended": "10 min"})
 
+    def test_rows_are_in_the_server_order(self):
+        rows = [{"class": c, "active": a, "start": t, "code": f"{c[0]}{int(a)}{t}", "stream_id": "a"}
+                for c, a, t in (("technical", True, 9), ("viewer", False, 8), ("monitor", True, 7), ("viewer", True, 1), ("viewer", True, 5))]
+        got = node(f"E.visible({json.dumps(rows)}, {{showTechnical: true}}).map((r) => r.code)")
+        self.assertEqual(got, ["v15", "v11", "v08", "m17", "t19"])
+        self.assertEqual(node("E.durationText({active: false, duration_s: 604800})"), "7 days or more")
+
+    def test_the_server_is_asked_at_most_every_30_seconds_unless_the_view_or_filter_changed(self):
+        setup = """let calls = 0;
+const ctx = (query) => ({query, box: {dataset: {}, addEventListener() {}, contains: () => false, innerHTML: ''},
+  api: async () => { calls += 1; throw new Error('off'); }});
+S.loadCatalog = async () => null;
+const at = [];
+const ask = (query, t) => { E.load(ctx(query), t); at.push(calls); };
+ask('minutes=15', 100000); ask('minutes=15.0000001', 105000); ask('minutes=15', 129999); ask('minutes=15', 130000);
+ask('minutes=60', 131000); E.expire(); ask('minutes=60', 132000);"""
+        self.assertEqual(node("at", setup), [1, 1, 1, 2, 3, 4])
+
     def test_technical_is_hidden_until_asked_and_accept_hides_only_long_running(self):
         rows = json.dumps(EPISODES["rows"])
         codes = lambda options: node(f"E.visible({rows}, {options}).map((r) => r.code)")

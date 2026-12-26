@@ -409,7 +409,7 @@ function show(view) {
     history.replaceState(null, '', location.pathname + location.search);
   if (view === 'inspector') requestAnimationFrame(() => Insp.render());
   if (view === 'analysis') loadFiles();
-  if (view === 'alarms') {loadAlarms(); timelines.alarms?.show();}
+  if (view === 'alarms') {siEpisodes.expire(); loadAlarms(); timelines.alarms?.show();}
   if (view === 'scte35') loadScte();
   if (view === 'analysis') loadAnalyses();
   if (view === 'overview') {refreshThumbnails(); timelines.overview?.show();}
