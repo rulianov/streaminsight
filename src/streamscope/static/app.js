@@ -688,6 +688,20 @@ ${disabled ? '' : `${s.error && s.status !== 'running' ? `<div class="rec-line">
 <div class="metrics">${ipCell('MDI DF', n.df_ms != null ? fmtNum(n.df_ms, 1) + ' ms' : null, n.df_ms > netLimit('df_ms', s), 'MDI')}${ipCell('PCR jitter', n.pcr_oj_ms != null ? fmtNum(n.pcr_oj_ms, 2) + ' ms' : null, n.pcr_oj_ms > netLimit('pcr_oj_ms', s), 'PCR')}${ipCell('IAT jitter', n.iat_jitter_ms != null ? fmtNum(n.iat_jitter_ms, 2) + ' ms' : null, false, 'Jitter')}</div>
 ${srtChip(s)}`}</details>`;
 }
+// The status block with what 2.3.0 adds: whom to call by name, planned work and a mute.
+function channelBlock(s, model, monitoring) {
+  return siStatus.block(model, s, {
+    fmtSince,
+    monitoring,
+    contact: (role) => siCare.contactFor(s.id, role),
+    notes: siCare.notes(model.planned, siCare.muteOf(s.id, statusNow())),
+  });
+}
+// "Mute" and "Save evidence", only where this server offers them.
+function careButtons(s, attr) {
+  const muted = siCare.muteOf(s.id, statusNow());
+  return `${siCare.state.muteOk ? `<button type="button" ${attr}="${muted ? 'unmute' : 'mute'}">${muted ? 'Unmute' : 'Mute…'}</button>` : ''}${siCare.state.evidenceOk && s.status !== 'disabled' ? `<button type="button" ${attr}="evidence" title="Save the last minute with its analysis">Save evidence</button>` : ''}`;
+}
 function streamCard(s) {
   const disabled = s.status === 'disabled';
   const model = channelModel(s),
@@ -715,7 +729,7 @@ ${rec.duration_s ? `<progress max="${rec.duration_s}" value="${rec.elapsed_s}"><
         ? `<div class="rec-line muted">Last recording: ${esc(last.name)} · ${fmtBytes(last.bytes)} · ${esc(last.reason)}${last.trigger_reason ? ` · triggered by ${esc(last.trigger_reason)}` : ''}${last.analysis_id ? ` · <a href="#" data-analysis="${last.analysis_id}">analysis #${last.analysis_id}</a>` : ''}</div>`
         : '';
   const head = `<div class="stream-title"><div><button class="stream-open" data-act="details"><strong>${esc(s.name)}</strong></button></div>${siStatus.badge(model.state)}</div>
-${siStatus.block(model, s, { fmtSince, monitoring })}`;
+${channelBlock(s, model, monitoring)}`;
   if (disabled)
     return `<article class="stream-card disabled" data-id="${esc(s.id)}">
 ${thumb}<div class="stream-card-main">${head}
@@ -723,7 +737,7 @@ ${thumb}<div class="stream-card-main">${head}
 ${techSection(s)}<div class="card-actions"><button data-act="enable" class="primary">Enable</button><button data-act="edit">Edit</button><button data-act="delete" title="Delete channel" aria-label="Delete channel">×</button></div></div></article>`;
   return `<article class="stream-card ${tone}" data-id="${esc(s.id)}">
 ${thumb}<div class="stream-card-main">${head}
-${techSection(s)}${recLine}<div class="card-actions"><button data-act="details">Details</button><button data-act="graph">Graph</button>${rec ? (rec.group ? `<button data-act="stop-group" class="danger" title="Stop every stream of the group &quot;${esc(rec.group.name || rec.group.id)}&quot;">■ Stop group (${rec.group.size})</button>` : '<button data-act="stop" class="danger">■ Stop recording</button>') : '<button data-act="capture">Capture…</button>'}${trg ? (rec ? `<button data-act="${trg.group ? 'stop-disarm-group' : 'stop-disarm'}" class="danger" title="Stop this recording and disarm the trigger: no further captures">■ Stop &amp; disarm${trg.group ? ' group' : ''}</button>` : trg.group ? `<button data-act="disarm-group" title="Disarm the trigger on every stream of the group">Disarm group (${trg.group.size})</button>` : '<button data-act="disarm">Disarm</button>') : ''}<button data-act="edit">Edit</button><button data-act="disable" title="Stop monitoring this channel but keep its settings">Disable</button><button data-act="delete" title="Delete channel" aria-label="Delete channel">×</button></div></div></article>`;
+${techSection(s)}${recLine}<div class="card-actions"><button data-act="details">Details</button><button data-act="graph">Graph</button>${careButtons(s, 'data-act')}${rec ? (rec.group ? `<button data-act="stop-group" class="danger" title="Stop every stream of the group &quot;${esc(rec.group.name || rec.group.id)}&quot;">■ Stop group (${rec.group.size})</button>` : '<button data-act="stop" class="danger">■ Stop recording</button>') : '<button data-act="capture">Capture…</button>'}${trg ? (rec ? `<button data-act="${trg.group ? 'stop-disarm-group' : 'stop-disarm'}" class="danger" title="Stop this recording and disarm the trigger: no further captures">■ Stop &amp; disarm${trg.group ? ' group' : ''}</button>` : trg.group ? `<button data-act="disarm-group" title="Disarm the trigger on every stream of the group">Disarm group (${trg.group.size})</button>` : '<button data-act="disarm">Disarm</button>') : ''}<button data-act="edit">Edit</button><button data-act="disable" title="Stop monitoring this channel but keep its settings">Disable</button><button data-act="delete" title="Delete channel" aria-label="Delete channel">×</button></div></div></article>`;
 }
 // Time of day for today, date and time otherwise, in the zone chosen for the page.
 function fmtSince(t) {
@@ -876,6 +890,7 @@ function renderStatus() {
   );
   restoreCardFocus(focus);
   renderNetTable();
+  renderSetup();
 }
 async function refreshThumbnails() {
   if (document.hidden || !$('#overview').classList.contains('active')) return;
@@ -939,6 +954,7 @@ async function refreshThumbnails() {
 async function openStreamDetails(id) {
   // The Overview refresh is lite (no per-PID maps): Details reads the full /api/status first, and says so when it could not (U2, P5).
   let fresh = true;
+  const contacts = siCare.loadContacts(id, undefined, true); // beside the status; it never throws
   try {
     applyStatus(await api('/api/status'));
   } catch (e) {
@@ -959,6 +975,7 @@ async function openStreamDetails(id) {
           `/api/streams/${encodeURIComponent(id)}/pidstats?seconds=900`,
         ).catch(() => null),
   ]);
+  const saved = await contacts;
   const span = stats?.samples
     ? `last ${stats.span_s >= 120 ? Math.round(stats.span_s / 60) + ' min' : Math.round(stats.span_s) + ' s'} · ${stats.samples} one-second samples`
     : '';
@@ -990,7 +1007,7 @@ ${[...scte]
     : `<div class="detail-no-image">${esc(t.reason || 'Live preview available for single-program, single-video channels.')}</div>`;
   $('#stream-detail-body').innerHTML =
     `<div class="detail-head"><div><p class="eyebrow">CHANNEL DETAIL · ${esc(id)}</p><h2>${esc(s.name)}</h2><p class="url">${esc(s.url)} · ${esc(s.interface || 'default NIC')}</p></div><button id="detail-close" class="icon" aria-label="Close">×</button></div>
-<div class="detail-content">${image}<div class="detail-health">${siStatus.badge(channelModel(s).state)}${siStatus.block(channelModel(s), s, { fmtSince, monitoring: monitoringProblems(s) })}${fresh ? '' : `<p class="detail-error">Could not refresh this input: showing the state from ${esc(fmtClock(new Date(STATUS.okAt || Date.now())))}.</p>`}
+<div class="detail-content">${image}<div class="detail-health">${siStatus.badge(channelModel(s).state)}${channelBlock(s, channelModel(s), monitoringProblems(s))}${fresh ? '' : `<p class="detail-error">Could not refresh this input: showing the state from ${esc(fmtClock(new Date(STATUS.okAt || Date.now())))}.</p>`}
 <details class="ch-tech"><summary>Technical details</summary><p class="muted-text">Receiver: ${esc(hasSignalLoss(s) ? 'signal loss' : s.status)}</p>${s.error ? `<p class="detail-error">${esc(s.error)}</p>` : ''}
 <div class="detail-reasons">${problemLines(s)}</div>
 <div class="kpis">${detailKpis(s)
@@ -1011,7 +1028,8 @@ ${[...scte]
         .join('') ||
       '<p class="muted-text">No alarms in the last 15 minutes.</p>'
     }</div></details>
-<div class="detail-actions"><button data-detail-action="graph">Open graphs</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit channel</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `${s.recording?.group ? `<button data-detail-action="stop-group">■ Stop group (${s.recording.group.size})</button><button data-detail-action="stop">Stop only this stream</button>` : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button>`}<button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
+${siCare.state.contactOk === false ? '' : `<h3>Who to call</h3>${saved?.revision == null ? '<p class="muted-text">The contacts could not be read.</p>' : siCare.contactsHtml(saved.contacts)}`}
+<div class="detail-actions">${siCare.state.contactOk === false ? '' : '<button data-detail-action="contacts">Edit contacts</button>'}${careButtons(s, 'data-detail-action')}${siCare.state.evidenceOk ? '<button data-detail-action="evidence-list">Saved evidence</button>' : ''}<button data-detail-action="planned">Plan work…</button><button data-detail-action="graph">Open graphs</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit channel</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `${s.recording?.group ? `<button data-detail-action="stop-group">■ Stop group (${s.recording.group.size})</button><button data-detail-action="stop">Stop only this stream</button>` : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button>`}<button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
   siStatus.loadCatalog();
   $('#stream-detail').showModal();
   $('#detail-close').onclick = () => $('#stream-detail').close();
@@ -1347,6 +1365,11 @@ async function cardAction(id, act) {
     if (act === 'srt') {
       await openSrtStats(id);
     }
+    if (act === 'mute') siCare.openMute(id);
+    if (act === 'unmute') await siCare.unmute(id);
+    if (act === 'contacts') await siCare.openContacts(id);
+    if (act === 'planned') await siCare.openPlanned(id);
+    if (act === 'evidence' || act === 'evidence-list') await siCare.openEvidence(id, act === 'evidence');
     if (act === 'history') {
       await openDatabaseDialog('stream', id);
     }
@@ -6705,6 +6728,7 @@ async function openStreamDialog(s) {
   form.dataset.encryption = s?.passphrase_set ? String(s.encryption_bits || 0) : 'off';
   $('#encryption-select').innerHTML = '';
   updateSrtFields();
+  siForm.opened(!!s);
   $('#stream-dialog').showModal();
 }
 function updateSrtFields() {
@@ -7437,6 +7461,74 @@ $('#graph-stream').onchange = () => {
   loadGraph();
 };
 
+/* ---- first steps (ui/setup.js): the list needs the channels, the notification settings and the report definitions ---- */
+const SETUP = { at: 0, reports: null };
+function renderSetup() {
+  if (!STATUS.okAt || !SETUP.at) return;
+  siSetup.render($('#setup-list'), $('#setup-again'), {
+    channels: state.streams.length,
+    tested: siSetup.tested() || state.streams.some((s) => s.status !== 'disabled' && channelModel(s).state === 'ok'),
+    notifications: NT.data?.settings ? NT.data : null,
+    reports: SETUP.reports,
+  });
+}
+async function loadSetup(force) {
+  if (!force && Date.now() - SETUP.at < 30000) return;
+  SETUP.at = Date.now();
+  const [defs] = await Promise.all([api('/api/reports/definitions').catch(() => null), loadNotifications()]);
+  SETUP.reports = defs?.definitions || null;
+  renderSetup();
+}
+async function useRecommendedRule() {
+  if (!NT.data?.settings) await loadNotifications();
+  if (!NT.data?.settings) return toast('The notification settings could not be read');
+  const next = siSetup.withRecommendedRule(NT.data.settings);
+  if (!next) {
+    toast('Add a destination first');
+    return openChannel(null);
+  }
+  try {
+    await ntSave(next, 'Messages are on, with the recommended rule');
+    renderSetup();
+  } catch (e) {
+    toast(e.message);
+    loadNotifications();
+  }
+}
+async function setupAction(act, button) {
+  if (act === 'hide' || act === 'show') {
+    siSetup.hide(act === 'hide');
+    renderSetup();
+    return (act === 'hide' ? $('#setup-again') : $('#setup-list button'))?.focus();
+  }
+  if (act === 'add') return openStreamDialog(null);
+  if (act === 'test') return openStreamDialog(state.streams.find((s) => s.status !== 'disabled') || state.streams[0]);
+  if (act === 'destination') {
+    show('notifications');
+    await loadNotifications();
+    return openChannel(null);
+  }
+  if (act === 'rule') return useRecommendedRule();
+  if (act === 'report') return show('reports');
+  if (act === 'send') {
+    button.disabled = true;
+    const failed = [];
+    for (const c of NT.data.settings.channels.filter((c) => c.enabled))
+      await ntTest(c.id).catch((e) => failed.push(`${c.name}: ${e.message}`));
+    await loadNotifications();
+    button.disabled = false;
+    renderSetup();
+    toast(failed.length ? 'Test message failed. ' + failed.join('; ') : 'Test message sent. Check that it arrived.');
+  }
+}
+$('#setup-list').onclick = (e) => {
+  const button = e.target.closest('button[data-setup]');
+  if (button) setupAction(button.dataset.setup, button);
+};
+$('#setup-again').onclick = () => setupAction('show');
+$('#nt-recommended').onclick = useRecommendedRule;
+$('#planned-work').onclick = () => siCare.openPlanned();
+
 function applyStatus(s) {
   state.streams = s.streams;
   STATUS.okAt = Date.now();
@@ -7490,6 +7582,10 @@ async function refresh() {
     }
   }
   const view = $$('.view.active')[0]?.id;
+  if (view === 'overview' && STATUS.okAt) {
+    background('care', () => siCare.refresh(state.streams.filter((s) => s.status !== 'disabled' && channelModel(s).state !== 'ok').map((s) => s.id)));
+    if (!$('#setup-list').classList.contains('hidden') || !SETUP.at) background('setup', () => loadSetup());
+  }
   if (view === 'overview') {
     renderNetTable();
     background('graph', () => timelines.overview?.tick());
@@ -7516,6 +7612,18 @@ setInterval(refreshThumbnails, 1000);
 Insp.setMode('split');
 setupTimelines();
 renderZoneLabels();
+siCare.init({
+  fmtTime,
+  fmtBytes,
+  toast,
+  zoneOffset,
+  streams: () => state.streams,
+  changed: () => renderStatus(),
+});
+siForm.attach(() => state.streams, () => {
+  siSetup.markTested();
+  renderSetup();
+});
 refresh();
 siStatus.loadCatalog().then((catalog) => catalog && state.streams.length && renderStatus());
 loadFiles();
@@ -8697,6 +8805,7 @@ $('#nt-rule-form').onsubmit = async (ev) => {
   }
 };
 loadNotifications();
+loadSetup(true);
 
 /* ------------------------------------------------------------ picture quality
    Cycle 20 W2 (docs/cycle20-pq-library-ingest-reports.md section 1.2): library with shared metadata (/api/library),

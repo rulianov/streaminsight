@@ -75,9 +75,12 @@
           </div>
           <div class="fleet-head-actions">
             <span id="overview-updated" class="mono"></span
+            ><button type="button" id="setup-again" class="link hidden">First steps</button
+            ><button type="button" id="planned-work">Planned work</button
             ><button id="refresh" title="Refresh data" class="icon">↻</button>
           </div>
         </div>
+        <section id="setup-list" class="setup-list hidden" aria-labelledby="setup-title"></section>
         <div id="fleet-summary" class="fleet-summary">
           <div class="fleet-stat">
             <span>Channels OK</span><strong id="fleet-running">—</strong
@@ -413,9 +416,14 @@
                 destination.</span
               >
             </div>
-            <button type="button" id="nt-add-rule" class="primary">
-              + Add rule
-            </button>
+            <div class="nt-rule-buttons">
+              <button type="button" id="nt-recommended" title="Adds the rule most people need and turns messages on">
+                Use the recommended rule
+              </button>
+              <button type="button" id="nt-add-rule" class="primary">
+                + Add rule
+              </button>
+            </div>
           </div>
           <div id="nt-rules" class="nt-grid"></div>
         </section>
@@ -1779,6 +1787,10 @@
       <div class="help-head"><h2 id="help-title">Help</h2><button type="button" id="help-close" class="icon" aria-label="Close">×</button></div>
       <div id="help-body"></div>
     </dialog>
+    <dialog id="care-dialog" class="care-dialog" aria-labelledby="care-title">
+      <div class="help-head"><h2 id="care-title"></h2><button type="button" class="icon" aria-label="Close" data-care-close>×</button></div>
+      <div id="care-body"></div>
+    </dialog>
     <dialog id="stream-detail" class="stream-detail-dialog">
       <div id="stream-detail-body"></div>
     </dialog>
@@ -1848,22 +1860,14 @@
           <button type="button" id="close-dialog" class="icon">×</button>
         </div>
         <label
-          >Name<input name="name" required placeholder="NHL output"
+          >Name<input name="name" required placeholder="News HD"
         /></label>
         <label
-          >ID<input
-            name="id"
-            required
-            pattern="[A-Za-z0-9_-]+"
-            placeholder="nhl-output"
-            title="Letters, numbers, - and _. Cannot be changed later: alarms and history are stored under it."
-        /></label>
-        <label
-          >Input URL<input
+          >Address<input
             name="url"
             required
             pattern="(udp|rtp|srt|rist)://.+"
-            placeholder="udp://239.10.11.1:50000, srt://10.0.0.5:9000 or rist://10.0.0.5:8000"
+            placeholder="udp://233.252.0.1:5000, srt://192.0.2.10:9000 or rist://192.0.2.10:8000"
         /></label>
         <label
           >Network interface<select name="interface" id="interface-select">
@@ -1920,6 +1924,20 @@
             >
           </div>
         </div>
+        <div class="test-row">
+          <button type="button" id="test-input">Test</button>
+          <span class="muted-text">Listens for a few seconds and shows what arrives. Nothing is saved.</span>
+        </div>
+        <div id="test-result" role="status" aria-live="polite"></div>
+        <details id="stream-advanced">
+          <summary>Advanced</summary>
+        <label
+          >ID (made from the name)<input
+            name="id"
+            required
+            pattern="[A-Za-z0-9_-]+"
+            title="Letters, numbers, - and _. Cannot be changed later: alarms and history are stored under it."
+        /></label>
         <div class="field-row">
           <label
             >Expected bitrate (optional, Mb/s)<input
@@ -1989,6 +2007,7 @@
           ><input name="enabled" type="checkbox" checked /> Enable
           monitoring</label
         >
+        </details>
         <p class="muted" id="stream-note"></p>
         <div class="dialog-actions">
           <button type="button" id="cancel-dialog">Cancel</button
@@ -2990,6 +3009,9 @@
     <script src="/ui/status.js"></script>
     <script src="/ui/help.js"></script>
     <script src="/ui/episodes.js"></script>
+    <script src="/ui/care.js"></script>
+    <script src="/ui/channel-form.js"></script>
+    <script src="/ui/setup.js"></script>
     <script src="/app.js"></script>
     <script src="/reports.js" defer></script>
   </body>

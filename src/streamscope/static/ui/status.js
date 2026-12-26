@@ -77,7 +77,7 @@
     if (c && STATES[c.state])
       out = {
         state: c.state, sentence: c.sentence || '', code: c.code || '', since: c.since ?? null, causes: c.causes || [],
-        technical: c.technical || 0, recovering: !!c.recovering, monitorProblem: c.monitor_problem || '', basis: c.basis || '',
+        technical: c.technical || 0, recovering: !!c.recovering, monitorProblem: c.monitor_problem || '', basis: c.basis || '', planned: c.planned || null,
       };
     else out = fallback(s, page);
     // The switch on this page takes effect before the next server status.
@@ -111,7 +111,7 @@
       e = entry(model.code, variant);
     if (!e) return null;
     return {
-      viewers: e.viewers, first_step: e.first_step, tell: role(e.tell), name: e.name, code: model.code, variant, draft: draft(),
+      viewers: e.viewers, first_step: e.first_step, tell: role(e.tell), tellKey: e.tell, name: e.name, code: model.code, variant, draft: draft(),
     };
   }
   const badge = (state) => {
@@ -128,11 +128,12 @@
     return `${esc(text)}${since}.`;
   }
   // Status sentence, what viewers notice, first step, whom to tell, the monitor's own problem.
-  function block(model, s, { fmtSince, monitoring = [] } = {}) {
+  function block(model, s, { fmtSince, monitoring = [], contact, notes = '' } = {}) {
     const a = advice(model, s);
+    const who = a?.tellKey && contact ? contact(a.tellKey) : '';
     const monitor = [model.monitorProblem, ...monitoring].filter(Boolean);
     const rows = a
-      ? `<dl class="ch-advice"><dt>Viewers</dt><dd>${esc(a.viewers)}</dd><dt>First step</dt><dd>${esc(a.first_step)}</dd><dt>Tell</dt><dd>${esc(a.tell)}</dd></dl>`
+      ? `<dl class="ch-advice"><dt>Viewers</dt><dd>${esc(a.viewers)}</dd><dt>First step</dt><dd>${esc(a.first_step)}</dd><dt>Tell</dt><dd>${esc(a.tell)}${who ? `: <b>${esc(who)}</b>` : ''}</dd></dl>`
       : '';
     const links = [
       a?.code
@@ -143,7 +144,7 @@
         : '',
       a?.draft ? '<span class="draft-tag" title="An engineer has not yet approved this advice">draft text</span>' : '',
     ].join('');
-    return `<p class="ch-sentence">${sentenceHtml(model, fmtSince)}</p>${rows}${
+    return `<p class="ch-sentence">${sentenceHtml(model, fmtSince)}</p>${notes}${rows}${
       monitor.length
         ? `<p class="ch-monitor"><b>Problem of the monitor, not of the channel:</b> ${esc(monitor.join(' · '))}. Tell: ${esc(role('admin') || 'StreamInsight administrator')}.</p>`
         : ''
