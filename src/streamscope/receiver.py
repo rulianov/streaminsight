@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import capturegroup
+from .service_state import ServiceTracker, second_flags
 
 
 class ThumbnailSlots:
@@ -236,6 +237,11 @@ class ProcessWorker(threading.Thread):
         # time.time() of the last recording/trigger command answered by the receiver: a state snapshot taken before it
         # (in flight on the telemetry pipe) must not bring back the armed trigger or the recording it replaced
         self.control_at = 0.0
+        # 2.2.0: set while the receiver cannot run at all (bad interface, port taken). It is restarted for ever, and every
+        # new receiver starts a new tracker, so the supervisor keeps the channel "failed" and counts the time itself.
+        self.failure: str | None = None
+        self.failure_service: ServiceTracker | None = None
+        self.failure_at = 0.0
         self.snapshot = {
             **_public(config),
             "status": "starting",
@@ -262,6 +268,8 @@ class ProcessWorker(threading.Thread):
                 "receiver_restarts": self.restarts,
                 "telemetry_error": self.telemetry_error,
             }
+            if self.failure_service is not None and not self.stop_event.is_set():
+                result.update(status="failed", error=self.failure, service=self.failure_service.snapshot())
         age = time.time() - result.get("snapshot_at", time.time())
         result["snapshot_age_s"] = round(max(age, 0), 2)
         if age > 5 and result["status"] == "running":
@@ -326,6 +334,7 @@ class ProcessWorker(threading.Thread):
                 child.close()
                 sender.close()
                 while process.is_alive() and not self.stop_event.is_set():
+                    self._tick_failed()
                     try:
                         if not events.poll(0.2):
                             if (
@@ -389,9 +398,34 @@ class ProcessWorker(threading.Thread):
                     )
                 except Exception as exc:
                     self.telemetry_error = str(exc)
-                self.stop_event.wait(min(2**failures, 30))
+                restart_at = time.monotonic() + min(2**failures, 30)
+                while not self.stop_event.wait(min(1.0, max(0.0, restart_at - time.monotonic()))):
+                    if time.monotonic() >= restart_at:
+                        break
+                    self._tick_failed()
         with self.lock:
             self.snapshot = {**self.snapshot, "status": "stopped"}
+
+    def _note_failure(self, state: dict[str, Any]) -> None:
+        """Called with each state the receiver reports."""
+        status = state.get("status")
+        if status == "failed":
+            with self.lock:
+                self.failure = state.get("error") or ""
+                if self.failure_service is None:
+                    self.failure_service, self.failure_at = ServiceTracker(), 0.0
+            self._tick_failed()
+        elif status in ("running", "connecting", "reconnecting"):
+            with self.lock:
+                self.failure = self.failure_service = None
+
+    def _tick_failed(self) -> None:
+        """One no-signal second per second while the input is failed."""
+        with self.lock:
+            now = time.time()
+            if self.failure_service is not None and now - self.failure_at >= 1.0:
+                self.failure_at = now
+                self.failure_service.update(now, second_flags(packets=0))
 
     def _event(self, kind, args, kwargs, acknowledge=True):
         if kind == "state":
@@ -402,6 +436,7 @@ class ProcessWorker(threading.Thread):
                     state = {**state, "recording": self.snapshot.get("recording"),
                              "trigger": self.snapshot.get("trigger")}
                 self.snapshot = state
+            self._note_failure(state)
             self._describe_trigger_recording(args[0].get("recording"))
         elif kind == "analyze":
             analysis_id = self.on_recording_done(Path(args[0]))

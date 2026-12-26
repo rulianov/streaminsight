@@ -54,7 +54,7 @@ def clean(value: Any) -> Any:
 
 
 def project_row(sample: dict[str, Any]) -> dict[str, Any]:
-    """Exactly what `Store.metric` persists: the fixed columns plus NETWORK_COLUMNS, each `sample.get(c, network.get(c))`.
+    """Exactly what `Store.metric` persists: the fixed columns, NETWORK_COLUMNS (each `sample.get(c, network.get(c))`) and `ses_flags`.
     A KeyError on a missing fixed column is raised as in legacy (the supervisor records it in `telemetry_error`)."""
     net = sample.get("network") or {}
     row: dict[str, Any] = {"ts": sample.get("sampled_at", time.time())}
@@ -62,6 +62,7 @@ def project_row(sample: dict[str, Any]) -> dict[str, Any]:
         row[name] = sample[name]
     for name in NETWORK_COLUMNS:
         row[name] = sample.get(name, net.get(name))
+    row["ses_flags"] = sample.get("ses_flags")          # 2.2.0, nullable; an older metrics writer ignores it
     return row
 
 

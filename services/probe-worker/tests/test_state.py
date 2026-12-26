@@ -40,6 +40,7 @@ class StateEncodingTests(unittest.TestCase):
 
     def test_a_state_that_stays_too_big_keeps_only_the_contract_fields(self):
         state = self.rt.state_value()
+        state["service"] = {"v": 1, "state": "down", "samples": 12}       # 2.2.0: the channel status needs it
         state["last_recording"] = {"error": "x" * (2 * KV_MAX_BYTES)}
         decoded = json.loads(self.rt.encode_state(state))
         self.assertTrue(decoded["truncated"])
@@ -47,6 +48,7 @@ class StateEncodingTests(unittest.TestCase):
         for key in ("id", "status", "pod_uid", "cr_name", "shadow", "active", "published_at", "engine_hint"):
             self.assertIn(key, decoded)
         self.assertNotIn("last_recording", decoded)
+        self.assertEqual(decoded["service"]["state"], "down")
 
     def big_state(self):
         state = self.rt.state_value()

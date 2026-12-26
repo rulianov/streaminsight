@@ -98,7 +98,9 @@ class LegacyDb:
         ts = ts if ts is not None else self.now
         self.now = max(self.now, ts) + 0.001
         values = [ts, stream_id, bitrate, 7, 0, 0, 0, 0, 12.5, *[extra.get(c) for c in NETWORK_COLUMNS]]
-        self.db.execute(f"INSERT INTO metrics VALUES({','.join('?' * len(values))})", values)
+        columns = ["ts", "stream_id", "bitrate_bps", "packets", "cc_errors", "tei_errors", "sync_errors", "rtp_loss",
+                   "pcr_interval_max_ms", *NETWORK_COLUMNS]     # named, as Store.metric does: later columns stay null
+        self.db.execute(f"INSERT INTO metrics({','.join(columns)}) VALUES({','.join('?' * len(values))})", values)
         self.db.commit()
 
     def pids(self, stream_id="S1", ts=None, rates=None) -> None:

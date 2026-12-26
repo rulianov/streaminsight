@@ -119,6 +119,8 @@ class Store:
         for column in self.NETWORK_COLUMNS:
             if column not in existing:
                 self.db.execute(f"ALTER TABLE metrics ADD COLUMN {column} REAL")
+        if "ses_flags" not in existing:  # 2.2.0: null = not measured; 2.1.0 names its columns, so it keeps working
+            self.db.execute("ALTER TABLE metrics ADD COLUMN ses_flags INTEGER")
         meta_columns = {row[1] for row in self.db.execute("PRAGMA table_info(capture_meta)")}
         for column, spec in self.MEDIA_META_COLUMNS.items():
             if column not in meta_columns:
@@ -177,7 +179,7 @@ class Store:
         with self.lock:
             self.db.execute(
                 "INSERT INTO metrics(ts,stream_id,bitrate_bps,packets,cc_errors,tei_errors,sync_errors,rtp_loss,"
-                f"pcr_interval_max_ms,{','.join(self.NETWORK_COLUMNS)}) VALUES({','.join('?' * (9 + len(extra)))})",
+                f"pcr_interval_max_ms,ses_flags,{','.join(self.NETWORK_COLUMNS)}) VALUES({','.join('?' * (10 + len(extra)))})",
                 (
                     sample.get("sampled_at", time.time()),
                     stream_id,
@@ -188,6 +190,7 @@ class Store:
                     sample["sync_errors"],
                     sample["rtp_loss"],
                     sample["pcr_interval_max_ms"],
+                    sample.get("ses_flags"),
                     *extra,
                 ),
             )
