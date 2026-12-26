@@ -7,6 +7,8 @@ They live in their own document, never in config.json `streams[]` (2.1.0 cannot 
 Docker: SQLite table `channel_settings`. Kubernetes: the LiveSource annotation `streaminsight.io/settings`, written by source-registry
 with its own server-side-apply field manager so that an edit of the input (which applies only the registry's own fields) keeps it.
 
+`expected` is the saved content of the channel (2.4.0): expected_content.py, which also has the one-click routes for it.
+
 GET /api/channel-settings/{id}  -> {"id", "revision", "settings"}
 PUT /api/channel-settings/{id}  {"revision": n, "settings": {...}} -> the same; 409 {"error","revision","settings"} on conflict.
 `settings` keys left out keep their stored value; `contacts`, when given, replaces all contacts. Revision 0: nothing saved yet.
@@ -19,6 +21,8 @@ import json
 import time
 from typing import Any
 from urllib.parse import unquote
+
+from . import expected_content
 
 PREFIX = "/api/channel-settings/"
 VERSION = 1
@@ -68,6 +72,8 @@ def merge(stored: dict[str, Any], change: Any) -> dict[str, Any]:
             if change[key] is not None and not isinstance(change[key], dict):
                 raise ValueError(f"{key} must be an object or null")
             out[key] = change[key]
+            if key == "expected" and change[key] is not None:
+                out[key] = expected_content.clean(change[key])
     return out
 
 

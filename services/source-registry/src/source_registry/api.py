@@ -1,5 +1,5 @@
 """source-registry API: the input CRUD, import/export and history-delete fan-out of the monolith (app.py), plus the additive /v1/sources
-and the channel settings (/api/channel-settings/{id}, both modes; settings.py).
+and the channel settings (/api/channel-settings/{id}[/expected], both modes; settings.py).
 
 The handler SUBCLASSES the unmodified streamscope `ApiHandler` and reuses `_send`, `_json`, `_query`, `_static` unchanged. Branches are
 copied from do_GET/do_POST/do_DELETE (line references in docs/design/cycle11-source-registry.md section 1).
@@ -23,7 +23,7 @@ from types import SimpleNamespace
 from typing import Any, Iterator
 from urllib.parse import unquote
 
-from streamscope import channel_settings, spreadsheets
+from streamscope import channel_settings, expected_content, spreadsheets
 from streamscope.app import ApiHandler
 
 from . import fanout, shadow
@@ -310,6 +310,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
 
         def _post(self) -> None:
             path, _ = self._query()
+            if expected_content.serve(self, settings_store, "POST", path):
+                return
             if path == "/api/streams":
                 self._save(self._parse(self._body()), None, v1=False)
             elif ENABLED_RE.fullmatch(path):
@@ -455,6 +457,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
 
         def _delete(self) -> None:
             path, query = self._query()
+            if expected_content.serve(self, settings_store, "DELETE", path):
+                return
             parts = path.split("/")
             if parts[:3] == ["", "v1", "sources"] and len(parts) == 5 and parts[4] == "history" and parts[3] != "-":
                 reset = query.get("reset_counters", "false").lower() in ("1", "true", "yes")
