@@ -1,5 +1,6 @@
 """metrics-service API: GET /api/streams/{id}/{series,bitrates,srt} and GET /api/metrics of the monolith (app.py:208-253), same JSON bytes,
-status codes and error texts, plus the additive /v1/metrics API (design sections 1 and 4).
+status codes and error texts, plus the additive /v1/metrics API (design sections 1 and 4)
+and GET /api/learn-normal/{id} (2.6.0, streamscope/profiles.py).
 
 The handler SUBCLASSES the unmodified streamscope ApiHandler and copies only the four do_GET branches; the history merge is the verbatim
 MonitorManager code (manager.py) over the PostgreSQL StoreAdapter (store.PgStore) and the live adapters (live.py).
@@ -19,6 +20,7 @@ from typing import Any
 
 import psycopg
 import psycopg_pool
+from streamscope import profiles
 from streamscope.app import ApiHandler, history_window
 from streamscope.reporting import channel_history
 
@@ -263,6 +265,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif path.startswith("/api/streams/") and path.endswith("/bitrates"):
                 since, until = history_window(query, 600)
                 self._json(self.manager.bitrate_history(path.split("/")[3], int(until - since), since, until))
+            elif profiles.serve_learn(self, ctx.store.learn_samples, "GET", path, query):    # 2.6.0: "learn normal"
+                pass
             elif path == channel_history.PATH:             # 2.5.0: the single application's route module, on PostgreSQL
                 hours, ids = channel_history.parse(query)
                 self._json(reports.channel_history_data(ctx.store, hours, ids))

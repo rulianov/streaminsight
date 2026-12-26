@@ -1,0 +1,282 @@
+{
+ "about": "API of channel profiles and learn normal (2.6.0). See src/streamscope/profiles.py. The page previews a profile by comparing profiles[i].values with get.current, and learn.values with get.current; it saves by sending exactly the values shown, with the revision of get.",
+ "paths": {
+  "list": "GET /api/channel-profiles",
+  "get": "GET /api/channel-profiles/{id}",
+  "learn": "GET /api/learn-normal/{id}?hours=24 (1 to 168)",
+  "post": "POST /api/channel-profiles/{id} (application/json)"
+ },
+ "list": {
+  "v": 1,
+  "effect": "These limits decide which alarms are raised, and so what your notification rules can send. They do not change whether a channel is shown as Down or Degraded, and do not change availability figures. Saving a changed limit restarts the receiver of the channel: expect a short gap.",
+  "fields": {
+   "psi_profile": {
+    "label": "Service information",
+    "unit": "",
+    "alarm": "SDT_ERROR",
+    "effect": "dvb: a missing service description (SDT) raises an SDT error alarm. atsc: the SDT is optional."
+   },
+   "pcr_repetition_limit_ms": {
+    "label": "Longest gap between clock references (PCR)",
+    "unit": "ms",
+    "alarm": "PCR_REPETITION_ERROR",
+    "effect": "A longer gap raises a PCR repetition alarm. 40 is the strict DVB value, 100 the MPEG value."
+   },
+   "pcr_accuracy_alarm": {
+    "label": "Clock accuracy alarm",
+    "unit": "",
+    "alarm": "PCR_ACCURACY",
+    "effect": "On: clock values that are off by more than 500 ns raise an alarm (constant-bitrate UDP/RTP only)."
+   },
+   "pcr_jitter_limit_ms": {
+    "label": "Clock arrival jitter limit",
+    "unit": "ms",
+    "alarm": "PCR_JITTER",
+    "effect": "More jitter raises a PCR jitter alarm (UDP/RTP only)."
+   },
+   "df_limit_ms": {
+    "label": "Burst limit (delay factor)",
+    "unit": "ms",
+    "alarm": "MDI_DELAY_FACTOR",
+    "effect": "Packets that arrive in larger bursts raise a delay factor alarm (UDP/RTP only)."
+   },
+   "expected_bitrate_bps": {
+    "label": "Expected bitrate",
+    "unit": "bit/s",
+    "alarm": "BITRATE",
+    "effect": "Switches the bitrate alarm on (0: off). Also shown in reports."
+   },
+   "bitrate_tolerance_percent": {
+    "label": "Allowed bitrate deviation",
+    "unit": "%",
+    "alarm": "BITRATE",
+    "effect": "Used only when an expected bitrate is set."
+   }
+  },
+  "profiles": [
+   {
+    "id": "dvb",
+    "name": "European broadcast (DVB)",
+    "description": "Strict DVB rules: SDT required, clock references every 40 ms.",
+    "values": {
+     "psi_profile": "dvb",
+     "pcr_repetition_limit_ms": 40.0,
+     "pcr_accuracy_alarm": true,
+     "pcr_jitter_limit_ms": 25.0,
+     "df_limit_ms": 50.0,
+     "bitrate_tolerance_percent": 10.0
+    }
+   },
+   {
+    "id": "atsc",
+    "name": "US broadcast (ATSC)",
+    "description": "SDT optional, clock references every 100 ms.",
+    "values": {
+     "psi_profile": "atsc",
+     "pcr_repetition_limit_ms": 100.0,
+     "pcr_accuracy_alarm": true,
+     "pcr_jitter_limit_ms": 25.0,
+     "df_limit_ms": 50.0,
+     "bitrate_tolerance_percent": 10.0
+    }
+   },
+   {
+    "id": "contribution",
+    "name": "Contribution over internet (SRT/RIST)",
+    "description": "Looser timing for a feed that crossed the internet. SRT and RIST inputs do not measure jitter or bursts.",
+    "values": {
+     "psi_profile": "atsc",
+     "pcr_repetition_limit_ms": 100.0,
+     "pcr_accuracy_alarm": false,
+     "pcr_jitter_limit_ms": 50.0,
+     "df_limit_ms": 100.0,
+     "bitrate_tolerance_percent": 20.0
+    }
+   },
+   {
+    "id": "web",
+    "name": "Low-bandwidth web",
+    "description": "Variable bitrate and bursty delivery are normal.",
+    "values": {
+     "psi_profile": "atsc",
+     "pcr_repetition_limit_ms": 100.0,
+     "pcr_accuracy_alarm": false,
+     "pcr_jitter_limit_ms": 100.0,
+     "df_limit_ms": 200.0,
+     "bitrate_tolerance_percent": 35.0
+    }
+   }
+  ]
+ },
+ "get": {
+  "v": 1,
+  "id": "a",
+  "revision": 0,
+  "record": null,
+  "current": {
+   "psi_profile": "atsc",
+   "pcr_repetition_limit_ms": 40.0,
+   "pcr_accuracy_alarm": true,
+   "pcr_jitter_limit_ms": 25.0,
+   "df_limit_ms": 50.0,
+   "expected_bitrate_bps": 0,
+   "bitrate_tolerance_percent": 15.0
+  },
+  "differs": [],
+  "not_checked": []
+ },
+ "learn": {
+  "v": 1,
+  "id": "a",
+  "hours": 24,
+  "since": 1799913600.0,
+  "until": 1800000000.0,
+  "enough": true,
+  "needed_seconds": 3600,
+  "samples": {
+   "total": 50000,
+   "used": 49400,
+   "down": 600,
+   "fault": 0,
+   "not_measured": 0
+  },
+  "values": {
+   "expected_bitrate_bps": 8000000,
+   "bitrate_tolerance_percent": 5.0,
+   "df_limit_ms": 50.0,
+   "pcr_jitter_limit_ms": 25.0,
+   "pcr_repetition_limit_ms": 40.0
+  },
+  "evidence": {
+   "expected_bitrate_bps": {
+    "median": 8000000.0,
+    "p999": 8000000.0,
+    "max": 8000000.0
+   },
+   "df_limit_ms": {
+    "median": 20.0,
+    "p999": 20.0,
+    "max": 20.0
+   },
+   "pcr_jitter_limit_ms": {
+    "median": 5.0,
+    "p999": 5.0,
+    "max": 5.0
+   },
+   "pcr_repetition_limit_ms": {
+    "median": 30.0,
+    "p999": 30.0,
+    "max": 30.0
+   }
+  },
+  "warnings": [
+   "The channel was Down for 10 min in this time; that was left out."
+  ]
+ },
+ "learn_not_enough": {
+  "v": 1,
+  "id": "b",
+  "hours": 24,
+  "since": 1799913600.0,
+  "until": 1800000000.0,
+  "enough": false,
+  "needed_seconds": 3600,
+  "samples": {
+   "total": 0,
+   "used": 0,
+   "down": 0,
+   "fault": 0,
+   "not_measured": 0
+  },
+  "values": {},
+  "evidence": {},
+  "warnings": [
+   "Not enough normal operation: 0 minutes of 60 needed. Nothing is proposed."
+  ]
+ },
+ "post_request": {
+  "revision": 0,
+  "profile": "dvb",
+  "values": {
+   "psi_profile": "dvb",
+   "pcr_repetition_limit_ms": 40.0,
+   "pcr_accuracy_alarm": true,
+   "pcr_jitter_limit_ms": 25.0,
+   "df_limit_ms": 50.0,
+   "bitrate_tolerance_percent": 10.0
+  }
+ },
+ "post_request_learned": {
+  "revision": 0,
+  "profile": "learned",
+  "values": {
+   "expected_bitrate_bps": 8000000,
+   "bitrate_tolerance_percent": 5.0,
+   "df_limit_ms": 50.0,
+   "pcr_jitter_limit_ms": 25.0,
+   "pcr_repetition_limit_ms": 40.0
+  },
+  "learned": {
+   "hours": 24,
+   "used_seconds": 49400
+  }
+ },
+ "post_response": {
+  "v": 1,
+  "id": "a",
+  "revision": 1,
+  "record": {
+   "v": 1,
+   "id": "dvb",
+   "applied_at": 1800000000.0,
+   "values": {
+    "psi_profile": "dvb",
+    "pcr_repetition_limit_ms": 40.0,
+    "pcr_accuracy_alarm": true,
+    "pcr_jitter_limit_ms": 25.0,
+    "df_limit_ms": 50.0,
+    "bitrate_tolerance_percent": 10.0
+   }
+  },
+  "current": {
+   "psi_profile": "dvb",
+   "pcr_repetition_limit_ms": 40.0,
+   "pcr_accuracy_alarm": true,
+   "pcr_jitter_limit_ms": 25.0,
+   "df_limit_ms": 50.0,
+   "expected_bitrate_bps": 0,
+   "bitrate_tolerance_percent": 10.0
+  },
+  "differs": [],
+  "not_checked": [],
+  "changed": [
+   "bitrate_tolerance_percent",
+   "psi_profile"
+  ]
+ },
+ "errors": {
+  "400": {
+   "error": "df_limit_ms has a value that is not allowed"
+  },
+  "404": {
+   "error": "unknown input"
+  },
+  "409": {
+   "error": "the channel settings were changed; load them again",
+   "revision": 1,
+   "settings": {
+    "v": 1,
+    "contacts": {
+     "sender": "",
+     "network": "",
+     "encoder": "",
+     "admin": ""
+    },
+    "profile": null,
+    "content": null,
+    "expected": null,
+    "links": null
+   }
+  }
+ }
+}

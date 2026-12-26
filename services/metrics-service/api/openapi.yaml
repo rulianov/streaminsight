@@ -55,6 +55,16 @@ paths:
         "200": {description: '{v, hours, since, until, channels: {id: [[start, end, ok|degraded|down|unknown, cause]]}, coarsened: [id]}; a channel without measurements is not listed'}
         "400": {description: bad parameter}
         "503": {description: database unavailable}
+  /api/learn-normal/{id}:
+    get:
+      summary: Limits proposed from stored 1 s samples; Down, faulty and unmeasured seconds are left out; saves nothing (2.6.0). Through the gateway (route.enabled).
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: hours, in: query, schema: {type: integer, default: 24, minimum: 1, maximum: 168}}
+      responses:
+        "200": {description: '{v, id, hours, since, until, enough, needed_seconds, samples: {total, used, down, fault, not_measured}, values, evidence, warnings}; a source without samples gives enough=false'}
+        "400": {description: bad parameter}
+        "503": {description: database unavailable}
   /v1/metrics/sources/{id}/series:
     get:
       summary: Compact series. Rows are [t, ...fields]; step defaults to max(1, window/900), at most 10,000 steps.

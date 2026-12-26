@@ -19,7 +19,7 @@ from typing import Any, Iterator
 
 import psycopg
 from psycopg.rows import dict_row
-from streamscope import history
+from streamscope import history, profiles
 
 from . import schema as S
 from .config import ORIGIN_LEGACY
@@ -467,6 +467,16 @@ class PgStore:
         if upper is not None:
             rows += self.read(lambda cur: cur.execute(sql, {**params, "since": upper}).fetchall())
         return rows
+
+    def learn_samples(self, stream_id: str, since: float, until: float) -> list[tuple]:
+        """Raw 1 s samples for "learn normal" (streamscope.profiles.COLUMNS), at most as far back as raw rows are kept.
+        A source without telemetry has no rows: this service does not know the list of channels."""
+        key = self.source_key(stream_id)
+        if key is None:
+            return []
+        with self._conn() as c:
+            return c.execute(f"SELECT {', '.join(profiles.COLUMNS)} FROM samples_1s WHERE source_key = %s AND ts > %s AND ts <= %s "
+                             "ORDER BY ts", (key, since, until)).fetchall()
 
     def column_rows(self, stream_id: str, lo: float, hi: float, step: int, fields: list[str]) -> list[dict[str, Any]]:
         """Timeline columns (streamscope.history): per bucket of [lo, hi) the statistics of the given metrics columns, as the SQLite store.
