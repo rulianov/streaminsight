@@ -5885,3 +5885,161 @@ nav button.primary {
     display: none;
   }
 }
+
+/* 2.3.0: first steps, the short channel form, mute, planned work, evidence and contacts */
+.setup-list {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px 16px;
+  margin: 14px 0;
+}
+.setup-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+.setup-head h2 {
+  font-size: 17px;
+  margin: 0;
+}
+.setup-head .link {
+  margin-left: auto;
+}
+.setup-list ol {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+  display: grid;
+  gap: 8px;
+}
+.setup-list li {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 8px;
+}
+.setup-list li > i {
+  font-style: normal;
+  font-weight: 700;
+}
+.setup-list li p {
+  margin: 2px 0 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.setup-list li.setup-done {
+  color: var(--muted);
+}
+.setup-list li.setup-done > i {
+  color: var(--green);
+}
+.ch-planned,
+.ch-muted {
+  margin: 4px 0;
+  padding: 3px 8px;
+  border-left: 3px solid var(--blue);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ch-planned-now {
+  color: var(--blue);
+  font-weight: 700;
+}
+.fleet-head-actions,
+.nt-rule-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+#stream-dialog,
+.care-dialog {
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+.care-dialog {
+  padding: 0 20px 20px;
+}
+.care-dialog .help-head {
+  padding-top: 16px;
+}
+.care-dialog form {
+  padding: 0;
+}
+.care-dialog summary,
+#stream-advanced summary {
+  cursor: pointer;
+  font-weight: 700;
+  padding: 6px 0;
+}
+.test-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 12px 0 6px;
+}
+.test-result {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0;
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+.test-result i {
+  font-style: normal;
+  font-weight: 700;
+}
+.test-ok i {
+  color: var(--green);
+}
+.test-bad i {
+  color: var(--red);
+}
+.test-suggest button {
+  margin-left: 6px;
+}
+.care-list {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+  display: grid;
+  gap: 10px;
+}
+.care-list li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 14px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.care-channels {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  max-height: 180px;
+  overflow: auto;
+}
+.care-channels label.check {
+  margin: 4px 0;
+}
+.button-link {
+  color: var(--blue);
+}
+.stream-detail-dialog .detail-actions {
+  flex-wrap: wrap;
+}
+@media (max-width: 600px) {
+  .fleet-head {
+    flex-wrap: wrap;
+  }
+  #stream-dialog .field-row,
+  .care-dialog .field-row {
+    grid-template-columns: 1fr;
+  }
+}
