@@ -17,6 +17,9 @@ spec:
     metadata:
       labels: {{- include "mb.labels" . | nindent 8 }}
         app.kubernetes.io/component: api
+        {{- if .Values.evidence.enabled }}
+        streaminsight.io/health-client: "true"
+        {{- end }}
       {{- with .Values.podAnnotations }}
       annotations: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -38,6 +41,11 @@ spec:
           env:
             {{- include "mb.env" . | nindent 12 }}
             - { name: MB_HTTP_PORT, value: {{ .Values.api.httpPort | quote }} }
+            {{- if .Values.evidence.enabled }}
+            - { name: MB_EVIDENCE_DIR, value: {{ printf "%s/evidence" .Values.data.mountPath | quote }} }
+            - { name: MB_EVIDENCE_URLS, value: {{ .Values.evidence.urls | toJson | quote }} }
+            - { name: MB_EVIDENCE_MAX_BYTES, value: {{ .Values.evidence.maxBytes | int64 | quote }} }
+            {{- end }}
           securityContext: {{- include "mb.containerSecurityContext" (dict "ctx" . "unconfined" .Values.api.appArmorUnconfined) | nindent 12 }}
           readinessProbe:
             httpGet: { path: /readyz, port: http }

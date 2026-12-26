@@ -26,4 +26,11 @@ spec:
       backendRefs:
         - name: media-batch-api
           port: {{ .Values.api.service.port }}
+    {{- if .Values.evidence.enabled }}
+    - matches:
+        - path: { type: PathPrefix, value: /api/evidence }         # 2.3.0: evidence packages
+      backendRefs:
+        - name: media-batch-api
+          port: {{ .Values.api.service.port }}
+    {{- end }}
 {{- end }}

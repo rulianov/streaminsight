@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import psycopg
+from streamscope import evidence
 from streamscope.app import ApiHandler
 
 from .adapters import Service
@@ -23,7 +24,8 @@ CAPTION_PREFIX = "/api/media/captions/"
 JOBS_PREFIX = "/api/media/jobs/"
 
 
-def make_handler(service: Service, store: Any, cfg: Config, owner: Any = None) -> type[BaseHTTPRequestHandler]:
+def make_handler(service: Service, store: Any, cfg: Config, owner: Any = None,
+                 packages: Any = None) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "media-batch"
@@ -84,8 +86,15 @@ def make_handler(service: Service, store: Any, cfg: Config, owner: Any = None) -
 
         do_HEAD = do_GET
 
+        def _evidence(self, method: str) -> bool:
+            """2.3.0: /api/evidence*, the routes of streamscope.evidence over the services (media_batch.evidence)."""
+            path, query = self._query()
+            return packages is not None and evidence.serve(self, packages, method, path, query)
+
         def _get(self) -> None:
             path, query = self._query()
+            if self._evidence("GET"):
+                return
             if path == "/healthz":
                 self._json({"status": "ok"})
             elif path == "/readyz":
@@ -111,9 +120,24 @@ def make_handler(service: Service, store: Any, cfg: Config, owner: Any = None) -
             self._json(out, status)
 
         def do_PUT(self) -> None:
+            self._guard(self._put)
+
+        def _put(self) -> None:
             path = self._query()[0]
-            self._guard(lambda: self._cache("PUT", path) if path.startswith("/v1/cache/")
-                        else self._json({"error": "not found"}, 404))
+            if self._evidence("PUT"):
+                return
+            if path.startswith("/v1/cache/"):
+                self._cache("PUT", path)
+            else:
+                self._json({"error": "not found"}, 404)
+
+        def do_DELETE(self) -> None:
+            self._guard(self._delete)
+
+        def _delete(self) -> None:
+            if not self._evidence("DELETE"):
+                self.close_connection = True
+                self._json({"error": "not found"}, 404)
 
         def _ready(self) -> None:
             try:
@@ -130,6 +154,8 @@ def make_handler(service: Service, store: Any, cfg: Config, owner: Any = None) -
 
         def _post(self) -> None:
             path, _ = self._query()
+            if self._evidence("POST"):
+                return
             if path == "/api/media/align":
                 self._json(service.align(self._request_json()), 202)
             elif path == "/api/media/captions":
@@ -180,7 +206,11 @@ def serve(cfg: Config, store: Any) -> int:
     service = Service(cfg.media_roots, cfg.cache_dir, store, cfg.queue_limit, cfg.pq_dir)
     from . import cache
     owner = cache.start_owner(cfg)          # cycle 24: catalog + leader-elected cleaner
-    httpd = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), make_handler(service, store, cfg, owner))
+    from . import evidence as packages_of
+    packages = packages_of.make(cfg, service.files)
+    if packages is not None:
+        packages.watch()                    # automatic saving: idle while the setting is off; a shared claim for two replicas
+    httpd = ThreadingHTTPServer(("0.0.0.0", cfg.http_port), make_handler(service, store, cfg, owner, packages))
     httpd.daemon_threads = True
     reaper = Reaper(store, cfg)
     reaper.start()

@@ -32,6 +32,9 @@ class Config:
     pq_dir: str = DEFAULT_PQ_DIR
     cache_managed: bool = True             # cycle 24: catalog + leader cleaner (index/, audio/, align/)
     cache_defaults: dict | None = None     # MB_CACHE_SETTINGS (JSON): defaults until an admin saves settings
+    evidence_dir: str = ""                 # 2.3.0: MB_EVIDENCE_DIR, the evidence packages; empty = switched off
+    evidence_urls: dict | None = None      # MB_EVIDENCE_URLS (JSON): health, probe, analysis, metrics, alarms, catalog
+    evidence_max_bytes: int = 10 << 30     # MB_EVIDENCE_MAX_BYTES: all packages together
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -62,6 +65,9 @@ class Config:
             pq_dir=e.get("MB_PQ_DIR") or DEFAULT_PQ_DIR,
             cache_managed=(e.get("MB_CACHE_MANAGED", "true").strip().lower() in ("1", "true", "yes", "on")),
             cache_defaults=json.loads(e.get("MB_CACHE_SETTINGS") or "{}"),
+            evidence_dir=e.get("MB_EVIDENCE_DIR", ""),
+            evidence_urls=json.loads(e.get("MB_EVIDENCE_URLS") or "{}"),
+            evidence_max_bytes=int(e.get("MB_EVIDENCE_MAX_BYTES") or 10 << 30),
         )
 
     def require_db(self) -> None:

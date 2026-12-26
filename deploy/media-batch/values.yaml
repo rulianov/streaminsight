@@ -51,6 +51,21 @@ data:
   mountPath: /var/lib/media-batch
   cacheSubdir: cache          # MB_CACHE_DIR = mountPath/cacheSubdir (part of the job key: do not change after go-live)
 
+# --- Evidence packages (2.3.0) -------------------------------------------------------------------------------
+# "Save evidence": /api/evidence in media-batch-api. The last minute of a channel as a zip on the data volume (below
+# mountPath/evidence), at most 20 packages or maxBytes. It asks the services below over HTTP; health-service admits it
+# through the pod label streaminsight.io/health-client. Automatic saving is off until switched on through the API.
+evidence:
+  enabled: true
+  maxBytes: 10737418240       # 10 GiB; keep well below data.size, which the media caches share
+  urls:
+    health: http://health-service.streaminsight-ingest.svc.cluster.local
+    probe: http://probe-gateway.streaminsight-staging.svc.cluster.local
+    analysis: http://ts-analysis-api.streaminsight-ingest.svc.cluster.local
+    metrics: http://metrics-service-api.streaminsight-staging.svc.cluster.local
+    alarms: http://alarm-service-api.streaminsight-staging.svc.cluster.local
+    catalog: http://media-catalog-api.streaminsight-ingest.svc.cluster.local
+
 # --- media-batch-api ------------------------------------------------------------------------------------------
 api:
   replicaCount: 2
