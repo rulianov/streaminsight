@@ -22,6 +22,7 @@ L_SOURCE_KEY = "streaminsight.io/source-key"
 A_ENGINE = "streaminsight.io/engine"
 A_RECORD = "streaminsight.io/record"
 A_SHADOW = "streaminsight.io/shadow"
+A_SETTINGS = "streaminsight.io/settings"           # 2.4.0: channel settings (written by source-registry); only `content` is used here
 A_RESTART_AT = "streaminsight.io/restart-at"       # cycle 16a: a new value makes the operator replace the pod (written by source-registry)
 
 # annotations on the pod (hysteresis memory lives here, so a restarted operator keeps it)
@@ -36,6 +37,7 @@ A_LAST_RESIZE = "streaminsight.io/last-resize"      # "<unix>:<reason>"
 A_LAST_GROW = "streaminsight.io/last-grow"          # unix seconds, any grow reason
 A_LAST_SHRINK = "streaminsight.io/last-shrink"
 A_ACTIVE = "streaminsight.io/active"
+A_CONTENT = "streaminsight.io/content"             # 2.4.0: the picture and sound checks of this pod's probe (absent: off)
 A_PIN = "streaminsight.io/pinned-until"             # "<unix>:<mbps>"  (flapping source)
 A_RESTARTS_HANDLED = "streaminsight.io/restarts-handled"
 A_RESTART_HANDLED_AT = "streaminsight.io/restart-handled-at"   # the CR's restart-at value this pod was created for

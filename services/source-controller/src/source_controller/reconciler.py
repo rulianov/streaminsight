@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
 from . import consts as C
+from . import contentcheck
 from . import podview as pv
 from .caches import Caches
 from .config import Config
@@ -43,6 +44,11 @@ from .statusbuild import Cond, conditions, merge_diff, quantize_measured
 
 URGENT = ("safety-grow", "oom")
 GROWS = ("model-grow", "safety-grow", "oom")
+
+
+def _position(cr: dict[str, Any]) -> float:
+    pos = (cr.get("spec") or {}).get("position")
+    return float(pos) if isinstance(pos, (int, float)) and not isinstance(pos, bool) else 1e18
 
 
 class Messenger(Protocol):
@@ -86,6 +92,8 @@ class Ctx:
     version: str
     hash: str
     restart_at: str = ""                  # the CR's streaminsight.io/restart-at (empty = none requested)
+    content: dict[str, Any] | None = None  # 2.4.0: picture and sound checks wanted on this source
+    over_limit: bool = False              # ... but the trial limit is reached
 
 
 def unschedulable_class(status: dict[str, Any]) -> str:
@@ -205,8 +213,38 @@ class Reconciler:
             w.config = (C.C_CONFIG, "False", "NoMulticastNode", f"no ready node labelled streaminsight.io/if-media={spec.get('interface')} and streaminsight.io/multicast=true")
         image = self.image()
         version = image.rsplit(":", 1)[-1] if ":" in image.rsplit("/", 1)[-1] else "unknown"
+        content = contentcheck.wanted(cr) if record and want else None   # a shadow probe's state is not used
+        over_limit = content is not None and meta["name"] not in self._content_admitted()
+        if over_limit:
+            w.later(30.0)                                                # a slot may become free
         return Ctx(meta["name"], cr, spec, engine, record_req, record, shadow, enabled, cls, want, image, version,
-                   template_hash(spec, cls or "", record), ann.get(C.A_RESTART_AT) or "")
+                   template_hash(spec, cls or "", record), ann.get(C.A_RESTART_AT) or "", content, over_limit)
+
+    # ------------------------------------------------------------------ picture and sound checks (2.4.0)
+    def _content_admitted(self) -> set[str]:
+        full = contentcheck.limit_reason(self.cfg.content_check_limit)
+        candidates = []
+        for cr in sorted(self.caches.all_crs(), key=lambda c: (_position(c), pv.name(c))):
+            ann = pv.annotations(cr)
+            if (cr.get("spec") or {}).get("enabled", True) is False or ann.get(C.A_ENGINE) != "probe" or ann.get(C.A_RECORD) != "probe" \
+                    or contentcheck.wanted(cr) is None:
+                continue
+            name = pv.name(cr)
+            candidates.append((name, any(contentcheck.holds_slot(pv.annotations(p).get(C.A_CONTENT), full)
+                                         for p in self.caches.cr_pods(name))))
+        return contentcheck.admit(candidates, self.cfg.content_check_limit)
+
+    def _content_annotation(self, ctx: Ctx, pod: dict[str, Any] | None) -> str | None:
+        if ctx.content is None:
+            return None
+        blocked = contentcheck.limit_reason(self.cfg.content_check_limit) if ctx.over_limit else None
+        if blocked is None and pod is not None and pv.resize_state(pod)[0] in ("deferred", "infeasible"):
+            blocked = contentcheck.NO_MEMORY
+        return contentcheck.annotation(ctx.content, self.cfg.content_check_timezone, blocked)
+
+    def _sizing_spec(self, ctx: Ctx) -> dict[str, Any]:
+        """The spec as the model sees it: a checked source needs more memory and CPU (in-place resize, no new pod)."""
+        return {**ctx.spec, "contentCheck": True} if ctx.content is not None and not ctx.over_limit else ctx.spec
 
     def image(self) -> str:
         rollout = self.caches.rollout
@@ -283,8 +321,11 @@ class Reconciler:
             w.later(1.0)                                                           # both names busy (a terminating pod): wait for the GC
             return False
         mbps, basis, floor = self._sizing_for_new(ctx, old)
-        resources, _ = desired_resources(ctx.spec, mbps, floor, self.cfg.model, cap_limit=self._cap(None))
+        resources, _ = desired_resources(self._sizing_spec(ctx), mbps, floor, self.cfg.model, cap_limit=self._cap(None))
         extra: dict[str, str] = {}
+        content = self._content_annotation(ctx, None)
+        if content:
+            extra[C.A_CONTENT] = content
         if floor:
             extra[C.A_LIMIT_FLOOR] = str(floor)
         if ctx.restart_at:
@@ -402,9 +443,11 @@ class Reconciler:
         return spec_json(spec)
 
     def _sync_spec_annotation(self, ctx: Ctx, pod: dict[str, Any], w: Work) -> dict[str, Any]:
-        """Only `position` can differ here (the hash covers the rest): patch the annotation in place, the probe reads the spec once."""
+        """Only `position` can differ here (the hash covers the rest): patch the annotation in place, the probe reads the spec once.
+        The content annotation (2.4.0) is patched the same way; the probe follows its file."""
         ann = pv.annotations(pod)
-        want = {C.A_SPEC: self._expected_spec_json(ctx, pod), C.A_SPEC_GENERATION: str(ctx.cr["metadata"].get("generation", 1))}
+        want = {C.A_SPEC: self._expected_spec_json(ctx, pod), C.A_SPEC_GENERATION: str(ctx.cr["metadata"].get("generation", 1)),
+                C.A_CONTENT: self._content_annotation(ctx, pod)}
         if all(ann.get(k) == v for k, v in want.items()):
             return pod
         return self._patch_annotations(pod, want)
@@ -529,7 +572,7 @@ class Reconciler:
             return oom
         if restarts > handled:
             self._patch_annotations(pod, {C.A_RESTARTS_HANDLED: str(restarts)})
-        decision = self.sizer.decide(ctx.name, ps, ctx.spec, self.clock())
+        decision = self.sizer.decide(ctx.name, ps, self._sizing_spec(ctx), self.clock())
         wait = self.sizer.next_check_in(ctx.name, ps, self.clock())
         if wait is not None:
             w.later(wait)
@@ -572,10 +615,11 @@ class Reconciler:
         floor = int(ann.get(C.A_LIMIT_FLOOR, "0") or 0)
         cap = self._cap((pod.get("spec") or {}).get("nodeName"))
         current = pv.spec_resources(pod)
-        desired, capped = desired_resources(ctx.spec, sized, floor, self.cfg.model, cap_limit=cap)
+        spec = self._sizing_spec(ctx)
+        desired, capped = desired_resources(spec, sized, floor, self.cfg.model, cap_limit=cap)
         ws = self.sizer.working_set(ctx.name, self.clock())
         if current is not None and ws and desired.request < current.request:           # never request less than 1.1 x what the container really holds
-            desired, capped = desired_resources(ctx.spec, sized, floor, self.cfg.model, min_request=int(math.ceil(self.cfg.sizing_shrink_request_floor * ws)), cap_limit=cap)
+            desired, capped = desired_resources(spec, sized, floor, self.cfg.model, min_request=int(math.ceil(self.cfg.sizing_shrink_request_floor * ws)), cap_limit=cap)
         return desired, capped
 
     # ------------------------------------------------------------------ actuation (design 4.4, 4.6, 4.7)

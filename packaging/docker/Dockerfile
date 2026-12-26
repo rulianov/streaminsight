@@ -65,6 +65,7 @@ RUN PY="$(readlink -f "$(command -v python3.12 || command -v python3)")" \
 RUN streamscope --help >/dev/null \
  && for t in ffmpeg ffprobe srt-live-transmit ristreceiver ccextractor tesseract ionice nice; do command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }; done \
  && ffmpeg -hide_banner -filters | grep -q libvmaf \
+ && for f in blackdetect freezedetect silencedetect; do ffmpeg -hide_banner -filters | grep -q " $f " || { echo "missing filter: $f" >&2; exit 1; }; done \
  && python -c "import weasyprint, paramiko, smbprotocol, pyftpdlib" \
  && (cd tests && python ../selftest.py) \
  && rm -rf /opt/streamscope/tests /opt/streamscope/src /opt/streamscope/packaging /opt/streamscope/selftest.py

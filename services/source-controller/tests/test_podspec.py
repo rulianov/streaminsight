@@ -47,7 +47,7 @@ def neutral(pod, operator):
     main.pop("resizePolicy", None)
     main["env"] = [e for e in main["env"] if e["name"] not in ("PROBE_SHADOW", "PROBE_ACTIVE")]
     items = pod["spec"]["volumes"][0]["projected"]["sources"][0]["downwardAPI"]["items"]
-    items[:] = [i for i in items if i["path"] != "active"]
+    items[:] = [i for i in items if i["path"] not in ("active", "content")]
     return pod
 
 

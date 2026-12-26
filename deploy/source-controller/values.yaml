@@ -32,6 +32,12 @@ resources:
 terminationGracePeriodSeconds: 20
 tmpSize: 32Mi
 
+# 2.4.0 trial: black, frozen and silent checks, switched on per channel on the page. Passed as environment variables, which an
+# older image ignores (an unknown key in `config` below would stop it).
+contentCheck:
+  limit: 4                       # channels checked at once
+  timezone: UTC                  # IANA zone of the quiet times: the notification-service serverTimezone (si-release.sh sets it from the site file)
+
 # --- ConfigMap source-controller-config (config.json). Every key is optional and has the design default (services/source-controller/src/source_controller/config.py);
 # an unknown key stops the operator at start. Camel case, nested by topic.
 config:
@@ -45,6 +51,8 @@ config:
     memorySupervisorMiB: 0
     memoryLimitHeadroomMiB: 512  # 256 kernel receive queue + 256 thumbnail decode
     defaultBitrateMbps: 20
+    memoryContentMiB: 256        # 2.4.0: added (request and limit) to a probe whose picture and sound are checked
+    cpuContentMilli: 100
   testInputs: false              # cycle 14 (1.1.0): true accepts `file://` LiveSource urls (loopback test input, class cni); the real release keeps false (ConfigValid=False TestInputDisabled). Only the bench operator (deploy/si-loadgen) sets true.
   apparmorUnconfined: true       # the PROBE pods the operator creates in streaminsight-ingest (PSA privileged): the k3s value of plan 10.5; not the operator's own pod
   maxMemoryLimit: 8Gi            # user decision: 8 GiB per pod covers about 100 Mb/s at 60 s capture

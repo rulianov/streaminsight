@@ -11,7 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import capturegroup
+from . import capturegroup, content_check
 from .service_state import ServiceTracker, second_flags
 
 
@@ -121,6 +121,8 @@ def _receiver_main(
     )
     worker.rcvbuf_requested = settings.get("rcvbuf_bytes", monitor.DEFAULT_RCVBUF_BYTES)
     worker.on_recording_done = lambda path: store.emit("analyze", str(path))
+    if settings.get("content") is not None:     # 2.4.0: this host checks picture and sound
+        worker.set_content(settings["content"])
     publisher = threading.Thread(target=publish, name="receiver-telemetry", daemon=True)
     publisher.start()
     worker.start()
@@ -139,6 +141,7 @@ def _receiver_main(
         "clear_history",
         "capture_in_use",
         "group_fire",
+        "set_content",
     }
     try:
         while True:
@@ -270,6 +273,11 @@ class ProcessWorker(threading.Thread):
             }
             if self.failure_service is not None and not self.stop_event.is_set():
                 result.update(status="failed", error=self.failure, service=self.failure_service.snapshot())
+            content = self.settings.get("content")
+        if content is not None and (result["status"] != "running" or "content" not in result):
+            # no current judgement of this receiver: never "ok" (2.4.0)
+            result["content"] = (content_check.state_of("unavailable", content.get("blocked") or content_check.NO_SIGNAL)
+                                 if content.get("enabled") else content_check.off_state())
         age = time.time() - result.get("snapshot_at", time.time())
         result["snapshot_age_s"] = round(max(age, 0), 2)
         if age > 5 and result["status"] == "running":
@@ -296,6 +304,15 @@ class ProcessWorker(threading.Thread):
             if not success:
                 raise ValueError(result)
             return result
+
+    def set_content(self, content: dict[str, Any]) -> None:
+        """The picture and sound settings of this input (content_check.worker_settings); a restarted receiver gets them again."""
+        with self.lock:
+            self.settings = {**self.settings, "content": content}
+        try:
+            self._call("set_content", content)
+        except ValueError:
+            pass                                    # starting or restarting: the new receiver reads self.settings
 
     def stop(self) -> None:
         self.stop_event.set()

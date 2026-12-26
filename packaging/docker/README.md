@@ -38,6 +38,13 @@ container never becomes `healthy` and `install`/`upgrade` report a failed health
 Firewall: host networking means host firewall rules apply as they did natively. Open the HTTP port (and the FTP control and passive
 ports if the FTP upload server is used); on firewalld hosts `firewall-cmd --add-port=<port>/tcp`.
 
+## Black, frozen and silent checks (trial)
+
+Switched on per channel on the page; off by default. Each checked channel runs one low-priority FFmpeg (key frames only, about
+0.05 to 0.1 processor core for HD). Two optional keys of `config.json`: `content_check_limit` (channels checked at once, default 4) and
+`content_check` (`false`: this host does not check). Quiet times use the server time zone (`timezone` in `config.json`, else `TZ`, else
+`/etc/localtime`).
+
 ## Migrate a native systemd install
 
 `sudo ./si-docker.sh migrate-from-native --tag <version>-<sha7>` (or `--bundle <dir>`). Order: preflight, image, `.env`, online SQLite

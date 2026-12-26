@@ -41,6 +41,9 @@ class Config:
     workers: int = 8
     resync_s: float = 600.0
     resync_jitter: float = 0.2
+    # 2.4.0: black, frozen and silent checks (trial): channels checked at once, and the zone of their quiet times
+    content_check_limit: int = 4
+    content_check_timezone: str = "UTC"
     # model
     model: Model = field(default_factory=Model)
     max_memory_limit: int = 8 * GIB                    # user decision 7
@@ -164,6 +167,10 @@ class Config:
             overrides["template_dir"] = env["SC_TEMPLATE_DIR"]
         if env.get("SC_NATS_URL"):
             overrides["nats_url"] = env["SC_NATS_URL"]
+        if env.get("SC_CONTENT_CHECK_LIMIT"):
+            overrides["content_check_limit"] = int(env["SC_CONTENT_CHECK_LIMIT"])
+        if env.get("SC_CONTENT_CHECK_TIMEZONE"):
+            overrides["content_check_timezone"] = env["SC_CONTENT_CHECK_TIMEZONE"]
         if env.get("POD_NAME"):
             overrides["pod_identity"] = env["POD_NAME"]
         return cfg.with_(**overrides)

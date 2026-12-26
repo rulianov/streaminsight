@@ -31,6 +31,8 @@ class Model:
     memorySupervisorMiB: float = 0.0          # folded into memoryBaseMiB by the refit; key kept for values.yaml podTemplate compatibility
     memoryLimitHeadroomMiB: float = 512.0
     defaultBitrateMbps: float = 20.0
+    memoryContentMiB: float = 256.0           # 2.4.0: added to a probe whose picture and sound are checked (FFmpeg: 40-60 MB HD, 220 MB UHD)
+    cpuContentMilli: float = 100.0            # measured 45-105 millicores, key frames only
     bucketMbps: float = 5.0
     bucketSlack: float = 0.02
     diskRingDivisor: float = 13.6
@@ -72,8 +74,12 @@ def ring_mib(spec: Mapping[str, Any], mbps: float, model: Model = Model()) -> fl
 def resources_for(spec: Mapping[str, Any], mbps: float, model: Model = Model()) -> Resources:
     request_mib = (model.memoryBaseMiB + model.memoryRingFactor * ring_mib(spec, mbps, model)
                    + (model.memoryToolMiB if is_tool(spec) else 0.0) + model.memorySupervisorMiB)
+    checked = bool(spec.get("contentCheck"))                   # set by the reconciler, not a spec field
+    if checked:
+        request_mib += model.memoryContentMiB
     request = math.ceil(round(request_mib, 6)) * MIB          # round first: 1.06 x 150 must not become 159.00000000000003 -> 160
-    return Resources(cpu_m=int(round(model.cpuBaseMilli + model.cpuPerMbpsMilli * mbps)), request=request,
+    cpu = model.cpuBaseMilli + model.cpuPerMbpsMilli * mbps + (model.cpuContentMilli if checked else 0.0)
+    return Resources(cpu_m=int(round(cpu)), request=request,
                      limit=request + int(model.memoryLimitHeadroomMiB) * MIB)
 
 

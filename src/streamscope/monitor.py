@@ -29,12 +29,13 @@ from .tsdetect import NOT_TS_MESSAGE as NON_TS_ANALYZE_MESSAGE, is_mpegts
 from .health import HealthSampler, StorageScanner, storage_spec
 from .notify import Notifier
 from .psi import SPLICE_COMMANDS
-from . import capturegroup, channel_settings, channel_status, history, service_info
+from . import capturegroup, channel_settings, channel_status, content_check, history, service_info
 from .receiver import ProcessWorker
 from .riststats import RIST_DEFAULT_BUFFER_MS, RistStats, parse_line as parse_rist_line
 from .service_state import NO_SIGNAL, ServiceTracker, second_flags, track_counts
 from .srtstats import SrtStats
 from .store import Store
+from .reporting import periods
 from .worker import run_job
 
 
@@ -548,6 +549,9 @@ class StreamWorker(threading.Thread):
             psi_profile=config.psi_profile if config.psi_profile in PSI_PROFILES else DEFAULT_PSI_PROFILE,
         )
         self.analyzer.pictures = service_info.Pictures()
+        # 2.4.0: black, frozen and silent checks; None on a host without them (set_content is never called)
+        self.content_check: content_check.Detector | None = None
+        self.scrambled_seen: dict[int, int] = {}
         self.history: deque[dict[str, Any]] = deque(maxlen=HISTORY_SECONDS)
         self.minute_pids: dict[int, list[float]] = {}
         self.minute_started = time.time()
@@ -600,6 +604,34 @@ class StreamWorker(threading.Thread):
     def stop(self) -> None:
         self.stop_event.set()
 
+    def set_content(self, settings: dict[str, Any]) -> None:
+        if self.content_check is None:
+            self.content_check = content_check.Detector(settings)
+        else:
+            self.content_check.configure(settings)
+
+    def _content_second(self, packets: int) -> None:
+        """One judgement of the picture and sound checks; `packets` arrived in this second."""
+        detector = self.content_check
+        if detector is None:
+            return
+        analyzer = self.analyzer
+        numbers = sorted(set(analyzer.pmt_pids.values()))
+        streams = [s for n in numbers for s in (analyzer.pmts.get(n) or {}).get("streams", [])
+                   if s.get("kind") in ("video", "audio")]
+        scrambled = {s["pid"]: analyzer.pid_scrambled.get(s["pid"], 0) for s in streams}
+        encrypted = any(count > self.scrambled_seen.get(pid, 0) for pid, count in scrambled.items())
+        self.scrambled_seen = scrambled
+        alarms = detector.judge({
+            "signal": packets > 0 or time.time() - self.last_packet_at <= 2.5,
+            "tables": bool(numbers) and all(analyzer.pmts.get(n) for n in numbers),
+            "programs": len(numbers), "encrypted": encrypted,
+            "video": any(s["kind"] == "video" for s in streams), "audio": any(s["kind"] == "audio" for s in streams),
+            "signature": tuple(sorted((s["pid"], s.get("stream_type")) for s in streams)),
+        })
+        for code, priority, message in alarms:
+            self._alarm(priority, code, message)
+
     def run(self) -> None:
         try:
             scheme = urlparse(self.config.url).scheme.lower()
@@ -613,6 +645,9 @@ class StreamWorker(threading.Thread):
             self.status = "failed"
             self.error = str(exc)
             self._alarm(1, "INPUT_FAILED", self.error)
+        finally:
+            if self.content_check is not None:
+                self.content_check.close()
 
     def _run_udp(self) -> None:
         parsed = urlparse(self.config.url)
@@ -701,6 +736,8 @@ class StreamWorker(threading.Thread):
             if self.aligner:
                 self.aligner.reset()
             self.analyzer.reconnected()
+            if self.content_check is not None:
+                self.content_check.restart()
             deadline = time.monotonic() + delay
             while not self.stop_event.wait(min(1.0, max(0.0, deadline - time.monotonic()))):
                 if time.monotonic() >= deadline:
@@ -719,6 +756,8 @@ class StreamWorker(threading.Thread):
         video, audio = self._listed_pids()
         sample["ses_flags"] = self._track(sample["sampled_at"], second_flags(packets=0, video=video, audio=audio),
                                           video, audio, set())
+        if getattr(self, "content_check", None) is not None:
+            self._content_second(0)
         self._history(sample)
         self.store.metric(self.config.id, sample)
 
@@ -1054,6 +1093,8 @@ class StreamWorker(threading.Thread):
                 raw = strip_rtp(data) or data
                 if raw[:1] != b"\x47":
                     continue  # RTCP or non-TS datagram: nothing to capture
+                if self.content_check is not None:
+                    self.content_check.feed(raw)
                 self.last_data_timestamp = arrival if arrival is not None else now
                 if self.timestamp_source == "kernel" and arrival is not None:
                     self.receiver_lag_ms = max(0.0, (now - arrival) * 1000)
@@ -1147,6 +1188,7 @@ class StreamWorker(threading.Thread):
                     )
                 self._history(sample)
                 self._check_alarms(previous, sample)
+                self._content_second(current["packets"] - previous["packets"])
                 if self.srt_stats and self.srt_tool == "srt-live-transmit":
                     srt_delta = self.srt_stats.tick(time.time())
                     sample["srt"] = self.srt_stats.latest_point()
@@ -2038,6 +2080,8 @@ class StreamWorker(threading.Thread):
         trigger = self.trigger
         if not trigger or self.recording:
             return
+        if code in content_check.ALARM_CODES and code not in (trigger.get("alarm_codes") or []):
+            return  # 2.4.0 trial: a content fault records only for a trigger that names its code
         now = time.time()
         # the wait between captures counts from the end of the previous capture (it used to count from its start, so
         # any capture longer than the wait re-fired at once on a recurring alarm and the input never left recording)
@@ -2123,6 +2167,7 @@ class StreamWorker(threading.Thread):
             service = self.service.snapshot()
         info = service_info.build(self.analyzer)
         return {
+            **({"content": self.content_check.snapshot()} if self.content_check else {}),
             **({"service_info": info} if info else {}),
             "service": service,
             "receive_loop_age_s": (
@@ -2282,6 +2327,10 @@ class MonitorManager:
                 self.content_alarms(time.time())
             except Exception:  # noqa: BLE001 - never stop the loop for one odd receiver state
                 pass
+            try:
+                self.apply_content_settings()
+            except Exception:  # noqa: BLE001
+                pass
 
     def idle_samples(self, now: float) -> int:
         written = 0
@@ -2313,6 +2362,29 @@ class MonitorManager:
                 self._idle_since.pop(stream_id, None)
         return written
 
+    # 2.4.0: black, frozen and silent checks. `content_check` false in config.json: this host does not check;
+    # `content_check_limit`: channels checked at once (trial).
+    def _content_settings(self) -> dict[str, dict[str, Any]]:
+        """What each running input's receiver should have now (content_check.worker_settings)."""
+        saved = self._saved_settings("content")
+        zone = periods.server_zone(self.settings)
+        limit = int(self.settings.get("content_check_limit", content_check.DEFAULT_LIMIT))
+        ids = [item.get("id") for item in self.settings.get("streams", []) if item.get("id") in self.workers]
+        wanting = [i for i in ids if content_check.settings_of(saved.get(i))["enabled"]]
+        running = {i for i in wanting if (self.workers[i].settings.get("content") or {}).get("blocked", True) is None
+                   and self.workers[i].settings["content"].get("enabled")}
+        admitted = content_check.admit(wanting, running, limit)
+        return {i: content_check.worker_settings(saved.get(i), zone,
+                                                 None if i in admitted else content_check.limit_reason(limit)) for i in ids}
+
+    def apply_content_settings(self) -> None:
+        if not self.settings.get("content_check", True):
+            return
+        for stream_id, wanted in self._content_settings().items():
+            worker = self.workers.get(stream_id)
+            if worker is not None and worker.settings.get("content") != wanted:
+                worker.set_content(wanted)
+
     def _start_worker(self, config: StreamConfig) -> None:
         worker = ProcessWorker(
             config,
@@ -2324,6 +2396,8 @@ class MonitorManager:
         )
         worker.on_group_event = lambda kind, info, _id=config.id: self._group_event(_id, kind, info)
         self.workers[config.id] = worker
+        if self.settings.get("content_check", True):
+            worker.settings["content"] = self._content_settings()[config.id]
         worker.start()
 
     def streams(self) -> list[dict[str, Any]]:
@@ -2339,19 +2413,21 @@ class MonitorManager:
             )
             for stream_id, item in configured.items()
         ]
-        expected = self._expected_content()
+        expected = self._saved_settings("expected")
         for item in items:
+            if self.settings.get("content_check", True) and item.get("id") not in self.workers:
+                item["content"] = content_check.off_state()     # no receiver: the input is off
             service_info.attach(item, expected.get(item.get("id")))
         return items
 
-    def _expected_content(self) -> dict[str, Any]:
-        """The saved content of the channels that have one (the channel_settings table of channel_settings.SqliteSettings)."""
+    def _saved_settings(self, key: str) -> dict[str, Any]:
+        """One key of the saved channel settings, per channel (the channel_settings table of channel_settings.SqliteSettings)."""
         try:
             with self.store.lock:
                 rows = self.store.db.execute("SELECT stream_id, data FROM channel_settings").fetchall()
         except Exception:  # noqa: BLE001 - no table yet (nothing saved); the status must answer in any case
             return {}
-        return {row[0]: channel_settings.decode(row[1])[1].get("expected") for row in rows}
+        return {row[0]: channel_settings.decode(row[1])[1].get(key) for row in rows}
 
     # 2.4.0: one CONTENT_CHANGED alarm record per change. A change must be there at two checks, and counts as over only when
     # a comparison no longer finds it, so a short loss of signal or a restarted receiver does not record it again.
