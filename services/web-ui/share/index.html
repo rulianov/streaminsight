@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Channel status</title>
+<link rel="stylesheet" href="share.css">
+</head>
+<body>
+<header>
+  <h1 id="title">Channel status</h1>
+  <p id="updated" role="status"></p>
+</header>
+<main>
+  <p id="message" role="alert" hidden></p>
+  <section aria-labelledby="channels-title">
+    <div class="bar">
+      <h2 id="channels-title">Channels</h2>
+      <label>History
+        <select id="hours">
+          <option value="24">24 hours</option>
+          <option value="168">7 days</option>
+        </select>
+      </label>
+    </div>
+    <ul id="channels"></ul>
+  </section>
+  <section id="reports" aria-labelledby="reports-title" hidden>
+    <h2 id="reports-title">Reports</h2>
+    <ul id="report-list"></ul>
+    <div id="report" tabindex="-1"></div>
+  </section>
+</main>
+<script src="share.js"></script>
+</body>
+</html>

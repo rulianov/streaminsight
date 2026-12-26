@@ -38,6 +38,15 @@ container never becomes `healthy` and `install`/`upgrade` report a failed health
 Firewall: host networking means host firewall rules apply as they did natively. Open the HTTP port (and the FTP control and passive
 ports if the FTP upload server is used); on firewalld hosts `firewall-cmd --add-port=<port>/tcp`.
 
+## Read-only page (share chosen channels)
+
+Off by default: the container opens no second port. To switch it on, add `SI_SHARE_PORT` (and `SI_SHARE_PUBLIC_URL`) to
+`$SI_HOME/.env` (see `env.example`), then `si-docker.sh reconfigure`. Shares are made in the application (`/api/shares`): a name,
+chosen channels, an expiry and a link with a secret token. A share can be withdrawn at once. The page shows names, status, history,
+pictures when the share allows them and published one-page reports; nothing else exists on that port. With `SI_SHARE_TLS_CERT` and
+`SI_SHARE_TLS_KEY` it serves HTTPS itself; otherwise put an HTTPS proxy in front when it leaves a trusted network. Shares are stored in
+`shares.json` beside the database (hashes of the tokens only). To switch off, remove `SI_SHARE_PORT` and reconfigure.
+
 ## Black, frozen and silent checks (trial)
 
 Switched on per channel on the page; off by default. Each checked channel runs one low-priority FFmpeg (key frames only, about
