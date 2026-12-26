@@ -180,6 +180,21 @@ class PgStore:
         self.x("INSERT INTO runtime_settings (key, value, updated_by) VALUES (%s, %s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now(), "
                "updated_by = EXCLUDED.updated_by", (key, value, by))
 
+    # ------------------------------------------------------------------ mutes (2.3.0; streamscope.mutes: the store of /api/mutes)
+    def list_mutes(self, now: float) -> list[dict[str, Any]]:
+        rows = self.q('SELECT id, source_id, start, "end", reason FROM mutes WHERE "end" > %s ORDER BY start, source_id', (now,))
+        return [{"id": i, "stream_id": sid, "start": start, "end": end, "reason": reason} for i, sid, start, end, reason in rows]
+
+    def add_mute(self, mute: dict[str, Any], now: float) -> None:
+        with self.tx() as c:                                       # one per channel; ended ones leave here
+            c.execute('DELETE FROM mutes WHERE "end" <= %s', (now,))
+            c.execute('INSERT INTO mutes (source_id, id, start, "end", reason) VALUES (%s, %s, %s, %s, %s) ON CONFLICT (source_id) DO UPDATE SET '
+                      'id = EXCLUDED.id, start = EXCLUDED.start, "end" = EXCLUDED."end", reason = EXCLUDED.reason',
+                      (mute["stream_id"], mute["id"], mute["start"], mute["end"], mute["reason"]))
+
+    def delete_mute(self, mute_id: str, now: float) -> bool:
+        return self.x('DELETE FROM mutes WHERE id = %s AND "end" > %s', (mute_id, now)) > 0
+
     # ------------------------------------------------------------------ leader
     def become_leader(self, holder: str) -> int:
         """Take over: bump the epoch (the row lock also waits for a tick transaction of the old leader). Every later tick checks it."""

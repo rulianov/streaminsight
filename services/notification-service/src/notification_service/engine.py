@@ -10,6 +10,7 @@ Differences from the monolith (every one is deliberate; design sections 2, 4 and
   feed) without dropping their state, and the 30 s start-up grace applies only to a cold start (no persisted detector state);
 * the heartbeat is only flagged here (`heartbeat_due`); the leader performs the GET;
 * instance falls back to `default_instance` (NT_DEFAULT_INSTANCE), not to `platform.node()` (the pod name).
+* 2.3.0: the mutes come from the table `mutes` and the maintenance windows from a copy of report-service's (`muted`, `planned`);
 Everything else, including every constant, string and ordering, is the original's.
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ from typing import Any, Callable
 
 from . import tzclock as time          # `time.time` / `localtime` / `strftime`: the runtime timezone hook (tzclock.py)
 from .notify_vendored import (DEFAULTS, HEALTH, INPUT_STATE_CODES, PRIORITY_SEVERITY, RANK, STARTUP_GRACE_S, STATEFUL_HEALTH, SECRET_FIELDS,
-                              _alarm_texts, _duration, _input_step, _short, _when, instance, render)
+                              _alarm_texts, _duration, _hush, _input_step, _short, _when, instance, render)
 
 QUEUE_MAX = 10000
 
@@ -116,6 +117,8 @@ class Engine:
         self.default_instance = default_instance
         self.settings: dict[str, Any] = json.loads(json.dumps(DEFAULTS))
         self.cfg: dict[str, Any] = self._effective(self.settings)
+        self.muted: dict[str, float] = {}                # source id -> end of its mute (the dispatcher reads the table)
+        self.planned: Callable[[str, float], dict[str, Any] | None] = lambda sid, now: None
         self.queue: deque[tuple[str, dict[str, Any]]] = deque()
         self.deliveries: list[Delivery] = []
         self.heartbeat_due = False
@@ -173,6 +176,10 @@ class Engine:
             self.state.last_heartbeat = now
             self.heartbeat_due = True
 
+    def silent(self, sid: str, now: float) -> bool:
+        """No message about this channel: muted, or inside a maintenance window (the monolith's `Notifier.silent`)."""
+        return self.muted.get(sid, 0.0) > now or self.planned(sid, now) is not None
+
     def _rules(self, cfg: dict[str, Any]) -> list[dict[str, Any]]:
         return [r for r in cfg["rules"] if r["enabled"]]
 
@@ -204,6 +211,8 @@ class Engine:
 
     def _alarm(self, cfg: dict[str, Any], record: dict[str, Any], now: float) -> None:
         sid, code, priority = record["stream_id"], record["code"], int(record["priority"])
+        if self.silent(sid, now):
+            return
         pid = record.get("pid")
         match = str(code).upper()  # case-insensitive: codes are stored upper case, older senders used "CC_error"
         meta = [f"P{priority} · {code}"]
@@ -287,7 +296,11 @@ class Engine:
             seen.add(sid)
             ref = stream.get("snapshot_at", now)           # deviation 1: freshness against the snapshot, not the service clock
             state = inputs.setdefault(sid, {"down": False, "bad_since": None, "good_since": now})
-            step = _input_step(state, stream, now, ref, cfg["input_down_after_s"], not self.cold or now - self.started >= STARTUP_GRACE_S)
+            silent = self.silent(sid, now)
+            if silent:
+                _hush(self.state.windows, self.state.active, state, sid)
+            step = _input_step(state, stream, now, ref, cfg["input_down_after_s"],
+                               not silent and (not self.cold or now - self.started >= STARTUP_GRACE_S))
             if step:
                 self._input_event(cfg, sid, step[0], step[1], now, step[2])
         for sid in set(inputs) - seen:
@@ -331,7 +344,8 @@ class Engine:
             if now < window["until"]:
                 continue
             rule = rules.get(full[0])
-            if not rule or not window["count"]:
+            muted = full[1] in ("input", "alarm") and self.silent(full[2], now)
+            if muted or not rule or not window["count"]:
                 self.state.windows.pop(full)
                 continue
             if rule["repeat_digest"]:

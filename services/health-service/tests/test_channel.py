@@ -64,6 +64,7 @@ class Channel(unittest.TestCase):
         store = SimpleNamespace(api_scope=contextlib.nullcontext)
         ctx = Context(cfg, store, None, Metrics(), NodeCache(clock=clock), self.feed, kcache, None, None,
                       TimezoneProvider("", "America/New_York", clock=clock), None, None, lambda: 0, clock, ready=lambda: [])
+        self.ctx = ctx
         self.httpd = serve_http(0, ctx)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.addCleanup(self.httpd.server_close)
@@ -96,6 +97,14 @@ class Channel(unittest.TestCase):
 
     def test_v1_status(self):
         self.check(self.get("/v1/status")["items"])
+
+    def test_a_maintenance_window_labels_the_channel(self):                                                    # 2.3.0
+        planned = {"name": "Head-end work", "until": NOW + 3600}
+        self.ctx.planned = lambda sid, now: planned if sid == "down" else None
+        for path, key in (("/api/status", "streams"), ("/v1/status", "items")):
+            by = {i["id"]: i["channel"] for i in self.get(path)[key]}
+            self.assertEqual((by["down"]["state"], by["down"]["planned"]), ("down", planned))
+            self.assertNotIn("planned", by["old"])
 
 
 if __name__ == "__main__":

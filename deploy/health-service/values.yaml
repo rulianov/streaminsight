@@ -58,6 +58,7 @@ config:
   alarmUrl: http://alarm-service-api.streaminsight-staging.svc
   analysisUrl: http://ts-analysis-api.streaminsight-ingest.svc
   registryUrl: http://source-registry-api.streaminsight-staging.svc
+  reportsUrl: http://report-service.streaminsight-staging.svc   # 2.3.0: the maintenance calendar, read every 30 s ("" = none)
   # Clean-database owners, ordered. kind legacy = legacy-core's own DELETE /api/database (until cycle 16); kind purge = POST /v1/admin/purge with `map` from the
   # owner's `deleted` keys to the legacy keys (unmapped keys are kept in /v1 owners[] only).
   # Cycle 24: media-cache owners behind Admin > Maintenance "Media cache" (/api/cache*): cache = has a catalog and a cleaner

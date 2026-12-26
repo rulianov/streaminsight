@@ -94,8 +94,10 @@ def _code(cause: str, status: Any, active: set[str]) -> str:
     return CAUSE_CODES[cause]
 
 
-def derive(item: dict[str, Any], now: float, catalog: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The ``channel`` object of one input. First matching rule wins: not monitored, Down, Degraded, OK."""
+def derive(item: dict[str, Any], now: float, catalog: dict[str, Any] | None = None,
+           planned: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The ``channel`` object of one input. First matching rule wins: not monitored, Down, Degraded, OK.
+    ``planned`` ({name, until}: a maintenance window covers the input) labels the result; the status stays the real one."""
     catalog = catalog or alarm_catalog.load()
     alarms = item.get("active_alarms") or []
     active = {a.get("code") for a in alarms}
@@ -115,9 +117,12 @@ def derive(item: dict[str, Any], now: float, catalog: dict[str, Any] | None = No
                recovering: bool = False) -> dict[str, Any]:
         causes = causes or []
         cause = causes[0] if causes else ""
-        return {"v": 1, "state": state, "since": since, "recovering": recovering, "cause": cause, "causes": causes,
+        out = {"v": 1, "state": state, "since": since, "recovering": recovering, "cause": cause, "causes": causes,
                 "code": _code(cause, status, active), "sentence": sentence, "monitor_problem": monitor_problem,
                 "technical": technical, "basis": basis}
+        if planned:
+            out["planned"] = {"name": planned["name"], "until": planned["until"]}
+        return out
 
     if status == "disabled" or item.get("enabled") is False:
         return result(NOT_MONITORED, "Monitoring is switched off")

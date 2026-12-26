@@ -185,12 +185,12 @@ def cr_sort_key(cr: dict[str, Any]) -> tuple[float, str]:
     return (float(pos) if isinstance(pos, (int, float)) and not isinstance(pos, bool) else 1e18, cr["metadata"]["name"])
 
 
-def channel(kind: str, item: dict[str, Any], now: float) -> dict[str, Any]:
+def channel(kind: str, item: dict[str, Any], now: float, planned: dict[str, Any] | None = None) -> dict[str, Any]:
     """The `channel` object (2.2.0) of one composed item; it replaces whatever a producer or legacy sent, because only the age at this moment
     says whether the data is current. A frozen entry whose age is unknown counts as not current (`derive` would take it as fresh)."""
     if kind == "frozen" and item.get("snapshot_age_s") is None:
         item = {**item, "status": "unresponsive"}
-    return channel_status.derive(item, now)
+    return channel_status.derive(item, now, planned=planned)
 
 
 def compose(crs: list[dict[str, Any]], feed: SourceFeed, now: float | None = None, include_shadow: bool = False) -> list[dict[str, Any]]:

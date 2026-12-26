@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import compute as cp
+from . import compute as cp, maintenance
 from . import output, periods, ses
 from . import render as r
 from .rollup import Rollup, lower_priority
@@ -104,6 +104,11 @@ class ReportService:
         self.rollup = Rollup(self.store, self._configured, settings=lambda: self.manager.settings,
                              on_prune=self.prune_files)
         self.scheduler = Scheduler(self)
+        # 2.3.0: the same windows keep messages quiet and label the channel status
+        self.calendar = maintenance.Cached(lambda: (self.rs.docs("maintenance"), self.rs.docs("sets")))
+        notifier = getattr(manager, "notifier", None)
+        if notifier is not None:
+            notifier.planned = self.calendar.planned
         self.jobs: queue.Queue = queue.Queue()
         self.worker = threading.Thread(target=self._work, name="report-export", daemon=True)
         self.stop_event = threading.Event()
@@ -632,7 +637,14 @@ class ReportService:
                       (w.get("recurrence") == "weekly" or float(w.get("end") or 0) > now)]
             if (item["recurrence"] == "weekly" or item.get("end", 0) > now) and len(active) >= MAX_ACTIVE_WINDOWS:
                 raise ValueError(f"at most {MAX_ACTIVE_WINDOWS} maintenance windows can be active or upcoming")
-        return self.rs.save_doc(kind, item, revision, LIMITS[kind])
+        saved = self.rs.save_doc(kind, item, revision, LIMITS[kind])
+        self._calendar_changed()
+        return saved
+
+    def _calendar_changed(self) -> None:
+        calendar = getattr(self, "calendar", None)          # report-service has none: its readers ask over HTTP
+        if calendar is not None:
+            calendar.invalidate()
 
     # ------------------------------------------------------------------ HTTP
     def handle(self, method: str, path: str, query: dict[str, str], body: dict[str, Any] | None
@@ -673,6 +685,7 @@ class ReportService:
             if head in ("definitions", "sets", "maintenance") and len(parts) == 2:
                 if not self.rs.delete_doc(head, parts[1]):
                     raise NotFound("not found")
+                self._calendar_changed()
                 return 200, "json", {"deleted": parts[1]}, {}
         raise NotFound("unknown report route")
 

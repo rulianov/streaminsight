@@ -80,10 +80,12 @@ DECODERS = {"alarm": decode_alarm, "health": decode_health}
 class Dispatcher:
     def __init__(self, cfg: Config, store: PgStore, sources: dict[str, Source], feeds: Feeds, secrets: SecretCache, metrics: Metrics,
                  clock: Callable[[], float] = time.time, sender_factory: Callable[[int], Sender] | None = None,
-                 heartbeat: Callable[[str], None] | None = None) -> None:
+                 heartbeat: Callable[[str], None] | None = None,
+                 planned: Callable[[str, float], dict[str, Any] | None] | None = None) -> None:
         self.cfg, self.store, self.sources, self.feeds, self.secrets, self.metrics, self.clock = cfg, store, sources, feeds, secrets, metrics, clock
         self.sender_factory = sender_factory or (lambda epoch: Sender(cfg, store, secrets, epoch, metrics, clock=clock))
         self.heartbeat_fn = heartbeat
+        self.planned = planned
         self.epoch = 0
         self.engine: Engine | None = None
         self.persisted: dict[str, dict[tuple, tuple]] = {}
@@ -122,6 +124,9 @@ class Dispatcher:
         engine = Engine(state, streams=self.feeds.streams, clock=self.clock, default_instance=self.cfg.default_instance)
         row = self.store.get_settings()
         engine.set_settings(row["cfg"])
+        if self.planned:
+            engine.planned = self.planned
+        self._poll_mutes(engine)
         self.settings_stamp = (row["revision"], row["secret_rv"])
         self.secrets.sync(row["secret_rv"])
         self.engine = engine
@@ -208,11 +213,15 @@ class Dispatcher:
         self._housekeeping(now)
         return drained
 
+    def _poll_mutes(self, engine: Engine) -> None:
+        engine.muted = {m["stream_id"]: m["end"] for m in self.store.list_mutes(self.clock())}
+
     def _poll_settings(self, engine: Engine, now: float, force: bool = False) -> None:
         """Once a second, and always before a non-empty batch is processed (events that arrive right after a save must see the new rules)."""
         if not force and now - self.last_settings_poll < SETTINGS_EVERY_S:
             return
         self.last_settings_poll = now
+        self._poll_mutes(engine)
         mode = self.store.get_runtime(tz.KEY, tz.DEFAULT_MODE)       # the timezone follows the persisted setting from the next alert on
         if mode != self.tz_mode:
             try:

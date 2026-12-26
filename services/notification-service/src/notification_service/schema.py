@@ -54,6 +54,9 @@ MIGRATIONS.append((3, """
 ALTER TABLE channel_stats ADD COLUMN IF NOT EXISTS consecutive_failures int NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS deliveries_dead ON deliveries (channel_id) WHERE state IN ('dead', 'failed');
 """))
+MIGRATIONS.append((4, """
+CREATE TABLE IF NOT EXISTS mutes (source_id text PRIMARY KEY, id text NOT NULL, start float8 NOT NULL, "end" float8 NOT NULL, reason text NOT NULL DEFAULT '');
+"""))
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
 

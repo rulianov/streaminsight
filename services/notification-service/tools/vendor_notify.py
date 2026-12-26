@@ -19,7 +19,7 @@ TARGET = Path(__file__).resolve().parents[1] / "src" / "notification_service" / 
 # source order is irrelevant for functions (the file defines them all before any call), but the order below follows notify.py
 FUNCTIONS = ["http_request", "_when", "_duration", "_short", "_hint",
              # message texts and the Down rule (2.2.0)
-             "_pid_variant", "_advice", "_alarm_texts", "_channel_of", "_reason", "_input_step",
+             "_pid_variant", "_advice", "_alarm_texts", "_channel_of", "_reason", "_input_step", "_hush",
              "render", "instance",
              # email (cycle 17, monolith 0.15.0)
              "_header_text", "_forbidden_ip", "_addr", "_addresses", "_mail_host", "_plain", "_ca_pem", "normalise_email", "_is_server", "_email_counts",

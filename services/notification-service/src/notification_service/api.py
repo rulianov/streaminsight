@@ -2,7 +2,7 @@
 
 Legacy routes, same shapes, status codes and error texts as the monolith (app.py:133, 365-373): GET /api/notifications, POST /api/notifications,
 POST /api/notifications/test (JSON-only guard: `send settings as application/json`, 400). Additive /v1/notifications/*: status, deliveries,
-deliveries/{id}/retry, inputs. Plus /healthz /readyz /metrics. The handler SUBCLASSES the unmodified streamscope ApiHandler (response framing:
+deliveries/{id}/retry, inputs. 2.3.0: /api/mutes (streamscope.mutes, the store is PostgreSQL). Plus /healthz /readyz /metrics. The handler SUBCLASSES the unmodified streamscope ApiHandler (response framing:
 `_json`, `_send`, `_query`, `_request_json`)."""
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from http.server import ThreadingHTTPServer
 from typing import Any, Callable
 
 import psycopg
+from streamscope import mutes
 from streamscope.app import ApiHandler
 
 from . import delivery as dv
@@ -31,8 +32,10 @@ class Manager:
 
 
 class Context:
-    def __init__(self, svc: SettingsService, store: PgStore, metrics: Metrics, health: Callable[[], list[str]], clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, svc: SettingsService, store: PgStore, metrics: Metrics, health: Callable[[], list[str]], clock: Callable[[], float] = time.time,
+                 known: Callable[[str], bool] = lambda stream_id: True) -> None:
         self.svc, self.store, self.metrics, self.health, self.clock = svc, store, metrics, health, clock
+        self.known = known
 
 
 def make_handler(ctx: Context) -> type[ApiHandler]:
@@ -96,6 +99,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
         do_HEAD = do_GET
 
         def _get(self) -> None:
+            if self._mutes("GET"):
+                return
             path, query = self._query()
             if path == "/healthz":
                 problems = ctx.health()
@@ -143,6 +148,10 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             else:
                 self.send_error(404)
 
+        def _mutes(self, method: str) -> bool:
+            path, _ = self._query()
+            return mutes.serve(self, ctx.store, ctx.known, method, path, ctx.clock)
+
         def _status_doc(self) -> None:
             leader = ctx.store.leader_info()
             delivery = ctx.svc.delivery_status()
@@ -158,6 +167,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             self._guard(self._post, (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError))
 
         def _post(self) -> None:
+            if self._mutes("POST"):
+                return
             path, _ = self._query()
             if path in ("/api/notifications", "/api/notifications/test", "/api/notifications/preview"):
                 data = self._request_json()
@@ -220,7 +231,11 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._json({"error": "not found"}, 404)
 
         def do_DELETE(self) -> None:
-            self._guard(lambda: self._json({"error": "not found"}, 404), (KeyError, TypeError, ValueError, OSError))
+            self._guard(self._delete, (KeyError, TypeError, ValueError, OSError))
+
+        def _delete(self) -> None:
+            if not self._mutes("DELETE"):
+                self._json({"error": "not found"}, 404)
 
     return Handler
 

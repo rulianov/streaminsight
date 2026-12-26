@@ -22,10 +22,10 @@ class MigrateTests(unittest.TestCase):
         return {r[0] for r in self.store.q("SELECT table_name FROM information_schema.tables WHERE table_schema = %s", (self.schema,))}
 
     def test_migrate_is_idempotent_and_creates_the_defaults(self):
-        self.assertEqual(self.store.migrate(), 3)
-        self.assertEqual(self.store.migrate(), 3)
+        self.assertEqual(self.store.migrate(), 4)
+        self.assertEqual(self.store.migrate(), 4)
         for t in ("settings", "leader", "ingest_state", "seen", "inputs", "names", "windows", "active", "pending", "sent_times", "deliveries", "channel_stats",
-                  "heartbeat", "meta", "dead_letter", "runtime_status", "runtime_settings", "schema_version"):
+                  "heartbeat", "meta", "dead_letter", "runtime_status", "runtime_settings", "schema_version", "mutes"):
             self.assertIn(t, self.tables())
         cfg = self.store.get_settings()
         self.assertEqual((cfg["revision"], cfg["cfg"]["enabled"], cfg["cfg"]["channels"]), ("", False, []))
@@ -37,7 +37,7 @@ class MigrateTests(unittest.TestCase):
         self.store.migrate()
         self.store.x("DROP TABLE dead_letter")
         self.store.x("DROP TABLE runtime_status")
-        self.assertEqual(self.store.q("SELECT max(v) FROM schema_version")[0][0], 3)       # still stamped
+        self.assertEqual(self.store.q("SELECT max(v) FROM schema_version")[0][0], 4)       # still stamped
         self.store.migrate()
         self.assertTrue({"dead_letter", "runtime_status"} <= self.tables())
         self.assertEqual(self.store.q("SELECT count(*) FROM dead_letter"), [(0,)])

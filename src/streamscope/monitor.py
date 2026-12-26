@@ -2365,7 +2365,9 @@ class MonitorManager:
             if window is not None:
                 item["cc_errors_15m"] = window["cc_errors"]
                 item["sync_errors_15m"] = window["sync_errors"]
-            item["channel"] = channel_status.derive(item, now)  # 2.2.0: before `lite` leaves anything out
+            reports = getattr(self, "reports", None)  # 2.3.0: maintenance is a label, the status stays real
+            planned = reports.calendar.planned(item["id"], now) if reports else None
+            item["channel"] = channel_status.derive(item, now, planned=planned)  # 2.2.0: before `lite` leaves anything out
             if lite:
                 metrics = item.get("metrics")
                 if isinstance(metrics, dict):

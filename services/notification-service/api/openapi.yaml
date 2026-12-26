@@ -7,6 +7,18 @@ info:
     /v1/notifications API. Every replica serves it; only the Lease holder sends. The route is OFF until the cluster gates pass.
     1.1.0 adds the `email` destination type (SMTP or Microsoft 365 Graph) and POST /api/notifications/preview; the shapes of every existing route are unchanged.
 paths:
+  /api/mutes:
+    get:
+      summary: "Running mutes: {v: 1, mutes: [{id, stream_id, start, end, reason}]}"
+      responses: {"200": {description: ok}, "503": {description: database unavailable}}
+    post:
+      summary: "Mute a channel {stream_id, duration_s (at most 7 days), reason?}; replaces a mute of the same channel. Content-Type must be application/json."
+      responses: {"201": {description: the mute}, "400": {description: refused}, "404": {description: unknown input}, "503": {description: database or input list unavailable}}
+  /api/mutes/{id}:
+    delete:
+      summary: End a mute
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {"200": {description: "{deleted: true}"}, "404": {description: mute not found}}
   /api/notifications:
     get:
       summary: Settings (secrets replaced by a hint), revision, delivery log (last 200), per-channel stats, heartbeat, inputs down, dropped count
