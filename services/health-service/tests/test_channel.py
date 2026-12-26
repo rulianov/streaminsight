@@ -106,6 +106,18 @@ class Channel(unittest.TestCase):
             self.assertEqual((by["down"]["state"], by["down"]["planned"]), ("down", planned))
             self.assertNotIn("planned", by["old"])
 
+    def test_content_checks_reach_the_channel(self):                                                           # 2.4.0
+        content = {"v": 1, "state": "fault", "black_since": NOW - 30, "frozen_since": None, "silent_since": None, "reason": ""}
+        info = {"programs": [{"number": 1, "video": [], "audio": [], "captions": False, "scte35": False}]}
+        self.feed.on_state("down", probe(service=service(), content=content, service_info=info))
+        for path, key in (("/api/status", "streams"), ("/v1/status", "items")):
+            by = {i["id"]: i for i in self.get(path)[key]}
+            self.assertEqual((by["down"]["channel"]["state"], by["down"]["channel"]["code"], by["down"]["channel"]["content"]["state"]),
+                             ("degraded", "BLACK_PICTURE", "fault"))
+            self.assertNotIn("content", by["old"]["channel"])
+        full = {i["id"]: i for i in self.get("/api/status")["streams"]}["down"]
+        self.assertEqual((full["content"], full["service_info"]), (content, info))
+
 
 if __name__ == "__main__":
     unittest.main()

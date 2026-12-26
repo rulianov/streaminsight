@@ -25,11 +25,12 @@ class Catalogue(unittest.TestCase):
         by_class = {}
         for code, entry in self.catalog["alarms"].items():
             by_class.setdefault(entry["class"], set()).add(code)
-        self.assertEqual(by_class["monitor"], {"RECEIVER_DROPS", "RECEIVER_BACKLOG", "RECEIVER_RESTART"})
+        self.assertEqual(by_class["monitor"], {"RECEIVER_DROPS", "RECEIVER_BACKLOG", "RECEIVER_RESTART",
+                                              "CONTENT_CHECK_UNAVAILABLE"})   # 2.4.0
         self.assertEqual(by_class["technical"], {
             "MDI_DELAY_FACTOR", "PCR_ACCURACY", "PCR_REPETITION_ERROR", "PCR_DISCONTINUITY_ERROR", "PCR_JITTER",
             "PTS_ERROR", "CRC_ERROR", "BITRATE", "SDT_ERROR", "UNREFERENCED_PID"})
-        self.assertEqual(len(by_class["viewer"]), 12)
+        self.assertEqual(len(by_class["viewer"]), 16)
 
     def test_never_claims_certainty(self):
         self.assertIsNone(re.search(r"\b(certain|certainly|definitely)\b", json.dumps(self.catalog), re.IGNORECASE))

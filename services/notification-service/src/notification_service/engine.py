@@ -22,9 +22,11 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from streamscope import channel_status
+
 from . import tzclock as time          # `time.time` / `localtime` / `strftime`: the runtime timezone hook (tzclock.py)
 from .notify_vendored import (DEFAULTS, HEALTH, INPUT_STATE_CODES, PRIORITY_SEVERITY, RANK, STARTUP_GRACE_S, STATEFUL_HEALTH, SECRET_FIELDS,
-                              _alarm_texts, _duration, _hush, _input_step, _short, _when, instance, render)
+                              _alarm_texts, _content_items, _duration, _hush, _input_step, _short, _when, instance, render)
 
 QUEUE_MAX = 10000
 
@@ -211,8 +213,8 @@ class Engine:
 
     def _alarm(self, cfg: dict[str, Any], record: dict[str, Any], now: float) -> None:
         sid, code, priority = record["stream_id"], record["code"], int(record["priority"])
-        if self.silent(sid, now):
-            return
+        if self.silent(sid, now) or str(code).upper() in channel_status.CONTENT_CODES:
+            return  # content messages come from the channel state (_watch_inputs): one per fault, and one when it ends
         pid = record.get("pid")
         match = str(code).upper()  # case-insensitive: codes are stored upper case, older senders used "CC_error"
         meta = [f"P{priority} · {code}"]
@@ -292,6 +294,7 @@ class Engine:
                 continue
             if stream.get("status") == "disabled" or not stream.get("enabled", True):
                 inputs.pop(sid, None)
+                self.state.active.difference_update({key for key in self.state.active if key[1:3] == ("content", sid)})
                 continue
             seen.add(sid)
             ref = stream.get("snapshot_at", now)           # deviation 1: freshness against the snapshot, not the service clock
@@ -303,8 +306,11 @@ class Engine:
                                not silent and (not self.cold or now - self.started >= STARTUP_GRACE_S))
             if step:
                 self._input_event(cfg, sid, step[0], step[1], now, step[2])
+            if not silent and (not self.cold or now - self.started >= STARTUP_GRACE_S) and not state["down"]:
+                self._content_events(cfg, stream, sid, now)
         for sid in set(inputs) - seen:
             inputs.pop(sid)
+            self.state.active.difference_update({key for key in self.state.active if key[1:3] == ("content", sid)})
 
     def _input_event(self, cfg: dict[str, Any], sid: str, down: bool, text: str, now: float, extra: dict[str, str]) -> None:
         state = self.state.inputs[sid]
@@ -338,13 +344,26 @@ class Engine:
                 targets |= set(rule["channels"])
         self._route(cfg, item, targets, now)
 
+    def _content_events(self, cfg: dict[str, Any], stream: dict[str, Any], sid: str, now: float) -> None:
+        rules = [r for r in self._rules(cfg) if self._matches_input(r, sid)]
+        for rule, code, fault, fields in _content_items(self.state.active, rules, stream, sid, now):
+            item = {"subject": self.state.names.get(sid, sid), **fields,
+                    "meta": [f"P{fields['priority']} · {code}", _when(fields.get("since", now)), instance(cfg)],
+                    "ts": now, "link": self._link(cfg, f"alarms/{sid}"), "code": code,
+                    "key": f"c:{sid}:{code}:{'on' if fault else 'off'}:{now!r}"}
+            if fault:
+                if not self._gate(rule, ("content", sid, code), item, now):
+                    continue
+                self.state.active.add((rule["id"], "content", sid, code, "sent"))
+            self._route(cfg, item, set(rule["channels"]), now)
+
     def _expire(self, cfg: dict[str, Any], now: float) -> None:
         rules = {r["id"]: r for r in self._rules(cfg)}
         for full, window in list(self.state.windows.items()):
             if now < window["until"]:
                 continue
             rule = rules.get(full[0])
-            muted = full[1] in ("input", "alarm") and self.silent(full[2], now)
+            muted = full[1] in ("input", "alarm", "content") and self.silent(full[2], now)
             if muted or not rule or not window["count"]:
                 self.state.windows.pop(full)
                 continue

@@ -5,6 +5,11 @@
 
 It reads of ``item``: ``enabled``, ``status``, ``snapshot_age_s`` (or ``snapshot_at``), ``service`` (from
 ``service_state.ServiceTracker``), ``active_alarms`` and, without ``service`` (an older probe), ``last_packet_at``.
+
+2.4.0, content checks (4.2): ``content`` = {state: off|ok|fault|unavailable, black_since, frozen_since, silent_since,
+reason, differences}. See ``content_faults``. A content fault makes a channel Degraded, never Down: it is not part of the
+per-second flags, so it never counts against availability. A channel with a content check switched on also gets
+``content`` = {state: ok|fault|not_checked, reason} in the result: "not checked" is never reported as OK.
 The sentence carries durations, never clock times: the page formats times itself from ``since``.
 """
 from __future__ import annotations
@@ -16,6 +21,12 @@ from .service_state import (BITS, CAUSE_ORDER, DOWN_AFTER_S, ERRORED, MONITOR, P
                             UP_AFTER_S, cause_names)
 
 OK, DEGRADED, DOWN, NOT_MONITORED = "ok", "degraded", "down", "not_monitored"
+
+# 2.4.0: the content codes. The first three come from the ``*_since`` fields of ``content``.
+CONTENT_SINCE = {"BLACK_PICTURE": "black_since", "FROZEN_PICTURE": "frozen_since", "SILENT_AUDIO": "silent_since"}
+CONTENT_FAULTS = (*CONTENT_SINCE, "CONTENT_CHANGED")          # make a channel Degraded and send a message
+CONTENT_UNAVAILABLE = "CONTENT_CHECK_UNAVAILABLE"             # a problem of the monitor: the status does not change
+CONTENT_CODES = (*CONTENT_FAULTS, CONTENT_UNAVAILABLE)
 
 STALE_S = 10.0              # state older than this is no current data
 MIN_SAMPLES = 10
@@ -45,6 +56,8 @@ PHRASES = {
     "PARTIAL": ("Part of the picture or sound is missing", "All picture and sound are back", "A part was missing"),
     "ERRORED": ("Packets are being lost or damaged", "Packets are arriving complete", "Errors lasted"),
 }
+CONTENT_PHRASES = {"BLACK_PICTURE": "The picture is black", "FROZEN_PICTURE": "The picture is frozen",
+                   "SILENT_AUDIO": "The sound is silent", "CONTENT_CHANGED": "The channel differs from what is expected"}
 CAUSE_CODES = {"NO_SIGNAL": "NO_SIGNAL", "SYNC_LOSS": "TS_SYNC_LOSS", "NO_PAT": "PAT_ERROR", "NO_PMT": "PMT_ERROR",
                "NO_VIDEO": "PID_ERROR", "NO_AUDIO": "PID_ERROR", "HEAVY_LOSS": "PACKET_LOSS", "PARTIAL": "PID_ERROR",
                "ERRORED": "CC_ERROR"}
@@ -94,6 +107,65 @@ def _code(cause: str, status: Any, active: set[str]) -> str:
     return CAUSE_CODES[cause]
 
 
+def content_faults(item: dict[str, Any]) -> dict[str, float | None]:
+    """``{code: since}`` of the content faults of one item, in the order they are named.
+
+    Black, frozen and silent: ``content.black_since`` / ``frozen_since`` / ``silent_since``, read unless ``content.state``
+    is off or ok. The detector sets a field only when the fault has lasted the configured time. A black picture is also a
+    still one, so black hides frozen. CONTENT_CHANGED: a non-empty ``content.differences`` (the result of
+    ``expected_content.compare``), or an active CONTENT_CHANGED alarm; independent of ``content.state``."""
+    content = item.get("content") if isinstance(item.get("content"), dict) else {}
+    faults: dict[str, float | None] = {}
+    if content.get("state") in ("fault", "unavailable"):
+        for code, key in CONTENT_SINCE.items():
+            since = content.get(key)
+            if isinstance(since, (int, float)) and not isinstance(since, bool):
+                faults[code] = since
+        if "BLACK_PICTURE" in faults:
+            faults.pop("FROZEN_PICTURE", None)
+    changed = [a.get("since") for a in item.get("active_alarms") or [] if a.get("code") == "CONTENT_CHANGED"]
+    if changed or content.get("differences"):
+        faults["CONTENT_CHANGED"] = changed[0] if changed else None
+    return faults
+
+
+def content_reason(content: dict[str, Any]) -> str:
+    return " ".join(str(content.get("reason") or "").split())[:120].rstrip(".")
+
+
+def _add_content(item: dict[str, Any], now: float, out: dict[str, Any]) -> dict[str, Any]:
+    """Lay the content checks over a finished ``channel`` object."""
+    content = item.get("content") if isinstance(item.get("content"), dict) else {}
+    faults = content_faults(item)
+    if content.get("state") in (None, "off") and not faults:
+        return out
+    if out["state"] in (DOWN, NOT_MONITORED) or item.get("status") not in (None, "running"):
+        reason = "no current data" if out["state"] == NOT_MONITORED else "no signal to check"
+        out["content"] = {"state": "not_checked", "reason": content_reason(content) or reason}
+        return out
+    if faults:
+        out["content"] = {"state": "fault", "reason": content_reason(content)}
+    elif content.get("state") == "ok":
+        out["content"] = {"state": "ok", "reason": ""}
+    else:
+        reason = content_reason(content) or "the check gave no result"
+        out["content"] = {"state": "not_checked", "reason": reason}
+        if out["state"] == OK:
+            out["sentence"] += f". Content not checked: {reason}"
+    if not faults:
+        return out
+    # Delivery faults (severe, partial) are named before content, content before single packet errors.
+    codes = list(faults)
+    errored = [c for c in out["causes"] if c == "ERRORED"]
+    causes = [c for c in out["causes"] if c != "ERRORED"] + codes + errored
+    if causes[0] == codes[0]:
+        since = faults[codes[0]]
+        out.update(state=DEGRADED, since=since, cause=codes[0], code=codes[0],
+                   sentence=CONTENT_PHRASES[codes[0]] + _for(since, now))
+    out["causes"] = causes
+    return out
+
+
 def derive(item: dict[str, Any], now: float, catalog: dict[str, Any] | None = None,
            planned: dict[str, Any] | None = None) -> dict[str, Any]:
     """The ``channel`` object of one input. First matching rule wins: not monitored, Down, Degraded, OK.
@@ -130,10 +202,11 @@ def derive(item: dict[str, Any], now: float, catalog: dict[str, Any] | None = No
     if age is None:
         age = now - item["snapshot_at"] if item.get("snapshot_at") else 0.0
     if status in STALE_STATUSES or age > STALE_S:
-        return result(NOT_MONITORED, "No current data from the monitor", since=round(now - age, 3) if age > 0 else None)
+        return _add_content(item, now, result(NOT_MONITORED, "No current data from the monitor",
+                                              since=round(now - age, 3) if age > 0 else None))
     if service:
-        return _from_service(service, now, result)
-    return _from_alarms(item, alarms, now, catalog, result)
+        return _add_content(item, now, _from_service(service, now, result))
+    return _add_content(item, now, _from_alarms(item, alarms, now, catalog, result))
 
 
 def _from_service(service: dict[str, Any], now: float, result: Any) -> dict[str, Any]:
