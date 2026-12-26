@@ -22,11 +22,12 @@ class DocumentTest(unittest.TestCase):
         self.assertEqual(cs.empty(), json.loads((FIXTURES / "channel_settings.json").read_text())["get"]["settings"])
 
     def test_merge_keeps_what_is_not_sent_and_replaces_contacts(self) -> None:
-        stored = cs.merge(cs.empty(), {"contacts": {"encoder": " one ", "network": "two"}, "links": {"x": 1}})
+        stored = cs.merge(cs.empty(), {"contacts": {"encoder": " one ", "network": "two"},
+                                     "links": {"items": [{"stream_id": "b", "relation": "backup"}]}})
         self.assertEqual(stored["contacts"]["encoder"], "one")
         after = cs.merge(stored, {"contacts": {"network": "three"}})
         self.assertEqual(after["contacts"], {"sender": "", "network": "three", "encoder": "", "admin": ""})
-        self.assertEqual(after["links"], {"x": 1})
+        self.assertEqual(after["links"], stored["links"])
 
     def test_refusals_do_not_repeat_the_value(self) -> None:
         secret = "Private Person 555-0100"
@@ -38,7 +39,7 @@ class DocumentTest(unittest.TestCase):
 
     def test_size_limit_and_round_trip(self) -> None:
         with self.assertRaises(ValueError):
-            cs.encode(1, cs.merge(cs.empty(), {"links": {"x": "y" * cs.MAX_BYTES}}))
+            cs.encode(1, {**cs.empty(), "links": {"x": "y" * cs.MAX_BYTES}})
         doc = cs.merge(cs.empty(), {"contacts": {"encoder": "Zoë"}})
         self.assertEqual(cs.decode(cs.encode(3, doc)), (3, doc))
         for broken in (None, "", "{", "[1]", '{"revision":"1"}', '{"revision":1}'):
@@ -108,7 +109,8 @@ class RouteTest(unittest.TestCase):
     def test_other_packages_are_registered(self) -> None:
         self.assertEqual([m.__name__.rsplit(".", 1)[-1] for m in api_ext.MODULES],
                          ["expected_content", "channel_settings", "input_test", "mutes", "evidence",
-                          "channel_history", "share", "webhooks", "channel_metrics", "profiles"])
+                          "channel_history", "share", "webhooks", "channel_metrics", "profiles",
+                          "incident_api", "scte35_watch", "incident_messages"])
         for module in api_ext.MODULES[1:]:
             self.assertFalse(module.handle(None, "GET", "/api/status", {}))
 

@@ -31,6 +31,11 @@ class AnnotationSettings:
     def _stored(obj: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         return cs.decode((obj["metadata"].get("annotations") or {}).get(cs.ANNOTATION))
 
+    def all(self) -> dict[str, dict[str, Any]]:
+        """{id: settings} of every channel, from one list of the API server."""
+        return {sid: self._stored(obj)[1] for obj in self.kube.list_livesources(self.ns)[0]
+                if (sid := (obj.get("spec") or {}).get("sourceId"))}
+
     def get(self, channel: str) -> tuple[int, dict[str, Any]]:
         return self._stored(self._object(channel))
 
