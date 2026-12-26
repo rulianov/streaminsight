@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from streamscope.reporting import compute as cp
-from streamscope.reporting import output, periods, ses
+from streamscope.reporting import onepage, output, periods, ses
 from streamscope.reporting import render as r
 from streamscope.reporting.api import DEFAULT_OPTIONS, FORMATS, LIMITS, MAX_ACTIVE_WINDOWS, ReportService
 from streamscope.reporting.state import BUCKET_S, NO_SIGNAL, UNKNOWN, bucket_of, merge_touching
@@ -172,7 +172,7 @@ class ClusterReportService(ReportService):
             "destinations": self.manager.notifier.email_destinations(),
             "presets": [{"id": p, "label": periods.PRESET_LABELS[p]} for p in periods.PRESETS],
             "sections": [{"id": s, "label": output.SECTION_TITLES[s]} for s in cp.SECTIONS],
-            "defaults": {"options": DEFAULT_OPTIONS, "sections": cp.DEFAULT_SECTIONS},
+            "defaults": {"options": DEFAULT_OPTIONS, "sections": cp.NEW_SECTIONS},
             "limits": {**LIMITS, "max_range_days": 400, "active_windows": MAX_ACTIVE_WINDOWS},
             "public_url": self.public_url(),
             "served_by": "report-service", "version": self.cfg.version, "generated": now,
@@ -330,6 +330,8 @@ class ClusterReportService(ReportService):
         notes = getattr(self.notes, "items", None) or []
         if notes:
             out["meta"]["data_notes"] = notes + list(out["meta"].get("data_notes") or [])
+            if "onepage" in out:      # the notes above name services and addresses: the one page only says that they exist
+                out["onepage"]["notes"].append(onepage.INCOMPLETE)
         out["meta"]["served_by"] = "report-service"
         self.notes.items = None
         return out

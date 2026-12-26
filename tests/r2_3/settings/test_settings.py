@@ -107,7 +107,8 @@ class RouteTest(unittest.TestCase):
 
     def test_other_packages_are_registered(self) -> None:
         self.assertEqual([m.__name__.rsplit(".", 1)[-1] for m in api_ext.MODULES],
-                         ["expected_content", "channel_settings", "input_test", "mutes", "evidence"])
+                         ["expected_content", "channel_settings", "input_test", "mutes", "evidence",
+                          "channel_history", "share"])
         for module in api_ext.MODULES[1:]:
             self.assertFalse(module.handle(None, "GET", "/api/status", {}))
 

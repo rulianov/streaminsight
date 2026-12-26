@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import compute as cp, maintenance
+from . import channel_history, compute as cp, maintenance
 from . import output, periods, ses
 from . import render as r
 from .rollup import Rollup, lower_priority
@@ -168,7 +168,7 @@ class ReportService:
             "destinations": self.manager.notifier.email_destinations(),
             "presets": [{"id": p, "label": periods.PRESET_LABELS[p]} for p in periods.PRESETS],
             "sections": [{"id": s, "label": output.SECTION_TITLES[s]} for s in cp.SECTIONS],
-            "defaults": {"options": DEFAULT_OPTIONS, "sections": cp.DEFAULT_SECTIONS},
+            "defaults": {"options": DEFAULT_OPTIONS, "sections": cp.NEW_SECTIONS},
             "limits": {**LIMITS, "max_range_days": 400, "active_windows": MAX_ACTIVE_WINDOWS},
             "public_url": self.public_url(),
         }
@@ -211,7 +211,7 @@ class ReportService:
             if b - a > periods.MAX_RANGE_S:
                 raise ValueError("a report covers at most 400 days")
             rng_out.update({"from": rng.get("from"), "to": rng.get("to")})
-        sections = [s for s in (data.get("sections") or cp.DEFAULT_SECTIONS) if s in cp.SECTIONS]
+        sections = [s for s in (data.get("sections") or cp.NEW_SECTIONS) if s in cp.SECTIONS]
         o = data.get("options") or {}
         unknown_as = o.get("unknown_as", "excluded")
         maintenance = o.get("maintenance", "exclude")
@@ -428,6 +428,35 @@ class ReportService:
                 processed.setdefault(sid, set()).update(range(int(a), int(math.ceil(b)), BUCKET_S))
         return {"wide": wide, "ses": {sid: ses.fill(pieces.get(sid, []), ivs, processed.get(sid, ()), lo, hi)
                                       for sid, ivs in wide.items()}}
+
+    # ------------------------------------------------------------------ channel history (2.5.0)
+    def channel_history(self, hours: int, ids: list[str] | None = None, now: float | None = None) -> dict[str, Any]:
+        """``/api/channels/history``: the stored severe pieces and no-signal intervals, plus the raw samples since each
+        input's rollup cursor. Configured inputs only."""
+        now = time.time() if now is None else now
+        lo, since, until = channel_history.window(hours, now)
+        wanted = [s["id"] for s in self._configured() if ids is None or s["id"] in set(ids)]
+        intervals = self.rs.intervals(lo, until, wanted) if wanted else {}
+        stored = self.rs.ses(lo, until)
+        cursors = self.rs.meta_prefix("live:")
+        t0 = float(self.rs.meta("backfill_until") or 0)          # no rollup yet: everything comes from the raw samples
+        channels: dict[str, tuple[list, list]] = {}
+        with self.store._reading() as db:
+            present = any(r[1] == "ses_flags" for r in db.execute("PRAGMA table_info(metrics)"))
+            columns = ",".join(c if c != "ses_flags" or present else "NULL" for c in ses.COLUMNS)
+            for sid in wanted:
+                tail = max(float(cursors.get(f"live:{sid}", t0)), lo, now - channel_history.TAIL_MAX_S)
+                rows = db.execute(f"SELECT {columns} FROM metrics WHERE stream_id=? AND ts>? AND ts<=? ORDER BY ts",
+                                  (sid, tail - channel_history.PREV_S, now)).fetchall()
+                known, severe = channel_history.sample_spans(rows, tail, until)
+                for s, e, state, *_ in intervals.get(sid, []):
+                    if state != "unknown" and s < tail:
+                        known.append((s, min(e, tail)))
+                        if state == "no_signal":
+                            severe.append((s, min(e, tail), 1))
+                severe += [(s, min(e, tail), flags) for s, e, flags in stored.get(sid, []) if s < tail]
+                channels[sid] = (known, severe)
+        return channel_history.document(channels, hours, since, until)
 
     def report(self, definition: dict[str, Any], now: float | None = None, period: dict[str, Any] | None = None
                ) -> dict[str, Any]:

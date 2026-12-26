@@ -43,7 +43,7 @@ class Contracts(unittest.TestCase):
         for name in ("telemetry.consumer.schema.json", "resync.request.schema.json"):
             self.assertIn("title", json.loads((HERE / "api" / "events" / name).read_text()))
         text = (HERE / "api" / "openapi.yaml").read_text()
-        for path in ("/api/streams/{id}/series", "/api/metrics", "/v1/metrics/stats", "/v1/admin/purge"):
+        for path in ("/api/streams/{id}/series", "/api/metrics", "/api/channels/history", "/v1/metrics/stats", "/v1/admin/purge"):
             self.assertIn(path, text)
         try:
             import yaml

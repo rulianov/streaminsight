@@ -10,13 +10,15 @@ import math
 from datetime import timedelta
 from typing import Any, Iterable
 
-from . import periods, ses
+from . import onepage, periods, ses
 from .render.model import fmt_datetime
 from .state import BUCKET_S, NO_SIGNAL, UNKNOWN, UP, merge_touching, no_signal_runs, split_runs
 
 SECTIONS = ("summary", "availability", "outages", "incidents", "daily", "alarms", "tr101290", "bitrate", "network",
             "transport", "scte35", "monitoring")
-DEFAULT_SECTIONS = list(SECTIONS)
+DEFAULT_SECTIONS = list(SECTIONS)          # of a definition without a list (and of the stored method-1 figures)
+SECTIONS = (onepage.SECTION, *SECTIONS)
+NEW_SECTIONS = list(SECTIONS)              # of a report defined from 2.5.0 on: the one page first
 INCIDENT_WINDOW_S = 60.0
 TR101290_CODES = {  # stored alarm code -> (priority, TR 101 290 reference)
     "TS_SYNC_LOSS": (1, "1.1"), "PAT_ERROR": (1, "1.3"), "CC_ERROR": (1, "1.4"), "PMT_ERROR": (1, "1.5"),
@@ -286,6 +288,8 @@ def compute(defn: dict[str, Any], period: dict[str, Any], zone: str, data: dict[
     sections = [s for s in (defn.get("sections") or DEFAULT_SECTIONS) if s in SECTIONS]
     if "summary" not in sections:
         sections.insert(0, "summary")
+    if onepage.SECTION in sections:          # the one page leads, whatever order the definition has
+        sections.sort(key=lambda s: s != onepage.SECTION)
     target = float(opts["sla_target_pct"])
     streams: dict[str, dict[str, Any]] = data.get("streams") or {}
     sets = {s["id"]: s for s in data.get("sets") or []}
@@ -453,6 +457,8 @@ def compute(defn: dict[str, Any], period: dict[str, Any], zone: str, data: dict[
         report["meta"]["data_notes"] += _notes2(report, data, start, unflagged, zone)
     for i in inputs:
         i.pop("counters", None)
+    if onepage.SECTION in sections:
+        report["onepage"] = onepage.build(report)
     return report
 
 
