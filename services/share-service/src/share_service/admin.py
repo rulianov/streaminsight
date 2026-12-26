@@ -16,7 +16,8 @@ class _Settings:
 
 
 def make_handler(cfg: Config, store: share.ShareStore, source: Any) -> type:
-    shown = {"port": cfg.public_port, "public_url": cfg.public_url}
+    shown = {"port": cfg.public_port, "public_url": cfg.public_url,
+             "admin_hosts": cfg.admin_hosts}
 
     class Handler(ApiHandler):
         server_version = "share-service"

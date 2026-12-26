@@ -45,6 +45,7 @@ class Application(unittest.TestCase):
                   "cache_dir": str(cls.dir / "cache"), "media_dirs": [], "streams": streams}
         (cls.dir / "config.json").write_text(json.dumps(config))
         env = {**os.environ, "STREAMSCOPE_SHARE_PORT": str(cls.shared), "STREAMSCOPE_SHARE_BIND": "127.0.0.1",
+               "STREAMSCOPE_SHARE_RATE_PER_MINUTE": "1000000",          # the scan below is hundreds of requests
                "PYTHONPATH": str(ROOT / "src"), "PYTHONUNBUFFERED": "1"}
         cls.log = open(cls.dir / "log", "w+")
         cls.process = subprocess.Popen([sys.executable, "-c", "from streamscope.app import main; main()", "--config",
@@ -130,6 +131,13 @@ class Application(unittest.TestCase):
             for method in ("GET", "POST", "DELETE"):
                 self.assertEqual(self.call(self.shared, route, method, token=token)[0], 404, f"{method} {route}")
 
+        # a deleted channel leaves the share, and a new one with its id does not come back
+        self.assertEqual(self.call(self.port, "/api/streams/alpha", "DELETE")[0], 200)
+        status, body = self.call(self.port, "/api/streams", "POST",
+                                 {"id": "alpha", "name": "Another", "url": f"udp://127.0.0.1:{free_port()}", "enabled": False})
+        self.assertIn(status, (200, 201), body)
+        listed = json.loads(self.call(self.port, "/api/shares")[1])["shares"][0]
+        self.assertEqual((listed["channels"], listed["reports"]), ([], []))
         self.assertEqual(self.call(self.port, f"/api/shares/{made['id']}", "DELETE")[0], 200)
         self.assertEqual(self.call(self.shared, "/api/share", token=token)[0], 404)
         self.log.seek(0)

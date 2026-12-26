@@ -218,7 +218,7 @@ def compose(crs: list[dict[str, Any]], feed: SourceFeed, now: float | None = Non
         status = cr.get("status") or {}
         base = crmap.public_config(spec)
         entry = feed.merged_entry(meta["name"])
-        row: dict[str, Any] = {"settings": ann.get(channel_settings.ANNOTATION), "name": meta["name"], "id": sid, "enabled": enabled, "engine": ann.get(A_ENGINE), "record": ann.get(A_RECORD),
+        row: dict[str, Any] = {"settings": ann.get(channel_settings.ANNOTATION), "name": meta["name"], "id": sid, "instance": meta.get("uid"), "enabled": enabled, "engine": ann.get(A_ENGINE), "record": ann.get(A_RECORD),
                                "phase": status.get("phase"), "reason": status.get("reason"), "shadow": ann.get("streaminsight.io/shadow"),
                                "conditions": status.get("conditions") or [], "pod_name": status.get("podName"), "node_name": status.get("nodeName"),
                                "container_restarts": int((status.get("restarts") or {}).get("count") or 0)}

@@ -47,6 +47,8 @@ spec:
             - { name: SHARE_DATA_DIR, value: /data/shares }
             - { name: SHARE_PUBLIC_URL, value: {{ .Values.page.publicUrl | quote }} }
             - { name: SHARE_RATE_PER_MINUTE, value: {{ .Values.page.ratePerMinute | quote }} }
+            - { name: SHARE_TRUSTED_PROXY, value: {{ .Values.page.trustedProxies | quote }} }
+            - { name: SHARE_ADMIN_HOSTS, value: {{ .Values.management.allowedHosts | quote }} }
             {{- if .Values.page.tlsSecretName }}
             - { name: SHARE_TLS_CERT, value: /tls/tls.crt }
             - { name: SHARE_TLS_KEY, value: /tls/tls.key }

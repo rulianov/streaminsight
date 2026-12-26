@@ -13,17 +13,26 @@ tolerations: []
 
 # The page. ClusterIP only: the chart attaches it to no Gateway and opens nothing outside the cluster. Who reaches it, and over
 # what address, is the owner's choice: put your own HTTPS ingress, load balancer or second Gateway in front of this Service.
+# Viewers must reach this Service only: firewall them from the application's Gateway and from <name>-admin, which have no
+# sign-in. A page that faces the internet needs a proxy with rate and connection limits of its own (page.trustedProxies).
 service:
   port: 80
 page:
   publicUrl: ""                 # the address viewers use, for example https://status.example.org ("" = links show the token only)
-  ratePerMinute: 600            # per client address; raise it behind a proxy (all viewers then share its address)
+  ratePerMinute: 600            # per client (IPv6: per /64); pictures have their own, larger allowance
+  # Proxies or load balancers in front of the page, as addresses or CIDRs ("192.0.2.0/24"): the client is then taken from their
+  # X-Forwarded-For. Without it all viewers behind a proxy count as one address. Name only proxies: whoever is listed can claim
+  # any client address. A page that faces the internet needs a proxy with rate and connection limits of its own.
+  trustedProxies: ""
   tlsSecretName: ""             # a kubernetes.io/tls Secret: the pod serves HTTPS itself. "" = plain HTTP, HTTPS in front.
 
 # /api/shares has no sign-in, like every other management API of the application: it must be reachable only where the
 # application itself is. It is on its own Service (<name>-admin), never on the page's port.
 management:
   port: 80
+  # Host names (comma separated, as in the browser's address) from which shares may be changed. "" = the page that changes them
+  # must have the address the request was sent to. Set it to also refuse DNS rebinding where no Gateway hostname does.
+  allowedHosts: ""
   route:
     enabled: false              # HTTPRoute for PathPrefix /api/shares on the application's Gateway (si-release.sh sets true)
     gatewayName: streaminsight

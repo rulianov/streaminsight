@@ -47,6 +47,19 @@ pictures when the share allows them and published one-page reports; nothing else
 `SI_SHARE_TLS_KEY` it serves HTTPS itself; otherwise put an HTTPS proxy in front when it leaves a trusted network. Shares are stored in
 `shares.json` beside the database (hashes of the tokens only). To switch off, remove `SI_SHARE_PORT` and reconfigure.
 
+**Firewall viewers from every other port of the host.** The application on its HTTP port (and FTP, if used) has no sign-in: a
+viewer who can reach it sees and changes everything. Open only the share port to them.
+
+**A page that faces the internet needs a reverse proxy with its own rate and connection limits.** The built-in limits (16 KiB and
+5 s for the request headers, requests and connections per client address) keep one careless or hostile client from using up the
+server; they are no protection against many clients. Name the proxy in `SI_SHARE_TRUSTED_PROXY`, else all viewers count as one
+address. The proxy must append the client to `X-Forwarded-For`.
+
+Changes to shares from a browser are refused when the page's address is not the one asked (`Origin` against `Host`). A proxy
+that rewrites `Host`, or protection against DNS rebinding, needs `SI_SHARE_ADMIN_HOSTS` (the names you type to open the
+application). Deleting a channel takes it out of every share. An expired share cannot be revived: make a new one. If
+`shares.json` cannot be read, no link works and the file is not overwritten.
+
 ## Black, frozen and silent checks (trial)
 
 Switched on per channel on the page; off by default. Each checked channel runs one low-priority FFmpeg (key frames only, about

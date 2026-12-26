@@ -19,7 +19,9 @@ def main(argv: list[str] | None = None) -> int:
     cfg = Config.from_env()
     store = share.ShareStore(cfg.data_dir / "shares.json")
     source = ClusterSource(cfg)
-    public = share.PublicServer((cfg.bind, cfg.public_port), store, source, cfg.rate_per_minute, cfg.tls_cert, cfg.tls_key)
+    public = share.PublicServer((cfg.bind, cfg.public_port), store, source, cfg.rate_per_minute, cfg.tls_cert, cfg.tls_key,
+                                trusted_proxy=cfg.trusted_proxy)
+    share.warn_insecure(cfg.public_url)
     admin = admin_server(cfg, store, source)
     stop = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())

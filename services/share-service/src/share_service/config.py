@@ -24,6 +24,8 @@ class Config:
     pictures_url: str       # probe-gateway
     reports_url: str        # report-service
     timeout_s: float
+    trusted_proxy: str      # addresses / networks whose X-Forwarded-For names the client
+    admin_hosts: str        # host names from which a browser may change shares ("" = the address that was asked)
 
     @classmethod
     def from_env(cls, env: Any = None) -> "Config":
@@ -36,7 +38,13 @@ class Config:
                   rate_per_minute=int(e.get("SHARE_RATE_PER_MINUTE") or share.RATE_PER_MINUTE),
                   status_url=url("SHARE_STATUS_URL"), history_url=url("SHARE_HISTORY_URL"),
                   pictures_url=url("SHARE_PICTURES_URL"), reports_url=url("SHARE_REPORTS_URL"),
-                  timeout_s=float(e.get("SHARE_UPSTREAM_TIMEOUT_S") or 15))
+                  timeout_s=float(e.get("SHARE_UPSTREAM_TIMEOUT_S") or 15),
+                  trusted_proxy=str(e.get("SHARE_TRUSTED_PROXY") or "").strip(),
+                  admin_hosts=str(e.get("SHARE_ADMIN_HOSTS") or "").strip())
+        try:
+            share.networks(cfg.trusted_proxy)
+        except ValueError:
+            raise SystemExit("SHARE_TRUSTED_PROXY is a list of addresses or networks") from None
         if cfg.public_port == cfg.admin_port:
             raise SystemExit("SHARE_PUBLIC_PORT and SHARE_ADMIN_PORT must differ")
         if bool(cfg.tls_cert) != bool(cfg.tls_key):

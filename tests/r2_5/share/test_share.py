@@ -5,12 +5,14 @@ import http.client
 import json
 import os
 import shutil
+import socket
 import stat
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from streamscope import share
 
@@ -167,10 +169,41 @@ class Management(Base):
                 share.config({}, env)
 
 
+def exchange(port: int, data: bytes) -> bytes:
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        answer = b""
+        try:
+            sock.sendall(data)
+            while chunk := sock.recv(65536):
+                answer += chunk
+        except ConnectionError:
+            pass
+        return answer
+
+
+def trickle(port: int, data: bytes) -> float:
+    """Send a byte every 0.2 s; the seconds until the server ends the connection."""
+    start = time.monotonic()
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+        sock.settimeout(0.2)
+        for byte in data:
+            try:
+                sock.send(bytes([byte]))
+                if not sock.recv(10):
+                    break
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+    return time.monotonic() - start
+
+
 class Public(Base):
+    proxy = ""
+
     def setUp(self) -> None:
         super().setUp()
-        self.server = share.PublicServer(("127.0.0.1", 0), self.store, self.source, static=PAGE)
+        self.server = share.PublicServer(("127.0.0.1", 0), self.store, self.source, static=PAGE, trusted_proxy=self.proxy)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -265,7 +298,8 @@ class Public(Base):
     def test_rate_limit(self):
         self.server.limit = share.RateLimit(60, burst=3)
         self.assertEqual([self.get("/share.css")[0] for _ in range(5)], [200, 200, 200, 429, 429])
-        limit = share.RateLimit(60, burst=20, size=2)
+        self.server.limit = share.RateLimit(60, burst=20, size=2)
+        limit = self.server.limit
         self.assertTrue(limit.allow("a", share.BAD_TOKEN_COST, now=0.0))
         self.assertTrue(limit.allow("a", share.BAD_TOKEN_COST, now=0.0))
         self.assertFalse(limit.allow("a", now=0.0))
@@ -275,8 +309,147 @@ class Public(Base):
         self.assertEqual(len(limit.buckets), 2)
 
 
+class Limits(Public):
+    """The findings of the security review of 2.5.0. (The tests of `Public` run again here; they are quick.)"""
+
+    def port(self) -> int:
+        return self.server.server_address[1]
+
+    def status(self, data: bytes) -> bytes:
+        return exchange(self.port(), data)[9:12]
+
+    def test_request_line_and_headers_have_one_budget(self):
+        made = self.create()
+        start = b"GET /share.css HTTP/1.1\r\n"
+        self.assertEqual(self.status(start + b"X: " + b"a" * 15000 + b"\r\n\r\n"), b"200")
+        for data in (start + b"X: " + b"a" * 65000 + b"\r\n\r\n",
+                     start + b"".join(b"X-%d: %s\r\n" % (i, b"a" * 1000) for i in range(20)) + b"\r\n",
+                     b"GET /" + b"a" * 30000 + b" HTTP/1.1\r\n\r\n"):
+            self.assertEqual(self.status(data), b"431", len(data))
+        self.assertEqual(self.get("/api/share", made["token"])[0], 200)
+
+    def test_unfinished_headers_are_cut_after_the_header_deadline(self):
+        with mock.patch.object(share, "HEADER_DEADLINE_S", 1.0):
+            self.assertLess(trickle(self.port(), b"GET / HTTP/1.1\r\nX: " + b"a" * 100), 3.0)
+
+    def test_every_method_and_bad_lines_are_counted(self):
+        for line in (b"POST /api/share HTTP/1.1", b"FOO / HTTP/1.1", b"nonsense", b"GET / HTTP/9.9"):
+            self.server.limit = share.RateLimit(60, burst=2)
+            answers = [self.status(line + b"\r\n\r\n") for _ in range(3)]
+            self.assertEqual(answers, [b"404", b"404", b"429"], line)
+
+    def test_parse_errors_are_404_and_not_logged(self):
+        with self.assertNoLogs("streamscope.share", "WARNING"):
+            for line in (b"GET http://[/x HTTP/1.1", b"GET //[ HTTP/1.1", b"GET /api/share", b"x"):
+                self.assertEqual(self.status(line + b"\r\n\r\n"), b"404", line)
+
+    def test_pictures_have_their_own_allowance(self):
+        made = self.create(pictures=True)
+        key = json.loads(self.get("/api/share", made["token"])[1])["channels"][0]["key"]
+        self.server.limit = share.RateLimit(60, burst=1)
+        self.assertEqual([self.get("/share.css")[0] for _ in range(2)], [200, 429])
+        self.assertEqual(self.get(f"/api/share/channels/{key}/picture", made["token"])[0], 200)
+
+    def test_x_forwarded_for_of_a_stranger_is_ignored(self):
+        self.server.limit = share.RateLimit(60, burst=1)
+        answers = [self.status(b"GET / HTTP/1.1\r\nX-Forwarded-For: 198.51.100.%d\r\n\r\n" % i) for i in range(2)]
+        self.assertEqual(answers, [b"200", b"429"])
+
+    def test_connections_per_address_are_capped(self):
+        with mock.patch.object(share, "MAX_PER_ADDRESS", 2):
+            self.assertEqual([self.server.verify_request(None, ("203.0.113.5", 1)) for _ in range(3)], [True, True, False])
+            self.assertEqual([self.server.verify_request(None, (f"2001:db8::{i}", 1)) for i in range(3)], [True, True, False])
+            self.assertTrue(self.server.verify_request(None, ("2001:db8:0:1::1", 1)))
+        self.server.slots.clear()
+        self.assertEqual(share.bucket_of("::ffff:192.0.2.1"), "192.0.2.1")
+
+    def test_a_replaced_channel_is_not_on_an_old_link(self):
+        self.source.items[0]["instance"] = "first"
+        made = self.create(pictures=True)
+        self.admin("POST", f"/api/shares/{made['id']}/reports", {"run_id": RUN_OK})
+        self.assertEqual(len(json.loads(self.get("/api/share", made["token"])[1])["reports"]), 1)
+        self.source.items[0]["instance"] = "second"
+        self.server.viewer.status.items.clear()
+        doc = json.loads(self.get("/api/share", made["token"])[1])
+        self.assertEqual((doc["channels"], doc["reports"]), ([], []))
+        self.assertEqual(self.get(f"/api/share/reports/{RUN_OK}", made["token"])[0], 404)
+        self.assertEqual(json.loads(self.get("/api/share/history", made["token"])[1])["channels"], {})
+        self.assertEqual(self.admin("GET", "/api/shares")[1]["shares"][0]["channels"], [])
+
+
+class Proxied(Base):
+    def test_the_proxy_names_the_client(self):
+        server = share.PublicServer(("127.0.0.1", 0), self.store, self.source, static=PAGE, trusted_proxy="127.0.0.0/8")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        server.limit = share.RateLimit(60, burst=1)
+
+        def status(forwarded: str) -> bytes:
+            return exchange(server.server_address[1], f"GET / HTTP/1.1\r\nX-Forwarded-For: {forwarded}\r\n\r\n".encode())[9:12]
+
+        self.assertEqual([status("198.51.100.1"), status("198.51.100.2"), status("203.0.113.9, 198.51.100.1")],
+                         [b"200", b"200", b"429"])
+        with mock.patch.object(share, "MAX_PER_ADDRESS", 1):
+            self.assertTrue(all(server.verify_request(None, ("127.0.0.1", 1)) for _ in range(3)))
+        server.slots.clear()
+        self.assertEqual(server.client_of("127.0.0.1", ["junk"]), "127.0.0.1")
+        with self.assertRaises(ValueError):
+            share.config({}, {"STREAMSCOPE_SHARE_TRUSTED_PROXY": "my-proxy"})
+
+
+class Review(Base):
+    def test_deleted_channels_leave_every_share(self):
+        made = self.create(channels=["alpha-id", "beta-id"])
+        self.admin("POST", f"/api/shares/{made['id']}/reports", {"run_id": RUN_MIXED})
+        self.store.forget_removed({"alpha-id"})
+        again = share.ShareStore(self.dir / "shares.json").get(made["id"])
+        self.assertEqual((again["channels"], again["reports"]), (["alpha-id"], []))
+
+    def test_an_expired_share_is_not_revived(self):
+        made = self.create()
+        self.store.change(made["id"], lambda s: {**s, "expires": time.time() - 1})
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.admin("PUT", f"/api/shares/{made['id']}", {"days": 5})
+        self.assertEqual(self.admin("PUT", f"/api/shares/{made['id']}", {"name": "Old"})[0], 200)
+
+    def test_a_broken_file_is_not_overwritten(self):
+        (self.dir / "shares.json").write_text("{broken")
+        with self.assertLogs("streamscope.share", "WARNING"):
+            self.store = share.ShareStore(self.dir / "shares.json")
+        with self.assertRaises(OSError):
+            self.create()
+        self.assertEqual((self.dir / "shares.json").read_text(), "{broken")
+
+    def test_origin_of_a_change(self):
+        for origin, host, listed, ok in (
+                (None, "tv.example.org", "", True), ("https://tv.example.org", "tv.example.org:443", "", True),
+                ("http://192.0.2.1:8098", "192.0.2.1:8098", "", True), ("http://evil.example", "tv.example.org", "", False),
+                ("null", "tv.example.org", "", False), ("https://tv.example.org", "upstream:8098", "tv.example.org", True),
+                ("http://evil.example", "evil.example", "tv.example.org", False)):
+            self.assertEqual(share.origin_allowed(origin, host, listed), ok, (origin, host, listed))
+        handler = Admin({"name": "x", "channels": ["alpha-id"]})
+        handler.headers["Origin"], handler.headers["Host"] = "http://evil.example", "tv.example.org"
+        for method, path in (("POST", "/api/shares"), ("PUT", "/api/shares/x"), ("DELETE", "/api/shares/x")):
+            share.serve(handler, self.store, self.source, self.cfg, method, path)
+            self.assertEqual(handler.answer[0], 403)
+        self.assertEqual(self.store.all(), [])
+
+
 @unittest.skipUnless(shutil.which("openssl"), "openssl makes the test certificate")
 class Https(Base):
+    def test_a_trickled_handshake_is_cut_at_the_header_deadline(self):
+        import subprocess
+        cert, key = str(self.dir / "c.pem"), str(self.dir / "k.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
+                        "-keyout", key, "-out", cert], check=True, capture_output=True)
+        with mock.patch.object(share, "HEADER_DEADLINE_S", 1.0):
+            server = share.PublicServer(("127.0.0.1", 0), self.store, self.source, tls_cert=cert, tls_key=key, static=PAGE)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            self.assertLess(trickle(server.server_address[1], b"\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03" + b"\0" * 40), 3.0)
+
     def test_tls(self):
         import ssl
         import subprocess
