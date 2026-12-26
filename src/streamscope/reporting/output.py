@@ -11,11 +11,12 @@ import html as _html
 import math
 from typing import Any
 
+from . import onepage
 from . import render as r
 from .render.model import fmt_datetime, fmt_duration
 
 SECTION_TITLES = {
-    "summary": "Summary", "availability": "Availability per input", "outages": "Outages", "incidents": "Incidents",
+    "onepage": "One-page summary", "summary": "Summary", "availability": "Availability per input", "outages": "Outages", "incidents": "Incidents",
     "daily": "Daily availability", "alarms": "Alarm events", "tr101290": "TR 101 290", "bitrate": "Bitrate",
     "network": "Network and errors", "transport": "SRT / RIST transport", "scte35": "SCTE-35", "monitoring": "Monitoring",
 }
@@ -86,6 +87,8 @@ def tables(report: dict[str, Any]) -> list[tuple[str, r.Table]]:
         ("Generated", fmt_datetime(meta["generated"], meta["period"]["zone"])),
         ("Instance", meta["instance"] or "–"), ("Version", meta["version"] or "–"),
     ], title="Summary", key_label="Figure")))
+    if "onepage" in sections:
+        out += [("onepage", t) for t in _onepage_tables(report["onepage"], meta)]
     if "availability" in sections:
         cols = [r.Column("name", "Input"), r.Column("protocol", "Type"),
                 r.Column("availability_pct", "Availability", "pct", 3), r.Column("sla", "SLA"),
@@ -205,6 +208,41 @@ def tables(report: dict[str, Any]) -> list[tuple[str, r.Table]]:
     return out
 
 
+# ------------------------------------------------------------------------------------------------ the one page (2.5.0)
+def _onepage_tables(page: dict[str, Any], meta: dict[str, Any]) -> list[r.Table]:
+    """The headline and the channel table of `onepage.build`. Eight columns: no split in the PDF."""
+    target = page["target_pct"]
+    cols = [r.Column("name", "Channel"), r.Column("availability_pct", "Availability", "pct", 3),
+            r.Column("target", f"Target {target:g} %"), r.Column("interruptions", "Interruptions", "int"),
+            r.Column("down_s", "Down time", "duration"), r.Column("longest_s", "Longest", "duration"),
+            r.Column("longest_start", "Longest began", "datetime"), r.Column("longest_cause", "Cause")]
+    rows = [{**row, "availability_pct": r.Cell(row["availability_pct"], _status_avail(row["availability_pct"], target)),
+             "target": r.Cell("met" if row["target_met"] else ("missed" if row["target_met"] is False else "no data"),
+                              "ok" if row["target_met"] else ("bad" if row["target_met"] is False else "unknown"))}
+            for row in page["rows"]]
+    more = [f"{page['more']} more channels with the same or better availability are in the technical report."] \
+        if page["more"] else []
+    return [r.Table("One page", [r.Column("headline", "In short")], [[page["headline"]]], title="In short"),
+            r.Table("One page channels", cols, rows, title="Channels, worst first", note=" ".join(more + page["notes"]))]
+
+
+def _onepage_body(page: dict[str, Any], meta: dict[str, Any]) -> list[Any]:
+    tz = meta["period"]["zone"]
+    return [r.paragraph(page["headline"]), r.table(_onepage_tables(page, meta)[1], tz)]
+
+
+def one_page_document(report: dict[str, Any]) -> str:
+    """The one page alone, as a full HTML document: for readers who get no technical report (the read-only page). Works
+    on any report document; it names no instance, address or internal note."""
+    meta = report["meta"]
+    page = report.get("onepage") or onepage.build(report)
+    title = r.title_block(meta["name"], "One-page summary", [("Period", _period_text(meta)),
+                                                              ("Time zone", _zone_text(meta))])
+    return r.document(f"{meta['name']}: {meta['period']['label']}", title, *_onepage_body(page, meta),
+                      paper=r.paper_for_zone(meta["period"]["zone"]), orientation="landscape",
+                      header_right=f"{meta['period']['label']}, {meta['period']['zone']}", footer_left="StreamInsight")
+
+
 # ------------------------------------------------------------------------------------------------ HTML document
 def _tiles(report: dict[str, Any]) -> list[dict[str, Any]]:
     s = report["summary"]
@@ -303,11 +341,15 @@ def document(report: dict[str, Any]) -> str:
             ("Period", _period_text(meta)), ("Time zone", _zone_text(meta)), ("Length", f"{meta['period']['hours']:g} h"),
             ("Generated", fmt_datetime(meta["generated"], tz)), ("Instance", meta["instance"] or "–"),
             ("Availability calculation", METHOD_NAMES[_method(meta)])]),
-        r.kpi_tiles(_tiles(report)),
-        r.notes(meta["data_notes"]),
     ]
+    if "onepage" in meta["sections"]:       # the one page first; everything else is its appendix, from a new page on
+        body.append(r.section(SECTION_TITLES["onepage"], *_onepage_body(report["onepage"], meta), id="rp-onepage"))
+        body.append(r.section("Technical report (appendix)", r.kpi_tiles(_tiles(report)), r.notes(meta["data_notes"]),
+                              page_break=True))
+    else:
+        body += [r.kpi_tiles(_tiles(report)), r.notes(meta["data_notes"])]
     for sid in meta["sections"]:
-        if sid == "summary":
+        if sid in ("summary", "onepage"):
             continue
         parts: list[Any] = list(figs.get(sid, []))
         parts += [r.table(part, tz, max_rows=HTML_MAX_ROWS) for t in grouped.get(sid, []) for part in _fit_page(t)]
@@ -389,6 +431,8 @@ def email(report: dict[str, Any], link: str = "", files: list[str] | None = None
                   (". Download: " + link if link else ". Open the report in StreamInsight to download it.")]
     elif link:
         lines += ["", f"Open in StreamInsight: {link}"]
+    if "onepage" in meta["sections"]:
+        lines[3:3] = [report["onepage"]["headline"], ""]
     text = "\n".join(lines) + "\n"
 
     td = f"padding:4px 8px;border-bottom:1px solid {_E['line']};font-size:13px;"
@@ -415,6 +459,8 @@ def email(report: dict[str, Any], link: str = "", files: list[str] | None = None
                f"{s['outages']} outage(s), down {e(fmt_duration(s['down_s']))} &middot; {s['incidents']} incident(s) "
                f"&middot; coverage {e(pct(s['coverage_pct']))}</p>")
     kpi += f"<p style=\"font-size:12px;color:{_E['muted']}\">Availability calculation: {METHOD_NAMES[_method(meta)]}</p>"
+    if "onepage" in meta["sections"]:
+        kpi = f"<p style=\"font-size:15px;margin:12px 0\">{e(report['onepage']['headline'])}</p>" + kpi
     notes = "".join(f"<li>{e(n)}</li>" for n in meta["data_notes"])
     more = f"<p style=\"color:{_E['muted']}\">{len(inputs) - 50} more inputs in the attached report.</p>" if len(inputs) > 50 else ""
     att = f"<p style=\"color:{_E['muted']};font-size:12px\">Attached: {e(', '.join(files))}</p>" if files else ""

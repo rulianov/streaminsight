@@ -24,7 +24,7 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
-from streamscope.reporting import ses
+from streamscope.reporting import channel_history, ses
 
 from . import report_state as st
 from .log import log
@@ -478,6 +478,50 @@ def report_data(store: Any, sources: list[str] | None, start: float, end: float,
     if "intervals" in parts:
         out["ses"] = {sid: ses.fill(pieces.get(sid, []), ivs, processed.get(sid, ()), start, end) for sid, ivs in intervals.items()}
     return out
+
+
+def channel_history_data(store: Any, hours: int, ids: list[str] | None = None, now: float | None = None) -> dict[str, Any]:
+    """`ReportService.channel_history` of the single application on PostgreSQL. Five queries however many sources there are:
+    stored intervals and severe pieces, and the raw samples since each source's live cursor. Writes nothing."""
+    now = time.time() if now is None else now
+    lo, since, until = channel_history.window(hours, now)
+    with store._conn() as conn:
+        known_sources = _sources(conn)
+        if ids is not None:
+            known_sources = {s: k for s, k in known_sources.items() if s in set(ids)}
+        meta = _meta(conn)
+        t0 = meta.get("backfill_until", 0.0)          # no rollup yet: everything comes from the raw samples
+        by_key = {key: sid for sid, key in known_sources.items()}
+        keys = list(by_key)
+        tails = [max(float(int(meta.get(f"live:{by_key[k]}", t0))), lo, now - channel_history.TAIL_MAX_S) for k in keys]
+        tail_of = {by_key[k]: t for k, t in zip(keys, tails)}
+        channels: dict[str, tuple[list, list]] = {sid: ([], []) for sid in known_sources}
+        rows: dict[int, list[tuple]] = {}
+        if keys:
+            for r in conn.execute(
+                    f"SELECT s.source_key, {SES_COLUMNS} FROM unnest(%s::int[], %s::float8[]) AS w(source_key, tail) "
+                    "JOIN samples_1s s ON s.source_key = w.source_key AND s.ts > w.tail - %s "
+                    "WHERE s.ts > %s AND s.ts <= %s ORDER BY s.source_key, s.ts",
+                    (keys, tails, channel_history.PREV_S, min(tails) - channel_history.PREV_S, now)).fetchall():
+                rows.setdefault(r[0], []).append(tuple(r[1:]))
+            for key, samples in rows.items():
+                sid = by_key[key]
+                channels[sid] = channel_history.sample_spans(samples, tail_of[sid], until)
+            for k, s, e, state in conn.execute(
+                    'SELECT source_key, start, "end", state FROM report_intervals WHERE source_key = ANY(%s) AND "end" > %s '
+                    "AND start < %s AND state <> %s", (keys, lo, until, st.UNKNOWN)).fetchall():
+                sid = by_key[k]
+                if s < tail_of[sid]:
+                    channels[sid][0].append((s, min(e, tail_of[sid])))
+                    if state == st.NO_SIGNAL:
+                        channels[sid][1].append((s, min(e, tail_of[sid]), 1))
+            for k, s, e, flags in conn.execute(
+                    'SELECT source_key, start, "end", flags FROM report_ses WHERE source_key = ANY(%s) AND "end" > %s '
+                    "AND start < %s AND flags <> 0", (keys, lo, until)).fetchall():
+                sid = by_key[k]
+                if s < tail_of[sid]:
+                    channels[sid][1].append((s, min(e, tail_of[sid]), flags))
+    return channel_history.document(channels, hours, since, until)
 
 
 def parse_sources(raw: str | None) -> list[str] | None:

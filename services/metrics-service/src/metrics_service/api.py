@@ -20,6 +20,7 @@ from typing import Any
 import psycopg
 import psycopg_pool
 from streamscope.app import ApiHandler, history_window
+from streamscope.reporting import channel_history
 
 from . import reports
 from . import schema as S
@@ -262,6 +263,9 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif path.startswith("/api/streams/") and path.endswith("/bitrates"):
                 since, until = history_window(query, 600)
                 self._json(self.manager.bitrate_history(path.split("/")[3], int(until - since), since, until))
+            elif path == channel_history.PATH:             # 2.5.0: the single application's route module, on PostgreSQL
+                hours, ids = channel_history.parse(query)
+                self._json(reports.channel_history_data(ctx.store, hours, ids))
             # ---- additive /v1
             elif path.startswith("/v1/metrics/sources/") and path.endswith("/series"):
                 self._v1_series(path.split("/")[4], query)
