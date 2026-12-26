@@ -49,7 +49,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(data["srt"]["rtt_ms"], 0.2)
         self.assertEqual(data["publisher_drops"], 0)
         self.assertEqual(set(data["row"]), {"ts", "bitrate_bps", "packets", "cc_errors", "tei_errors", "sync_errors", "rtp_loss",
-                                            "pcr_interval_max_ms", *NETWORK_COLUMNS})
+                                            "pcr_interval_max_ms", "ses_flags", *NETWORK_COLUMNS})
         self.assertEqual(data["row"]["iat_jitter_ms"], 0.25)           # taken from sample["network"]
         self.assertIsNone(data["row"]["mlr_pps"])                      # absent everywhere -> null, like the SQLite column
         self.assertLess(len(msg["payload"]), 2000)                     # the row projection, not the 3-7 KB sample
@@ -258,13 +258,15 @@ class RowProjectionTests(unittest.TestCase):
         rng = random.Random(7)
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "t.db")
-            columns = ["ts", "bitrate_bps", "packets", "cc_errors", "tei_errors", "sync_errors", "rtp_loss", "pcr_interval_max_ms", *NETWORK_COLUMNS]
+            columns = ["ts", "bitrate_bps", "packets", "cc_errors", "tei_errors", "sync_errors", "rtp_loss", "pcr_interval_max_ms", "ses_flags", *NETWORK_COLUMNS]
             for i in range(200):
                 s = sample(i, bitrate_bps=rng.random() * 5e7, packets=rng.randrange(10**7), pcr_interval_max_ms=rng.random() * 40)
                 s["network"] = {c: rng.random() for c in NETWORK_COLUMNS if rng.random() < 0.7}
                 for c in NETWORK_COLUMNS:
                     if rng.random() < 0.3:
                         s[c] = rng.random()
+                if rng.random() < 0.5:
+                    s["ses_flags"] = rng.randrange(1024)           # else not measured: null in both
                 if rng.random() < 0.2:
                     s.pop("sampled_at")
                 store.metric("la", s)

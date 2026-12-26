@@ -29,9 +29,10 @@ from .tsdetect import NOT_TS_MESSAGE as NON_TS_ANALYZE_MESSAGE, is_mpegts
 from .health import HealthSampler, StorageScanner, storage_spec
 from .notify import Notifier
 from .psi import SPLICE_COMMANDS
-from . import capturegroup, history
+from . import capturegroup, channel_status, history
 from .receiver import ProcessWorker
 from .riststats import RIST_DEFAULT_BUFFER_MS, RistStats, parse_line as parse_rist_line
+from .service_state import NO_SIGNAL, ServiceTracker, second_flags, track_counts
 from .srtstats import SrtStats
 from .store import Store
 from .worker import run_job
@@ -591,6 +592,9 @@ class StreamWorker(threading.Thread):
         self.pid_missing: dict[int, float] = {}
         self.pid_unreferenced: list[int] = []
         self.scte35_index = 0
+        # 2.2.0: one classification per second and the Down state machine; (PAT, PMT) sections counted at the last one
+        self.service = ServiceTracker()
+        self.psi_seen = (0, 0)
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -695,8 +699,7 @@ class StreamWorker(threading.Thread):
             # The gap is reported by INPUT_RECONNECT; do not count it again as CC or PCR errors.
             if self.aligner:
                 self.aligner.reset()
-            self.analyzer.last_cc.clear()
-            self.analyzer.last_pcr.clear()
+            self.analyzer.reconnected()
             deadline = time.monotonic() + delay
             while not self.stop_event.wait(min(1.0, max(0.0, deadline - time.monotonic()))):
                 if time.monotonic() >= deadline:
@@ -712,8 +715,47 @@ class StreamWorker(threading.Thread):
         sample.update(sampled_at=time.time(), bitrate_bps=0.0, pid_bitrate={}, loss_ts_packets=0,
                       mlr_pps=0.0, socket_drops=0, socket_drops_total=self.socket_drops,
                       sample_interval_s=1.0, network={}, srt=None)
+        video, audio = self._listed_pids()
+        sample["ses_flags"] = self._track(sample["sampled_at"], second_flags(packets=0, video=video, audio=audio),
+                                          video, audio, set())
         self._history(sample)
         self.store.metric(self.config.id, sample)
+
+    def _listed_pids(self) -> tuple[set[int], set[int]]:
+        """Video and audio PIDs of the last known PMT of every program the last PAT listed."""
+        video: set[int] = set()
+        audio: set[int] = set()
+        for number in self.analyzer.pmt_pids.values():
+            for stream in (self.analyzer.pmts.get(number) or {}).get("streams", []):
+                if stream.get("kind") == "video":
+                    video.add(stream["pid"])
+                elif stream.get("kind") == "audio":
+                    audio.add(stream["pid"])
+        return video, audio
+
+    def _track(self, ts: float, flags: int, video: set[int], audio: set[int], active: set[int]) -> int:
+        with self.lock:
+            self.service.update(ts, flags, track_counts(video, audio, active))
+        return flags
+
+    def _classify(self, previous: dict[str, Any], current: dict[str, Any], sample: dict[str, Any]) -> int:
+        """`ses_flags` of the second between two analyzer snapshots (deltas, never totals)."""
+        seen = (self.analyzer.pat_sections, self.analyzer.pmt_sections)
+        pat, pmt = seen[0] > self.psi_seen[0], seen[1] > self.psi_seen[1]
+        self.psi_seen = seen
+        video, audio = self._listed_pids()
+        before = previous["pid_packets"]
+        active = {pid for pid, count in current["pid_packets"].items() if count > before.get(pid, 0)}
+        flags = second_flags(
+            packets=current["packets"] - previous["packets"],
+            sync_errors=current["sync_errors"] - previous["sync_errors"],
+            lost=sample["loss_ts_packets"],
+            tei=current["tei_errors"] - previous["tei_errors"],
+            cc=current["cc_errors"] - previous["cc_errors"],
+            pat=pat, pmt=pmt, video=video, audio=audio, active=active,
+            socket_drops=sample["socket_drops"],
+        )
+        return self._track(sample["sampled_at"], flags, video, audio, active)
 
     def _srt_session(self) -> str:
         tool = shutil.which("srt-live-transmit") if SRT_TOOL != "ffmpeg" else None
@@ -975,6 +1017,7 @@ class StreamWorker(threading.Thread):
         last_tick = time.monotonic()
         previous = self.analyzer.snapshot()
         previous_rate_timestamp = self.last_data_timestamp
+        self.psi_seen = (self.analyzer.pat_sections, self.analyzer.pmt_sections)
         while not self.stop_event.is_set():
             if ended and (reason := ended()):
                 return reason
@@ -1092,6 +1135,7 @@ class StreamWorker(threading.Thread):
                     # PCR_AC assumes constant rate; a TS without null stuffing is VBR.
                     sample["network"].pop("pcr_ac_ns")
                     sample["network"]["pcr_ac_note"] = "n/a: VBR TS (no null packets)"
+                sample["ses_flags"] = self._classify(previous, current, sample)
                 self.last_sample = sample
                 if self.receiver_lag_ms > 500:
                     self._alarm(
@@ -2074,7 +2118,10 @@ class StreamWorker(threading.Thread):
         return state
 
     def state(self) -> dict[str, Any]:
+        with self.lock:
+            service = self.service.snapshot()
         return {
+            "service": service,
             "receive_loop_age_s": (
                 round(time.monotonic() - self.receive_progress_at, 3)
                 if self.status == "running"
@@ -2252,6 +2299,7 @@ class MonitorManager:
                 "sampled_at": now, "bitrate_bps": 0.0, "packets": int(last.get("packets") or 0),
                 **{key: int(last.get(key) or 0) for key in ("cc_errors", "tei_errors", "sync_errors", "rtp_loss")},
                 "pcr_interval_max_ms": 0.0, "loss_ts_packets": 0, "mlr_pps": 0.0, "socket_drops": 0, "sample_interval_s": 1.0,
+                "ses_flags": NO_SIGNAL,
             })
             written += 1
         for stream_id in list(self._idle_since):
@@ -2317,6 +2365,7 @@ class MonitorManager:
             if window is not None:
                 item["cc_errors_15m"] = window["cc_errors"]
                 item["sync_errors_15m"] = window["sync_errors"]
+            item["channel"] = channel_status.derive(item, now)  # 2.2.0: before `lite` leaves anything out
             if lite:
                 metrics = item.get("metrics")
                 if isinstance(metrics, dict):

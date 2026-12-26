@@ -113,6 +113,19 @@ class SampleTail(unittest.TestCase):
         self.assertEqual(check_schema(a_first, {"type": "object", "required": ["schema", "v", "id", "ts", "source_id", "producer", "data"]}), [])
         self.assertEqual(stores["metrics"].load()[0].cursors, {"A": 1002.0, "B": 1001.0})
 
+    def test_the_flags_column_of_2_2_0_is_ignored(self):
+        legacy = LegacyDb()
+        legacy.db.execute("ALTER TABLE metrics ADD COLUMN ses_flags INTEGER")     # what the 2.2.0 Store adds
+        bridge, pub, _, clock, _ = make(legacy, Clock(1000.0))
+        bridge.run_pass()
+        legacy.metric("A", ts=1001.0)
+        legacy.db.execute("UPDATE metrics SET ses_flags=64")
+        legacy.db.commit()
+        clock.t = 1002.0
+        self.assertEqual(bridge.run_pass(), 1)
+        row = bodies(pub, "si.v1.telemetry.sample.A")[0]["data"]["row"]
+        self.assertEqual(list(row), [c for c in METRICS_COLUMNS if c != "stream_id"])
+
     def test_float_round_trip_is_exact(self):
         legacy = LegacyDb()
         bridge, pub, _, clock, _ = make(legacy, Clock(1000.0))

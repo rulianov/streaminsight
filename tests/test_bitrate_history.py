@@ -70,10 +70,12 @@ class BitrateHistoryTests(unittest.TestCase):
             socket_drops=0, config=SimpleNamespace(id="hallmark"),
             store=SimpleNamespace(metric=lambda sid, s: recorded.append((sid, s))),
             _history=history.append,
+            _listed_pids=lambda: (set(), set()), _track=lambda ts, flags, *pids: flags,
         )
         StreamWorker._idle_sample(worker)
         sid, sample = recorded[0]
         self.assertEqual((sid, sample["bitrate_bps"], sample["pid_bitrate"], sample["srt"]), ("hallmark", 0.0, {}, None))
+        self.assertEqual(sample["ses_flags"], 1)           # 2.2.0: no signal
         self.assertIsNone(sample["df_ms"])
         self.assertEqual(history[0]["bitrate_bps"], 0.0)
         with tempfile.TemporaryDirectory() as d:

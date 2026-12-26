@@ -35,7 +35,7 @@ DUPLICATE_RETRY_S = 30.0
 TRUNCATE_METRICS = ("pid_packets", "pes_timing")
 DETAIL_MAX_BYTES = 900 * 1024      # below the NATS default max_payload (1 MiB)
 ESSENTIAL_STATE = ("id", "name", "url", "status", "error", "pod", "pod_uid", "node", "boot", "cr_name", "shadow", "active", "published_at", "engine_hint",
-                   "receiver_restarts", "receiver_pid", "snapshot_age_s", "passphrase_set", "publisher_drops", "probe_meta_failures", "analysis_failures", "cgroup", "detail")
+                   "receiver_restarts", "receiver_pid", "snapshot_age_s", "service", "passphrase_set", "publisher_drops", "probe_meta_failures", "analysis_failures", "cgroup", "detail")
 ACTIVE_FILE_POLL_S = 10.0
 
 

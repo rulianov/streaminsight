@@ -55,7 +55,7 @@ class ConstantRate(unittest.TestCase):
         cls.pids = {row["pid"]: row for row in cls.result["pids"]}
 
     def test_version_and_ts_range(self):
-        self.assertEqual(self.result["analyzer_version"], 7)
+        self.assertEqual(self.result["analyzer_version"], 8)
         self.assertIsNotNone(self.result["ts_bitrate_min_bps"])
         self.assertLessEqual(self.result["ts_bitrate_min_bps"], round(self.result["ts_bitrate_bps"]))
         self.assertGreaterEqual(self.result["ts_bitrate_max_bps"], round(self.result["ts_bitrate_bps"]))
@@ -172,7 +172,7 @@ class Discontinuity(unittest.TestCase):
 class EdgeCases(unittest.TestCase):
     def test_capture_shorter_than_one_second(self):
         result = analyze(build(0.5, steady))
-        self.assertEqual(result["analyzer_version"], 7)
+        self.assertEqual(result["analyzer_version"], 8)
         self.assertIsNone(result["ts_bitrate_min_bps"])
         self.assertIsNone(result["ts_bitrate_max_bps"])
         b = result["graphs"]["bitrate"]
