@@ -406,7 +406,7 @@ ${ROLES.map((r) => `<label>${esc(ROLE_NAMES[r])}<input name="${r}" maxlength="20
   }
 
   root.siCare = {
-    ROLES, ROLE_NAMES, state, request, problem, init, refresh,
+    ROLES, ROLE_NAMES, state, request, problem, init, refresh, open, current,
     loadMutes, muteOf, notes, unmute, openMute,
     loadContacts, saveContacts, contactFor, contactsHtml, openContacts,
     loadEvidence, evidenceHtml, openEvidence,
