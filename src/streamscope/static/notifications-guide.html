@@ -323,7 +323,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
         <p>Three independent mechanisms prevent a flood of messages:</p>
         <ol>
           <li><b>Repeat suppression (per rule).</b> The first occurrence of an alarm type on an input is sent immediately. Further occurrences of the same type on the same input within the chosen period (1 min … 24 h) are counted, not sent. If <b>send one summary</b> is ticked, one message at the end of the period reports them, for example
-            <i>“🔁 HBO East — Packets missing or out of order repeated 57× in 15 min”</i>. While the problem continues you get at most one summary per period; when it stops, nothing more is sent. PIDs are combined, so continuity errors on ten PIDs count as one alarm type. Input outages that come and go (“flapping”) are summarised the same way: <i>“Input unstable — 4 more outages in 15 min · Currently receiving”</i>.</li>
+            <i>“🔁 News HD — Packets missing or out of order repeated 57× in 15 min”</i>. While the problem continues you get at most one summary per period; when it stops, nothing more is sent. PIDs are combined, so continuity errors on ten PIDs count as one alarm type. Input outages that come and go (“flapping”) are summarised the same way: <i>“Input unstable — 4 more outages in 15 min · Currently receiving”</i>.</li>
           <li><b>Burst grouping (all destinations).</b> Events arriving within <b>Group burst within</b> seconds (default 5) are combined into one message, for example when a network failure takes down many inputs at once:
             <i>“🔴 11 notifications · 11 sources”</i> followed by one line per input (up to 8, then “+3 more”). Set it to 0 to send every event immediately.</li>
           <li><b>Rate limit (per destination).</b> At most <b>Max messages per destination per minute</b> (default 10). Events above the limit are held and merged into the next message — nothing is lost, it is just combined.</li>
@@ -351,12 +351,12 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
         <h2>10. What the messages look like</h2>
         <p>Messages are short: a coloured title with the source and what happened, one sentence in plain words, the first thing to check and whom to tell, and a small footer with the measured detail, code, time and server. The colour bar (Slack), card header (Teams) or emoji (all apps) shows severity. The advice says “likely”, not certain. A combined message lists one line per event with whom to tell.</p>
         <div class="examples">
-          <div class="msg c"><b>🔴 HBO East — Input down</b>No sound for 15 s.<br />First step: Check the source that feeds the encoder. Tell: Encoder team.<br /><small>since Oct 29 14:03:09 EDT · PID_ERROR · tsanalyser-01 · Open in StreamInsight</small></div>
-          <div class="msg o"><b>✅ HBO East — Input restored</b>Picture and sound are arriving. Down for 3 min<br /><small>down Oct 29 14:03:09 EDT – 14:06:21 · tsanalyser-01</small></div>
+          <div class="msg c"><b>🔴 News HD — Input down</b>No sound for 15 s.<br />First step: Check the source that feeds the encoder. Tell: Encoder team.<br /><small>since Oct 29 14:03:09 EDT · PID_ERROR · tsanalyser-01 · Open in StreamInsight</small></div>
+          <div class="msg o"><b>✅ News HD — Input restored</b>Picture and sound are arriving. Down for 3 min<br /><small>down Oct 29 14:03:09 EDT – 14:06:21 · tsanalyser-01</small></div>
           <div class="msg c"><b>🔴 SRT MAIN — Packets missing or out of order</b>The counter in the packets jumps, so packets are missing, repeated or in the wrong order.<br />First step: If it comes together with packet loss, check the network. If not, ask the encoder team. Tell: Network team.<br /><small>PID 256 (0x0100): 3 continuity counter errors · P1 · CC_ERROR · PID 256 (0x0100) · Oct 29 14:03:21 EDT · tsanalyser-01</small></div>
           <div class="msg r"><b>🔁 SRT MAIN — Packets missing or out of order repeated 57× in 15 min</b>Last: PID 256 (0x0100): 1 continuity counter error<br /><small>P1 · CC_ERROR · Oct 29 14:03:40 EDT – 14:18:02 · tsanalyser-01</small></div>
           <div class="msg w"><b>🟠 tsanalyser-01 — Disk space low</b>Captures volume /tsanalyser/lib/streamscope/captures: 8% free<br /><small>DISK_LOW · Oct 29 14:10:00 EDT</small></div>
-          <div class="msg c"><b>🔴 11 notifications · 11 sources</b>🔴 HBO East — Input down<br />🔴 SPORTS1 — Input down<br />… +3 more<br /><small>Oct 29 14:03:09 EDT – 14:03:13 · tsanalyser-01</small></div>
+          <div class="msg c"><b>🔴 11 notifications · 11 sources</b>🔴 News HD — Input down<br />🔴 SPORTS1 — Input down<br />… +3 more<br /><small>Oct 29 14:03:09 EDT – 14:03:13 · tsanalyser-01</small></div>
         </div>
       </section>
 
