@@ -20,6 +20,9 @@
         <span class="signal-mark"></span><h1 class="brand-name">StreamInsight</h1
         ><span>Transport assurance</span>
       </div>
+      <div class="view-switch" role="group" aria-label="Simple or Expert view"
+        ><button type="button" data-ui-mode="simple" aria-pressed="true">Simple</button
+        ><button type="button" data-ui-mode="expert" aria-pressed="false">Expert</button></div>
       <div class="clock-controls"><div id="clock"></div></div>
     </header>
     <nav>
@@ -77,6 +80,7 @@
             <span id="overview-updated" class="mono"></span
             ><button type="button" id="setup-again" class="link hidden">First steps</button
             ><button type="button" id="planned-work">Planned work</button
+            ><button type="button" id="wall-open" title="Large pictures and status for a screen on the wall">Wall</button
             ><button id="refresh" title="Refresh data" class="icon">↻</button>
           </div>
         </div>
@@ -132,6 +136,9 @@
           <div id="group-captures-body"></div>
           <div id="group-live" class="sr-only" aria-live="polite"></div>
         </section>
+        <p id="history-legend" class="history-legend hidden">History of the last 24 hours:
+          <span><i class="h-ok"></i>OK</span> <span><i class="h-degraded"></i>Degraded</span> <span><i class="h-down"></i>Down</span>
+          <span><i class="h-planned"></i>Planned work</span> <span><i class="h-none"></i>No data</span></p>
         <div id="streams" class="stream-grid"></div>
         <div class="graph-band" id="graph-band">
           <div class="graph-head">
@@ -1791,6 +1798,19 @@
       <div class="help-head"><h2 id="care-title"></h2><button type="button" class="icon" aria-label="Close" data-care-close>×</button></div>
       <div id="care-body"></div>
     </dialog>
+    <dialog id="wall" class="wall" aria-labelledby="wall-title">
+      <div class="wall-head">
+        <h2 id="wall-title">Channel wall</h2>
+        <p id="wall-summary"></p>
+        <div class="wall-tools"
+          ><button type="button" id="wall-sound" aria-pressed="false">Sound on a new fault: off</button
+          ><button type="button" id="wall-full">Full screen</button
+          ><button type="button" id="wall-close">Close wall</button></div>
+      </div>
+      <div id="wall-stale" class="stale-banner hidden" role="status"></div>
+      <div id="wall-new" class="sr-only" aria-live="polite"></div>
+      <div id="wall-grid" class="wall-grid"></div>
+    </dialog>
     <dialog id="stream-detail" class="stream-detail-dialog">
       <div id="stream-detail-body"></div>
     </dialog>
@@ -3013,6 +3033,7 @@
     <script src="/ui/content.js"></script>
     <script src="/ui/channel-form.js"></script>
     <script src="/ui/setup.js"></script>
+    <script src="/ui/simple.js"></script>
     <script src="/app.js"></script>
     <script src="/reports.js" defer></script>
   </body>

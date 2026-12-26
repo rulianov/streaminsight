@@ -730,6 +730,7 @@ ${rec.duration_s ? `<progress max="${rec.duration_s}" value="${rec.elapsed_s}"><
         : '';
   const head = `<div class="stream-title"><div><button class="stream-open" data-act="details"><strong>${esc(s.name)}</strong></button></div>${siStatus.badge(model.state)}</div>
 ${channelBlock(s, model, monitoring)}`;
+  if (siSimple.simple()) return simpleCard(s, { disabled, tone, thumb, head, recLine });
   if (disabled)
     return `<article class="stream-card disabled" data-id="${esc(s.id)}">
 ${thumb}<div class="stream-card-main">${head}
@@ -737,7 +738,22 @@ ${thumb}<div class="stream-card-main">${head}
 ${techSection(s)}<div class="card-actions"><button data-act="enable" class="primary">Enable</button><button data-act="edit">Edit</button><button data-act="delete" title="Delete channel" aria-label="Delete channel">×</button></div></div></article>`;
   return `<article class="stream-card ${tone}" data-id="${esc(s.id)}">
 ${thumb}<div class="stream-card-main">${head}
-${techSection(s)}${recLine}<div class="card-actions"><button data-act="details">Details</button><button data-act="graph">Graph</button>${careButtons(s, 'data-act')}${rec ? (rec.group ? `<button data-act="stop-group" class="danger" title="Stop every stream of the group &quot;${esc(rec.group.name || rec.group.id)}&quot;">■ Stop group (${rec.group.size})</button>` : '<button data-act="stop" class="danger">■ Stop recording</button>') : '<button data-act="capture">Capture…</button>'}${trg ? (rec ? `<button data-act="${trg.group ? 'stop-disarm-group' : 'stop-disarm'}" class="danger" title="Stop this recording and disarm the trigger: no further captures">■ Stop &amp; disarm${trg.group ? ' group' : ''}</button>` : trg.group ? `<button data-act="disarm-group" title="Disarm the trigger on every stream of the group">Disarm group (${trg.group.size})</button>` : '<button data-act="disarm">Disarm</button>') : ''}<button data-act="edit">Edit</button><button data-act="disable" title="Stop monitoring this channel but keep its settings">Disable</button><button data-act="delete" title="Delete channel" aria-label="Delete channel">×</button></div></div></article>`;
+${techSection(s)}${recLine}<div class="card-actions"><button data-act="details">Details</button><button data-act="graph">Graph</button>${careButtons(s, 'data-act')}${captureButtons(s)}<button data-act="edit">Edit</button><button data-act="disable" title="Stop monitoring this channel but keep its settings">Disable</button><button data-act="delete" title="Delete channel" aria-label="Delete channel">×</button></div></div></article>`;
+}
+// Recording and trigger buttons of a card; the idle "Capture…" only where the card shows the full set.
+function captureButtons(s, idle = true) {
+  const rec = s.recording,
+    trg = s.trigger;
+  return `${rec ? (rec.group ? `<button data-act="stop-group" class="danger" title="Stop every stream of the group &quot;${esc(rec.group.name || rec.group.id)}&quot;">■ Stop group (${rec.group.size})</button>` : '<button data-act="stop" class="danger">■ Stop recording</button>') : idle ? '<button data-act="capture">Capture…</button>' : ''}${trg ? (rec ? `<button data-act="${trg.group ? 'stop-disarm-group' : 'stop-disarm'}" class="danger" title="Stop this recording and disarm the trigger: no further captures">■ Stop &amp; disarm${trg.group ? ' group' : ''}</button>` : trg.group ? `<button data-act="disarm-group" title="Disarm the trigger on every stream of the group">Disarm group (${trg.group.size})</button>` : '<button data-act="disarm">Disarm</button>') : ''}`;
+}
+// The Simple view of the same card: status, sentence, picture, history and the actions for a fault. Everything else is under Details.
+function simpleCard(s, { disabled, tone, thumb, head, recLine }) {
+  const actions = disabled
+    ? '<button data-act="enable" class="primary">Enable</button><button data-act="details">Details</button>'
+    : `<button data-act="details">Details</button>${careButtons(s, 'data-act')}${captureButtons(s, false)}`;
+  return `<article class="stream-card ${disabled ? 'disabled' : tone}" data-id="${esc(s.id)}">
+${thumb}<div class="stream-card-main">${head}
+${siSimple.barHtml(siSimple.history(), s.id, fmtSince)}${recLine}<div class="card-actions">${actions}</div></div></article>`;
 }
 // Time of day for today, date and time otherwise, in the zone chosen for the page.
 function fmtSince(t) {
@@ -778,7 +794,9 @@ function triggerText(t) {
     );
   return `${parts.join(' or ')} → ${fmtDur(t.pre_s)} before + ${fmtDur(t.post_s)} after${t.rearm ? ', re-arms' : ''}`;
 }
+const byAttention = (a, b) => channelRank(b) - channelRank(a) || a.name.localeCompare(b.name);
 function renderStatus() {
+  $('#history-legend').classList.toggle('hidden', !siSimple.simple() || !siSimple.history());
   const models = state.streams.map(channelModel);
   const counts = siStatus.counts(models);
   const attentionCount = state.streams.filter((s) => channelRank(s) >= 2).length;
@@ -840,12 +858,12 @@ function renderStatus() {
       );
     })
     .sort((a, b) =>
-      state.streamSort === 'name'
+      // The Simple view has no sort control: problems first.
+      !siSimple.simple() && state.streamSort === 'name'
         ? a.name.localeCompare(b.name)
-        : state.streamSort === 'bitrate'
+        : !siSimple.simple() && state.streamSort === 'bitrate'
           ? (b.metrics?.bitrate_bps || 0) - (a.metrics?.bitrate_bps || 0)
-          : channelRank(b) - channelRank(a) ||
-            a.name.localeCompare(b.name),
+          : byAttention(a, b),
     );
   const focus = cardFocus();
   $('#streams').innerHTML =
@@ -874,8 +892,15 @@ function renderStatus() {
   );
   $$('.stream-card [data-tech]').forEach(
     (b) =>
-      (b.onclick = () => {
-        const tech = b.closest('.stream-card').querySelector('.ch-tech');
+      (b.onclick = async () => {
+        const card = b.closest('.stream-card');
+        let tech = card.querySelector('.ch-tech');
+        if (!tech) {
+          // Simple view: the technical part is in the channel details.
+          await openStreamDetails(card.dataset.id);
+          tech = $('#stream-detail .ch-tech');
+        }
+        if (!tech) return;
         tech.open = true;
         tech.querySelector('summary').focus();
       }),
@@ -889,11 +914,16 @@ function renderStatus() {
       }),
   );
   restoreCardFocus(focus);
+  siSimple.renderWall();
   renderNetTable();
   renderSetup();
 }
 async function refreshThumbnails() {
-  if (document.hidden || !$('#overview').classList.contains('active')) return;
+  // Without ui/simple.js (or in a test of this function alone) the pictures behave as before.
+  const simple = typeof siSimple === 'undefined' ? null : siSimple,
+    wall = !!simple?.wallOpen();
+  if (document.hidden || !(wall || $('#overview').classList.contains('active'))) return;
+  const relaxed = wall || (!!simple && window.matchMedia('(max-width: 600px)').matches);
   // Least recently tried first, so every card gets its turn (a fixed list order starved all but the first THUMBNAIL_SLOTS inputs).
   const now = Date.now(),
     due = state.streams
@@ -902,7 +932,10 @@ async function refreshThumbnails() {
           s.thumbnail?.eligible &&
           s.status !== 'disabled' &&
           !thumbnailBusy.has(s.id) &&
-          now - (thumbnailTried.get(s.id) || 0) >= THUMBNAIL_REFRESH_MS,
+          now - (thumbnailTried.get(s.id) || 0) >=
+            (relaxed
+              ? simple.pictureEvery({ relaxed, state: channelModel(s).state, hasPicture: thumbnailUrls.has(s.id) }, THUMBNAIL_REFRESH_MS)
+              : THUMBNAIL_REFRESH_MS),
       )
       .sort(
         (a, b) =>
@@ -1032,7 +1065,7 @@ ${[...scte]
     }</div></details>
 <div id="detail-content-checks"></div>
 ${siCare.state.contactOk === false ? '' : `<h3>Who to call</h3>${saved?.revision == null ? '<p class="muted-text">The contacts could not be read.</p>' : siCare.contactsHtml(saved.contacts)}`}
-<div class="detail-actions">${siCare.state.contactOk === false ? '' : '<button data-detail-action="contacts">Edit contacts</button>'}${careButtons(s, 'data-detail-action')}${siCare.state.evidenceOk ? '<button data-detail-action="evidence-list">Saved evidence</button>' : ''}<button data-detail-action="planned">Plan work…</button><button data-detail-action="graph">Open graphs</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit channel</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `${s.recording?.group ? `<button data-detail-action="stop-group">■ Stop group (${s.recording.group.size})</button><button data-detail-action="stop">Stop only this stream</button>` : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button>`}<button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button></div></div></div>`;
+<div class="detail-actions">${siCare.state.contactOk === false ? '' : '<button data-detail-action="contacts">Edit contacts</button>'}${careButtons(s, 'data-detail-action')}${siCare.state.evidenceOk ? '<button data-detail-action="evidence-list">Saved evidence</button>' : ''}<button data-detail-action="planned">Plan work…</button><button data-detail-action="graph">Open graphs</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit channel</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `${s.recording?.group ? `<button data-detail-action="stop-group">■ Stop group (${s.recording.group.size})</button><button data-detail-action="stop">Stop only this stream</button>` : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button>`}<button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button>${siSimple.simple() ? '<button data-detail-action="delete" class="danger-text">Delete channel…</button>' : ''}</div></div></div>`;
   siStatus.loadCatalog();
   siContent.mount($('#detail-content-checks'), s, stored);
   $('#stream-detail').showModal();
@@ -1551,6 +1584,7 @@ function drawTimelines() {
 }
 // Shows the input chosen in the Overview select in the Timeline and the health table below it.
 async function loadGraph() {
+  siSimple.revealGraph();
   renderNetTable();
   if (!timelines.overview) return;
   TL.setInput($('#graph-stream').value);
@@ -7561,6 +7595,7 @@ function renderStale() {
   banner.textContent = text;
   banner.classList.toggle('hidden', !text);
   document.body.classList.toggle('stale-data', !!text);
+  siSimple.renderWall();
 }
 // View loaders run beside the status refresh, one at a time each, so a slow view never holds /api/status back (U2).
 const loaderBusy = new Set();
@@ -7589,6 +7624,7 @@ async function refresh() {
   if (view === 'overview' && STATUS.okAt) {
     background('care', () => siCare.refresh(state.streams.filter((s) => s.status !== 'disabled' && channelModel(s).state !== 'ok').map((s) => s.id)));
     if (!$('#setup-list').classList.contains('hidden') || !SETUP.at) background('setup', () => loadSetup());
+    if (siSimple.simple()) background('history', loadHistory);
   }
   if (view === 'overview') {
     renderNetTable();
@@ -7603,6 +7639,9 @@ async function refresh() {
   else if (view === 'health') background('health', loadHealth);
   else if (view === 'notifications') background('notifications', loadNotifications);
 }
+async function loadHistory() {
+  if (await siSimple.loadHistory(statusNow())) renderStatus();
+}
 setInterval(() => {
   $('#clock').textContent = clockText();
   renderStale();
@@ -7614,6 +7653,22 @@ setInterval(() => {
 }, 5000);
 setInterval(refreshThumbnails, 1000);
 Insp.setMode('split');
+siSimple.init({
+  streams: () => state.streams,
+  loaded: () => !!STATUS.okAt,
+  stale: () => staleText(),
+  model: channelModel,
+  sort: (list) => [...list].sort(byAttention),
+  fmtSince,
+  pictureUrl: (id) => thumbnailUrls.get(id),
+  pictures: () => refreshThumbnails(),
+  changed: () => {
+    renderStatus();
+    refreshThumbnails();
+    if (siSimple.simple()) background('history', loadHistory);
+    else timelines.overview?.show();
+  },
+});
 setupTimelines();
 renderZoneLabels();
 siCare.init({
@@ -11885,6 +11940,7 @@ $('#admin-sources-refresh').onclick = () => loadAdminSources();
    while Notifications sat under Admin, opens the Notifications tab) */
 function openFromHash() {
   const [view, arg] = decodeURIComponent(location.hash.slice(1)).split('/');
+  if (view === 'wall') return siSimple.openWall();
   if (!['overview', 'alarms', 'scte35', 'analysis', 'inspector', 'quality', 'health', 'notifications', 'admin', 'reports'].includes(view)) return;
   if (view === 'admin' && arg === 'notifications') return show('notifications');
   if (view === 'admin') return showAdmin(arg);
