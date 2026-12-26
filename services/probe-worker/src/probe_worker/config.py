@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
+from streamscope import content_check
+
 from . import __version__
 from .crmap import cr_name, passphrase_ref, spec_to_legacy
 
@@ -93,6 +95,25 @@ class Settings:
     def active_file(self) -> Path:
         """1.1.0: the downward-API projection of the pod annotation `streaminsight.io/active` (next to spec.json)."""
         return Path(self.spec_file).with_name("active")
+
+    @property
+    def content_file(self) -> Path:
+        """2.4.0: the downward-API projection of the pod annotation `streaminsight.io/content` (the picture and sound checks)."""
+        return Path(self.spec_file).with_name("content")
+
+    def content_from_file(self) -> dict[str, Any] | None:
+        """The receiver's check settings. None without the projection (a pod of an older source-controller): no checks, and no
+        `content` in the state. Empty or unreadable: off."""
+        try:
+            text = self.content_file.read_text()
+        except OSError:
+            return None
+        try:
+            doc = json.loads(text) if text.strip() else {}
+            zone, blocked = doc.pop("tz", "UTC"), doc.pop("blocked", None)
+        except (ValueError, AttributeError, TypeError):
+            doc, zone, blocked = {}, "UTC", None
+        return content_check.worker_settings(doc, str(zone), str(blocked) if blocked else None)
 
     def active_from_file(self) -> bool | None:
         """True/False when the annotation file says so, None when it is absent, empty or unreadable (then PROBE_ACTIVE decides)."""

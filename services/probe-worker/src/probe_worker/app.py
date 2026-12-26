@@ -54,6 +54,7 @@ class Runtime:
         self.control = Control(s.pod_uid, self.apply_active)
         self._active_lock = threading.Lock()
         self._active_file_checked = 0.0
+        self._content_file_checked = 0.0
         self.store = ProbeStore(self.bus, self.ident, CatalogClient(s.catalog_url) if s.catalog_url else None)
         self.stop_event = threading.Event()
         self.stopped = False
@@ -80,6 +81,9 @@ class Runtime:
         self.manager = ProbeManager(cfg.public(), self.worker, SafeMeta(self.store), AnalysisClient(s.ts_analysis_url) if s.ts_analysis_url else None,
                                     capture_dir=s.capture_dir)
         self.worker.on_recording_done = self.manager.on_recording_done
+        content = s.content_from_file()                                                  # 2.4.0: black, frozen, silent
+        if content is not None:
+            self.worker.set_content(content)
         self.groups = Groups(cfg.source_id, self.manager, self.bus, self.clock)           # 1.4.0 cycle 30: capture groups
         self.worker.on_group_event = self.groups.on_event
         self.store.status_provider = lambda: (self.worker.snapshot or {}).get("status", "unknown")
@@ -187,6 +191,17 @@ class Runtime:
         self._last_signature = None                         # publish the new `active` at once
         log("probe.active", active=active)
 
+    def _check_content_file(self) -> None:
+        """Follow the content annotation (the kubelet brings a change within about a minute)."""
+        now = time.monotonic()
+        if now - self._content_file_checked < ACTIVE_FILE_POLL_S:
+            return
+        self._content_file_checked = now
+        wanted = self.cfg.settings.content_from_file()
+        if wanted is not None and wanted != self.worker.settings.get("content"):
+            self.worker.set_content(wanted)
+            log("content.changed", enabled=wanted["enabled"], blocked=bool(wanted["blocked"]))
+
     def _check_active_file(self) -> None:
         """Backstop for a lost control message: while no set_active has ever arrived, follow the annotation file. Once the operator has
         spoken on the control subject the file may lag behind the verb (kubelet sync), so it is ignored from then on."""
@@ -272,6 +287,7 @@ class Runtime:
         if worker is None:
             return
         self._check_active_file()
+        self._check_content_file()
         if self.groups is not None:
             try:
                 self.groups.tick()

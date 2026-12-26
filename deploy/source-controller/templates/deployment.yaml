@@ -61,6 +61,8 @@ spec:
             - { name: SC_TEST_IMAGE, value: {{ . | quote }} }
             {{- end }}
             - { name: SC_NATS_URL, value: {{ .Values.nats.url | quote }} }
+            - { name: SC_CONTENT_CHECK_LIMIT, value: {{ .Values.contentCheck.limit | quote }} }
+            - { name: SC_CONTENT_CHECK_TIMEZONE, value: {{ .Values.contentCheck.timezone | quote }} }
             - name: POD_NAME
               valueFrom: { fieldRef: { fieldPath: metadata.name } }
           securityContext:

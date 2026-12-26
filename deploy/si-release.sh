@@ -55,6 +55,8 @@ H=(helm --kubeconfig "$KUBECONFIG"); K=(kubectl --kubeconfig "$KUBECONFIG")
 run() { if ((DRY)); then printf '+'; printf ' %q' "$@"; echo; else "$@"; fi; }
 tag_of() { local v="TAG_${1//-/_}"; echo "${!v:?no tag for $1 in $MANIFEST}"; }
 image_of() { case "$REG" in *-|*/) echo "$REG$1";; *) echo "$REG/$1";; esac; }
+# 2.4.0: the quiet times of the picture and sound checks use the server time zone of the site (notification-service)
+site_zone() { sed -n 's/^[[:space:]]*serverTimezone:[[:space:]]*\([A-Za-z0-9_+\/-]*\).*/\1/p' "$SITE_DIR/notification-service.values.yaml" 2>/dev/null | head -1; }
 
 # release | chart dir | namespace | image repository | db-init (y/n) | extra helm args (install only, space separated)
 # Order = dependency order of docs/install-guide-k8s.md section 6 (history: archive/cycles-0-25:docs/deployment-guide.md 5.7-5.13). Routes stay OFF unless the profile enables them.
@@ -131,6 +133,7 @@ each() { # each <mode> [release...]
       # shellcheck disable=SC2206
       args=($extra)
       [[ "$rel" == source-controller ]] && args+=(--set "probeImage=$(image_of probe-worker):$(tag_of probe-worker)" --set "inputTestImage=$(image_of probe-worker):$(tag_of probe-worker)")
+      [[ "$rel" == source-controller && -n "$(site_zone)" ]] && args+=(--set "contentCheck.timezone=$(site_zone)")
       if [[ "$PROFILE" == legacy-free && "$rel" == health-service ]]; then # clean-database owners without legacy-core (D12)
         args+=(--set-json "config.owners=[{\"name\":\"ts-analysis\",\"url\":\"http://ts-analysis-api.$ING.svc\",\"kind\":\"purge\",\"map\":{\"analyses\":\"analyses\"}},{\"name\":\"alarm-service\",\"url\":\"http://alarm-service-api.$STG.svc\",\"kind\":\"purge\",\"map\":{\"alarms\":\"alarms\"}},{\"name\":\"scte35-service\",\"url\":\"http://scte35-service-api.$STG.svc\",\"kind\":\"purge\",\"map\":{\"scte35\":\"scte35\"}},{\"name\":\"metrics-service\",\"url\":\"http://metrics-service-api.$STG.svc\",\"kind\":\"purge\",\"map\":{\"samples_1s\":\"metrics\",\"pid_1m\":\"pid_metrics\",\"srt_1m\":\"srt_metrics\"}}]")
       fi
@@ -143,6 +146,7 @@ each() { # each <mode> [release...]
     else
       args=()
       [[ "$rel" == source-controller ]] && args=(--set "inputTestImage=$(image_of probe-worker):$(tag_of probe-worker)")
+      [[ "$rel" == source-controller && -n "$(site_zone)" ]] && args+=(--set "contentCheck.timezone=$(site_zone)")
       run "${H[@]}" upgrade "$rel" "deploy/$chart" -n "$ns" --reset-then-reuse-values --set "image.repository=$(image_of "$img")" \
         --set "image.tag=$tag" ${secret[@]+"${secret[@]}"} ${args[@]+"${args[@]}"} ${upload[@]+"${upload[@]}"} --wait
       if [[ "$rel" == probe-worker ]]; then
