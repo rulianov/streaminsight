@@ -4,10 +4,12 @@ from __future__ import annotations
 import json
 import time
 import unittest
+import urllib.error
 import urllib.request
 
 from streamscope import profiles
 
+from metrics_service import channels
 from metrics_service import schema as S
 from metrics_service.api import make_context, make_handler
 from metrics_service.config import Config
@@ -50,6 +52,32 @@ class Learn(unittest.TestCase):
         self.assertEqual((got["samples"]["used"], got["values"]["df_limit_ms"]), (SECONDS, 120.0))
         unknown = self.get("/api/learn-normal/none")
         self.assertEqual((unknown["enough"], unknown["samples"]["total"]), (False, 0))
+
+    def test_unknown_and_deleted_channels(self):
+        class Sources:
+            def request(self, method, target, body=None, **_):
+                if target == "/v1/sources/A":
+                    return 200, {}, b"{}"
+                return 404, {}, b'{"error":"unknown input"}'
+
+        cfg = Config.from_env({"MS_DB_URL": "x", "MS_LEGACY_URL": "", "MS_PROBE_URL": ""})
+        ctx = make_context(cfg, self.store)
+        ctx.registry = channels.Registry(Sources())
+        httpd, url = _serve(make_handler(ctx))
+        self.addCleanup(httpd.shutdown)
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(url + "/api/learn-normal/none", timeout=30)
+        self.assertEqual(caught.exception.code, 404)
+        caught.exception.close()
+        # deleted and added again: nothing from before counts
+        post = urllib.request.Request(url + "/v1/admin/removed", data=b'{"source_id":"A"}', method="POST",
+                                      headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(post, timeout=30) as answer:
+            self.assertEqual(json.loads(answer.read()), {"recorded": True})
+        with urllib.request.urlopen(url + "/api/learn-normal/A?hours=2", timeout=30) as answer:
+            self.assertEqual(json.loads(answer.read())["samples"]["total"], 0)
+        with urllib.request.urlopen(url + "/v1/admin/removed", timeout=30) as answer:
+            self.assertIn("A", json.loads(answer.read())["removed"])
 
 
 if __name__ == "__main__":

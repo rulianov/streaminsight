@@ -26,6 +26,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from . import service_state as ss
+from .reporting import channel_history
 
 PATH = "/api/channel-profiles"
 LEARN_PATH = "/api/learn-normal"
@@ -294,6 +295,12 @@ def _apply(store: Any, backend: Any, channel: str, body: Any) -> dict[str, Any]:
     return {**_state(channel, revision, settings, config), "changed": sorted(changed)}
 
 
+def _with_warning(backend: Any, channel: str, state: dict[str, Any]) -> dict[str, Any]:
+    """``warning``: why the receiver does not run the saved values, when the backend knows (`backend.warning(id)`)."""
+    text = getattr(backend, "warning", lambda _channel: None)(channel)
+    return {**state, "warning": text} if text else state
+
+
 def serve(handler: Any, store: Any, backend: Any, method: str, path: str) -> bool:
     """Answer `/api/channel-profiles` through `handler`. `store`: the channel-settings store; `backend.current(id)` is the input's
     settings and `backend.save(id, values)` saves some of them and returns the input as saved (both raise UnknownChannel)."""
@@ -308,7 +315,7 @@ def serve(handler: Any, store: Any, backend: Any, method: str, path: str) -> boo
     try:
         if method == "GET":
             config = backend.current(channel)
-            handler._json(_state(channel, *store.get(channel), config))
+            handler._json(_with_warning(backend, channel, _state(channel, *store.get(channel), config)))
         else:
             if int(handler.headers.get("Content-Length", "0")) > cs.MAX_BYTES:
                 handler.close_connection = True
@@ -317,7 +324,7 @@ def serve(handler: Any, store: Any, backend: Any, method: str, path: str) -> boo
             # a form on another web site cannot send this type without asking first
             if handler.headers.get_content_type() != "application/json":
                 raise ValueError("send the values as application/json")
-            handler._json(_apply(store, backend, channel, body))
+            handler._json(_with_warning(backend, channel, _apply(store, backend, channel, body)))
     except cs.UnknownChannel:
         handler._json({"error": "unknown input"}, 404)
     except cs.Conflict as exc:
@@ -347,6 +354,7 @@ class _Monitor:
 
     def samples(self, channel: str, since: float, until: float) -> list[tuple]:
         self.current(channel)
+        since = max(since, channel_history.removed(self.manager).get(channel, 0.0))   # not an earlier channel's samples
         with self.manager.store._reading() as db:
             return [tuple(row) for row in db.execute(
                 f"SELECT {','.join(COLUMNS)} FROM metrics WHERE stream_id=? AND ts>? AND ts<=? ORDER BY ts",

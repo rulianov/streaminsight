@@ -21,6 +21,7 @@ import psycopg
 from psycopg.rows import dict_row
 from streamscope import history, profiles
 
+from . import channels
 from . import schema as S
 from .config import ORIGIN_LEGACY
 
@@ -475,6 +476,7 @@ class PgStore:
         if key is None:
             return []
         with self._conn() as c:
+            since = max(since, channels.removed(c).get(stream_id, 0.0))       # not an earlier channel's samples
             return c.execute(f"SELECT {', '.join(profiles.COLUMNS)} FROM samples_1s WHERE source_key = %s AND ts > %s AND ts <= %s "
                              "ORDER BY ts", (key, since, until)).fetchall()
 

@@ -57,3 +57,6 @@ C_MEMORY = "MemoryHeadroom"
 C_CONFIG = "ConfigValid"
 
 PHASES = ("Pending", "Running", "Restarting", "Unschedulable", "Disabled")
+
+# start of status.reason when the running probe was built from other settings; source-registry shows it (profiles)
+NOT_IN_EFFECT = "the saved settings are not in effect yet"

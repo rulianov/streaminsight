@@ -23,6 +23,7 @@ from .log import log
 from .metrics import Metrics
 from .service import DependencyError, SettingsService
 from .store import PgStore
+from . import webhook_send
 from .webhook_store import PgWebhooks
 
 SERVED_BY = "notification-service"
@@ -36,10 +37,11 @@ class Manager:
 
 class Context:
     def __init__(self, svc: SettingsService, store: PgStore, metrics: Metrics, health: Callable[[], list[str]], clock: Callable[[], float] = time.time,
-                 known: Callable[[str], bool] = lambda stream_id: True, transport: Callable[..., str] = webhooks.post) -> None:
+                 known: Callable[[str], bool] = lambda stream_id: True, transport: Callable[..., str] | None = None) -> None:
         self.svc, self.store, self.metrics, self.health, self.clock = svc, store, metrics, health, clock
         self.known = known
-        self.hooks, self.transport = PgWebhooks(store, svc.secrets, clock), transport
+        self.hooks = PgWebhooks(store, svc.secrets, clock)
+        self.transport = transport or webhook_send.from_config(getattr(svc, "cfg", None))
 
 
 def make_handler(ctx: Context) -> type[ApiHandler]:

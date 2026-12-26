@@ -72,6 +72,31 @@ class EpisodeSource:
             return rows
 
 
+class RemovedSource:
+    """When an input id was last deleted, from metrics-service (2.6.0, /metrics/channels). Unreachable: the last answer."""
+
+    def __init__(self, base_url: str, clock: Callable[[], float] = time.time, ttl_s: float = 15.0, timeout_s: float = 0.8,
+                 fetch: Callable[[str, str, float], Any] | None = None) -> None:
+        self.base, self.clock, self.ttl_s, self.timeout_s = base_url, clock, ttl_s, timeout_s
+        self.fetch = fetch or (lambda b, p, t: httpc.get_json(b, p, t))
+        self._lock = threading.Lock()
+        self._at: float | None = None
+        self._times: dict[str, float] = {}
+
+    def times(self) -> dict[str, float]:
+        if not self.base:
+            return {}
+        now = self.clock()
+        with self._lock:
+            if self._at is None or now - self._at >= self.ttl_s:
+                try:
+                    self._times = {str(k): float(v) for k, v in self.fetch(self.base, "/v1/admin/removed", self.timeout_s)["removed"].items()}
+                except (httpc.Unavailable, KeyError, TypeError, ValueError, AttributeError):
+                    pass
+                self._at = now
+            return self._times
+
+
 def merge(events: list[dict[str, Any]], alarms: list[dict[str, Any]], limit: int = 500) -> list[dict[str, Any]]:
     """`sorted(merged, key=ts, reverse=True)[:limit]` of `Store.health_events` (a stable sort: own events first on equal ts, as legacy)."""
     return sorted([*events, *alarms], key=lambda item: item["ts"], reverse=True)[:limit]

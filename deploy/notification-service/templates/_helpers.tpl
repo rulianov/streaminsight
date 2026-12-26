@@ -58,6 +58,8 @@ seccompProfile: { type: RuntimeDefault }
 - { name: NT_INGEST_NAMESPACE, value: {{ .Values.config.ingestNamespace | quote }} }
 - { name: NT_LEASE_NAME, value: {{ include "nt.fullname" . | quote }} }
 - { name: NT_SECRET_NAME, value: {{ .Values.secrets.webhooksName | quote }} }
+- { name: NT_CLUSTER_CIDRS, value: {{ join "," .Values.networkPolicy.exceptCidrs | quote }} }
+- { name: NT_WEBHOOKS_IN_CLUSTER, value: {{ if or .Values.scratch .Values.networkPolicy.extraEgress (not .Values.networkPolicy.enabled) }}"true"{{ else }}"false"{{ end }} }
 - { name: NT_DEFAULT_INSTANCE, value: {{ .Values.config.defaultInstance | quote }} }
 - { name: NT_SERVER_TIMEZONE, value: {{ .Values.config.serverTimezone | quote }} }
 - { name: NT_AGENT_VERSION, value: {{ .Values.config.agentVersion | quote }} }
