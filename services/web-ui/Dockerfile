@@ -7,7 +7,7 @@ COPY static/ /usr/share/nginx/html/
 COPY static.sha256 /tmp/static.sha256
 # Fail the build if any file differs from the checksums of the source files, then drop the image's default 50x.html.
 RUN cd /usr/share/nginx/html && sha256sum -c /tmp/static.sha256 && rm -f /tmp/static.sha256 50x.html \
- && ls /usr/share/nginx/html | sort | tr '\n' ' ' && echo
+ && ls /usr/share/nginx/html /usr/share/nginx/html/ui | tr '\n' ' ' && echo
 USER 101
 EXPOSE 8080
 STOPSIGNAL SIGQUIT

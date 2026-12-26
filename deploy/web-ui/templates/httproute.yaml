@@ -18,6 +18,9 @@ spec:
         {{- range .Values.route.exactPaths }}
         - path: { type: Exact, value: {{ . | quote }} }
         {{- end }}
+        {{- range .Values.route.prefixPaths }}
+        - path: { type: PathPrefix, value: {{ . | quote }} }
+        {{- end }}
       backendRefs:
         - name: {{ include "web-ui.name" . }}
           port: {{ .Values.service.port }}

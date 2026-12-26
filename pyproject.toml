@@ -21,4 +21,4 @@ streamscope = "streamscope.app:main"
 streaminsight = "streamscope.app:main"
 
 [tool.setuptools.package-data]
-streamscope = ["static/*"]
+streamscope = ["static/*", "static/ui/*"]

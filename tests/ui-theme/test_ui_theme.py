@@ -172,13 +172,14 @@ class ByteIdentical(unittest.TestCase):
                                  capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             shipped = Path(out) / "static"
-            self.assertEqual(sorted(p.name for p in shipped.iterdir()), static_files())
-            for name in static_files():
+            tree = sorted(p.relative_to(STATIC).as_posix() for p in STATIC.rglob("*") if p.is_file())
+            self.assertEqual(sorted(p.relative_to(shipped).as_posix() for p in shipped.rglob("*") if p.is_file()), tree)
+            for name in tree:
                 a = hashlib.sha256((shipped / name).read_bytes()).hexdigest()
                 b = hashlib.sha256((STATIC / name).read_bytes()).hexdigest()
                 self.assertEqual(a, b, name)
             sums = (Path(out) / "static.sha256").read_text().split("\n")
-            self.assertEqual(len([s for s in sums if s]), len(static_files()))
+            self.assertEqual(len([s for s in sums if s]), len(tree))
             dockerfile = (Path(out) / "Dockerfile").read_text()
             self.assertRegex(dockerfile, r"(?m)^ARG BASELINE=[0-9a-f]{7}$")
         finally:

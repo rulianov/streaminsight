@@ -50,6 +50,9 @@ route:
     - /site.webmanifest
     - /reports.js
     - /reports-guide.html
+  # Whole folders of the UI (static/ui/: modules and the alarm catalogue).
+  prefixPaths:
+    - /ui/
 
 # Image pull secrets for private registries (names of existing kubernetes.io/dockerconfigjson Secrets in the release namespace).
 # Applied to every pod this chart creates (Deployments, DaemonSets, Jobs, CronJobs, ScaledJobs). Default: none (public registry,
