@@ -366,7 +366,7 @@ const ADMIN_VIEWS = {
   sources: 'admin-sources',
 };
 const ADMIN_LOADERS = {
-  'admin-inputs': () => loadAdminInputs(),
+  'admin-inputs': () => {loadAdminInputs(); loadLimitsPicker();},
   'admin-server': () => loadAdminServer(),
   'admin-uploads': () => loadAdminUploads(),
   'admin-sources': () => loadAdminSources(),
@@ -376,7 +376,8 @@ const adminSectionOf = (view) =>
 function adminStoredSection() {
   try {
     const key = localStorage.getItem('streaminsight.adminSection');
-    return ADMIN_VIEWS[key] ? key : 'display';
+    // Channels has its own tab: "Admin" must not lead there
+    return ADMIN_VIEWS[key] && key !== 'inputs' ? key : 'display';
   } catch {
     return 'display';
   }
@@ -384,10 +385,14 @@ function adminStoredSection() {
 function showAdmin(section) {
   show(section ? ADMIN_VIEWS[section] || ADMIN_VIEWS.display : 'admin');
 }
+/* The menu tab of a view. The Admin section "Channels" has its own tab under "Set up" (2.6.0); the others share Admin. */
+function tabOf(view) {
+  return view === 'admin-inputs' ? view : adminSectionOf(view) ? 'admin' : view;
+}
 function show(view) {
   if (view === 'admin') view = ADMIN_VIEWS[adminStoredSection()];
   const section = adminSectionOf(view);
-  const tab = section ? 'admin' : view;
+  const tab = tabOf(view);
   $$('.view,.tab').forEach((e) => e.classList.remove('active'));
   $('#' + view).classList.add('active');
   $(`.tab[data-view="${tab}"]`).classList.add('active');
@@ -400,7 +405,7 @@ function show(view) {
   if (section) {
     history.replaceState(null, '', '#admin/' + section);
     try {
-      localStorage.setItem('streaminsight.adminSection', section);
+      if (section !== 'inputs') localStorage.setItem('streaminsight.adminSection', section);
     } catch {
       /* storage blocked: Admin opens on This browser */
     }
@@ -415,6 +420,7 @@ function show(view) {
   if (view === 'overview') {refreshThumbnails(); timelines.overview?.show();}
   if (view === 'health') loadHealth();
   if (view === 'notifications') loadNotifications();
+  if (view === 'notifications') siWebhooks.load();
   if (view === 'quality') loadPq();
   window.siViews?.[view]?.show?.();
   window.siHelp?.page(view);
@@ -429,14 +435,25 @@ function syncTabAria() {
     b.setAttribute('aria-selected', String(on));
     b.tabIndex = on ? 0 : -1;
     b.setAttribute('aria-controls', b.dataset.view === 'admin' ? (on ? active : ADMIN_VIEWS[adminStoredSection()]) : b.dataset.view);
+    if (on) revealTab(b);
   });
+}
+/* On a narrow screen the menu scrolls sideways: keep the open page's tab in sight. Only the menu moves, not the page. */
+function revealTab(tab) {
+  // wide screens scroll the tab list (the Add button stays), phones the whole bar
+  const nav = [tab.closest?.('.tablist'), tab.closest?.('nav')].find((e) => e && e.scrollWidth > e.clientWidth);
+  if (!nav) return;
+  const box = nav.getBoundingClientRect(),
+    own = tab.getBoundingClientRect();
+  if (own.left < box.left) nav.scrollLeft += own.left - box.left - 12;
+  else if (own.right > box.right) nav.scrollLeft += own.right - box.right + 12;
 }
 $$('.tablist .tab').forEach((b) => {
   b.id = 'tab-' + b.dataset.view;
   b.setAttribute('role', 'tab');
 });
 $$('.view').forEach((v) => {
-  const tab = $('#tab-' + (adminSectionOf(v.id) ? 'admin' : v.id));
+  const tab = $('#tab-' + tabOf(v.id));
   if (!tab) return;
   v.setAttribute('role', 'tabpanel');
   v.setAttribute('aria-labelledby', tab.id);
@@ -6767,6 +6784,11 @@ async function openStreamDialog(s) {
   $('#encryption-select').innerHTML = '';
   updateSrtFields();
   siForm.opened(!!s);
+  $('#stream-limits-row').classList.toggle('hidden', !s);
+  $('#stream-limits').onclick = () => {
+    $('#stream-dialog').close();
+    siProfiles.open(s.id, s.name);
+  };
   $('#stream-dialog').showModal();
 }
 function updateSrtFields() {
@@ -10296,6 +10318,7 @@ function renderPqResults() {
   $('#pq-result-title').textContent = PQ.resultTitle || `Reference: ${pqSideName(rows[0].job?.reference || first.reference)}`;
   $('#pq-result-note').textContent = `${rows.length} encode${rows.length === 1 ? '' : 's'} · reference ${refs.length === 1 ? pqSideName(rows[0].job?.reference || first.reference) : `${refs.length} different references`} · ${models.length === 1 ? first.model_label : 'different viewing models: scores are not comparable'} · compared at ${first.compare.width}×${first.compare.height} ${first.compare.bit_depth}-bit`;
   $('#pq-legend').innerHTML = rows.map((row) => `<label title="${esc(row.r.output.name)}"><i${swatch(row.color)}></i>${esc(pqRowName(row))}</label>`).join('');
+  $('#pq-verdict').innerHTML = siVerdict.html(rows.map((row) => ({name: pqRowName(row), model: row.r.model_label || pqModelShort(row.r.model), vmaf: row.r.summary.vmaf})));
   const best = Math.max(...rows.map(({r}) => r.summary.vmaf.mean));
   $('#pq-details').innerHTML = `${rows.map(pqOverlayNotice).join('')}<div class="table-wrap"><table class="pq-summary"><thead><tr><th class="num">#</th><th>Encode</th><th>Format</th><th class="num" title="File size × 8 / duration">Bitrate</th><th class="num">Pictures</th><th class="num">VMAF mean</th><th class="num" title="Distance to the best mean VMAF">Δ best</th><th class="num">Harmonic</th><th class="num">1%</th><th class="num">5%</th><th class="num">Min</th><th class="num">VMAF NEG</th><th class="num">PSNR Y / Cb / Cr</th><th class="num">SSIM</th><th class="num">MS-SSIM</th><th class="num">Offset</th></tr></thead><tbody>${rows
     .map((row, i) => {
@@ -11450,6 +11473,24 @@ function renderPqReports() {
 window.addEventListener('resize', drawPqChart);
 
 /* ------------------------------------------------------------ Admin (cycle 18) */
+/* 2.6.0: the channel picker of "Alarm limits" (ui/profiles.js) */
+async function loadLimitsPicker() {
+  const select = $('#limits-channel'),
+    chosen = select.value;
+  try {
+    const {streams} = await api('/api/status?lite=1');
+    select.innerHTML = [...streams].sort((a, b) => a.name.localeCompare(b.name))
+      .map((s) => `<option value="${esc(s.id).replace(/"/g, '&quot;')}">${esc(s.name)}</option>`).join('');
+    if (streams.some((s) => s.id === chosen)) select.value = chosen;
+  } catch {
+    select.innerHTML = '';
+  }
+  $('#limits-open').disabled = !select.options.length;
+}
+$('#limits-open').onclick = () => {
+  const select = $('#limits-channel');
+  if (select.value) siProfiles.open(select.value, select.selectedOptions[0].textContent);
+};
 async function loadAdminInputs() {
   window.siShares?.load(); // 2.5.0: Read-only page, below the channel list (ui/shares.js)
   try {

@@ -102,7 +102,7 @@
       const off = s?.status === 'disabled' || /switched off/i.test(model.sentence);
       return {
         viewers: 'Unknown: nobody is checking this channel.',
-        first_step: off ? 'Press Enable if this channel should be watched.' : 'Wait a minute. If it stays, open the Health page.',
+        first_step: off ? 'Press Enable if this channel should be watched.' : 'Wait a minute. If it stays, open System health.',
         tell: role('admin') || 'StreamInsight administrator',
         code: '', variant: '',
       };

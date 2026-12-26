@@ -107,11 +107,13 @@ class Nav(unittest.TestCase):
     def test_notifications_keeps_its_own_tab_and_badge_admin_follows(self):
         # The user kept Notifications as a top-level tab (2026-11-22); Admin holds the settings only.
         nav = INDEX.split("<nav>")[1].split("</nav>")[0]
-        tabs = re.findall(r'<button class="tab[^"]*" data-view="(\w+)"', nav)
-        self.assertEqual(tabs, ["overview", "alarms", "scte35", "analysis", "inspector", "quality", "health", "reports", "notifications", "admin"])
-        notifications = re.search(r'<button class="tab" data-view="notifications">(.*?)</button>', nav, re.S).group(1)
+        tabs = re.findall(r'<button class="tab[^"]*" data-view="([\w-]+)"', nav)
+        # 2.6.0: grouped as Watch, Investigate, Set up; "Channels" (Admin) has its own tab
+        self.assertEqual(tabs, ["overview", "reports", "alarms", "analysis", "inspector", "quality", "scte35",
+                                "admin-inputs", "notifications", "health", "admin"])
+        notifications = re.search(r'<button class="tab" data-view="notifications"[^>]*>(.*?)</button>', nav, re.S).group(1)
         self.assertIn('id="nt-badge"', notifications)
-        self.assertNotIn('nt-badge', re.search(r'<button class="tab" data-view="admin">(.*?)</button>', nav, re.S).group(1))
+        self.assertNotIn('nt-badge', re.search(r'<button class="tab" data-view="admin"[^>]*>(.*?)</button>', nav, re.S).group(1))
         self.assertLess(nav.index('data-view="admin"'), nav.index('id="add-stream"'))
 
     def test_sub_nav_has_the_sections_in_order_without_notifications(self):
@@ -193,7 +195,7 @@ class Routing(unittest.TestCase):
 
     def test_show_handles_tab_mapping_hash_and_storage(self):
         body = self.body("show")
-        for needle in ("if (view === 'admin') view = ADMIN_VIEWS[adminStoredSection()]", "const tab = section ? 'admin' : view",
+        for needle in ("if (view === 'admin') view = ADMIN_VIEWS[adminStoredSection()]", "const tab = tabOf(view)",
                        "$(`.tab[data-view=\"${tab}\"]`)", "history.replaceState(null, '', '#admin/' + section)",
                        "localStorage.setItem('streaminsight.adminSection', section)", "setAttribute('aria-current', 'page')",
                        "if (view === 'notifications') loadNotifications();"):
@@ -202,7 +204,7 @@ class Routing(unittest.TestCase):
         self.assertIn("'admin-server': () => loadAdminServer()", JS)
         self.assertIn("$$('#admin-nav button').forEach((b) => (b.onclick = () => showAdmin(b.dataset.admin)));", JS)
         stored = self.body("adminStoredSection")
-        self.assertIn("ADMIN_VIEWS[key] ? key : 'display'", stored)
+        self.assertIn("ADMIN_VIEWS[key] && key !== 'inputs' ? key : 'display'", stored)
 
     def test_refresh_loop_is_unchanged_and_does_not_poll_server_facts(self):
         refresh = self.body("refresh")

@@ -84,14 +84,17 @@
       + `${new Date(data.expires * 1000).toLocaleDateString()}.`;
   }
 
+  // the history bar in words: trouble of every kind, not only Down
+  const TIMES = [['down', 'down'], ['degraded', 'degraded'], ['unknown', 'no data']];
+
   async function history() {
     const data = await (await get(`api/share/history?hours=${$('hours').value}`)).json();
     const span = data.until - data.since;
     for (const [key, c] of cards) {
       const pieces = data.channels[key] || [];
-      let down = 0;
+      const total = {};
       c.bar.replaceChildren(...pieces.map(([start, end, state]) => {
-        if (state === 'down') down += end - start;
+        total[state] = (total[state] || 0) + end - start;
         const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
         rect.setAttribute('class', state);
         rect.setAttribute('x', ((start - data.since) / span) * 1000);
@@ -100,7 +103,8 @@
         return rect;
       }));
       c.bar.setAttribute('aria-label', pieces.length
-        ? `History of ${data.hours} hours: down for ${duration(down)}` : 'No history');
+        ? `History of ${data.hours} hours: ${TIMES.map(([state, word]) => `${word} for ${duration(total[state] || 0)}`).join(', ')}`
+        : 'No history');
     }
   }
 
