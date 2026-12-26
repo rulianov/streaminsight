@@ -330,6 +330,18 @@ class PgStore:
             rows = conn.execute(history.SPAN_SQL.format(where=where, gap=history.SPAN_GAP_S), values).fetchall()
         return [dict(zip(keys, r)) for r in rows]
 
+    def alarm_messages(self, keys: list[tuple[str, str, int | None, float]]) -> list[str]:
+        """The message of the newest row of every (stream_id, code, pid, ts), in one query (streamscope.history episodes)."""
+        if not keys:
+            return []
+        streams, codes, pids, times = (list(column) for column in zip(*keys))
+        sql = ("SELECT m.message FROM unnest(%s::text[], %s::text[], %s::int[], %s::float8[]) WITH ORDINALITY "
+               "AS k(stream_id, code, pid, ts, n) LEFT JOIN LATERAL (SELECT message FROM alarms a WHERE a.stream_id = k.stream_id "
+               'COLLATE "C" AND a.ts = k.ts AND a.code = k.code COLLATE "C" AND a.pid IS NOT DISTINCT FROM k.pid '
+               "ORDER BY a.id DESC LIMIT 1) m ON true ORDER BY k.n")
+        with self._conn() as conn:
+            return [r[0] or "" for r in conn.execute(sql, (streams, codes, pids, times)).fetchall()]
+
     def alarm_facets(self, since: float | None = None) -> dict[str, Any]:
         since = since or 0
         with self._conn() as conn:

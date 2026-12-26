@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import history, media, pestable, psi_export, spreadsheets
+from . import api_ext, history, media, pestable, psi_export, spreadsheets
 from .capturegroup import NoSuchGroup
 from .monitor import MonitorManager, clean_capture_meta, network_interfaces
 from .media_jobs import MediaJobs
@@ -1321,6 +1321,10 @@ class GroupApiHandler(ApiHandler):
             self._json({"error": str(exc)}, 400)
 
 
+class ExtApiHandler(api_ext.ExtRoutes, GroupApiHandler):
+    """The handler the server runs: the routes of api_ext in front of GroupApiHandler."""
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="StreamInsight MPEG-TS monitoring service"
@@ -1369,7 +1373,7 @@ def main() -> None:
             manager.settings.get("http_bind", "0.0.0.0"),
             int(manager.settings.get("http_port", 8098)),
         ),
-        GroupApiHandler,
+        ExtApiHandler,
     )
     server.daemon_threads = True
     stop = threading.Event()

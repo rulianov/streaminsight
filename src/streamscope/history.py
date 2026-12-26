@@ -10,6 +10,8 @@ import json
 import math
 from typing import Any, Callable
 
+from . import alarm_catalog
+
 # Bucket widths the server answers with; a request is rounded up to one of them.
 STEPS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
 MAX_BUCKETS = 2000
@@ -21,6 +23,8 @@ OTHER = -1                     # monitor.OTHER_PIDS
 ALARM_REPEAT_S = 10            # a continuing condition is stored at most this often (monitor.ALARM_REPEAT_S)
 SPAN_GAP_S = 25                # events at most this far apart are one span: two repeats plus tolerance
 MAX_SPANS = 5000
+DEFAULT_EPISODES = 500
+EPISODE_LOOKBACK_S = 7 * 86400   # an episode running at the start of the window is followed back at most this far
 
 # The per-second columns of a metrics row and the aggregate the graphs draw for each.
 SERIES_FIELDS = {
@@ -288,3 +292,94 @@ def spans_report(rows: list[dict[str, Any]], since: float, until: float, step: i
 def spans_window(since: float, until: float) -> tuple[float, float]:
     """The event times to read for a window: an event up to 10 s before it still draws into it."""
     return since - ALARM_REPEAT_S, until
+
+
+# ------------------------------------------------------------------ alarm episodes (2.2.0, product-implementation-plan.md 3.4)
+# An episode is a run of SPAN_SQL: events of one input, code and PID at most SPAN_GAP_S apart. Unlike the bars above, runs are
+# never joined. A store needs alarm_spans and alarm_list; alarm_messages (one query for many episodes) is used when it has it.
+_CLASS_ORDER = {"viewer": 0, "monitor": 1, "technical": 2}
+
+
+def _key(run: dict[str, Any]) -> tuple[str, str, Any]:
+    return run["stream_id"], run["code"], run["pid"]
+
+
+def _follow_back(store: Any, filters: dict[str, Any], runs: list[dict[str, Any]]) -> None:
+    """Extend, in place, the runs that reach the start of the window with their older events. The history is read in growing
+    steps (1 hour, 1 day, EPISODE_LOOKBACK_S), so only an episode that really is that old costs that much. A run still going
+    at the limit starts exactly EPISODE_LOOKBACK_S before the window: "7 days or more"."""
+    since = filters["since"]
+    lower = spans_window(since, since)[0]
+    pending: dict[tuple, dict[str, Any]] = {}
+    for run in runs:                                        # the earliest run of each key
+        if run["first_ts"] - lower <= SPAN_GAP_S:
+            found = pending.get(_key(run))
+            if found is None or run["first_ts"] < found["first_ts"]:
+                pending[_key(run)] = run
+    for back in (3600, 86400, EPISODE_LOOKBACK_S):
+        if not pending:
+            return
+        older = {**filters, "since": since - back + ALARM_REPEAT_S, "until": math.nextafter(lower, -math.inf),
+                 "stream_ids": sorted({k[0] for k in pending})}
+        if not filters.get("priorities"):                   # codes and priorities are alternatives: narrowing would widen
+            older["codes"] = sorted({k[1] for k in pending})
+        lower = spans_window(older["since"], older["until"])[0]
+        latest: dict[tuple, dict[str, Any]] = {}
+        for run in store.alarm_spans(older):
+            key = _key(run)
+            if key in pending and (key not in latest or run["last_ts"] > latest[key]["last_ts"]):
+                latest[key] = run
+        for key, run in list(pending.items()):
+            previous = latest.get(key)
+            if previous and run["first_ts"] - previous["last_ts"] <= SPAN_GAP_S:
+                run["first_ts"] = previous["first_ts"]
+                run["count"] += previous["count"]
+                run["priority"] = min(run["priority"], previous["priority"])
+            if run["first_ts"] - lower > SPAN_GAP_S:        # a real pause before it: this is where it began
+                del pending[key]
+    for run in pending.values():
+        run["first_ts"] = since - EPISODE_LOOKBACK_S
+
+
+def _last_messages(store: Any, runs: list[dict[str, Any]]) -> list[str]:
+    """The message of the newest event of every run, in the order of `runs`."""
+    many = getattr(store, "alarm_messages", None)
+    if many is not None:
+        return many([(*_key(r), r["last_ts"]) for r in runs])
+    out = []
+    for run in runs:
+        rows = store.alarm_list({"since": run["last_ts"], "until": run["last_ts"], "stream_id": run["stream_id"],
+                                 "code": run["code"], "pid": run["pid"]}, -1)
+        same = [r for r in rows if r["pid"] == run["pid"]]   # a None pid does not filter
+        out.append(max(same, key=lambda r: r["id"])["message"] if same else "")
+    return out
+
+
+def episodes_report(store: Any, filters: dict[str, Any], now: float, limit: int = DEFAULT_EPISODES) -> dict[str, Any]:
+    """`/api/alarms/episodes`. `filters` as for the spans. Rows: viewer alarms first, then monitor, then technical; in a class
+    the running ones first, then the newest. So `limit` never hides what viewers notice behind timing noise. `totals` count
+    every episode (and `records` their events), listed or not."""
+    since, until = filters["since"], filters["until"]
+    horizon = min(until, now)                                # "running": at the end of the window, at the latest now
+    runs = [r for r in store.alarm_spans(filters) if r["last_ts"] + ALARM_REPEAT_S >= since and r["first_ts"] <= until]
+    _follow_back(store, filters, runs)
+    totals = {"viewer": 0, "technical": 0, "monitor": 0, "records": 0}
+    classes: dict[str, str] = {}
+    for run in runs:
+        cls = classes.get(run["code"]) or classes.setdefault(run["code"], alarm_catalog.alarm_class(run["code"]))
+        run["class"] = cls
+        run["active"] = run["last_ts"] >= horizon - SPAN_GAP_S
+        totals[cls] += 1
+        totals["records"] += run["count"]
+    runs.sort(key=lambda r: (_CLASS_ORDER[r["class"]], not r["active"], -r["last_ts"], r["stream_id"], r["code"],
+                             -1 if r["pid"] is None else r["pid"], -r["first_ts"]))
+    listed = runs[:limit]
+    rows = []
+    for run, message in zip(listed, _last_messages(store, listed)):
+        start = round(run["first_ts"], 1)
+        end = None if run["active"] else round(run["last_ts"] + ALARM_REPEAT_S, 1)
+        rows.append({"stream_id": run["stream_id"], "code": run["code"], "pid": run["pid"], "priority": run["priority"],
+                     "class": run["class"], "start": start, "end": end, "active": run["active"],
+                     "duration_s": round(max((horizon if end is None else end) - start, 0), 1),
+                     "records": run["count"], "last_message": message})
+    return {"v": 1, "since": since, "until": until, "truncated": len(runs) > len(listed), "totals": totals, "rows": rows}
