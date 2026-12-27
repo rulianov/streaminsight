@@ -186,8 +186,9 @@ render_env() {   # $1 = tag
 }
 install_project_files() {
   run install -d -m 0755 "$SI_HOME"
+  [[ "$HERE" -ef "$SI_HOME" ]] && return 0        # run from the installed copy: there is nothing newer to copy
   run install -m 0644 "$HERE/compose.yaml" "$SI_HOME/compose.yaml"
-  [[ "$HERE" == "$SI_HOME" ]] || run install -m 0755 "${BASH_SOURCE[0]}" "$SI_HOME/si-docker.sh"
+  run install -m 0755 "${BASH_SOURCE[0]}" "$SI_HOME/si-docker.sh"
 }
 install_host_files() {
   if ((TEST)); then log "test mode: host sysctl, /etc/docker/daemon.json and Docker restart are left alone (shared host)"; return 0; fi
@@ -285,6 +286,9 @@ cmd_upgrade() {
   load_env; [[ -f "$SI_HOME/.env" ]] || ((DRY)) || die "not installed ($SI_HOME/.env missing)"
   [[ -n "$bundle" ]] && { bundle_load "$bundle"; tag="${SI_TAG:-$tag}"; } || image_get "$tag"
   cmd_backup
+  # The compose file belongs to the release (new settings arrive in it): taken from where this script is run, the old one kept.
+  if [[ -f "$SI_HOME/compose.yaml" ]]; then run cp -p "$SI_HOME/compose.yaml" "$SI_HOME/compose.yaml.prev"; fi
+  install_project_files
   render_env "$tag"            # keeps the old file as .env.prev
   compose up -d
   if ! wait_healthy; then warn "upgrade failed: automatic rollback"; cmd_rollback; die "upgrade to $tag failed and was rolled back"; fi
@@ -293,6 +297,7 @@ cmd_upgrade() {
 cmd_rollback() {
   [[ -f "$SI_HOME/.env.prev" ]] || ((DRY)) || die "no $SI_HOME/.env.prev: nothing to roll back to"
   run mv "$SI_HOME/.env" "$SI_HOME/.env.failed"; run mv "$SI_HOME/.env.prev" "$SI_HOME/.env"
+  if [[ -f "$SI_HOME/compose.yaml.prev" ]]; then run mv "$SI_HOME/compose.yaml.prev" "$SI_HOME/compose.yaml"; fi
   compose up -d
   wait_healthy || warn "rolled-back container is not healthy: see logs; the pre-upgrade backup is in $SI_HOME/backups/"
   log "rolled back; if the minor versions differ restore the pre-upgrade database: si-docker.sh restore <backup>"
@@ -307,10 +312,13 @@ cmd_backup() {
   [[ ! -f "$db" ]] && ! ((DRY)) && die "database not found: $db"
   run python3 -c "$SQLITE_BACKUP" "$db" "$dest/$(basename "$db")"
   run cp -a "$SI_CONF_DIR" "$dest/etc-streamscope"
+  # settings the app keeps beside the database: notifications, webhooks, mutes, incident messages, share links, ingest
+  local data f; data="$(json_get "$d" data)"
+  run install -d -m 0700 "$dest/data-settings"
+  for f in "$data"/*.json; do [[ -f "$f" ]] && run cp -p "$f" "$dest/data-settings/"; done
   [[ -f "$SI_HOME/.env" ]] && run cp -p "$SI_HOME/.env" "$dest/env"
   if ((media)); then
-    local data; data="$(json_get "$d" data)"
-    for sub in captures pq uploads; do if ((DRY)) || [[ -d "$data/$sub" ]]; then run rsync -a "$data/$sub" "$dest/media/"; fi; done
+    for sub in captures pq uploads evidence; do if ((DRY)) || [[ -d "$data/$sub" ]]; then run rsync -a "$data/$sub" "$dest/media/"; fi; done
   fi
   run chmod -R go-rwx "$dest"
 }
@@ -326,6 +334,13 @@ cmd_restore() {
   run rm -f "${db}-wal" "${db}-shm"
   run cp -p "$b/$(basename "$db")" "$db"; run chown "$uid:$gid" "$db"
   [[ -d "$b/etc-streamscope" ]] && run cp -a "$b/etc-streamscope/." "$SI_CONF_DIR/"
+  if [[ -d "$b/data-settings" ]]; then             # a backup made before 2.7.2 has none
+    local f
+    for f in "$b"/data-settings/*.json; do
+      [[ -f "$f" ]] || continue
+      run cp -p "$f" "$(dirname "$db")/"; run chown "$uid:$gid" "$(dirname "$db")/$(basename "$f")"
+    done
+  fi
   if [[ -f "$SI_HOME/.env" ]]; then compose up -d; wait_healthy || true; else run systemctl start "$SI_NATIVE_UNIT"; fi
 }
 cmd_status() { load_env; compose ps; run "$DOCKER" inspect --format 'image={{.Config.Image}} health={{.State.Health.Status}} started={{.State.StartedAt}}' "$CONTAINER"; }
@@ -355,7 +370,7 @@ cmd_test_cleanup() {
     fi
   fi
   if ((purge)); then run rm -rf "$SI_HOME"
-  else run rm -rf "$SI_HOME/compose.yaml" "$SI_HOME/compose.override.yaml" "$SI_HOME/.env" "$SI_HOME/.env.prev" "$SI_HOME/.env.failed" "$SI_HOME/.images" "$SI_HOME/tmp" "$SI_HOME/si-docker.sh"
+  else run rm -rf "$SI_HOME/compose.yaml" "$SI_HOME/compose.yaml.prev" "$SI_HOME/compose.override.yaml" "$SI_HOME/.env" "$SI_HOME/.env.prev" "$SI_HOME/.env.failed" "$SI_HOME/.images" "$SI_HOME/tmp" "$SI_HOME/si-docker.sh"
     log "kept $SI_HOME/{conf,data,backups}; --purge-data removes $SI_HOME entirely"; fi
 }
 

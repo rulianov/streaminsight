@@ -161,6 +161,26 @@ class RestoreChown(Base):
         self.assertIn("chown 1234:2345", out)
 
 
+class UpgradeAndBackupKeepUp(Base):
+    """Found on a Docker host with 2.7.1: an upgrade kept the old compose file and a backup left the app's settings out."""
+
+    def test_upgrade_brings_the_compose_file_of_the_release(self):
+        (self.home / ".env").write_text("SI_TAG=2.1.0\n")
+        (self.home / "compose.yaml").write_text("old\n")
+        data = self.tmp / "data"
+        data.mkdir()
+        (data / "s.db").touch()
+        self.cfg.write_text(json.dumps({"database": str(data / "s.db")}))
+        (data / "shares.json").write_text("{}")
+        (self.bin / "curl").write_text("#!/bin/sh\nexit 0\n")       # the health check after the switch passes
+        (self.bin / "curl").chmod(0o755)
+        sh(SCRIPT, "upgrade", "2.7.1", env={**self.env, "SI_CONF_DIR": str(self.bin), "SI_UID": str(os.getuid()),
+                                            "SI_GID": str(os.getgid())})
+        self.assertIn("image:", (self.home / "compose.yaml").read_text())
+        self.assertEqual((self.home / "compose.yaml.prev").read_text(), "old\n")
+        self.assertEqual([p.name for p in self.home.glob("backups/*/data-settings/*")], ["shares.json"])
+
+
 class NoNewPrivilegesAndInit(unittest.TestCase):
     """D6/D7: also guards the text, not only the parsed YAML."""
 

@@ -51,7 +51,8 @@ services:
       - ${SI_CONF_DIR:-/etc/streamscope}:/etc/streamscope
       - ${SI_DATA}:${SI_DATA}
       - ${SI_HOME}/tmp:/tmp
-      - /etc/localtime:/etc/localtime:ro
+      # The time zone is TZ above. Do not mount /etc/localtime: in the image it links to zoneinfo/Etc/UTC, so the mount lands on
+      # that file and "UTC" inside the container becomes the host's local time.
     healthcheck:
       # Needs GET /api/healthz (W1, change C1).
       test: ["CMD", "si-healthcheck"]

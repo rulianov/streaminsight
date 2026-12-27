@@ -111,7 +111,7 @@ class Compose(unittest.TestCase):
         vols = self.svc["volumes"]
         self.assertIn("${SI_DATA}:${SI_DATA}", vols)
         self.assertIn("${SI_CONF_DIR:-/etc/streamscope}:/etc/streamscope", vols)
-        self.assertIn("/etc/localtime:/etc/localtime:ro", vols)
+        self.assertFalse([v for v in vols if "localtime" in v], "the mount lands on zoneinfo/Etc/UTC and shifts UTC")
         for v in vols:
             self.assertFalse(v.split(":")[0] and not v.startswith(("/", "$")), f"named volume would put data on the root disk: {v}")
 

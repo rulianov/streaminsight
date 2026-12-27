@@ -85,7 +85,7 @@ healthy the script reverts to native by itself and exits non-zero. No file is co
 ## Backup and restore
 
 `si-docker.sh backup [--with-media]`: SQLite online backup (safe while running, WAL included), `/etc/streamscope` (may contain SRT
-passphrases and notification credentials: the backup directory is 0700, nothing is printed), `.env`; `--with-media` adds captures,
+passphrases and notification credentials: the backup directory is 0700, nothing is printed), `.env`, the `*.json` settings files beside the database; `--with-media` adds captures, evidence,
 pq and uploads with rsync. The decode cache is never backed up. `si-docker.sh restore <dir>` stops the service, keeps the live
 database as `<db>.pre-restore`, restores database and config and starts again.
 

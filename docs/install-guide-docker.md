@@ -207,7 +207,7 @@ Do not run both at once: two receivers on the same ports and the same SQLite fil
 ./si-docker.sh upgrade <version>-<sha7>              # or: upgrade --bundle <unpacked bundle dir>
 ```
 
-`upgrade`: gets the image (already present locally means no pull: tags are immutable), takes a backup, writes the new tag into `.env` (the old file becomes `.env.prev`), recreates the container, waits for health. On failure it **rolls back by itself** (`.env.prev` back, container recreated) and exits non-zero.
+`upgrade`: gets the image (already present locally means no pull: tags are immutable), takes a backup, replaces `compose.yaml` and the installed script with those next to the script you run (so run it from the checkout or bundle of the **new** release; the old `compose.yaml` is kept as `compose.yaml.prev`, local changes belong in `compose.override.yaml`), writes the new tag into `.env` (the old file becomes `.env.prev`), recreates the container, waits for health. On failure it **rolls back by itself** (`.env.prev` back, container recreated) and exits non-zero.
 
 Manual rollback: `./si-docker.sh rollback` (swaps `.env.prev` back, the failed file is kept as `.env.failed`). If the failed version had a newer minor schema and the old one misbehaves, also restore the pre-upgrade database: `./si-docker.sh restore <backup dir>` (schema changes are additive, so an older binary normally tolerates them).
 
@@ -218,8 +218,8 @@ After a rollback `.env.prev` is gone, so a second rollback is not possible. Keep
 ## 9. Backup and restore
 
 ```bash
-./si-docker.sh backup                  # database (SQLite online backup, safe while running), /etc/streamscope, .env
-./si-docker.sh backup --with-media     # plus captures, pq and uploads (rsync from <data root>)
+./si-docker.sh backup                  # database (SQLite online backup, safe while running), /etc/streamscope, .env, the settings files beside the database
+./si-docker.sh backup --with-media     # plus captures, pq, uploads and evidence (rsync from <data root>)
 ```
 
 Target: `/opt/streaminsight-docker/backups/<timestamp>/` (0700; the config copy can hold passphrases and notification credentials; nothing is printed). The decode cache is never backed up. Copy backups to another host yourself; they are on the same disk as the data.
@@ -228,7 +228,7 @@ Target: `/opt/streaminsight-docker/backups/<timestamp>/` (0700; the config copy 
 ./si-docker.sh restore /opt/streaminsight-docker/backups/<timestamp>
 ```
 
-Asks for confirmation, stops the container, keeps the live database as `<db>.pre-restore`, removes `-wal`/`-shm`, restores the database and `/etc/streamscope`, starts and waits for health. Restore to a fresh host: install first (section 4), then `restore` from a copied backup directory.
+Asks for confirmation, stops the container, keeps the live database as `<db>.pre-restore`, removes `-wal`/`-shm`, restores the database, `/etc/streamscope` and the settings files (notifications, webhooks, mutes, incident messages, share links, ingest), starts and waits for health. Restore to a fresh host: install first (section 4), then `restore` from a copied backup directory.
 
 ---
 
