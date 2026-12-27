@@ -43,8 +43,8 @@ class Base(unittest.TestCase):
                              "sentence": "No signal" if state == "down" else "OK", "code": "NO_SIGNAL", "basis": "flags"}}
                 for sid, state in self.state.items()]
 
-    def set(self, sid, state):
-        self.state[sid], self.since[sid] = state, self.now
+    def set(self, sid, state, lag=0):
+        self.state[sid], self.since[sid] = state, self.now - lag      # lag: a state reported later than it began
 
     def write(self):
         """The writer of package 7A: one look."""
@@ -156,6 +156,24 @@ class Notifications(Base):
         self.run_for(notifier, 10, writer=False)
         self.assertIn("Input down", self.got("11111111")[0])
 
+    def test_a_late_reported_down_still_waits_for_its_incident(self):
+        notifier = self.make()
+        self.run_for(notifier, 40)
+        self.set("ch-1", "down", lag=14)
+        self.run_for(notifier, 30)
+        self.assertFalse([t for t in self.got("11111111") if "Input down" in t])
+
+    def test_a_down_sent_on_its_own_gets_its_restored(self):
+        notifier = self.make()
+        self.run_for(notifier, 40)
+        self.set("ch-1", "down")
+        self.run_for(notifier, 25, writer=False)        # no incident yet: the Down goes out on its own
+        self.run_for(notifier, 20)                      # now there is one
+        self.set("ch-1", "ok")
+        self.run_for(notifier, 30)
+        texts = "".join(self.got("11111111"))
+        self.assertEqual((texts.count("Input down"), texts.count("Input restored")), (1, 1), texts)
+
     def test_off_by_default(self):
         notifier = self.make(rules=())
         self.run_for(notifier, 40)
@@ -232,6 +250,58 @@ class Webhooks(Base):
         self.assertEqual(set(by_type["incident"][0]), set(FIXTURE["opened"]))
         self.assertEqual([d["state"] for d in by_type["state"]], ["down", "ok"])       # only the webhook that is not switched on
         self.assertNotIn("wh00000001", notifier.webhooks.store.load_trackers())
+
+
+    def hooked(self):
+        notifier = self.make(rules=(), hooks=("wh00000001",))
+        notifier.save({"enabled": False})
+        got = []
+        notifier.webhooks.transport = lambda url, body, headers, **_: got.append(json.loads(body)) or "200"
+        notifier.webhooks.store.save_hook({"id": "wh00000001", "name": "w", "url": "http://192.0.2.1/", "secret": SECRET,
+                                           "enabled": True, "inputs": [], "degraded": False, "delay_s": 15})
+
+        def run(seconds, writer=True):
+            for n in range(seconds):
+                self.now += 1
+                if writer and n % 5 == 4:
+                    self.write()
+                notifier.webhooks.tick()
+
+        return run, lambda: [d["state"] for d in got if d.get("type") != "incident"]
+
+    def test_a_late_reported_down_is_left_to_its_incident(self):
+        run, states = self.hooked()
+        run(40)
+        self.set("ch-1", "down", lag=14)
+        run(30)
+        self.set("ch-1", "ok")
+        run(30)
+        self.assertEqual(states(), [])
+
+    def test_a_down_that_went_out_is_followed_by_its_ok(self):
+        run, states = self.hooked()
+        run(40)
+        self.set("ch-1", "down")
+        run(30, writer=False)                           # no incident yet
+        run(30)
+        self.set("ch-1", "ok")
+        run(30)
+        self.assertEqual(states(), ["down", "ok"])
+
+
+class Text(unittest.TestCase):
+    def test_release_is_said_and_a_self_link_is_refused(self):
+        from streamscope import channel_settings
+        member = {"id": "a", "name": "A", "state": "down", "cause": "NO_SIGNAL", "sentence": "No signal", "began": T, "ok_since": None}
+        incident = {"id": 1, "revision": 2, "state": "open", "severity": "down", "started": T, "opened": T, "closed": None,
+                    "related": [], "owner": None, "channels": [member]}
+        sent = {"n": 1, "at": T, "severity": "down", "owner": "Alex", "done": False, "channels": ["a"]}
+        payload, _ = incidents.message(incident, sent, T + 60)
+        self.assertIn("Alex is no longer on it.", payload["text"])
+        change = {"links": {"items": [{"stream_id": "a", "relation": "backup"}]}}
+        with self.assertRaises(ValueError):
+            channel_settings.merge(channel_settings.empty(), change, "a")
+        channel_settings.merge(channel_settings.empty(), change, "b")
 
 
 class Api(Base):

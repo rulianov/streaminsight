@@ -326,6 +326,8 @@ rist://:8000                                  # RIST listener (Connection mode: 
 
 For multicast, select the interface by Linux name (`eth0`, `bond0`) or IPv4 address. The service joins the group with that interface address. RTP is detected from the packet header; `rtp://` also documents the expected transport in configuration.
 
+In Kubernetes the port of an SRT or RIST listener is assigned by the system (20000-29999) whatever port you enter: after adding the input, read its address and give that port to the sender and the firewall.
+
 Each input has an optional expected bitrate (entered in Mb/s) and tolerance. A zero expected bitrate disables bitrate alarms. Rolling capture duration is configurable from 10 to 600 seconds.
 
 **Edit** on an input card changes any setting except the ID (alarms and history are stored under it); saving restarts monitoring of that input, which resets its live counters, rolling buffer and 1-hour graph but keeps stored history. **Disable** stops monitoring an input without deleting it; a disabled card shows **Enable**. Alarm limits per input: MDI delay factor, PCR jitter and the PCR accuracy alarm.

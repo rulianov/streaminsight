@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.7.1
+
+- Incident messages: a channel reported late as down now waits for its incident instead of being reported on its own, and a "down" that was sent is always followed by its "restored".
+- A channel cannot be linked to itself; releasing an incident is said in the update; the webhook refusal names the mail ports.
+
 ## 2.7.0
 - Incidents page with "I am on it", notes, mute and evidence; linked channels ("Main bad, backup good"); advertisement marker check settings; incident message switches.
 - Warns when saved alarm limits are not yet in effect.

@@ -10,7 +10,7 @@ from streamscope import webhooks
 
 DATA_PORTS = (4222, 5432)          # NATS and PostgreSQL: the network policy opens them for this service, never for a webhook
 POLICY_HINT = ("in Kubernetes the network policy allows ports 80 and 443 to addresses outside the cluster, "
-               "and the ports in networkPolicy.webhookPorts")
+               "(and the mail ports 25, 465 and 587) and the ports in networkPolicy.webhookPorts")
 
 
 def inside(address: str, cidrs: tuple[str, ...]) -> bool:

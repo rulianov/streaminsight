@@ -1519,6 +1519,7 @@ class Notifier:
         self.windows: dict[tuple[str, ...], dict[str, Any]] = {}
         self.active: set[tuple[str, ...]] = set()
         self.pending: dict[str, list[dict[str, Any]]] = {}
+        self.told: dict[str, set[str]] = {}     # per destination: inputs whose "Input down" went out and is not yet restored
         self.sent_times: dict[str, deque[float]] = {}
         self.inputs: dict[str, dict[str, Any]] = {}
         self.names: dict[str, str] = {}
@@ -1904,7 +1905,7 @@ class Notifier:
             if not channel:
                 self.pending.pop(cid)
                 continue
-            items, waiting = incident_messages.split(items, now, self.incident_cover.get(cid), flush_all)
+            items, waiting = incident_messages.split(items, now, self.incident_cover.get(cid), flush_all, self.told.get(cid, ()))
             self.pending[cid] = items + waiting
             if not items:
                 continue
@@ -1920,6 +1921,12 @@ class Notifier:
                 continue
             times.append(now)
             self.pending[cid] = waiting
+            told = self.told.setdefault(cid, set())
+            for entry in items:
+                if entry.get("code") == "INPUT_DOWN":
+                    told.add(entry["sid"])
+                elif entry.get("code") == "INPUT_RESTORED":
+                    told.discard(entry["sid"])
             url, payload = render(channel, items, cfg)
             title = items[0]["title"] if len(items) == 1 else f"{len(items)} notifications"
             subject = items[0]["subject"] if len(items) == 1 else ""

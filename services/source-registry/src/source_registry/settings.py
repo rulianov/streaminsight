@@ -45,7 +45,7 @@ class AnnotationSettings:
             current, settings = self._stored(obj)
             if current != revision:
                 raise cs.Conflict(current, settings)
-            settings = cs.merge(settings, change)
+            settings = cs.merge(settings, change, channel)
             name = obj["metadata"]["name"]
             body = {"apiVersion": API_VERSION, "kind": KIND, "metadata": {
                 "name": name, "namespace": self.ns, "resourceVersion": obj["metadata"]["resourceVersion"],

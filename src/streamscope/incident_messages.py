@@ -141,9 +141,10 @@ def notify_step(cfg: Mapping[str, Any], selection: Mapping[str, Any], source: So
 
 
 def split(items: list[dict[str, Any]], now: float, cover: tuple[set[str] | None, set[str]] | None,
-          flush_all: bool = False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+          flush_all: bool = False, told: Collection[str] = ()) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(items to send, items that wait) of one destination; the "Input down/restored" items (they carry `sid`) of channels in an
-    incident are in neither."""
+    incident are in neither. ``told``: the channels whose "Input down" was sent to this destination on its own - their "Input
+    restored" is sent whatever incident they are in by then."""
     if cover is None:
         return items, []
     scope, in_incident = cover
@@ -151,12 +152,12 @@ def split(items: list[dict[str, Any]], now: float, cover: tuple[set[str] | None,
     send, wait = [], []
     for entry in items:
         sid = entry.get("sid")
-        if sid is None or (scope is not None and sid not in scope):
+        if sid is None or (scope is not None and sid not in scope) or (entry.get("code") == "INPUT_RESTORED" and sid in told):
             send.append(entry)
         elif sid in in_incident:
             continue
         elif (not flush_all and entry.get("code") == "INPUT_DOWN" and entry["severity"] == "critical" and sid not in restored
-              and now - entry["since"] < WRITER_WAIT_S):
+              and now - entry.get("queued", entry["since"]) < WRITER_WAIT_S):
             wait.append(entry)
         else:
             send.append(entry)

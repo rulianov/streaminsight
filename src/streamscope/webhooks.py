@@ -260,8 +260,9 @@ def _message(event_id: str, sid: str, name: str, state: str, previous: str, caus
 
 
 def step(tracker: dict[str, Any] | None, hook: dict[str, Any], channel: dict[str, Any], now: float,
-         may_report: bool = True) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """One look of one webhook at one monitored channel. ``tracker`` is what was last reported ({state, since, seen, seen_at};
+         may_report: bool = True, watch_s: float = 0.0) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """One look of one webhook at one monitored channel. ``watch_s``: how long a worsening must have been seen here before it is
+    reported, whatever the channel's ``since`` says. ``tracker`` is what was last reported ({state, since, seen, seen_at};
     None: ok and nothing pending). Returns the new tracker and, when a message is due, its fields."""
     t = dict(tracker) if tracker else {"state": "ok", "since": None, "seen": None, "seen_at": None}
     state, reported = channel["state"], t["state"]
@@ -278,7 +279,7 @@ def step(tracker: dict[str, Any] | None, hook: dict[str, Any], channel: dict[str
     if worse and isinstance(channel.get("since"), (int, float)):
         began = min(channel["since"], now)
     hold = hook["delay_s"] if worse else RESTORE_AFTER_S
-    if now - began < hold or not may_report or (worse and channel.get("recovering")):
+    if now - began < hold or (worse and now - t["seen_at"] < watch_s) or not may_report or (worse and channel.get("recovering")):
         return t, None
     sentence = f"{str(channel.get('sentence') or '').rstrip('.')}."
     if reported == channel_status.DOWN and t["since"] is not None:
@@ -319,10 +320,12 @@ def detect(hooks: list[dict[str, Any]], trackers: dict[str, dict[str, dict[str, 
             continue
         before, kept = trackers.get(hook["id"], {}), {}
         covered: set[str] = set()
+        watch_s = 0.0
         if incidents and hook["id"] in incidents[0]:
             covered = incident_messages.members(incidents[2])
-            # the incident has to be there before a channel is reported on its own
-            hook = {**hook, "delay_s": max(hook["delay_s"], incident_messages.WRITER_WAIT_S)}
+            # the incident has to be there before a channel is reported on its own. Counted from when the change was first
+            # seen: a channel's `since` can lie further back than the wait when its state is first reported.
+            watch_s = incident_messages.WRITER_WAIT_S
             memory = {k[len(INCIDENT_KEY):]: v for k, v in before.items() if k.startswith(INCIDENT_KEY)}
             if incidents[1] is not None:
                 payloads, memory = incident_messages.due(incidents[1], memory, now, silent, set(hook["inputs"]) or None)
@@ -337,10 +340,15 @@ def detect(hooks: list[dict[str, Any]], trackers: dict[str, dict[str, dict[str, 
                 if tracker and tracker["state"] != "ok":
                     kept[sid] = {**tracker, "seen": None, "seen_at": None}
                 continue
-            tracker, event = step(tracker, hook, channel, now, may_report)
+            told = bool(tracker) and tracker["state"] != "ok" and tracker.get("told", True)     # its Down went out on its own
+            tracker, event = step(tracker, hook, channel, now, may_report, watch_s)
+            # a message left out for an incident owes nothing afterwards; an end is owed for whatever was sent
+            send = bool(event) and (sid not in covered or (told and event["state"] == "ok"))
             if tracker:
+                if event:
+                    tracker["told"] = send or told
                 kept[sid] = tracker
-            if event and sid not in covered:         # the tracker follows either way: nothing is owed afterwards
+            if send:
                 event_id = secrets.token_hex(16)
                 events.append({"hook_id": hook["id"], "id": event_id, "created": now, "body": _message(event_id, sid, name, **event)})
         if kept:

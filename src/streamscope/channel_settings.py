@@ -120,7 +120,7 @@ def markers_view(documents: dict[str, dict[str, Any]]) -> dict[str, Any]:
     return {"v": VERSION, "markers": {sid: doc for sid, doc in found.items() if doc}}
 
 
-def merge(stored: dict[str, Any], change: Any) -> dict[str, Any]:
+def merge(stored: dict[str, Any], change: Any, channel: str = "") -> dict[str, Any]:
     """The document after `change` (ValueError for anything it may not contain; texts never repeat a value)."""
     if not isinstance(change, dict):
         raise ValueError("settings must be an object")
@@ -160,6 +160,8 @@ def merge(stored: dict[str, Any], change: Any) -> dict[str, Any]:
                     out[key] = content_check.clean(change[key])
                 else:
                     out[key] = clean_links(change[key])
+                    if any(link["stream_id"] == channel for link in (out[key] or {}).get("items", [])):
+                        raise ValueError("a channel cannot be linked to itself")
     return out
 
 
@@ -222,7 +224,7 @@ class SqliteSettings:
             current, settings = self._load(channel)
             if current != revision:
                 raise Conflict(current, settings)
-            settings = merge(settings, change)
+            settings = merge(settings, change, channel)
             self.store.db.execute("INSERT OR REPLACE INTO channel_settings(stream_id,data,revision,updated) VALUES(?,?,?,?)",
                                   (channel, encode(current + 1, settings), current + 1, time.time()))
         return current + 1, settings

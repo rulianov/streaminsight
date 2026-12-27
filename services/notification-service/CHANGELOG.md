@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.7.1
+
+- Incident messages: a channel reported late as down now waits for its incident instead of being reported on its own, and a "down" that was sent is always followed by its "restored".
+- A channel cannot be linked to itself; releasing an incident is said in the update; the webhook refusal names the mail ports.
+
 ## 2.7.0
 - Optional incident messages (one per incident, updates, "cleared"), off by default.
 - Webhooks to addresses inside the cluster are refused; connection errors name the allowed ports.

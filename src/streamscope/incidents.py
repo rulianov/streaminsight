@@ -296,7 +296,8 @@ def list_body(incidents: Iterable[Mapping[str, Any]], open_count: int) -> dict[s
 
 
 # ---------------------------------------------------------------------------------------------------------- messages
-def _payload(incident: Mapping[str, Any], event: str, number: int, channels: list[dict[str, Any]]) -> dict[str, Any]:
+def _payload(incident: Mapping[str, Any], event: str, number: int, channels: list[dict[str, Any]],
+             released: str = "") -> dict[str, Any]:
     owner = (incident["owner"] or {}).get("name")
     related = list(incident["related"])
     shown = {**incident, "channels": channels}
@@ -313,6 +314,8 @@ def _payload(incident: Mapping[str, Any], event: str, number: int, channels: lis
             text += f" Possibly related: {', '.join(RELATED_TEXT[r] for r in related)}."
         if owner:
             text += f" {owner} is on it."
+        elif released:
+            text += f" {released} is no longer on it."
     return {"v": VERSION, "type": "incident", "event": event, "id": f"incident-{incident['id']}-{number}", "title": heading,
             "text": text,
             "incident": {"id": incident["id"], "revision": incident["revision"], "state": incident["state"],
@@ -350,4 +353,5 @@ def message(incident: Mapping[str, Any], sent: Mapping[str, Any] | None, now: fl
             event = "updated"
     after = {"n": number, "at": now, "severity": incident["severity"], "owner": owner, "done": event == "cleared",
              "channels": list(dict.fromkeys([*known, *(m["id"] for m in channels)]))}
-    return _payload(incident, event, number, channels), after
+    released = (sent["owner"] or "") if sent and not owner else ""
+    return _payload(incident, event, number, channels, released), after
