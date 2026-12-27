@@ -17,7 +17,7 @@ import time
 from typing import Any, Iterable, Mapping
 
 from . import channel_settings, incidents
-from .psi import scte35_brief
+from .psi import SEGMENTATION_OUT, _segmentation_type_id, _segmentations, scte35_brief
 
 LOG = logging.getLogger(__name__)
 PATH = "/api/scte35/watch"
@@ -31,6 +31,8 @@ STALE_BREAK_S = 3600.0  # a break without announced length gives way to a new on
 MAX_PREROLL_S = 60.0
 MAX_EVENTS = 10000
 COMMANDS = ("splice_insert", "time_signal")
+# segmentation types that open or close a break (start, end = start + 1): advertisements and placement opportunities
+BREAK_TYPES = frozenset({0x22, 0x23, *range(0x30, 0x3C), 0x44, 0x45, 0x46, 0x47})
 
 
 def texts(markers: Mapping[str, Any]) -> dict[str, str]:
@@ -78,6 +80,21 @@ def _due(state: dict[str, Any], at: float, out: list) -> None:
         _raise(state, out, BREAK_LONG, start + length + over, start)
     if end is not None and at >= end:
         _close(state)
+
+
+def _break_row(event: dict[str, Any]) -> dict[str, Any]:
+    """`scte35_brief` of a marker as far as breaks go: `out` is None when it neither opens nor closes one. splice_insert says it
+    itself; else the first advertisement or placement segmentation does (not a program, chapter or network one)."""
+    row = scte35_brief({"data": event})
+    if row.get("out_source") == "splice_insert" and event.get("command") == "splice_insert":
+        return row
+    for descriptor in _segmentations(event):
+        kind = _segmentation_type_id(descriptor)
+        if kind in BREAK_TYPES:
+            length = descriptor.get("segmentation_duration_s")
+            return {**row, "out": kind in SEGMENTATION_OUT, "event_id": descriptor.get("segmentation_event_id"),
+                    "duration_s": length, "auto_return": False}
+    return {**row, "out": None}
 
 
 def _apply(state: dict[str, Any], ts: float, row: Mapping[str, Any]) -> None:
@@ -137,7 +154,7 @@ def step(state: Mapping[str, Any] | None, markers: Mapping[str, Any], events: It
         state["cursor"] = max(state["cursor"], min(ts, now))
         if down is False:
             _due(state, ts, out)    # what was overdue before this marker arrived
-        _apply(state, ts, scte35_brief(event))
+        _apply(state, ts, _break_row(data))
     horizon = since_of(state)
     state["seen"] = {k: t for k, t in state["seen"].items() if t >= horizon}
     if down is not False:

@@ -145,6 +145,40 @@ class Breaks(unittest.TestCase):
         self.assertEqual(c.run(T + 910, T + 1800, 10), [])
 
 
+def signal(*types, duration=None):
+    """A time_signal with segmentation descriptors."""
+    return {"command": "time_signal", "crc_ok": True, "detail": {}, "summary": {},
+            "descriptors": [{"tag": 2, "segmentation_type_id": t, "segmentation_event_id": t,
+                             "segmentation_duration_s": duration} for t in types]}
+
+
+class SegmentationTypes(unittest.TestCase):
+    def test_program_chapter_and_network_types_are_markers_but_no_break(self):
+        for kind in (0x10, 0x20, 0x40, 0x50):
+            with self.subTest(hex(kind)):
+                c = Channel()
+                c.look(T + 5, (T + 4, signal(kind, duration=60.0)))
+                self.assertIsNone(c.state["break"])
+                self.assertEqual(c.state["last_marker_at"], T + 4)
+                self.assertEqual(c.look(T + 900), [])
+
+    def test_advertisement_and_placement_types_open_and_close(self):
+        for kind in (0x22, 0x30, 0x32, 0x34, 0x36, 0x38, 0x3A, 0x44, 0x46):
+            with self.subTest(hex(kind)):
+                c = Channel()
+                c.look(T + 5, (T + 4, signal(kind, duration=60.0)))
+                self.assertEqual((c.state["break"]["announced_s"], c.state["break"]["event_id"]), (60.0, kind))
+                c.look(T + 35, (T + 34, signal(kind + 1)))
+                self.assertIsNone(c.state["break"])
+
+    def test_the_advertisement_descriptor_counts_behind_a_program_one(self):
+        c = Channel()
+        c.look(T + 5, (T + 4, signal(0x11, 0x34, duration=60.0)))
+        self.assertEqual(c.state["break"]["event_id"], 0x34)
+        c.look(T + 35, (T + 34, signal(0x11)))                          # a program end leaves the break open
+        self.assertIsNotNone(c.state["break"])
+
+
 class Manager:
     def __init__(self, path):
         self.store = Store(path)

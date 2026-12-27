@@ -81,8 +81,10 @@ POST needs `Content-Type: application/json` and a small body, as in `mutes.serve
 - Codes, all priority 2 and class `technical` (they never change the channel status): `SCTE35_MISSING` (no marker for `no_marker_h`,
   counted from the later of the last marker and the start of watching; not while the channel is down), `SCTE35_NO_RETURN` (a break still
   open after `no_return_s`), `SCTE35_BREAK_LONG` (longer than announced by `overrun_s`).
-- A break starts with `out_of_network` true and ends with false (`psi.scte35_direction`); the announced length is `duration_s` of
-  `psi.scte35_brief`. With `auto_return` it ends by itself after that length.
+- A break is opened and closed only by `splice_insert` (`out_of_network` true / false) or by an advertisement or placement segmentation
+  type (0x22, 0x30-0x3B, 0x44, 0x46 and the matching ends), never by a program, chapter or network one. Every `splice_insert` and
+  `time_signal` with a good CRC counts as "a marker arrived". The announced length is `duration_s` of `psi.scte35_brief` (of that
+  segmentation for `time_signal`). With `auto_return` it ends by itself after that length.
 - Docker: `scte35_watch.start(manager)` (7A calls it) reads `manager.store.scte35_list` and raises `manager.store.alarm(sid, 2, code, text)`.
   Kubernetes: scte35-service publishes the alarm events of `services/alarm-service/api/events/`. One alarm per occurrence.
 - `GET /api/scte35/watch` (`scte35_watch.handle`, scte35-service): `scte35_watch.json`. The existing route prefix `/api/scte35` covers it.
