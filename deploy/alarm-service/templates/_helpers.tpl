@@ -47,6 +47,10 @@ seccompProfile: { type: RuntimeDefault }
 {{- end -}}
 {{- $total -}}
 {{- end -}}
+{{/* 2.7.0: the health-service NetworkPolicy admits only labelled clients (incident writer in ingest, incident detail in api) */}}
+{{- define "al.clientLabel" -}}
+{{- toYaml (.Values.clientLabel | default (dict "streaminsight.io/health-client" "true")) -}}
+{{- end -}}
 {{/* env shared by every container (API, ingest, migrate) */}}
 {{- define "al.env" -}}
 - name: AL_DB_URL
@@ -62,6 +66,8 @@ seccompProfile: { type: RuntimeDefault }
 - { name: AL_SUBJECT_FILTER, value: {{ .Values.config.subjectFilter | quote }} }
 - { name: AL_RESYNC_SUBJECT, value: {{ .Values.config.resyncSubject | quote }} }
 - { name: AL_PUBLISH_RECORDED, value: {{ .Values.config.publishRecorded | quote }} }
+- { name: AL_HEALTH_URL, value: {{ .Values.config.healthUrl | default "" | quote }} }
+- { name: AL_SOURCES_URL, value: {{ .Values.config.sourcesUrl | default "" | quote }} }
 - name: POD_NAME
   valueFrom:
     fieldRef: { fieldPath: metadata.name }

@@ -21,6 +21,8 @@ spec:
         - path: { type: Exact, value: /api/alarms }
         - path: { type: PathPrefix, value: /api/alarms }
         - path: { type: PathPrefix, value: /v1/alarms }
+        - path: { type: PathPrefix, value: /api/incidents }   # 2.7.0
+        - path: { type: PathPrefix, value: /v1/incidents }
       backendRefs:
         - name: alarm-service-api
           port: {{ .Values.api.service.port }}

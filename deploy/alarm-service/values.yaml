@@ -6,6 +6,8 @@ image:
 
 runAsUser: 10001
 
+clientLabel: { streaminsight.io/health-client: "true" }   # = networkPolicy.clientLabel of health-service
+
 podAnnotations: {}            # --set-string podAnnotations.rollout=$(date +%s) forces a rollout with an unchanged tag
 
 # --- Database -------------------------------------------------------------------------------------------------
@@ -34,6 +36,9 @@ config:
   legacyUrl: http://legacy-core.streaminsight-ingest.svc.cluster.local
   legacyFallback: true
   natsUrl: nats://nats.streaminsight-data.svc:4222
+  # 2.7.0 incidents: channel states and links between channels. Empty = these defaults.
+  healthUrl: http://health-service.streaminsight-ingest.svc.cluster.local
+  sourcesUrl: http://source-registry-api.streaminsight-staging.svc.cluster.local
   stream: EVENTS
   subjectFilter: "si.v1.alarm.>"
   resyncSubject: si.v1.legacy.bridge.resync.alarms      # core request-reply, never in a stream

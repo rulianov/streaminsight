@@ -8,6 +8,9 @@ import time
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
+from streamscope import incident_api
+
+from .channels import Channels
 from .config import Config
 from .httpserver import make_server
 from .ingest import Ingest
@@ -15,6 +18,19 @@ from .log import log
 from .metrics import Metrics
 
 HEALTH_WINDOW_S = 30.0
+
+
+def start_incident_writer(cfg: Config, store: Any, metrics: Metrics, stop: threading.Event,
+                          every: float = incident_api.EVERY_S) -> threading.Thread:
+    """2.7.0: this pod opens and closes the incidents. Its trouble never stops the ingest."""
+    def failed(exc: Exception) -> None:
+        metrics.inc("incident_look_failures_total")
+        log("incidents.look_failed", level="warning", error=f"{type(exc).__name__}: {str(exc)[:200]}")
+
+    thread = threading.Thread(target=incident_api.write, name="incidents", daemon=True,
+                              args=(store, Channels(cfg).read, stop, failed, every))
+    thread.start()
+    return thread
 
 
 def make_handler(ingest: Ingest, store: Any, clock: Any = time.time) -> type[BaseHTTPRequestHandler]:
@@ -81,7 +97,9 @@ def run_ingest(cfg: Config, store: Any) -> int:
     signal.signal(signal.SIGINT, on_signal)
     log("ingest.starting", stream=cfg.stream, filter=cfg.subject_filter, anti_entropy_s=cfg.anti_entropy_s,
         publish_recorded=cfg.publish_recorded)
+    writer = start_incident_writer(cfg, store, metrics, stop)
     ingest.run_forever(stop)
+    writer.join(timeout=10)
     httpd.shutdown()
     outbox.halt.set()
     publisher.close()

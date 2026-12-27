@@ -15,10 +15,12 @@ from typing import Any
 
 import psycopg
 import psycopg_pool
+from streamscope import incident_api
 from streamscope.api_ext import EPISODE_PATHS, alarm_episodes
 from streamscope.app import ApiHandler
 
 from . import counts, report
+from .channels import Channels
 from .config import Config
 from .httpserver import make_server, take_accept_delay
 from .legacy import LegacyClient, LegacyUnavailable
@@ -105,6 +107,7 @@ OPEN_PATHS = ("/healthz", "/readyz", "/metrics")
 def make_handler(ctx: Context) -> type[ApiHandler]:
     limit = ctx.cfg.http_max_inflight
     inflight = threading.BoundedSemaphore(limit) if limit > 0 else None
+    channels = Channels(ctx.cfg)
 
     class Handler(ApiHandler):
         server_version = "alarm-service"
@@ -242,6 +245,9 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._json(self._alarm_report(path.rsplit("/", 1)[-1], query))
             elif path in EPISODE_PATHS:
                 self._json(alarm_episodes(ctx.store, query))
+            elif incident_api.is_path(path) or path == "/v1/incidents" or path.startswith("/v1/incidents/"):
+                unversioned = "/api/" + path[len("/v1/"):] if path.startswith("/v1/") else path
+                incident_api.serve(self, ctx.store, channels.context, "GET", unversioned, query)
             elif path == "/api/alarms/facets":
                 self._json(ctx.store.alarm_facets(float(query["since"]) if query.get("since") else None))
             elif path == "/api/alarms":
@@ -322,7 +328,9 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             self._guard(self._post, (KeyError, TypeError, ValueError, OSError))
 
         def _post(self) -> None:
-            path, _ = self._query()
+            path, query = self._query()
+            if incident_api.serve(self, ctx.store, channels.context, "POST", path, query):
+                return
             if path in ("/v1/alarms/ack", "/v1/alarms/unack"):
                 self._ack(self._request_json(), path.endswith("/ack"))
             elif path == "/v1/admin/resync":

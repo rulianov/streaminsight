@@ -20,6 +20,7 @@ spec:
     metadata:
       labels: {{- include "al.labels" . | nindent 8 }}
         app.kubernetes.io/component: api
+        {{- include "al.clientLabel" . | nindent 8 }}
       {{- with .Values.podAnnotations }}
       annotations: {{- toYaml . | nindent 8 }}
       {{- end }}

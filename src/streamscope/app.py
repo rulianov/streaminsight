@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import api_ext, history, media, pestable, psi_export, share, spreadsheets
+from . import api_ext, history, incident_api, media, pestable, psi_export, scte35_watch, share, spreadsheets
 from .capturegroup import NoSuchGroup
 from .monitor import MonitorManager, clean_capture_meta, network_interfaces
 from .media_jobs import MediaJobs
@@ -1377,11 +1377,14 @@ def main() -> None:
     )
     server.daemon_threads = True
     share_server = share.start(manager)              # 2.5.0: the read-only page, only when a share port is configured
+    stop_incidents = incident_api.start(manager)     # 2.7.0: opens and closes incidents
+    scte35_watch.start(manager)                      # 2.7.0: ad marker supervision
     stop = threading.Event()
 
     def shutdown(*_: object) -> None:
         if not stop.is_set():
             stop.set()
+            stop_incidents()                         # before the channels start to stop
             manager.begin_shutdown()
             threading.Thread(target=server.shutdown, daemon=True).start()
 
@@ -1394,6 +1397,7 @@ def main() -> None:
         server.serve_forever()
     finally:
         share.stop(share_server)
+        stop_incidents()
         ApiHandler.inbox.stop()
         ApiHandler.upload_servers.stop()
         ApiHandler.ingest.stop()

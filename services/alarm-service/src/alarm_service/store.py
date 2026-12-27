@@ -18,6 +18,7 @@ from typing import Any, Callable, Iterator
 
 import psycopg
 from streamscope import history
+from streamscope import store as shared
 
 from .config import BLOCK
 
@@ -218,6 +219,9 @@ class PgStore:
                 conn.execute(SCHEMA_SQL.format(base=self.id_base))
                 from .counts import SCHEMA_SQL as COUNTS_SQL
                 conn.execute(COUNTS_SQL)                      # step 2 (cycle 22): alarm_counts_15m, expand only
+                for statement in shared.incident_schema("bigserial PRIMARY KEY", "double precision"):
+                    conn.execute(statement)                   # step 3 (2.7.0): incidents, expand only
+                conn.execute("INSERT INTO schema_version VALUES (3) ON CONFLICT DO NOTHING")
             finally:
                 conn.execute("SELECT pg_advisory_unlock(727107)")
             return conn.execute("SELECT max(v) FROM schema_version").fetchone()[0]
@@ -509,6 +513,49 @@ class PgStore:
                 return None
             return conn.execute("DELETE FROM alarms WHERE ts < extract(epoch from now()) - %s * 86400",
                                 (float(retention_days),)).rowcount
+
+    # ------------------------------------------------------------------ incidents (2.7.0; the SQL is streamscope.store's)
+    INCIDENT_LOCK = "alarm-service:incidents"
+
+    def _incidents(self, work: Callable[[Any], Any]) -> Any:
+        """`work(run)` in one transaction."""
+        with self._conn() as conn, conn.transaction():
+            return work(lambda sql, args=(): conn.execute(sql.replace("?", "%s"), args))
+
+    def open_incidents(self) -> list[dict[str, Any]]:
+        return self._incidents(lambda run: shared.incident_load(run, "WHERE state = 'open' ORDER BY started, id"))
+
+    def save_step(self, incident: dict[str, Any]) -> dict[str, Any]:
+        return self._incidents(lambda run: shared.incident_save_step(run, incident))
+
+    def step_incidents(self, step: Callable[[list[dict[str, Any]]], tuple[list[dict[str, Any]], Any]]) -> Any:
+        """One look of the writer under an advisory lock, so that only one pod writes at a time (also during a rollout).
+        Returns the step's `pending`, or None when another writer holds the lock."""
+        def work(run: Any) -> Any:
+            if not run("SELECT pg_try_advisory_xact_lock(hashtext(?))", (f"{self.INCIDENT_LOCK}:{self.schema}",)).fetchone()[0]:
+                return None
+            changed, pending = step(shared.incident_load(run, "WHERE state = 'open' ORDER BY started, id"))
+            for incident in changed:
+                shared.incident_save_step(run, incident)
+            return pending
+
+        return self._incidents(work)
+
+    def get_incident(self, incident_id: int) -> dict[str, Any] | None:
+        found = self._incidents(lambda run: shared.incident_load(run, "WHERE id = ?", (incident_id,)))
+        return found[0] if found else None
+
+    def list_incidents(self, state: str, limit: int) -> list[dict[str, Any]]:
+        return self._incidents(lambda run: shared.incident_list(run, state, limit))
+
+    def open_incident_count(self) -> int:
+        return self._incidents(lambda run: run("SELECT COUNT(*) FROM incidents WHERE state = 'open'").fetchone()[0])
+
+    def change_incident(self, incident_id: int, change: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any] | None:
+        return self._incidents(lambda run: shared.incident_change(run, incident_id, change, " FOR UPDATE"))
+
+    def prune_incidents(self, now: float | None = None) -> int:
+        return self._incidents(lambda run: shared.incident_prune(run, time.time() if now is None else now))
 
     # ------------------------------------------------------------------ report counts (cycle 22)
     def alarm_counts(self, sources: list[str] | None, start: float, end: float, retention_days: float, with_reasons: bool = False,

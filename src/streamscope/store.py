@@ -15,6 +15,105 @@ from .psi import scte35_brief, scte35_direction
 from .reporting import store as report_tables
 
 
+# 2.7.0 incidents (docs/design/incidents-contract.md): the SQL both stores use. New tables only; an older version ignores them.
+# `run(sql, args)` executes one statement with `?` placeholders and returns a cursor; the caller holds the transaction.
+INCIDENT_KEEP_S = 90 * 86400                # closed incidents
+
+
+def incident_schema(id_column: str, number: str) -> tuple[str, ...]:
+    """`id_column`: a number that is never used twice (messages name it); `number`: the type of a time."""
+    return (
+        f"CREATE TABLE IF NOT EXISTS incidents (id {id_column}, v INTEGER NOT NULL, state TEXT NOT NULL, severity TEXT NOT NULL, "
+        f"started {number} NOT NULL, opened {number} NOT NULL, updated {number} NOT NULL, closed {number}, revision INTEGER NOT NULL, "
+        f"related TEXT NOT NULL, owner_name TEXT, owner_at {number})",
+        "CREATE INDEX IF NOT EXISTS incidents_state ON incidents (state, started)",
+        "CREATE TABLE IF NOT EXISTS incident_channels (incident_id BIGINT NOT NULL, channel_id TEXT NOT NULL, position INTEGER NOT NULL, "
+        "data TEXT NOT NULL, PRIMARY KEY (incident_id, channel_id))",
+        f"CREATE TABLE IF NOT EXISTS incident_notes (incident_id BIGINT NOT NULL, note_id INTEGER NOT NULL, at {number} NOT NULL, "
+        "name TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (incident_id, note_id))",
+    )
+
+
+def incident_load(run: Any, where: str, args: tuple = (), notes: bool = True) -> list[dict[str, Any]]:
+    """The documents of `SELECT ... FROM incidents <where>`, with "notes" or only "note_count"."""
+    out = []
+    for r in run("SELECT v, id, state, started, opened, updated, closed, revision, severity, related, owner_name, owner_at "
+                 f"FROM incidents {where}", args).fetchall():
+        out.append({"v": r[0], "id": r[1], "state": r[2], "started": r[3], "opened": r[4], "updated": r[5], "closed": r[6],
+                    "revision": r[7], "severity": r[8], "related": json.loads(r[9]),
+                    "owner": None if r[10] is None else {"name": r[10], "at": r[11]}, "channels": []})
+    if not out:
+        return out
+    by_id = {item["id"]: item for item in out}
+    ids, marks = tuple(by_id), ",".join("?" * len(by_id))
+    for r in run(f"SELECT incident_id, data FROM incident_channels WHERE incident_id IN ({marks}) ORDER BY incident_id, position",
+                 ids).fetchall():
+        by_id[r[0]]["channels"].append(json.loads(r[1]))
+    for item in out:
+        item.update({"notes": []} if notes else {"note_count": 0})
+    if notes:
+        for r in run(f"SELECT incident_id, note_id, at, name, body FROM incident_notes WHERE incident_id IN ({marks}) "
+                     "ORDER BY incident_id, note_id", ids).fetchall():
+            by_id[r[0]]["notes"].append({"id": r[1], "at": r[2], "name": r[3], "text": r[4]})
+    else:
+        for r in run(f"SELECT incident_id, COUNT(*) FROM incident_notes WHERE incident_id IN ({marks}) GROUP BY incident_id",
+                     ids).fetchall():
+            by_id[r[0]]["note_count"] = r[1]
+    return out
+
+
+def incident_list(run: Any, state: str, limit: int) -> list[dict[str, Any]]:
+    """Open ones first, then by start, newest first. `state`: open, closed or all."""
+    where, args = ("", ()) if state == "all" else ("WHERE state = ? ", (state,))
+    return incident_load(run, f"{where}ORDER BY CASE state WHEN 'open' THEN 0 ELSE 1 END, started DESC, id DESC LIMIT ?",
+                         (*args, int(limit)), notes=False)
+
+
+def incident_save_step(run: Any, incident: dict[str, Any]) -> dict[str, Any]:
+    """What the writer decided. A new incident (id None) is inserted; else everything but owner and notes is written."""
+    fields = [incident[k] for k in ("state", "severity", "started", "opened", "updated", "closed")]
+    related = json.dumps(incident["related"])
+    if incident["id"] is None:
+        row = run("INSERT INTO incidents (v, state, severity, started, opened, updated, closed, revision, related) "
+                  "VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?) RETURNING id, revision", (incident["v"], *fields, related)).fetchall()
+    else:
+        row = run("UPDATE incidents SET state = ?, severity = ?, started = ?, opened = ?, updated = ?, closed = ?, related = ?, "
+                  "revision = revision + 1 WHERE id = ? RETURNING id, revision", (*fields, related, incident["id"])).fetchall()
+    if not row:                             # removed meanwhile
+        return incident
+    number, revision = row[0][0], row[0][1]
+    run("DELETE FROM incident_channels WHERE incident_id = ?", (number,))
+    for position, member in enumerate(incident["channels"]):
+        run("INSERT INTO incident_channels (incident_id, channel_id, position, data) VALUES (?, ?, ?, ?)",
+            (number, member["id"], position, json.dumps(member)))
+    return {**incident, "id": number, "revision": revision}
+
+
+def incident_change(run: Any, number: int, change: Any, lock: str = "") -> dict[str, Any] | None:
+    """A user action: read, `change(document)`, write owner and new notes. `lock`: the row lock clause of the database."""
+    if not run(f"SELECT id FROM incidents WHERE id = ?{lock}", (number,)).fetchall():
+        return None
+    before = incident_load(run, "WHERE id = ?", (number,))[0]
+    after = change(before)
+    owner = after["owner"] or {}
+    revision = run("UPDATE incidents SET owner_name = ?, owner_at = ?, updated = ?, revision = revision + 1 WHERE id = ? "
+                   "RETURNING revision", (owner.get("name"), owner.get("at"), after["updated"], number)).fetchall()[0][0]
+    known = {note["id"] for note in before["notes"]}
+    for note in after["notes"]:
+        if note["id"] not in known:
+            run("INSERT INTO incident_notes (incident_id, note_id, at, name, body) VALUES (?, ?, ?, ?, ?)",
+                (number, note["id"], note["at"], note["name"], note["text"]))
+    return {**after, "revision": revision}
+
+
+def incident_prune(run: Any, now: float) -> int:
+    old = "SELECT id FROM incidents WHERE state = 'closed' AND closed < ?"
+    cutoff = (now - INCIDENT_KEEP_S,)
+    for table in ("incident_channels", "incident_notes"):
+        run(f"DELETE FROM {table} WHERE incident_id IN ({old})", cutoff)
+    return run("DELETE FROM incidents WHERE state = 'closed' AND closed < ?", cutoff).rowcount
+
+
 class Store:
     NETWORK_COLUMNS = (
         "iat_jitter_ms",
@@ -128,6 +227,8 @@ class Store:
         self.db.execute(
             "UPDATE analyses SET status='failed', error='Service restarted before analysis completed' WHERE status='running'"
         )
+        for statement in incident_schema("INTEGER PRIMARY KEY AUTOINCREMENT", "REAL"):
+            self.db.execute(statement)
         self.db.commit()
         # Cycle 22: report aggregates (rpt_* tables, streamscope/reporting/store.py); additive, 0.15.0 ignores them.
         report_tables.ensure_schema(self.db)
@@ -171,6 +272,45 @@ class Store:
             yield reader
         finally:
             self.readers.put(reader)
+
+    # ------------------------------------------------------------------ incidents (2.7.0)
+    def _incidents(self, work: Any) -> Any:
+        """`work(run)` in one transaction on the writer connection."""
+        with self.lock, self.db:
+            return work(self.db.execute)
+
+    def open_incidents(self) -> list[dict[str, Any]]:
+        return self._incidents(lambda run: incident_load(run, "WHERE state = 'open' ORDER BY started, id"))
+
+    def save_step(self, incident: dict[str, Any]) -> dict[str, Any]:
+        return self._incidents(lambda run: incident_save_step(run, incident))
+
+    def step_incidents(self, step: Any) -> Any:
+        """One look of the writer: `step(open incidents)` -> (incidents to save, pending), read and saved in one transaction.
+        Returns pending."""
+        def work(run: Any) -> Any:
+            changed, pending = step(incident_load(run, "WHERE state = 'open' ORDER BY started, id"))
+            for incident in changed:
+                incident_save_step(run, incident)
+            return pending
+
+        return self._incidents(work)
+
+    def get_incident(self, incident_id: int) -> dict[str, Any] | None:
+        found = self._incidents(lambda run: incident_load(run, "WHERE id = ?", (incident_id,)))
+        return found[0] if found else None
+
+    def list_incidents(self, state: str, limit: int) -> list[dict[str, Any]]:
+        return self._incidents(lambda run: incident_list(run, state, limit))
+
+    def open_incident_count(self) -> int:
+        return self._incidents(lambda run: run("SELECT COUNT(*) FROM incidents WHERE state = 'open'").fetchone()[0])
+
+    def change_incident(self, incident_id: int, change: Any) -> dict[str, Any] | None:
+        return self._incidents(lambda run: incident_change(run, incident_id, change))
+
+    def prune_incidents(self, now: float | None = None) -> int:
+        return self._incidents(lambda run: incident_prune(run, time.time() if now is None else now))
 
     def metric(self, stream_id: str, sample: dict[str, Any]) -> None:
         net = sample.get("network") or {}
