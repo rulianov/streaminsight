@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
+from streamscope import scte35_watch
 from streamscope.app import ApiHandler
 
 from . import counts
@@ -228,7 +229,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
 
         def _db_down(self, path: str) -> None:
             """Legacy paths fall back to legacy-core while SC_LEGACY_FALLBACK is true (default until cycle 16)."""
-            if ctx.fallback and ctx.legacy is not None and self.command in ("GET", "HEAD") and path.startswith("/api/scte35"):
+            if ctx.fallback and ctx.legacy is not None and self.command in ("GET", "HEAD") and path.startswith("/api/scte35") \
+                    and path != scte35_watch.PATH:               # legacy-core does not supervise these channels
                 try:
                     self._relay(*ctx.legacy.request(self.command, self.path, None, read_timeout=10.0))
                     ctx.metrics.inc("legacy_fallback_total")
@@ -271,6 +273,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif path == "/metrics":
                 self._send(ctx.metrics.render().encode(), "text/plain; version=0.0.4")
             # ---- the legacy branches, copied from ApiHandler.do_GET (facets, list with fields=summary, one event: cycle 23 U5)
+            elif path == scte35_watch.PATH:
+                self._json(scte35_watch.view(ctx.store.watch_states()))
             elif path == "/api/scte35/facets":
                 self._json(self.manager.store.scte35_facets())
             elif path == "/api/scte35":

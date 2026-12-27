@@ -112,6 +112,13 @@ class NatsSource:
             return (await self.nc.request(subject, payload, timeout=timeout)).data
         return self._run(_req(), timeout + self.connect_timeout + 2)
 
+    def publish(self, subject: str, data: bytes, msg_id: str, timeout: float = 5.0) -> None:
+        """A JetStream publish with its acknowledgement (ad marker alarms)."""
+        async def _publish() -> None:
+            await self._ensure()
+            await self.js.publish(subject, data, timeout=timeout, headers={"Nats-Msg-Id": msg_id})
+        self._run(_publish(), timeout + self.connect_timeout + 2)
+
     def close(self) -> None:
         self.stop()
 

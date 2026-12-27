@@ -38,6 +38,14 @@ paths:
           description: "array of rows. X-SI-Truncated: 1 when post filters scanned the newest 50,000 candidates without filling limit (older matches not searched)"
         "400": {description: "{error}: invalid literal for int()/float ... (legacy texts)"}
         "503": {description: database unavailable (and legacy fallback off or legacy unreachable)}
+  /api/scte35/watch:
+    get:
+      summary: "2.7.0: state of the ad marker supervision, the channels with a check on"
+      description: >
+        {v:1, channels:[{stream_id, markers, watched_since, last_marker_at, break:{since, announced_s, event_id}|null,
+        alarms:[{code, since, text}]}]} (tests/r2_7/fixtures/scte35_watch.json). Codes SCTE35_MISSING, SCTE35_NO_RETURN, SCTE35_BREAK_LONG,
+        published as si.alarm.raised. No legacy-core fallback.
+      responses: {"200": {description: ok}, "503": {description: database unavailable}}
   /api/scte35/{id}:
     get:
       summary: "One row in the legacy shape with the full decoded event (the Decode dialog of the summary list)"
