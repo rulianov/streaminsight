@@ -24,6 +24,10 @@ spec:
         - podSelector: { matchLabels: { app.kubernetes.io/name: report-service } }
       ports:
         - { protocol: TCP, port: 8080 }
+    - to:                                    # alarm-service API (2.7.0: the incidents), same namespace
+        - podSelector: { matchLabels: { app.kubernetes.io/name: alarm-service, app.kubernetes.io/component: api } }
+      ports:
+        - { protocol: TCP, port: 8080 }
     {{- with .Values.networkPolicy.apiServerCidrs }}
     - to:                                    # kube-apiserver (Leases, LiveSources, the webhook Secret)
         {{- range . }}

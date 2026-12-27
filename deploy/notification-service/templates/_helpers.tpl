@@ -72,6 +72,7 @@ seccompProfile: { type: RuntimeDefault }
 - { name: NT_HEARTBEAT_REQUIRES_HEALTHY, value: {{ .Values.config.heartbeatRequiresHealthy | quote }} }
 - { name: NT_DRAIN_S, value: {{ .Values.config.drainSeconds | quote }} }
 - { name: NT_REPORTS_URL, value: {{ .Values.config.reportsUrl | quote }} }
+- { name: NT_INCIDENTS_URL, value: {{ .Values.config.incidentsUrl | quote }} }
 - { name: NT_VERSION, value: {{ .Chart.AppVersion | quote }} }
 {{- if .Values.testMode.enabled }}
 - { name: NT_TEST_MODE, value: "true" }

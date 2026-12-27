@@ -56,6 +56,7 @@ config:
   heartbeatRequiresHealthy: true             # Q3 (proposal): ping only while NATS and the feeds are healthy; false = legacy behaviour (ping while alive)
   drainSeconds: 10
   reportsUrl: http://report-service.streaminsight-staging.svc   # 2.3.0: the maintenance calendar, read every 30 s ("" = none)
+  incidentsUrl: http://alarm-service-api.streaminsight-staging.svc         # 2.7.0: incident messages, read every 5 s while switched on ("" = none)
   httpsProxy: ""                             # Q10: urllib honours it, as legacy does
 
 # Test mode (scratch release only): every outgoing webhook scheme and host is rewritten to `redirect`, path and query are kept. Cycle 17: email is redirected the same way,

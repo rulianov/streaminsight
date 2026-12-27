@@ -10,6 +10,7 @@ from typing import Any, Iterator
 
 import psycopg
 from psycopg.types.json import Json, Jsonb
+from streamscope import incident_messages
 
 from . import schema as S
 from .engine import Delivery, State
@@ -23,6 +24,7 @@ TABLE_SPECS: dict[str, tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], 
     "active": (("rule_id", "key"), (), (), ("key",)),
     "pending": (("id",), ("channel_id", "item", "queued", "item_key"), ("item",), ()),
     "sent_times": (("channel_id", "ts"), (), (), ()),
+    "incident_sent": (("destination", "incident"), ("doc",), ("doc",), ()),
 }
 LOAD_SQL = {
     "inputs": "SELECT source_id, down, bad_since, good_since, down_since FROM inputs",
@@ -31,6 +33,7 @@ LOAD_SQL = {
     "active": "SELECT rule_id, key FROM active",
     "pending": "SELECT id, channel_id, item, queued, item_key FROM pending ORDER BY id",
     "sent_times": "SELECT channel_id, ts FROM sent_times ORDER BY ts",
+    "incident_sent": "SELECT destination, incident, doc FROM incident_sent",
 }
 
 
@@ -181,6 +184,14 @@ class PgStore:
                "updated_by = EXCLUDED.updated_by", (key, value, by))
 
     # ------------------------------------------------------------------ mutes (2.3.0; streamscope.mutes: the store of /api/mutes)
+    # ------------------------------------------------------------------ incident messages (2.7.0): their own document
+    def get_incident_settings(self) -> dict[str, Any]:
+        rows = self.q("SELECT doc FROM incident_settings WHERE id = 1")
+        return rows[0][0] if rows else dict(incident_messages.EMPTY)
+
+    def save_incident_settings(self, doc: dict[str, Any]) -> None:
+        self.x("INSERT INTO incident_settings (id, doc) VALUES (1, %s) ON CONFLICT (id) DO UPDATE SET doc = EXCLUDED.doc", (Jsonb(doc),))
+
     def list_mutes(self, now: float) -> list[dict[str, Any]]:
         rows = self.q('SELECT id, source_id, start, "end", reason FROM mutes WHERE "end" > %s ORDER BY start, source_id', (now,))
         return [{"id": i, "stream_id": sid, "start": start, "end": end, "reason": reason} for i, sid, start, end, reason in rows]

@@ -22,7 +22,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from streamscope import channel_status
+from streamscope import channel_status, incident_messages
 
 from . import tzclock as time          # `time.time` / `localtime` / `strftime`: the runtime timezone hook (tzclock.py)
 from .notify_vendored import (DEFAULTS, HEALTH, INPUT_STATE_CODES, PRIORITY_SEVERITY, RANK, STARTUP_GRACE_S, STATEFUL_HEALTH, SECRET_FIELDS,
@@ -38,6 +38,7 @@ class State:
     active: set[tuple[str, ...]] = field(default_factory=set)
     pending: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     sent_times: dict[str, deque] = field(default_factory=dict)
+    incident_sent: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)     # (destination, incident) -> memory
     inputs: dict[str, dict[str, Any]] = field(default_factory=dict)
     names: dict[str, str] = field(default_factory=dict)
     last_heartbeat: float = 0.0
@@ -51,7 +52,7 @@ class State:
 
     def tables(self) -> dict[str, dict[tuple, tuple]]:
         """Row images per table, keyed by primary key (the store diffs two of these)."""
-        out: dict[str, dict[tuple, tuple]] = {"inputs": {}, "names": {}, "windows": {}, "active": {}, "pending": {}, "sent_times": {}}
+        out: dict[str, dict[tuple, tuple]] = {"inputs": {}, "names": {}, "windows": {}, "active": {}, "pending": {}, "sent_times": {}, "incident_sent": {}}
         for sid, s in self.inputs.items():
             out["inputs"][(sid,)] = (bool(s.get("down")), s.get("bad_since"), s.get("good_since"), s.get("down_since"))
         for sid, name in self.names.items():
@@ -66,6 +67,8 @@ class State:
         for cid, times in self.sent_times.items():
             for ts in times:
                 out["sent_times"][(cid, ts)] = ()
+        for key, memory in self.incident_sent.items():
+            out["incident_sent"][key] = (memory,)
         return out
 
     @staticmethod
@@ -88,6 +91,8 @@ class State:
             st.next_pid = max(st.next_pid, pid + 1)
         for cid, ts in rows.get("sent_times", []):
             st.sent_times.setdefault(cid, deque()).append(ts)
+        for destination, incident, memory in rows.get("incident_sent", []):
+            st.incident_sent[(destination, incident)] = memory
         return st
 
 
@@ -121,6 +126,9 @@ class Engine:
         self.cfg: dict[str, Any] = self._effective(self.settings)
         self.muted: dict[str, float] = {}                # source id -> end of its mute (the dispatcher reads the table)
         self.planned: Callable[[str, float], dict[str, Any] | None] = lambda sid, now: None
+        self.incident_selection: dict[str, Any] = incident_messages.EMPTY            # (the dispatcher reads the table)
+        self.incident_source: incident_messages.Source | None = None
+        self.incident_cover: dict[str, tuple[set[str] | None, set[str]]] = {}
         self.queue: deque[tuple[str, dict[str, Any]]] = deque()
         self.deliveries: list[Delivery] = []
         self.heartbeat_due = False
@@ -168,10 +176,13 @@ class Engine:
             self.state.windows.clear()
             self.state.active.clear()
             self.state.inputs.clear()
+            self.state.incident_sent.clear()
+            self.incident_cover = {}
             return
         if now - self.last_watch >= 2 and not self.shutting_down:
             self.last_watch = now
             self._watch_inputs(cfg, now)
+            self._watch_incidents(cfg, now)
         self._expire(cfg, now)
         self._flush(cfg, now, flush_all)
         if cfg["heartbeat_url"] and now - self.state.last_heartbeat >= cfg["heartbeat_interval_s"] and not self.shutting_down and healthy:
@@ -181,6 +192,12 @@ class Engine:
     def silent(self, sid: str, now: float) -> bool:
         """No message about this channel: muted, or inside a maintenance window (the monolith's `Notifier.silent`)."""
         return self.muted.get(sid, 0.0) > now or self.planned(sid, now) is not None
+
+    def _watch_incidents(self, cfg: dict[str, Any], now: float) -> None:
+        queued, self.state.incident_sent, self.incident_cover = incident_messages.notify_step(
+            cfg, self.incident_selection, self.incident_source, self.state.incident_sent, now, self.silent, _when, instance(cfg))
+        for cid, item in queued:
+            self._route(cfg, item, {cid}, now)
 
     def _rules(self, cfg: dict[str, Any]) -> list[dict[str, Any]]:
         return [r for r in cfg["rules"] if r["enabled"]]
@@ -328,6 +345,7 @@ class Engine:
             "link": self._link(cfg, f"alarms/{sid}"),
             "code": "INPUT_DOWN" if down else "INPUT_RESTORED",
             "since": state["down_since"],
+            "sid": sid,
             "key": f"i:{sid}:{'down' if down else 'up'}:{state['down_since']!r}",
         }
         targets: set[str] = set()
@@ -402,6 +420,10 @@ class Engine:
             if not channel:
                 self.state.pending.pop(cid)
                 continue
+            items, waiting = incident_messages.split(items, now, self.incident_cover.get(cid), flush_all)
+            self.state.pending[cid] = items + waiting
+            if not items:
+                continue
             if not flush_all and now - items[0]["queued"] < cfg["group_window_s"]:
                 continue
             times = self.state.sent_times.setdefault(cid, deque())
@@ -413,7 +435,7 @@ class Engine:
             if sum(1 for t in times if now - t < 60) >= cfg["max_per_minute"] and not flush_all:
                 continue
             times.append(now)
-            self.state.pending[cid] = []
+            self.state.pending[cid] = waiting
             batch = [{k: v for k, v in i.items() if k != "_pid"} for i in items]
             view = {k: v for k, v in channel.items() if k not in (*SECRET_FIELDS, "hint", "configured")}
             _url, payload = render({**view, **{f: "" for f in SECRET_FIELDS}}, batch, cfg)   # secrets are added by the sender, never stored

@@ -3,7 +3,7 @@
 Legacy routes, same shapes, status codes and error texts as the monolith (app.py:133, 365-373): GET /api/notifications, POST /api/notifications,
 POST /api/notifications/test (JSON-only guard: `send settings as application/json`, 400). Additive /v1/notifications/*: status, deliveries,
 deliveries/{id}/retry, inputs. 2.3.0: /api/mutes (streamscope.mutes, the store is PostgreSQL). 2.6.0: /api/webhooks (streamscope.webhooks; PostgreSQL
-plus the Secret). Plus /healthz /readyz /metrics. The handler SUBCLASSES the unmodified streamscope ApiHandler (response framing:
+plus the Secret). 2.7.0: /api/incident-messages (streamscope.incident_messages; PostgreSQL). Plus /healthz /readyz /metrics. The handler SUBCLASSES the unmodified streamscope ApiHandler (response framing:
 `_json`, `_send`, `_query`, `_request_json`)."""
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from http.server import ThreadingHTTPServer
 from typing import Any, Callable
 
 import psycopg
-from streamscope import mutes, webhooks
+from streamscope import incident_messages, mutes, webhooks
 from streamscope.app import ApiHandler
 
 from . import delivery as dv
@@ -105,7 +105,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
         do_HEAD = do_GET
 
         def _get(self) -> None:
-            if self._mutes("GET") or self._webhooks("GET"):
+            if self._mutes("GET") or self._webhooks("GET") or self._incident_messages("GET"):
                 return
             path, query = self._query()
             if path == "/healthz":
@@ -167,6 +167,12 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             except KubeError as exc:
                 log("secret.webhooks_failed", level="error", status=exc.status)
                 raise DependencyError("webhook secret unavailable") from None
+
+        def _incident_messages(self, method: str) -> bool:
+            path, _ = self._query()
+            return incident_messages.serve(
+                self, ctx.store, lambda: {r["id"] for r in ctx.store.get_settings()["cfg"].get("rules", [])},
+                lambda: {r[0] for r in ctx.store.q("SELECT id FROM webhooks")}, method, path)
 
         def _status_doc(self) -> None:
             leader = ctx.store.leader_info()
@@ -253,7 +259,7 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             self._guard(self._put, (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError))
 
         def _put(self) -> None:
-            if not self._webhooks("PUT"):
+            if not (self._webhooks("PUT") or self._incident_messages("PUT")):
                 self.close_connection = True
                 self._json({"error": "not found"}, 404)
 

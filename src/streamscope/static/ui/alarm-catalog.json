@@ -300,6 +300,36 @@
    "cause": "Likely: the stream is encrypted, carries several programmes or cannot be decoded, or the monitor has no capacity left.",
    "first_step": "Read the reason on the channel. If it cannot be removed, switch the content check off for this channel.",
    "tell": "admin"
+  },
+  "SCTE35_MISSING": {
+   "name": "No ad markers",
+   "class": "technical",
+   "reviewed": false,
+   "plain": "No advertisement marker (SCTE-35) has arrived for longer than expected on this channel.",
+   "viewers": "Picture and sound are not affected. Advertisements may not be replaced where they should be.",
+   "cause": "Likely: the sender or an encoder on the way stopped inserting or passing on the markers.",
+   "first_step": "Ask whether advertisement breaks were planned in this time, then check that the markers leave the encoder.",
+   "tell": "encoder"
+  },
+  "SCTE35_NO_RETURN": {
+   "name": "Ad break did not end",
+   "class": "technical",
+   "reviewed": false,
+   "plain": "An advertisement break started and no marker has ended it.",
+   "viewers": "Viewers may still be seeing advertisements or replacement content instead of the programme.",
+   "cause": "Likely: the marker that ends the break was not sent or was lost on the way.",
+   "first_step": "Watch the channel. If the programme has not returned, ask the sender to end the break.",
+   "tell": "sender"
+  },
+  "SCTE35_BREAK_LONG": {
+   "name": "Ad break too long",
+   "class": "technical",
+   "reviewed": false,
+   "plain": "The advertisement break runs longer than its marker announced.",
+   "viewers": "Viewers may miss part of the programme, or see advertisements cut off or repeated.",
+   "cause": "Likely: the marker that ends the break is late, or the announced length is wrong.",
+   "first_step": "Compare the break with the schedule and ask the sender to check the markers.",
+   "tell": "sender"
   }
  },
  "roles": {

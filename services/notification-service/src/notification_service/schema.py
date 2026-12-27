@@ -66,6 +66,10 @@ CREATE INDEX IF NOT EXISTS webhook_events_hook ON webhook_events (hook_id, seq);
 CREATE TABLE IF NOT EXISTS webhook_status (hook_id text PRIMARY KEY, delivered bigint NOT NULL DEFAULT 0, dropped bigint NOT NULL DEFAULT 0,
   last_ok float8, last_error text NOT NULL DEFAULT '', last_error_at float8);
 """))
+MIGRATIONS.append((6, """
+CREATE TABLE IF NOT EXISTS incident_settings (id int PRIMARY KEY CHECK (id = 1), doc jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS incident_sent (destination text NOT NULL, incident text NOT NULL, doc jsonb NOT NULL, PRIMARY KEY (destination, incident));
+"""))
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
 

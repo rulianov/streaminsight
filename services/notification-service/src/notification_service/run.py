@@ -7,6 +7,7 @@ from typing import Any
 
 from streamscope.reporting.maintenance import Feed
 
+from . import incident_feed
 from .api import Context, serve_http
 from .config import Config
 from .feeds import Feeds
@@ -29,7 +30,10 @@ def serve(cfg: Config, store: PgStore, kube: Any, webhooks: Any) -> int:
                    "health": NatsSource(cfg.nats_url, cfg.stream, cfg.health_subject, "notification-service-health")}
     maintenance = Feed(cfg.reports_url)                            # every replica keeps a copy: a take-over starts with it
     maintenance.start()
-    runtime = Runtime(cfg, store, kube, metrics, feeds, sources, webhooks, planned=maintenance.planned)
+    incidents = None
+    if cfg.incidents_url:                                          # 2.7.0: every replica keeps a copy, as of the calendar
+        incidents = incident_feed.start(cfg.incidents_url, store)
+    runtime = Runtime(cfg, store, kube, metrics, feeds, sources, webhooks, planned=maintenance.planned, incidents=incidents)
 
     def known(stream_id: str) -> bool:
         try:

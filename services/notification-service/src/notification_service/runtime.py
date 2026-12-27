@@ -11,6 +11,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from streamscope import incident_messages
 from streamscope import webhooks as webhooks_mod
 
 from .config import Config
@@ -32,18 +33,32 @@ def _exit_now(reason: str) -> None:
     os._exit(2)
 
 
+def webhook_incidents(store: PgStore, source: incident_messages.Source | None) -> Callable[[float], Any]:
+    """The `incidents` argument of webhooks.detect."""
+
+    def look(now: float) -> Any:
+        on = set(store.get_incident_settings()["webhooks"])
+        if not on or source is None:
+            return None
+        return on, source.fresh(now), source.known(now)
+
+    return look
+
+
 class Runtime:
     def __init__(self, cfg: Config, store: PgStore, kube: Any, metrics: Metrics, feeds: Feeds, sources: dict[str, Any],
                  webhooks: WebhookSecrets, clock: Callable[[], float] = time.time, on_lost: Callable[[str], None] = _exit_now,
                  start_background: bool = True, send: Callable[..., str] = http_request,
                  send_email: Callable[..., str] | None = None,
-                 planned: Callable[[str, float], dict[str, Any] | None] | None = None) -> None:
+                 planned: Callable[[str, float], dict[str, Any] | None] | None = None,
+                 incidents: incident_messages.Source | None = None) -> None:
         self.cfg, self.store, self.kube, self.metrics, self.feeds, self.sources, self.clock = cfg, store, kube, metrics, feeds, sources, clock
         self.on_lost = on_lost
         self.send = send
         self.webhook_secrets = webhooks
         self.hooks: webhooks_mod.Dispatch | None = None
         self.planned = planned
+        self.incidents = incidents
         self.send_email = send_email
         self.start_background = start_background
         self.elector = LeaderElector(kube, cfg.namespace, cfg.lease_name, cfg.identity, cfg.lease_duration_s, cfg.lease_renew_s, cfg.lease_retry_s, clock)
@@ -89,7 +104,7 @@ class Runtime:
         try:
             dispatcher = Dispatcher(self.cfg, self.store, self.sources, self.feeds, self.secret_cache, self.metrics, self.clock,
                                     sender_factory=lambda epoch: Sender(self.cfg, self.store, self.secret_cache, epoch, self.metrics, send=self.send, clock=self.clock, **({"send_email": self.send_email} if self.send_email else {})),
-                                    heartbeat=self.beat, planned=self.planned)
+                                    heartbeat=self.beat, planned=self.planned, incidents=self.incidents)
             dispatcher.takeover()
         except Exception as exc:                                   # noqa: BLE001  (database down: keep the Lease, try again at the next renewal)
             log("activate.failed", level="error", error=f"{type(exc).__name__}: {str(exc)[:200]}")
@@ -105,6 +120,7 @@ class Runtime:
             self.hooks = webhooks_mod.Dispatch(PgWebhooks(self.store, self.webhook_secrets, self.clock, dispatcher.epoch), self.feeds.streams,
                                                silence(self.store, self.planned), clock=self.clock,
                                                transport=webhook_send.from_config(self.cfg))
+            self.hooks.incidents = webhook_incidents(self.store, self.incidents)
             self.hooks.start()
         t = threading.Thread(target=dispatcher.run, name="dispatcher", daemon=True)
         t.start()

@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, urlencode, urlparse
 
-from . import alarm_catalog, channel_status, webhooks
+from . import alarm_catalog, channel_status, incident_messages, webhooks
 from .mutes import FileMutes
 
 # code -> (priority, short human label); mirrors the codes monitor.StreamWorker stores: TR 101 290 codes are upper-cased there
@@ -67,6 +67,9 @@ ALARMS: dict[str, tuple[int, str]] = {
     "SILENT_AUDIO": (1, "Silent sound"),
     "CONTENT_CHANGED": (2, "Content changed"),
     "CONTENT_CHECK_UNAVAILABLE": (3, "Content not checked"),
+    "SCTE35_MISSING": (2, "No ad markers"),
+    "SCTE35_NO_RETURN": (2, "Ad break did not end"),
+    "SCTE35_BREAK_LONG": (2, "Ad break too long"),
 }
 HEALTH = {
     "SERVICE_CRASH": "Service crashed",
@@ -1532,6 +1535,12 @@ class Notifier:
         # 2.6.0: outgoing webhooks have their own document, loop and threads; they work with notifications switched off
         self.webhooks = webhooks.Dispatch(webhooks.FileWebhooks(self.path.with_name("webhooks.json")), streams, self.silent,
                                           clock=clock, threaded=threaded)
+        # 2.7.0: incident messages. The owner of the alarm store sets `incidents` to a function returning its incidents.
+        self.incidents: Callable[[], list[dict[str, Any]]] | None = None
+        self.incident_store = incident_messages.FileStore(self.path.with_name("incident-messages.json"))
+        self.incident_source = incident_messages.Source(self._read_incidents, clock)
+        self.incident_cover: dict[str, tuple[set[str] | None, set[str]]] = {}
+        self.webhooks.incidents = self._webhook_incidents
         self.senders: dict[str, queue.Queue[Any]] = {}
         self.sender_threads: list[threading.Thread] = []
         self.thread = threading.Thread(target=self._run, name="notifier", daemon=True)
@@ -1646,10 +1655,13 @@ class Notifier:
             self.windows.clear()
             self.active.clear()
             self.inputs.clear()
+            self.incident_cover = {}
+            self.incident_store.save_sent({})
             return
         if now - self.last_watch >= 2 and not self.shutting_down:
             self.last_watch = now
             self._watch_inputs(cfg, now)
+            self._watch_incidents(cfg, now)
         self._expire(cfg, now)
         self._flush(cfg, now, flush_all)
         if cfg["heartbeat_url"] and now - self.last_heartbeat >= cfg["heartbeat_interval_s"] and not self.shutting_down:
@@ -1659,6 +1671,28 @@ class Notifier:
     def silent(self, sid: str, now: float) -> bool:
         """No message about this channel: muted, or inside a maintenance window."""
         return self.mutes.muted(sid, now) or self.planned(sid, now) is not None
+
+    def _read_incidents(self) -> list[dict[str, Any]]:
+        if self.incidents is None:
+            raise LookupError("no incident store")
+        return self.incidents()
+
+    def _watch_incidents(self, cfg: dict[str, Any], now: float) -> None:
+        selection = self.incident_store.get_incident_settings()
+        if selection["rules"]:
+            self.incident_source.poll(now)
+        queued, sent, self.incident_cover = incident_messages.notify_step(
+            cfg, selection, self.incident_source, self.incident_store.load_sent(), now, self.silent, _when, instance(cfg))
+        for cid, item in queued:
+            self._route(cfg, item, {cid}, now)
+        self.incident_store.save_sent(sent)
+
+    def _webhook_incidents(self, now: float) -> tuple[set[str], list[dict[str, Any]] | None, list[dict[str, Any]]] | None:
+        on = set(self.incident_store.get_incident_settings()["webhooks"])
+        if not on:
+            return None
+        self.incident_source.poll(now)
+        return on, self.incident_source.fresh(now), self.incident_source.known(now)
 
     def _rules(self, cfg: dict[str, Any]) -> list[dict[str, Any]]:
         return [r for r in cfg["rules"] if r["enabled"]]
@@ -1798,6 +1832,7 @@ class Notifier:
             "link": self._link(cfg, f"alarms/{sid}"),
             "code": "INPUT_DOWN" if down else "INPUT_RESTORED",
             "since": state["down_since"],
+            "sid": sid,
         }
         targets: set[str] = set()
         for rule in self._rules(cfg):
@@ -1869,6 +1904,10 @@ class Notifier:
             if not channel:
                 self.pending.pop(cid)
                 continue
+            items, waiting = incident_messages.split(items, now, self.incident_cover.get(cid), flush_all)
+            self.pending[cid] = items + waiting
+            if not items:
+                continue
             if not flush_all and now - items[0]["queued"] < cfg["group_window_s"]:
                 continue
             times = self.sent_times.setdefault(cid, deque())
@@ -1880,7 +1919,7 @@ class Notifier:
             if sum(1 for t in times if now - t < 60) >= cfg["max_per_minute"] and not flush_all:
                 continue
             times.append(now)
-            self.pending[cid] = []
+            self.pending[cid] = waiting
             url, payload = render(channel, items, cfg)
             title = items[0]["title"] if len(items) == 1 else f"{len(items)} notifications"
             subject = items[0]["subject"] if len(items) == 1 else ""

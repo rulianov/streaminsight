@@ -28,6 +28,13 @@ paths:
       summary: "Send one test message now (one attempt). Body {}; Content-Type application/json. At most 10 per minute per replica."
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
       responses: {"200": {description: "{ok: true, detail}"}, "400": {description: "not accepted ({error})"}, "404": {description: webhook not found}}
+  /api/incident-messages:
+    get:
+      summary: "Which notification rules and webhooks get incident messages: {v: 1, rules: [rule id], webhooks: [webhook id]}; empty by default"
+      responses: {"200": {description: ok}, "503": {description: database unavailable}}
+    put:
+      summary: "Replace it {rules, webhooks}; unknown ids are refused. Content-Type must be application/json."
+      responses: {"200": {description: the settings}, "400": {description: refused}, "503": {description: database unavailable}}
   /api/mutes:
     get:
       summary: "Running mutes: {v: 1, mutes: [{id, stream_id, start, end, reason}]}"

@@ -20,6 +20,9 @@ but a 2xx answer is retried, the same ``id`` and body, for 24 hours; a receiver 
 webhook go out in order. Redirects are not followed and no proxy is used. Loopback, link-local, unspecified and multicast
 addresses are refused when the message is sent (the connection goes to the address that was checked); private ones are allowed.
 
+A webhook switched on for incident messages (2.7.0, incident_messages.py) also gets the payloads of `incidents.message`
+(``"type":"incident"``), and no state message for a channel of an open incident.
+
 A muted or planned channel is not reported; what was last reported is kept, so a change that is still there afterwards is sent.
 
 Docker: ``webhooks.json`` (settings, mode 0600) and ``webhooks-state.json`` (what was reported, the queue) beside the
@@ -46,7 +49,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from . import channel_status
+from . import channel_status, incident_messages
 
 PATH = "/api/webhooks"
 VERSION = 1
@@ -67,6 +70,7 @@ MAX_BODY = 64 << 10
 TESTS_PER_MINUTE = 10
 INPUT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 HOOK_ID = re.compile(r"wh[0-9a-f]{8}")
+INCIDENT_KEY = "#incident:"       # a tracker key that no input id can be: what `incidents.message` remembers for a webhook
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 LOG = logging.getLogger("streamscope.webhooks")
 NO_STATUS = {"queued": 0, "delivered": 0, "dropped": 0, "last_ok": None, "last_error": "", "last_error_at": None}
@@ -286,8 +290,11 @@ def step(tracker: dict[str, Any] | None, hook: dict[str, Any], channel: dict[str
 
 
 def detect(hooks: list[dict[str, Any]], trackers: dict[str, dict[str, dict[str, Any]]], streams: list[dict[str, Any]], now: float,
-           silent: Callable[[str, float], bool], may_report: bool = True) -> tuple[dict[str, dict[str, dict[str, Any]]], list[dict[str, Any]]]:
-    """(new trackers, new events {hook_id, id, body, created}) for every enabled webhook over every channel."""
+           silent: Callable[[str, float], bool], may_report: bool = True,
+           incidents: tuple[set[str], list[dict[str, Any]] | None, list[dict[str, Any]]] | None = None,
+           ) -> tuple[dict[str, dict[str, dict[str, Any]]], list[dict[str, Any]]]:
+    """(new trackers, new events {hook_id, id, body, created}) for every enabled webhook over every channel. ``incidents``:
+    (webhooks with incident messages on, the incidents as read now or None, the incidents as last known)."""
     after: dict[str, dict[str, dict[str, Any]]] = {}
     events: list[dict[str, Any]] = []
     looks: list[tuple[str, str, dict[str, Any] | None, bool]] = []      # (id, name, channel or None, keep only)
@@ -311,6 +318,17 @@ def detect(hooks: list[dict[str, Any]], trackers: dict[str, dict[str, dict[str, 
         if not hook["enabled"]:
             continue
         before, kept = trackers.get(hook["id"], {}), {}
+        covered: set[str] = set()
+        if incidents and hook["id"] in incidents[0]:
+            covered = incident_messages.members(incidents[2])
+            # the incident has to be there before a channel is reported on its own
+            hook = {**hook, "delay_s": max(hook["delay_s"], incident_messages.WRITER_WAIT_S)}
+            memory = {k[len(INCIDENT_KEY):]: v for k, v in before.items() if k.startswith(INCIDENT_KEY)}
+            if incidents[1] is not None:
+                payloads, memory = incident_messages.due(incidents[1], memory, now, silent, set(hook["inputs"]) or None)
+                events.extend({"hook_id": hook["id"], "id": p["id"], "created": now, "body": json.dumps(p, separators=(",", ":"))}
+                              for p in payloads)
+            kept.update({INCIDENT_KEY + k: v for k, v in memory.items()})
         for sid, name, channel, keep in looks:
             if hook["inputs"] and sid not in hook["inputs"]:
                 continue
@@ -322,7 +340,7 @@ def detect(hooks: list[dict[str, Any]], trackers: dict[str, dict[str, dict[str, 
             tracker, event = step(tracker, hook, channel, now, may_report)
             if tracker:
                 kept[sid] = tracker
-            if event:
+            if event and sid not in covered:         # the tracker follows either way: nothing is owed afterwards
                 event_id = secrets.token_hex(16)
                 events.append({"hook_id": hook["id"], "id": event_id, "created": now, "body": _message(event_id, sid, name, **event)})
         if kept:
@@ -337,6 +355,7 @@ class Dispatch:
                  clock: Callable[[], float] = time.time, threaded: bool = True, transport: Callable[..., str] = post) -> None:
         self.store, self.streams, self.silent, self.clock, self.threaded, self.transport = store, streams, silent, clock, threaded, transport
         self.started = clock()
+        self.incidents: Callable[[float], Any] | None = None       # now -> the `incidents` argument of `detect`
         self.last_detect = 0.0
         self.stop_event = threading.Event()
         self.thread: threading.Thread | None = None
@@ -353,7 +372,8 @@ class Dispatch:
             streams = self.streams()
         except Exception:  # noqa: BLE001 - no list of channels: no decision
             return
-        after, events = detect(hooks, before, streams, now, self.silent, now - self.started >= STARTUP_GRACE_S)
+        after, events = detect(hooks, before, streams, now, self.silent, now - self.started >= STARTUP_GRACE_S,
+                               self.incidents(now) if self.incidents else None)
         if events or after != before:
             self.store.commit(after, events)
 
