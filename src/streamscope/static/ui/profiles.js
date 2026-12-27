@@ -4,7 +4,8 @@
      GET  /api/channel-profiles                  profiles, names of the settings
      GET  /api/channel-profiles/{id}             revision, saved record, current values
      GET  /api/learn-normal/{id}?hours=24|168    a proposal (saves nothing)
-     POST /api/channel-profiles/{id}             {revision, profile, values, learned?} */
+     POST /api/channel-profiles/{id}             {revision, profile, values, learned?}
+   Both answers about one channel may carry `warning`: the saved settings are not yet in effect on the running receiver. */
 (() => {
   const LIST = '/api/channel-profiles';
   const LEARN = '/api/learn-normal';
@@ -80,6 +81,7 @@
     if (!ready) return;
     byId('profile-effect').textContent = P.list.effect || '';
     byId('profile-record').textContent = recordText(P.state, P.list.profiles, fmtTime);
+    byId('profile-warning').textContent = P.state.warning || '';
     const preview = P.preview;
     const list = preview ? rows(preview.values, P.state, P.list.fields) : [];
     const changes = list.some((row) => row.changes);
@@ -158,7 +160,7 @@
     P.preview = null;
     P.warnings = [];
     byId('profile-error').textContent = '';
-    byId('profile-status').textContent = 'Saved.';
+    byId('profile-status').textContent = P.state.warning ? 'Saved, with a warning.' : 'Saved.';
     toast('Alarm limits saved');
     render();
   }

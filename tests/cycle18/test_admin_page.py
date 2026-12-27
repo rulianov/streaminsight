@@ -109,7 +109,7 @@ class Nav(unittest.TestCase):
         nav = INDEX.split("<nav>")[1].split("</nav>")[0]
         tabs = re.findall(r'<button class="tab[^"]*" data-view="([\w-]+)"', nav)
         # 2.6.0: grouped as Watch, Investigate, Set up; "Channels" (Admin) has its own tab
-        self.assertEqual(tabs, ["overview", "reports", "alarms", "analysis", "inspector", "quality", "scte35",
+        self.assertEqual(tabs, ["overview", "incidents", "reports", "alarms", "analysis", "inspector", "quality", "scte35",
                                 "admin-inputs", "notifications", "health", "admin"])
         notifications = re.search(r'<button class="tab" data-view="notifications"[^>]*>(.*?)</button>', nav, re.S).group(1)
         self.assertIn('id="nt-badge"', notifications)

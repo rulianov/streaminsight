@@ -10,6 +10,12 @@
       'The Simple view shows what you need when something is wrong; "Technical details" are under "Details" there. "Expert", at the top, shows everything on each box. This browser remembers the choice.',
       'OK means the stream is delivered correctly. Black, frozen or silent content is not checked.',
     ],
+    incidents: [
+      'An incident is one channel that is Down or has been Degraded for a minute, or several that failed within a minute and share a network interface, a sender or a link.',
+      '"Possibly related" says what they share. It is a hint, not a proven cause.',
+      '"I am on it" tells colleagues who is working on it. There is no sign-in, so the name is shown as typed.',
+      'An incident closes by itself when all its channels have been OK for 5 minutes. Planned work opens none.',
+    ],
     alarms: [
       'Each line is one problem of one channel, from its start to its end, however many records were stored for it.',
       '"Viewer impact" problems can be seen or heard. "Technical" ones usually cannot and are hidden until you ask for them. "Monitor" means StreamInsight itself has a problem.',

@@ -68,7 +68,7 @@ class Menu(unittest.TestCase):
         groups = re.findall(r'id="nav-(\w+)" aria-hidden="true">([^<]+)</span>', NAV)
         self.assertEqual(groups, [("watch", "Watch"), ("investigate", "Investigate"), ("setup", "Set up")])
         tabs = re.findall(r'data-view="([\w-]+)" aria-describedby="nav-(\w+)"', NAV)
-        self.assertEqual([v for v, g in tabs if g == "watch"], ["overview", "reports"])
+        self.assertEqual([v for v, g in tabs if g == "watch"], ["overview", "incidents", "reports"])
         self.assertEqual([v for v, g in tabs if g == "investigate"], ["alarms", "analysis", "inspector", "quality", "scte35"])
         self.assertEqual([v for v, g in tabs if g == "setup"], ["admin-inputs", "notifications", "health", "admin"])
         for view, _ in tabs:
