@@ -29,7 +29,8 @@ class Catalogue(unittest.TestCase):
                                               "CONTENT_CHECK_UNAVAILABLE"})   # 2.4.0
         self.assertEqual(by_class["technical"], {
             "MDI_DELAY_FACTOR", "PCR_ACCURACY", "PCR_REPETITION_ERROR", "PCR_DISCONTINUITY_ERROR", "PCR_JITTER",
-            "PTS_ERROR", "CRC_ERROR", "BITRATE", "SDT_ERROR", "UNREFERENCED_PID"})
+            "PTS_ERROR", "CRC_ERROR", "BITRATE", "SDT_ERROR", "UNREFERENCED_PID",
+            "SCTE35_MISSING", "SCTE35_NO_RETURN", "SCTE35_BREAK_LONG"})      # 2.7.0
         self.assertEqual(len(by_class["viewer"]), 16)
 
     def test_never_claims_certainty(self):

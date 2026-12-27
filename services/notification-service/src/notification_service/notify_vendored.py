@@ -75,6 +75,9 @@ ALARMS: dict[str, tuple[int, str]] = {
     "SILENT_AUDIO": (1, "Silent sound"),
     "CONTENT_CHANGED": (2, "Content changed"),
     "CONTENT_CHECK_UNAVAILABLE": (3, "Content not checked"),
+    "SCTE35_MISSING": (2, "No ad markers"),
+    "SCTE35_NO_RETURN": (2, "Ad break did not end"),
+    "SCTE35_BREAK_LONG": (2, "Ad break too long"),
 }
 HEALTH = {
     "SERVICE_CRASH": "Service crashed",

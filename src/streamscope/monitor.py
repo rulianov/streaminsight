@@ -2291,6 +2291,7 @@ class MonitorManager:
             ),
             self.streams,
         )
+        self.notifier.incidents = lambda: self.store.list_incidents("all", 200)     # 2.7.0: incident messages
         self.store.listeners.append(self.notifier.submit)
         # Cycle 22: live-stream reports (rollup of the 1 s samples, scheduler, runs): streamscope/reporting/api.py
         from .reporting.api import ReportService

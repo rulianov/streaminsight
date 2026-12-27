@@ -13,6 +13,7 @@ import time
 from typing import Any, Callable
 
 import psycopg
+from streamscope import incident_messages
 
 from . import delivery as dv
 from .config import Config
@@ -81,11 +82,13 @@ class Dispatcher:
     def __init__(self, cfg: Config, store: PgStore, sources: dict[str, Source], feeds: Feeds, secrets: SecretCache, metrics: Metrics,
                  clock: Callable[[], float] = time.time, sender_factory: Callable[[int], Sender] | None = None,
                  heartbeat: Callable[[str], None] | None = None,
-                 planned: Callable[[str, float], dict[str, Any] | None] | None = None) -> None:
+                 planned: Callable[[str, float], dict[str, Any] | None] | None = None,
+                 incidents: incident_messages.Source | None = None) -> None:
         self.cfg, self.store, self.sources, self.feeds, self.secrets, self.metrics, self.clock = cfg, store, sources, feeds, secrets, metrics, clock
         self.sender_factory = sender_factory or (lambda epoch: Sender(cfg, store, secrets, epoch, metrics, clock=clock))
         self.heartbeat_fn = heartbeat
         self.planned = planned
+        self.incidents = incidents
         self.epoch = 0
         self.engine: Engine | None = None
         self.persisted: dict[str, dict[tuple, tuple]] = {}
@@ -126,6 +129,8 @@ class Dispatcher:
         engine.set_settings(row["cfg"])
         if self.planned:
             engine.planned = self.planned
+        engine.incident_source = self.incidents
+        engine.incident_selection = self.store.get_incident_settings()
         self._poll_mutes(engine)
         self.settings_stamp = (row["revision"], row["secret_rv"])
         self.secrets.sync(row["secret_rv"])
@@ -222,6 +227,7 @@ class Dispatcher:
             return
         self.last_settings_poll = now
         self._poll_mutes(engine)
+        engine.incident_selection = self.store.get_incident_settings()
         mode = self.store.get_runtime(tz.KEY, tz.DEFAULT_MODE)       # the timezone follows the persisted setting from the next alert on
         if mode != self.tz_mode:
             try:

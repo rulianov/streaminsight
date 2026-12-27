@@ -67,6 +67,7 @@ class Config:
     reports_url: str                                       # report-service: the maintenance calendar ("" = none)
     version: str
     pod_name: str
+    incidents_url: str = ""                                # alarm-service: the incidents ("" = none)
     cluster_cidrs: tuple[str, ...] = ()                    # pod and Service ranges: a webhook is not sent there
     webhooks_in_cluster: bool = True                       # ... unless networkPolicy.extraEgress opened a way (never to NATS/PostgreSQL)
 
@@ -142,6 +143,7 @@ class Config:
             reports_url=e.get("NT_REPORTS_URL", "http://report-service.streaminsight-staging.svc"),
             version=e.get("NT_VERSION") or _version(),
             pod_name=pod,
+            incidents_url=e.get("NT_INCIDENTS_URL", "http://alarm-service-api.streaminsight-staging.svc").rstrip("/"),
             cluster_cidrs=tuple(str(ipaddress.ip_network(c.strip())) for c in e.get("NT_CLUSTER_CIDRS", "").split(",") if c.strip()),
             webhooks_in_cluster=_bool(e.get("NT_WEBHOOKS_IN_CLUSTER"), True),
         )
