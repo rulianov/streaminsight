@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.7.0
+- A receiver lost after a failed replacement is recreated at once.
+
 ## 2.6.0
 - No changes of its own; released with the product version.
 

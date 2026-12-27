@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.7.0
+- Incidents: channel problems that belong together are one incident, closed after 5 minutes of OK; `/api/incidents`. Closed ones are kept 90 days.
+
 ## 2.6.0
 - No changes of its own; released with the product version.
 

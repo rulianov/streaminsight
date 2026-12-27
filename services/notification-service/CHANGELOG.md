@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.7.0
+- Optional incident messages (one per incident, updates, "cleared"), off by default.
+- Webhooks to addresses inside the cluster are refused; connection errors name the allowed ports.
+
 ## 2.6.0
 - Outgoing webhooks: signed JSON (HMAC-SHA256), retried with the same event id; `/api/webhooks`, database schema 5.
 

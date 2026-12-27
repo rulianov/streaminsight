@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.7.0
+- Ad marker supervision: optional alarms for no marker for N hours, a break that does not return, or runs too long; off by default.
+
 ## 2.6.0
 - No changes of its own; released with the product version.
 

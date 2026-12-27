@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.7.0
+- A channel re-added with a deleted id no longer shows the old history; "Learn normal" answers 404 for unknown channels.
+
 ## 2.6.0
 - "Learn normal": `/api/learn-normal/{id}` proposes limits from stored measurements.
 

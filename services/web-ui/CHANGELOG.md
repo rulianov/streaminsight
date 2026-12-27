@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.7.0
+- Incidents page with "I am on it", notes, mute and evidence; linked channels ("Main bad, backup good"); advertisement marker check settings; incident message switches.
+- Warns when saved alarm limits are not yet in effect.
+
 ## 2.6.0
 - Grouped menu (Watch, Investigate, Set up) with a Channels entry; old links still work.
 - Webhooks, alarm-limit profiles and "Learn normal" forms; picture quality results also described in words.

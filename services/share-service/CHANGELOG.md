@@ -1,5 +1,8 @@
 # share-service
 
+## 2.7.0
+- No changes of its own; released with the product version.
+
 ## 2.6.0
 - No changes of its own; released with the product version.
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.7.0
+- Channel links (backup, later measuring point) and ad marker check settings.
+- Channel-profile answers warn when the receiver does not yet run the saved settings.
+
 ## 2.6.0
 - Four channel profiles for alarm limits: `/api/channel-profiles`.
 

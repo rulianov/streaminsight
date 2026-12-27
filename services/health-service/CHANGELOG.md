@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.7.0
+- Episode counts of a re-added channel no longer include the deleted one.
+
 ## 2.6.0
 - `GET /metrics/channels`: channel status in Prometheus format, no addresses.
 
