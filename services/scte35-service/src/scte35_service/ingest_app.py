@@ -1,5 +1,5 @@
-"""`python -m scte35_service ingest`: the ingest loop plus a tiny HTTP server (/healthz /readyz /metrics). No outbox: this service
-publishes nothing (the DB-owned events of alarm-service have no scte35 counterpart in cycle 8)."""
+"""`python -m scte35_service ingest`: the ingest loop plus a tiny HTTP server (/healthz /readyz /metrics). No outbox: the only events this
+service publishes are the ad marker alarms (watch.py)."""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from . import watch
 from .config import Config
 from .ingest import Ingest
 from .log import log
@@ -77,7 +78,14 @@ def run_ingest(cfg: Config, store: Any) -> int:
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
     log("ingest.starting", stream=cfg.stream, filter=cfg.subject_filter, anti_entropy_s=cfg.anti_entropy_s, start=cfg.ingest_start)
+    publisher = None
+    if cfg.health_url and cfg.registry_url:             # 2.7.0: ad marker supervision, on its own connection and thread
+        publisher = NatsSource(cfg.nats_url, cfg.stream, cfg.subject_filter, name="scte35-service-watch")
+        watcher = watch.PgWatch(store, publisher.publish, cfg.version)
+        threading.Thread(target=watch.run, args=(watcher, cfg, stop), name="watch", daemon=True).start()
     ingest.run_forever(stop)
     httpd.shutdown()
+    if publisher is not None:
+        publisher.close()
     source.close()
     return 0

@@ -43,6 +43,10 @@ config:
   antiEntropyMaxLag: 100      # never compare against a backlog larger than this many messages
   batchMax: 500
   batchMs: 50
+  # 2.7.0 ad marker supervision (run by the ingest pod; a channel is watched only when its settings turn a check on).
+  # An empty URL switches it off.
+  healthUrl: http://health-service.streaminsight-ingest.svc
+  registryUrl: http://source-registry-api.streaminsight-staging.svc
 
 # --- scte35-service-api -------------------------------------------------------------------------------------------
 api:

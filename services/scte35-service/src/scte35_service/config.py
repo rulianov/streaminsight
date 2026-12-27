@@ -50,6 +50,8 @@ class Config:
     pool_max_idle_s: float = 120.0
     encode_cache_mb: float = 16.0     # memo of encoded list rows, keyed by the full row (0 = off); cannot go stale, see store.EncodeCache
     counts_retention_days: int = 400  # cycle 22: scte35_counts_15m (report counts beyond the 30-day event rows)
+    health_url: str = ""              # 2.7.0 ad marker supervision: off unless both are set
+    registry_url: str = ""
 
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
@@ -80,6 +82,8 @@ class Config:
             batch_ms=float(e.get("SC_BATCH_MS", "50")),
             ingest_start=start,
             version=e.get("SC_VERSION") or _version(),
+            health_url=e.get("SC_HEALTH_URL", ""),
+            registry_url=e.get("SC_REGISTRY_URL", ""),
             pod_name=e.get("POD_NAME") or socket.gethostname(),
             db_pool=int(e.get("SC_DB_POOL", "4")),
             pool_max_idle_s=float(e.get("SC_DB_POOL_MAX_IDLE_S", "120")),

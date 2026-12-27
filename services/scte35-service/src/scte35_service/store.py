@@ -67,6 +67,7 @@ CREATE INDEX IF NOT EXISTS scte35_legacy_id  ON scte35 (id) WHERE origin = 'lega
 CREATE INDEX IF NOT EXISTS scte35_analysis   ON scte35 (analysis_id) WHERE analysis_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS ingest_state (stream text PRIMARY KEY, last_seq bigint NOT NULL, updated timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS meta (key text PRIMARY KEY, value text NOT NULL);
+CREATE TABLE IF NOT EXISTS scte35_watch (stream_id text PRIMARY KEY, data text NOT NULL);
 INSERT INTO schema_version VALUES (1) ON CONFLICT DO NOTHING;
 """
 
@@ -481,6 +482,11 @@ class PgStore:
         return {"streams": [{"stream_id": r[0], "count": r[1]} for r in streams],
                 "commands": [{"command": r[0], "count": r[1]} for r in commands],
                 **self._pid_label_facets(recent)}
+
+    def watch_states(self) -> dict[str, dict[str, Any]]:
+        """Ad marker supervision (watch.py writes it): {stream_id: state}."""
+        rows = self._read(lambda conn: conn.execute("SELECT stream_id, data FROM scte35_watch").fetchall())
+        return {sid: json.loads(data) for sid, data in rows}
 
     # ------------------------------------------------------------------ ingest
     def last_seq(self, key: str = INGEST_KEY) -> int:

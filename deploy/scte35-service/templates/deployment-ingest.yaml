@@ -17,6 +17,7 @@ spec:
     metadata:
       labels: {{- include "sc.labels" . | nindent 8 }}
         app.kubernetes.io/component: ingest
+        streaminsight.io/health-client: "true"       # the health-service NetworkPolicy admits labelled clients only
       {{- with .Values.podAnnotations }}
       annotations: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -42,6 +43,8 @@ spec:
             - { name: SC_ANTI_ENTROPY_MAX_LAG, value: {{ .Values.config.antiEntropyMaxLag | quote }} }
             - { name: SC_BATCH_MAX, value: {{ .Values.config.batchMax | quote }} }
             - { name: SC_BATCH_MS, value: {{ .Values.config.batchMs | quote }} }
+            - { name: SC_HEALTH_URL, value: {{ .Values.config.healthUrl | quote }} }
+            - { name: SC_REGISTRY_URL, value: {{ .Values.config.registryUrl | quote }} }
           securityContext: {{- include "sc.containerSecurityContext" (dict "ctx" . "unconfined" .Values.ingest.appArmorUnconfined) | nindent 12 }}
           readinessProbe:       # database reachable and the ordered consumer subscribed
             httpGet: { path: /readyz, port: http }
