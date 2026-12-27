@@ -113,6 +113,30 @@ paths:
         - {name: step, in: query, schema: {type: integer, enum: [900]}}
         - {name: reasons, in: query, schema: {type: string, enum: ["1"]}, description: 'also the input-state alarms (INPUT_FAILED, INPUT_RECONNECT, RECEIVER_RESTART) as [ts, source, code, message]'}
       responses: {"200": {description: '{from, to, step: 900, columns: [source, bucket, code, priority, n], rows, reasons?}'}, "400": {description: bad parameter}}
+  /api/incidents: &incidents
+    get:
+      summary: "2.7.0: {v, open, incidents:[incident + title, note_count]}; open first, then newest (tests/r2_7/fixtures/incidents.json)"
+      parameters:
+        - {name: state, in: query, schema: {type: string, enum: [open, closed, all], default: open}}
+        - {name: limit, in: query, schema: {type: integer, default: 50, maximum: 200}}
+      responses: {"200": {description: ok}, "400": {description: bad parameter}, "503": {description: database unavailable}}
+  /v1/incidents: *incidents
+  /api/incidents/{id}: &incident
+    get:
+      summary: "One incident with notes and links (the verdicts of its linked channels; empty when the channel states cannot be read)"
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      responses: {"200": {description: ok}, "404": {description: unknown incident}}
+  /v1/incidents/{id}: *incident
+  /api/incidents/{id}/own:
+    post:
+      summary: 'Body {name}; "" releases. application/json'
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      responses: {"200": {description: the incident}, "400": {description: invalid body}, "404": {description: unknown incident}, "409": {description: the incident is closed}}
+  /api/incidents/{id}/notes:
+    post:
+      summary: 'Body {text, name?}; also for a closed incident. application/json'
+      parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
+      responses: {"201": {description: the incident}, "400": {description: invalid body}, "404": {description: unknown incident}}
   /healthz: {get: {summary: liveness, responses: {"200": {description: ok}}}}
   /readyz: {get: {summary: readiness (database only), responses: {"200": {description: ready}, "503": {description: database unavailable}}}}
   /metrics: {get: {summary: Prometheus text, responses: {"200": {description: ok}}}}

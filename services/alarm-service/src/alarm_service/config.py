@@ -9,6 +9,8 @@ from dataclasses import dataclass
 DEFAULT_LEGACY_URL = "http://legacy-core.streaminsight-ingest.svc.cluster.local"
 DEFAULT_NATS_URL = "nats://nats.streaminsight-data.svc:4222"
 ID_BASE = 1_000_000_000
+DEFAULT_HEALTH_URL = "http://health-service.streaminsight-ingest.svc.cluster.local"
+DEFAULT_SOURCES_URL = "http://source-registry-api.streaminsight-staging.svc.cluster.local"
 BLOCK = 1024                      # ids per anti-entropy block; equals BRIDGE_BLOCK (the bridge refuses any other value)
 
 
@@ -53,6 +55,9 @@ class Config:
     http_backlog: int = 128           # listen() backlog of the HTTP servers (socketserver's default is 5: SYN drops, 1/3/7 s client retransmits)
     counts_retention_days: int = 400  # cycle 22: alarm_counts_15m (report counts beyond the 30-day alarm rows)
 
+    health_url: str = DEFAULT_HEALTH_URL    # 2.7.0: channel states for the incidents
+    sources_url: str = DEFAULT_SOURCES_URL  # 2.7.0: links between channels
+
     @staticmethod
     def from_env(env: dict[str, str] | None = None) -> "Config":
         e = os.environ if env is None else env
@@ -85,6 +90,8 @@ class Config:
             http_max_inflight=int(e.get("AL_HTTP_MAX_INFLIGHT", "32")),
             db_pool_max_idle_s=float(e.get("AL_DB_POOL_MAX_IDLE_S") or "30"),     # `or`: an upgrade with --reuse-values renders new chart keys as ""
             http_backlog=max(5, int(e.get("AL_HTTP_BACKLOG") or "128")),
+            health_url=e.get("AL_HEALTH_URL") or DEFAULT_HEALTH_URL,
+            sources_url=e.get("AL_SOURCES_URL") or DEFAULT_SOURCES_URL,
         )
 
     def require_db(self) -> None:

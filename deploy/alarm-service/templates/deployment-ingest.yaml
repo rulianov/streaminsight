@@ -17,6 +17,7 @@ spec:
     metadata:
       labels: {{- include "al.labels" . | nindent 8 }}
         app.kubernetes.io/component: ingest
+        {{- include "al.clientLabel" . | nindent 8 }}
       {{- with .Values.podAnnotations }}
       annotations: {{- toYaml . | nindent 8 }}
       {{- end }}
