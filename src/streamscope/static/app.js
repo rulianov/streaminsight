@@ -416,6 +416,7 @@ function show(view) {
   if (view === 'analysis') loadFiles();
   if (view === 'alarms') {siEpisodes.expire(); loadAlarms(); timelines.alarms?.show();}
   if (view === 'scte35') loadScte();
+  if (view === 'scte35') globalThis.siLinks?.loadWatch();
   if (view === 'analysis') loadAnalyses();
   if (view === 'overview') {refreshThumbnails(); timelines.overview?.show();}
   if (view === 'health') loadHealth();
@@ -423,6 +424,7 @@ function show(view) {
   if (view === 'notifications') siWebhooks.load();
   if (view === 'quality') loadPq();
   window.siViews?.[view]?.show?.();
+  if (view === 'notifications') globalThis.siIncidents?.loadMessages();
   window.siHelp?.page(view);
   syncTabAria();
 }
@@ -711,7 +713,7 @@ function channelBlock(s, model, monitoring) {
     fmtSince,
     monitoring,
     contact: (role) => siCare.contactFor(s.id, role),
-    notes: siCare.notes(model.planned, siCare.muteOf(s.id, statusNow())),
+    notes: siCare.notes(model.planned, siCare.muteOf(s.id, statusNow())) + (globalThis.siLinks?.cardNote(s.id) || ''),
   });
 }
 // "Mute" and "Save evidence", only where this server offers them.
@@ -1081,10 +1083,12 @@ ${[...scte]
       '<p class="muted-text">No alarms in the last 15 minutes.</p>'
     }</div></details>
 <div id="detail-content-checks"></div>
+<div id="detail-linked"></div>
 ${siCare.state.contactOk === false ? '' : `<h3>Who to call</h3>${saved?.revision == null ? '<p class="muted-text">The contacts could not be read.</p>' : siCare.contactsHtml(saved.contacts)}`}
 <div class="detail-actions">${siCare.state.contactOk === false ? '' : '<button data-detail-action="contacts">Edit contacts</button>'}${careButtons(s, 'data-detail-action')}${siCare.state.evidenceOk ? '<button data-detail-action="evidence-list">Saved evidence</button>' : ''}<button data-detail-action="planned">Plan work…</button><button data-detail-action="graph">Open graphs</button>${isSrt(s) && s.status !== 'disabled' ? `<button data-detail-action="srt">${linkName(s)} link statistics</button>` : ''}<button data-detail-action="edit">Edit channel</button>${s.status === 'disabled' ? '<button data-detail-action="enable" class="primary">Enable</button>' : `${s.recording?.group ? `<button data-detail-action="stop-group">■ Stop group (${s.recording.group.size})</button><button data-detail-action="stop">Stop only this stream</button>` : `<button data-detail-action="${s.recording ? 'stop' : 'capture'}">${s.recording ? '■ Stop recording' : 'Capture…'}</button>`}<button data-detail-action="disable">Disable</button>`}<button data-detail-action="history" class="danger-text">Delete history…</button>${siSimple.simple() ? '<button data-detail-action="delete" class="danger-text">Delete channel…</button>' : ''}</div></div></div>`;
   siStatus.loadCatalog();
   siContent.mount($('#detail-content-checks'), s, stored);
+  globalThis.siLinks?.mountDetail($('#detail-linked'), id);
   $('#stream-detail').showModal();
   $('#detail-close').onclick = () => $('#stream-detail').close();
   $$('#stream-detail [data-tech]').forEach(
@@ -7660,6 +7664,10 @@ async function refresh() {
   else if (view === 'analysis') background('analysis', loadAnalyses);
   else if (view === 'health') background('health', loadHealth);
   else if (view === 'notifications') background('notifications', loadNotifications);
+  if (view === 'notifications') background('incident-messages', () => globalThis.siIncidents?.loadMessages());
+  // the number of open incidents is in the menu on every page
+  background('incidents', () => globalThis.siIncidents?.tick());
+  background('linked', () => globalThis.siLinks?.tick(view));
 }
 async function loadHistory() {
   if (await siSimple.loadHistory(statusNow())) renderStatus();
@@ -7699,8 +7707,13 @@ siCare.init({
   toast,
   zoneOffset,
   streams: () => state.streams,
-  changed: () => renderStatus(),
+  changed: () => {
+    renderStatus();
+    globalThis.siIncidents?.paint();
+  },
 });
+globalThis.siLinks?.init({ fmtTime, toast, streams: () => state.streams, changed: () => renderStatus() });
+globalThis.siIncidents?.init({ fmtTime, now: statusNow, streams: () => state.streams, openChannel: openStreamDetails });
 siContent.init({ fmtTime, toast, streams: () => state.streams, changed: () => renderStatus() });
 siForm.attach(() => state.streams, () => {
   siSetup.markTested();
@@ -11983,7 +11996,7 @@ $('#admin-sources-refresh').onclick = () => loadAdminSources();
 function openFromHash() {
   const [view, arg] = decodeURIComponent(location.hash.slice(1)).split('/');
   if (view === 'wall') return siSimple.openWall();
-  if (!['overview', 'alarms', 'scte35', 'analysis', 'inspector', 'quality', 'health', 'notifications', 'admin', 'reports'].includes(view)) return;
+  if (!['overview', 'incidents', 'alarms', 'scte35', 'analysis', 'inspector', 'quality', 'health', 'notifications', 'admin', 'reports'].includes(view)) return;
   if (view === 'admin' && arg === 'notifications') return show('notifications');
   if (view === 'admin') return showAdmin(arg);
   if (view === 'alarms' && arg) {
@@ -11991,6 +12004,7 @@ function openFromHash() {
     saveAlarmPrefs();
   }
   show(view);
+  if (view === 'incidents' && arg) siIncidents.open(arg);
 }
 window.addEventListener('hashchange', openFromHash);
 openFromHash();

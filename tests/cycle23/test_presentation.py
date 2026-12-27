@@ -254,7 +254,7 @@ class Accessibility(unittest.TestCase):
         self.assertEqual(re.findall(r"<h1[^>]*>(.*?)</h1\s*>", INDEX), ["StreamInsight"])
         self.assertNotIn("<h1", REPORTS)
         self.assertNotIn("<h1", JS)
-        self.assertEqual(INDEX.count('<h2 class="view-title">'), 8)
+        self.assertEqual(INDEX.count('<h2 class="view-title">'), 9)
         self.assertRegex(CSS, r"h1,\n\.view-title \{\n  font-size: 24px;")
         self.assertRegex(CSS, r"\.fleet-head h1,\n\.fleet-head \.view-title \{\n  font-size: 28px;")
 

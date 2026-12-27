@@ -29,6 +29,9 @@
       <div class="tablist" role="tablist" aria-label="Views">
       <span class="tab-group" role="presentation"><span class="tab-group-label" id="nav-watch" aria-hidden="true">Watch</span><span class="tab-group-tabs" role="presentation">
       <button class="tab active" data-view="overview" aria-describedby="nav-watch">Overview</button>
+      <button class="tab" data-view="incidents" aria-describedby="nav-watch">
+        Incidents <span id="incident-count" class="badge hidden">0</span>
+      </button>
       <button class="tab" data-view="reports" aria-describedby="nav-watch">Reports</button>
       </span></span>
       <span class="tab-group" role="presentation"><span class="tab-group-label" id="nav-investigate" aria-hidden="true">Investigate</span><span class="tab-group-tabs" role="presentation">
@@ -189,6 +192,45 @@
             </table>
           </div>
           </details>
+        </div>
+      </section>
+
+      <section id="incidents" class="view">
+        <div class="fleet-head">
+          <div>
+            <p class="eyebrow">WHO IS DEALING WITH IT</p>
+            <h2 class="view-title">Incidents</h2>
+            <p>Channels that are Down, or Degraded for a minute. Channels that fail together and share something are one incident.</p>
+          </div>
+        </div>
+        <p id="incident-error" class="share-alert" role="alert"></p>
+        <div id="incident-toolbar" class="fleet-toolbar">
+          <div class="segmented" id="incident-filter" role="group" aria-label="Which incidents">
+            <button type="button" data-state="open" class="active" aria-pressed="true">Open</button
+            ><button type="button" data-state="closed" aria-pressed="false">Closed</button
+            ><button type="button" data-state="all" aria-pressed="false">All</button>
+          </div>
+        </div>
+        <div id="incident-list"></div>
+        <div id="incident-detail" class="incident-detail hidden">
+          <p><button type="button" id="incident-back">← All incidents</button></p>
+          <h3 id="incident-title" class="incident-heading">Incident</h3>
+          <div id="incident-body" class="hidden">
+            <div id="incident-facts"></div>
+            <div id="incident-owner"></div>
+            <p id="incident-action-status" role="status"></p>
+            <h3>Channels</h3>
+            <div id="incident-channels"></div>
+            <div id="incident-links"></div>
+            <h3>Notes</h3>
+            <div id="incident-notes"></div>
+            <form id="incident-note" autocomplete="off">
+              <label>Note<textarea name="text" maxlength="2000" rows="3" required></textarea></label>
+              <label>Your name (optional)<input name="name" maxlength="60" /></label>
+              <p id="incident-note-status" role="status"></p>
+              <button class="primary">Add note</button>
+            </form>
+          </div>
         </div>
       </section>
 
@@ -440,6 +482,23 @@
             </div>
           </div>
           <div id="nt-rules" class="nt-grid"></div>
+        </section>
+        <section class="health-band hidden" id="incident-messages" aria-labelledby="incident-messages-title">
+          <div class="graph-head">
+            <div>
+              <h2 id="incident-messages-title">Incident messages</h2>
+              <span class="muted-text"
+                >One message per incident, updates, and "cleared", instead of separate "down" and "restored" messages for its
+                channels. Off unless ticked here. A ticked rule or webhook still decides where messages go and for which
+                channels.</span
+              >
+            </div>
+          </div>
+          <form id="incident-messages-form">
+            <div id="incident-messages-lists" class="share-list"></div>
+            <p id="incident-messages-status" role="status"></p>
+            <button class="primary">Save incident messages</button>
+          </form>
         </section>
         <section class="health-band" id="webhooks" aria-labelledby="webhooks-title">
           <div class="graph-head">
@@ -1084,6 +1143,16 @@
             </p>
           </div>
         </div>
+        <section class="health-band hidden" id="marker-watch" aria-labelledby="marker-watch-title">
+          <div class="graph-head">
+            <div>
+              <h2 id="marker-watch-title">Marker supervision</h2>
+              <span class="muted-text">Warns when markers stop, or when a break does not end. Off unless set for a channel.</span>
+            </div>
+            <label class="admin-inline"><span>Set up checks for</span><select id="marker-watch-add"></select></label>
+          </div>
+          <div id="marker-watch-list"></div>
+        </section>
         <div class="alarm-filters" id="scte-filters">
           <label
             >Time range
@@ -3106,6 +3175,7 @@
         <div id="profile-body" class="hidden">
           <p id="profile-effect"></p>
           <p id="profile-record"></p>
+          <p id="profile-warning" class="profile-warning" role="alert"></p>
           <h3>Ready-made profiles</h3>
           <div id="profile-choices" class="profile-choices"></div>
           <h3>Learn normal</h3>
@@ -3185,6 +3255,8 @@
     <script src="/ui/verdict.js"></script>
     <script src="/ui/profiles.js"></script>
     <script src="/ui/webhooks.js"></script>
+    <script src="/ui/linked.js"></script>
+    <script src="/ui/incidents.js"></script>
     <script src="/app.js"></script>
     <script src="/reports.js" defer></script>
   </body>

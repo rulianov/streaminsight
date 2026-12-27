@@ -6581,3 +6581,28 @@ nav:has(.tab-group) > .primary {
     margin-left: auto;
   }
 }
+
+/* 2.7.0: incidents, linked channels */
+.incident-list { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 10px; }
+a.incident-item { display: grid; gap: 4px; padding: 12px 14px; background: var(--panel); color: var(--ink); text-decoration: none; border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 4px; overflow-wrap: anywhere; }
+a.incident-item:hover { border-color: var(--brand-border); }
+a.incident-item.incident-down { border-left-color: var(--red-fill); }
+a.incident-item.incident-degraded { border-left-color: var(--amber-fill); }
+.incident-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; }
+.incident-detail { max-width: 860px; margin: 12px 0; overflow-wrap: anywhere; }
+.incident-heading { font-size: 19px; text-transform: none; }
+.incident-own { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.incident-own label { flex: 1 1 200px; margin: 0; }
+.incident-channels p, .incident-note { margin: 2px 0; }
+.incident-channels .share-buttons { margin: 0; align-items: center; }
+.incident-note { white-space: pre-wrap; }
+#incident-note textarea { width: 100%; }
+#incident-action-status:empty, #incident-note-status:empty, #incident-messages-status:empty, .profile-warning:empty { display: none; }
+.profile-warning { padding: 8px 12px; border: 1px solid var(--line); border-left: 4px solid var(--amber-fill); border-radius: 4px; }
+.link-verdicts { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 4px; }
+.link-verdicts li { border-left: 3px solid var(--line); padding-left: 8px; overflow-wrap: anywhere; }
+.link-verdicts li.link-ok { border-color: var(--green); }
+.link-verdicts li.link-bad { border-color: var(--red-fill); }
+.ch-linked { margin: 4px 0; padding: 3px 8px; border-left: 3px solid var(--red-fill); font-size: 12px; overflow-wrap: anywhere; }
+.link-row { margin: 10px 0; min-width: 0; border: 1px solid var(--line); border-radius: 4px; }
+.link-row select { width: 100%; }
