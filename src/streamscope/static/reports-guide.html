@@ -46,13 +46,18 @@
       <h2>Running a report</h2>
       <ol>
         <li>Open <b>Reports</b>, click <b>New report</b> (or pick a saved one).</li>
-        <li>Choose the inputs (all, chosen inputs, or <b>input sets</b>), a period (preset or custom) and a time zone. A
-          day is local midnight to local midnight in that zone, so DST days are 23 or 25 hours.</li>
+        <li>Under <b>Report for</b>, choose <b>All channels</b> or <b>Chosen channels</b> and tick the ones you want (or a
+          <b>channel set</b>). Switched-off and removed channels are at the end of the list. <b>Select shown</b> ticks what
+          the filter shows, <b>Clear</b> unticks everything.</li>
+        <li>Choose a period (preset or custom) and a time zone. A day is local midnight to local midnight in that zone,
+          so DST days are 23 or 25 hours.</li>
         <li><b>Run</b> shows the report on the page. <b>PDF</b>, <b>XLSX</b>, <b>CSV</b> and <b>HTML</b> download the same
           numbers as files. When PDF is not installed on the server, <b>PDF</b> opens the print dialog: choose
           <i>Save as PDF</i>.</li>
         <li><b>Save</b> keeps the definition; saved reports can be scheduled.</li>
       </ol>
+      <p><b>A report of one channel:</b> press <b>Report</b> on a channel box (Expert view) or in the channel details. It
+        shows the last 24 hours of that channel. Press <b>Save</b> if you want to keep it.</p>
 
       <h2>What the numbers mean</h2>
       <p>Every report, export and report mail names its <b>availability calculation</b>. <b>Method 2</b> is used unless a
@@ -93,8 +98,8 @@
           approximate.</dd>
       </dl>
 
-      <h2>Input sets and maintenance windows</h2>
-      <p>An <b>input set</b> is a named group of inputs owned by Reports: use it as scope and get per-set totals.
+      <h2>Channel sets and maintenance windows</h2>
+      <p>A <b>channel set</b> is a named group of channels used by Reports: report on it and get totals for the set.
         A <b>maintenance window</b> (once, or every week) marks planned work: time inside it is excluded from
         availability, and outages inside it are listed as planned. Windows can be entered for past dates to correct a
         report.</p>

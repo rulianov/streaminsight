@@ -6606,3 +6606,65 @@ a.incident-item.incident-degraded { border-left-color: var(--amber-fill); }
 .ch-linked { margin: 4px 0; padding: 3px 8px; border-left: 3px solid var(--red-fill); font-size: 12px; overflow-wrap: anywhere; }
 .link-row { margin: 10px 0; min-width: 0; border: 1px solid var(--line); border-radius: 4px; }
 .link-row select { width: 100%; }
+
+/* 2.8.0: input type after a channel name, the SRT error cause line, "Report for" in Reports */
+.stream-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+}
+.stream-name .stream-open {
+  min-width: 0;
+}
+.type-chip {
+  display: inline-block;
+  font: 10px var(--mono);
+  font-weight: 400;
+  color: var(--muted);
+  background: var(--tag-bg);
+  border: 1px solid var(--tag-border);
+  border-radius: 3px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.srt-cause {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 8px 20px;
+  padding: 8px 12px;
+  background: var(--verdict-bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.srt-cause.hidden {
+  display: none;
+}
+.srt-cause p {
+  margin: 0;
+  flex: 1;
+  min-width: 200px;
+}
+.report-name {
+  display: block;
+  margin: 8px 0;
+  max-width: 420px;
+}
+.report-picker-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.report-picker-tools .report-picker-filter {
+  flex: 1;
+  min-width: 160px;
+}
+.report-for {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}

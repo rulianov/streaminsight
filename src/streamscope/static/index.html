@@ -13,6 +13,7 @@
     <script src="/theme-init.js"></script>
     <title>StreamInsight</title>
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/ui/timeline.css" />
   </head>
   <body>
     <header>
@@ -122,13 +123,13 @@
               placeholder="Name, ID or address"
               autocomplete="off"
           /></label>
-          <div class="segmented" id="stream-filter">
-            <button data-filter="all" class="active">
-              All <span id="filter-all-count"></span></button
-            ><button data-filter="attention">
+          <div class="segmented" id="stream-filter" role="group" aria-label="Which channels to show">
+            <button data-filter="active" class="active" aria-pressed="true">
+              Active <span id="filter-active-count"></span></button
+            ><button data-filter="attention" aria-pressed="false">
               Attention <span id="filter-attention-count"></span></button
-            ><button data-filter="disabled">
-              Disabled <span id="filter-disabled-count"></span>
+            ><button data-filter="inactive" aria-pressed="false" title="Channels that are switched off">
+              Inactive <span id="filter-inactive-count"></span>
             </button>
           </div>
           <label class="fleet-sort"
@@ -1941,6 +1942,10 @@
         <button type="button" id="srt-apply">Apply window</button>
         <button type="button" id="srt-reset">Reset zoom</button>
       </div>
+      <div id="srt-cause" class="srt-cause hidden">
+        <p id="srt-cause-text" role="status"></p>
+        <button type="button" id="srt-cause-show">Show on timeline</button>
+      </div>
       <div id="srt-body"></div>
     </dialog>
 
@@ -3244,6 +3249,7 @@
     <div id="toast"></div>
     <script src="/timeline.js"></script>
     <script src="/ui/status.js"></script>
+    <script src="/ui/link-loss.js"></script>
     <script src="/ui/help.js"></script>
     <script src="/ui/episodes.js"></script>
     <script src="/ui/care.js"></script>

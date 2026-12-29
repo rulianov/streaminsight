@@ -1,7 +1,8 @@
 'use strict';
 /* Reports view (cycle 22 W3, docs/cycle22-live-stream-reports.md section 9). Loaded after app.js and uses its helpers
    ($, $$, api, esc, toast). Registers window.siViews.reports so app.js show('reports') calls RP.show(); deep link
-   #reports/<run_id> opens a stored run (links in report mails). Every number shown comes from the server's report view
+   #reports/<run_id> opens a stored run (links in report mails); #reports/channel/<id> and #reports/channels/<id>,<id>
+   (2.8.0, ids URL-encoded) make and run a report of those channels over the last 24 hours. Every number shown comes from the server's report view
    model: the same tables as the CSV and XLSX files. Times in a report are shown in the report's time zone. */
 (() => {
   const RP = {
@@ -83,6 +84,41 @@
   }
   const numeric = (col) => ['int', 'float', 'pct', 'duration', 'datetime'].includes(col.kind);
 
+  /* ------------------------------------------------------------ which channels (2.8.0) */
+  const NOTHING_CHOSEN = 'Choose at least one channel';
+  const scopeProblem = (scope) => (!scope.all && !(scope.inputs || []).length && !(scope.sets || []).length ? NOTHING_CHOSEN : '');
+  // Active channels first, then inactive, then removed; otherwise the order of the server.
+  const channelRank = (i) => (i.removed ? 2 : i.enabled ? 0 : 1);
+  const channelOrder = (list) => [...list].sort((a, b) => channelRank(a) - channelRank(b));
+  // The line under the heading of a report: the names of up to five channels, otherwise how many.
+  function scopeLine(scope, inputs, sets) {
+    if (!scope || scope.all || !((scope.inputs || []).length || (scope.sets || []).length)) return 'All channels';
+    const ids = new Set(scope.inputs || []);
+    for (const set of sets) if ((scope.sets || []).includes(set.id)) set.inputs.forEach((id) => ids.add(id));
+    if (!ids.size) return '';
+    if (ids.size > 5) return `${ids.size} channels`;
+    return [...ids].map((id) => inputs.find((i) => i.id === id)?.name || id).join(', ');
+  }
+  function parseLink(hash) {
+    const run = /^#reports\/([0-9a-f]{16})$/.exec(hash);
+    if (run) return { run: run[1] };
+    const m = /^#reports\/(channel|channels)\/([^/]+)$/.exec(hash);
+    if (!m) return null;
+    try {
+      const ids = (m[1] === 'channel' ? [m[2]] : m[2].split(',')).map(decodeURIComponent).filter(Boolean);
+      return ids.length ? { ids } : null;
+    } catch {
+      return null; // a broken %-sequence: an ordinary link to the page
+    }
+  }
+  // A new, unsaved report of these channels over the last 24 hours; null when none of them is known.
+  function reportFor(ids, inputs, base) {
+    const known = ids.map((id) => inputs.find((i) => i.id === id)).filter(Boolean);
+    if (!known.length) return null;
+    const name = known.length === 1 ? `${known[0].name} report` : `${known.length} channels report`;
+    return { ...base, name: name.slice(0, 80), scope: { all: false, inputs: known.map((i) => i.id), sets: [] } };
+  }
+
   /* ------------------------------------------------------------ data */
   async function loadAll() {
     const [caps, defs, sets, windows, inputs, runs] = await Promise.all([
@@ -149,7 +185,7 @@
             <ul id="rp-runs" class="report-list report-runs"></ul>
           </section>
           <section class="report-card">
-            <div class="report-card-head"><h2>Input sets</h2><button id="rp-set-new" type="button">New set</button></div>
+            <div class="report-card-head"><h2>Channel sets</h2><button id="rp-set-new" type="button">New set</button></div>
             <ul id="rp-sets" class="report-list"></ul>
             <div id="rp-set-editor" class="report-mini-editor hidden"></div>
           </section>
@@ -218,13 +254,13 @@
               <strong>${e(d.name)}</strong><small>${e(rangeLabel(d.range))} · ${e(sch)}</small></button></li>`;
           })
           .join('')
-      : '<li class="report-empty">No saved reports. Choose inputs and a period, then Run or Save.</li>';
+      : '<li class="report-empty">No saved reports. Choose channels and a period, then Run or Save.</li>';
     $$('#rp-defs [data-def]').forEach((b) => (b.onclick = () => edit(RP.defs.find((d) => d.id === b.dataset.def))));
     renderRuns();
     const sets = $('#rp-sets');
     sets.innerHTML = RP.sets.length
-      ? RP.sets.map((s) => `<li><button type="button" class="report-item" data-set="${e(s.id)}"><strong>${e(s.name)}</strong><small>${s.inputs.length} input${s.inputs.length === 1 ? '' : 's'}</small></button></li>`).join('')
-      : '<li class="report-empty">No input sets. A set groups inputs for scope and per-set totals.</li>';
+      ? RP.sets.map((s) => `<li><button type="button" class="report-item" data-set="${e(s.id)}"><strong>${e(s.name)}</strong><small>${s.inputs.length} channel${s.inputs.length === 1 ? '' : 's'}</small></button></li>`).join('')
+      : '<li class="report-empty">No channel sets. A set is a named group of channels, with its own totals in a report.</li>';
     $$('#rp-sets [data-set]').forEach((b) => (b.onclick = () => editSet(RP.sets.find((s) => s.id === b.dataset.set))));
     const wins = $('#rp-wins');
     wins.innerHTML = RP.windows.length
@@ -278,18 +314,51 @@
   function check(name, value, checked, label) {
     return `<label class="report-check"><input type="checkbox" name="${name}" value="${e(value)}"${checked ? ' checked' : ''} /> ${e(label)}</label>`;
   }
-  function inputPicker(name, chosen) {
+  // `tools`: the buttons and the count of the "Report for" block.
+  function inputPicker(name, chosen, tools = false) {
+    const filter = '<input type="search" class="report-picker-filter" placeholder="Filter channels" aria-label="Filter channels" />';
     return `<div class="report-picker">
-      <input type="search" class="report-picker-filter" placeholder="Filter inputs" aria-label="Filter inputs" />
-      <div class="report-picker-list">${RP.inputs
-        .map((i) => check(name, i.id, chosen.includes(i.id), i.name + (i.removed ? ' (removed)' : i.enabled ? '' : ' (disabled)')))
-        .join('') || '<span class="report-hint">No inputs configured.</span>'}</div></div>`;
+      ${tools ? `<div class="report-picker-tools">${filter}<button type="button" data-pick="shown">Select shown</button><button type="button" data-pick="clear">Clear</button><span class="report-hint report-chosen" role="status"></span></div>` : filter}
+      <div class="report-picker-list">${channelOrder(RP.inputs)
+        .map((i) => check(name, i.id, chosen.includes(i.id), i.name + (i.removed ? ' (removed)' : i.enabled ? '' : ' (inactive)')))
+        .join('') || '<span class="report-hint">No channels configured.</span>'}</div></div>`;
+  }
+  function chosenText(channels, sets) {
+    return `${channels} chosen${sets ? ` · ${sets} set${sets === 1 ? '' : 's'}` : ''}`;
+  }
+  // The "Report for" block: ticking a channel or a set means "Chosen channels".
+  function wireChannels(form) {
+    const box = form.querySelector('.report-channels');
+    const some = () => (box.querySelector('[name=scopeall][value=some]').checked = true);
+    const count = () =>
+      (box.querySelector('.report-chosen').textContent = chosenText(
+        box.querySelectorAll('[name=inputs]:checked').length,
+        box.querySelectorAll('[name=sets]:checked').length,
+      ));
+    const changed = () => {
+      count();
+      if ($('#rp-error').textContent === NOTHING_CHOSEN && !scopeProblem(readForm().scope)) setError('');
+    };
+    box.addEventListener('change', (ev) => {
+      if (ev.target.name === 'inputs' || ev.target.name === 'sets') some();
+      changed();
+    });
+    box.querySelector('[data-pick=shown]').onclick = () => {
+      box.querySelectorAll('.report-picker-list label:not(.hidden) input').forEach((x) => (x.checked = true));
+      some();
+      changed();
+    };
+    box.querySelector('[data-pick=clear]').onclick = () => {
+      box.querySelectorAll('[name=inputs], [name=sets]').forEach((x) => (x.checked = false));
+      changed();
+    };
+    count();
   }
   function wirePickers(scope) {
     $$(`${scope} .report-picker-filter`).forEach((f) => {
       f.oninput = () => {
         const q = f.value.toLowerCase();
-        f.nextElementSibling.querySelectorAll('label').forEach((l) => l.classList.toggle('hidden', !l.textContent.toLowerCase().includes(q)));
+        f.closest('.report-picker').querySelectorAll('.report-picker-list label').forEach((l) => l.classList.toggle('hidden', !l.textContent.toLowerCase().includes(q)));
       };
     });
   }
@@ -308,8 +377,16 @@
     const dests = caps.destinations || [];
     $('#rp-editor').innerHTML = `
       <div class="report-card-head"><h2>${d.id ? 'Edit report' : 'New report'}</h2><span class="report-hint">${d.id ? 'Saved' : 'Not saved yet'}</span></div>
+      <label class="report-name">Name<input name="name" maxlength="80" required value="${e(d.name)}" /></label>
+      <fieldset class="report-fieldset report-channels"><legend>Report for</legend>
+        <div class="report-inline">
+          <label class="report-check" title="Also removed channels that still have history"><input type="radio" name="scopeall" value="all"${d.scope.all ? ' checked' : ''} /> All channels</label>
+          <label class="report-check"><input type="radio" name="scopeall" value="some"${d.scope.all ? '' : ' checked'} /> Chosen channels</label>
+        </div>
+        ${RP.sets.length ? `<div class="report-inline">${RP.sets.map((x) => check('sets', x.id, d.scope.sets.includes(x.id), 'Set: ' + x.name)).join('')}</div>` : ''}
+        ${inputPicker('inputs', d.scope.inputs, true)}
+      </fieldset>
       <div class="report-grid">
-        <label>Name<input name="name" maxlength="80" required value="${e(d.name)}" /></label>
         <label>Period<select name="preset">${caps.presets.map((p) => `<option value="${p.id}"${p.id === d.range.preset ? ' selected' : ''}>${e(p.label)}</option>`).join('')}</select></label>
         <label class="report-custom">From<input type="datetime-local" name="from" value="${e(toLocalInput(d.range.from, zone))}" /></label>
         <label class="report-custom">To<input type="datetime-local" name="to" value="${e(toLocalInput(d.range.to, zone))}" /></label>
@@ -319,16 +396,6 @@
           <option value="zone"${tzMode === 'zone' ? ' selected' : ''}>Other zone…</option></select></label>
         <label class="report-zone">Zone name<input name="zone" list="rp-zones" placeholder="Europe/London" value="${e(tzMode === 'zone' ? zone : '')}" />${zoneOptions()}</label>
       </div>
-      <fieldset class="report-fieldset"><legend>Inputs</legend>
-        <div class="report-inline">
-          <label class="report-check"><input type="radio" name="scopeall" value="all"${d.scope.all ? ' checked' : ''} /> All inputs (including removed ones with history)</label>
-          <label class="report-check"><input type="radio" name="scopeall" value="some"${d.scope.all ? '' : ' checked'} /> Chosen inputs and sets</label>
-        </div>
-        <div class="report-scope${d.scope.all ? ' hidden' : ''}">
-          ${RP.sets.length ? `<div class="report-inline">${RP.sets.map((x) => check('sets', x.id, d.scope.sets.includes(x.id), 'Set: ' + x.name)).join('')}</div>` : ''}
-          ${inputPicker('inputs', d.scope.inputs)}
-        </div>
-      </fieldset>
       <fieldset class="report-fieldset"><legend>Sections</legend><div class="report-inline">
         ${caps.sections.map((x) => (x.id === 'summary' ? '' : check('sections', x.id, d.sections.includes(x.id), x.label))).join('')}
       </div></fieldset>
@@ -369,7 +436,6 @@
     const sync = () => {
       form.querySelectorAll('.report-custom').forEach((x) => x.classList.toggle('hidden', form.preset.value !== 'custom'));
       form.querySelector('.report-zone').classList.toggle('hidden', form.tzmode.value !== 'zone');
-      form.querySelector('.report-scope').classList.toggle('hidden', form.querySelector('[name=scopeall]:checked').value === 'all');
       form.querySelector('.report-weekly').classList.toggle('hidden', form.freq.value !== 'weekly');
       form.querySelector('.report-monthly').classList.toggle('hidden', form.freq.value !== 'monthly');
       form.querySelector('.report-method1').classList.toggle('hidden', form.availability_method.value !== '1');
@@ -378,6 +444,7 @@
     form.onsubmit = (ev) => ev.preventDefault();
     sync();
     wirePickers('#rp-editor');
+    wireChannels(form);
     $('#rp-send').onclick = () => sendReportNow('');
     $('#rp-send-test').onclick = () => sendReportNow(form.test_to.value.trim() || null);
     $('#rp-delete').disabled = !d.id;
@@ -438,7 +505,14 @@
       $('#rp-delete').disabled = !RP.current?.id;
     }
   }
+  // "Chosen channels" with nothing ticked would report every channel: stop and say so.
+  function channelsChosen() {
+    const problem = scopeProblem(readForm().scope);
+    if (problem) setError(problem);
+    return !problem;
+  }
   async function saveReport() {
+    if (!channelsChosen()) return;
     await guard('Saving…', async () => {
       const def = readForm();
       const saved = await api('/api/reports/definitions', JSON_POST({ definition: def, revision: RP.current.revision }));
@@ -468,6 +542,7 @@
     throw new Error('the report is still running; see Recent runs');
   }
   async function runReport() {
+    if (!channelsChosen()) return;
     await guard('Running the report…', async () => {
       const started = performance.now();
       const res = await api('/api/reports/run', JSON_POST({ definition: readForm() }));
@@ -484,6 +559,7 @@
     });
   }
   async function exportReport(fmt) {
+    if (!channelsChosen()) return;
     if (fmt === 'pdf' && RP.caps && !RP.caps.pdf) {
       toast('PDF is not installed on the server: use Save as PDF in the print dialog');
       return printReport();
@@ -505,6 +581,7 @@
     });
   }
   async function printReport() {
+    if (!channelsChosen()) return;
     if (!RP.report) await runReport();
     if (RP.report) window.print();
   }
@@ -512,6 +589,7 @@
     const d = RP.current;
     if (!d?.id) return toast('Save the report first');
     if (to === null) return toast('Type the test address first');
+    if (!channelsChosen()) return;
     await guard(to ? `Sending a test to ${to}…` : 'Sending…', async () => {
       const res = await api(`/api/reports/definitions/${encodeURIComponent(d.id)}/send`, JSON_POST(to ? { to } : {}));
       const failed = res.delivery.filter((x) => !x.ok);
@@ -565,7 +643,7 @@
     const del = box.querySelector('[data-act=delete]');
     if (del)
       del.onclick = async () => {
-        if (!confirm(`Delete the input set “${set.name}”?`)) return;
+        if (!confirm(`Delete the channel set “${set.name}”?`)) return;
         await api('/api/reports/sets/' + encodeURIComponent(set.id), { method: 'DELETE' }).catch((err) => setError(err.message));
         RP.sets = (await api('/api/reports/sets')).sets;
         box.classList.add('hidden');
@@ -585,7 +663,7 @@
       <div class="report-week"><label>Weekday<select name="weekday">${WEEKDAYS.map((d, i) => `<option value="${i + 1}"${(w.weekday || 7) === i + 1 ? ' selected' : ''}>${d}</option>`).join('')}</select></label>
       <label>Starts at (${e(zone)})<input type="time" name="at" value="${e(w.at || '02:00')}" /></label>
       <label>Duration (minutes)<input type="number" name="minutes" min="1" max="10080" value="${Math.round((w.duration_s || 3600) / 60)}" /></label></div>
-      <label class="report-check"><input type="checkbox" name="all"${w.scope?.all ? ' checked' : ''} /> All inputs</label>
+      <label class="report-check"><input type="checkbox" name="all"${w.scope?.all ? ' checked' : ''} /> All channels</label>
       <div class="report-win-scope">${RP.sets.map((s) => check('win_sets', s.id, (w.scope?.sets || []).includes(s.id), 'Set: ' + s.name)).join('')}${inputPicker('win_inputs', w.scope?.inputs || [])}</div>
       <div class="report-inline"><button type="button" class="primary" data-act="save">Save window</button>
       ${w.id ? '<button type="button" class="danger-text" data-act="delete">Delete</button>' : ''}<button type="button" data-act="cancel">Cancel</button></div></form>`;
@@ -670,8 +748,8 @@
     if (!rows.length) return '';
     const low = Math.min(...rows.map((i) => i.availability_pct));
     const floor = low < 90 ? 0 : Math.max(0, Math.floor(low) - (low % 1 < 0.2 ? 1 : 0));
-    return `<figure class="report-figure"><figcaption>Availability per input, worst first${floor ? ` (axis starts at ${floor} %)` : ''}</figcaption>
-      <div class="report-bars" role="img" aria-label="Availability per input">${rows
+    return `<figure class="report-figure"><figcaption>Availability per channel, worst first${floor ? ` (axis starts at ${floor} %)` : ''}</figcaption>
+      <div class="report-bars" role="img" aria-label="Availability per channel">${rows
         .map((i) => {
           const w = Math.max(0.5, ((i.availability_pct - floor) / (100 - floor)) * 100);
           return `<div class="report-bar-row"><span class="report-bar-name" title="${e(i.name)}">${e(i.name)}</span><span class="report-bar-track"><i class="report-bar report-fill-${statusOf(i.availability_pct, target)}" style="width:${w.toFixed(2)}%"></i></span><span class="report-bar-value">${i.availability_pct.toFixed(3)} %</span></div>`;
@@ -708,7 +786,7 @@
     const low = Math.min(...vals);
     const floor = low < 90 ? 0 : Math.floor(low);
     const target = report.meta.options.sla_target_pct;
-    return `<figure class="report-figure"><figcaption>Availability per day, all inputs${floor ? ` (axis starts at ${floor} %)` : ''}</figcaption>
+    return `<figure class="report-figure"><figcaption>Availability per day, all channels in the report${floor ? ` (axis starts at ${floor} %)` : ''}</figcaption>
       <div class="report-days" role="img" aria-label="Availability per day">${days
         .map((d) => {
           const v = d.availability_pct;
@@ -735,6 +813,7 @@
       <div class="report-title">
         <p class="eyebrow">LIVE-STREAM HEALTH REPORT</p>
         <h2>${e(m.name)}</h2>
+        <p class="report-for">${e(scopeLine(m.scope, RP.inputs, RP.sets))}</p>
         <p>${e(fmtDate(m.period.from, zone, false))} to ${e(fmtDate(m.period.to, zone, false))} · ${e(zone)} (UTC${e(m.period.offsets.join(', UTC'))}) · ${e(m.period.hours)} h · generated ${e(fmtDate(m.generated, zone))}${m.instance ? ' by ' + e(m.instance) : ''}</p>
         ${m.notes ? `<p class="report-notes-text">${e(m.notes)}</p>` : ''}
       </div>
@@ -774,19 +853,31 @@
       status();
       if (!RP.current) edit(RP.defs[0] || newDefinition());
       else edit(RP.defs.find((d) => d.id === RP.current.id) || RP.current);
+      return true;
     } catch (err) {
       setError(err.message);
+      return false;
     }
   }
+  async function channelReport(ids) {
+    const def = reportFor(ids, RP.inputs, newDefinition());
+    if (!def) return setError('Reports does not know this channel.');
+    edit(def);
+    await runReport();
+  }
   async function show() {
+    const link = parseLink(location.hash);
+    // Used once: opening the tab again must not run it again, and the same button must work a second time.
+    if (link?.ids) history.replaceState(null, '', '#reports');
     if (!RP.built) build();
-    await refreshAll();
-    const m = /^#reports\/([0-9a-f]{16})$/.exec(location.hash);
-    if (m && m[1] !== RP.runId) openRun(m[1]);
+    const loaded = await refreshAll();
+    if (link?.ids && loaded) await channelReport(link.ids);
+    else if (link?.run && link.run !== RP.runId) openRun(link.run);
   }
   window.siViews = window.siViews || {};
   window.siViews.reports = {
     show,
+    pure: { parseLink, scopeProblem, channelOrder, scopeLine, reportFor, chosenText },
     retime() {
       if (!RP.built) return;
       renderRuns();

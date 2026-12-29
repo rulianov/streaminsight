@@ -28,11 +28,15 @@ Clock display defaults to the browser's locale preference; the header also offer
 
 ### The Timeline (Overview and Alarms)
 
-One view with four tracks over a shared time axis: **Alarms** (a bar for as long as an alarm was reported), **Bitrate** (TS total with its min-max band, and PIDs), **Network & clock** (one metric with its limit) and **SCTE-35** (when there are events). Overview shows the chosen input; Alarms shows the inputs and types picked in the filters, and you click an input's name to see its bitrate and network tracks. Both pages share the time window and the pinned time.
+One view with four tracks over a shared time axis: **Alarms** (a bar for as long as an alarm was reported), **Bitrate** (TS total with its min-max band, and PIDs), **Network & clock** (one metric with its limit) and **SCTE-35** (when there are events). Overview shows the chosen input; Alarms shows the inputs and types picked in the filters, and you click an input's name to see its bitrate and network tracks. Both pages share the time window and the frozen time.
 
-- **Read any moment**: point at the graphs and the panel beside them (below them on narrow screens) shows the exact time, the TS and PID bitrates, the network value, the alarms and SCTE-35 events at that time. **Click** to pin the time; exact 1 s values and the alarm messages load for it (where they are still stored). **Esc** or **Pinned ✕** removes the pin.
-- **Choose the window**: presets from 5 minutes to 30 days, **Custom…** for From/To, drag across the graphs to zoom, **Back** or double-click to return. Shift+drag, dragging the time axis, or the small history strip below moves the window. ⌘/Ctrl+wheel and pinch zoom. **Live** follows the present; any zoom into the past or a pin pauses it.
-- **Keyboard** (with the Timeline focused): ← → move the crosshair (Shift: faster), Home/End, Enter pins, + and − zoom, PageUp/PageDown move, N and P go to the next and previous alarm, L toggles Live, Backspace goes back.
+- **The bar above the graph** always follows the pointer: time, total bitrate, the chosen network value, loss on the SRT or RIST link and the number of alarms.
+- **Read any moment**: point at the graphs and the panel beside them (below them on screens narrower than 1100 px) shows that time: the alarms, SCTE-35 events, TS and PID bitrates, network and link values. When the pointer leaves the graph, the panel **keeps** the last time ("Held"); **Latest** goes back to the newest values.
+- **Freeze the panel**: **click** a time. Pointing elsewhere then moves only the crosshair and the bar above, so you can scroll the panel and read it. Another click moves the frozen time; **Esc** or **x** releases it. The panel fits the visible screen and scrolls inside; "more below" shows when something is hidden. Exact 1 s values and the alarm messages load for a frozen time (where they are still stored).
+- **Look at one alarm**: all alarms at the time are listed. Click one in the panel, its name beside a row, or its bar in the graph, or press **Show on timeline** under "Problems in this time range". The panel then shows only that alarm: when it started and ended, its PID, what viewers notice, the first thing to do, whom to tell and its messages. The other bars are dimmed and its time is marked in all tracks. **All alarms** or **Esc** goes back. With a finger, a tap freezes the time and selects.
+- **Where did the errors come from?** SRT and RIST channels have an extra **SRT link** / **RIST link** track, and marks under it (under Network & clock for RTP and UDP). See [Errors from the SRT link, or already in the stream?](#errors-from-the-srt-link-or-already-in-the-stream).
+- **Choose the window**: presets from 5 minutes to 30 days, **Custom…** for From/To, drag across the graphs to zoom, **Back** or double-click to return. Shift+drag, dragging the time axis, or the small history strip below moves the window. ⌘/Ctrl+wheel and pinch zoom. **Live** follows the present; any zoom into the past or freezing a time pauses it.
+- **Keyboard** (with the Timeline focused): ← → move the crosshair (Shift: faster), Home/End, Enter freezes the panel, Esc releases the chosen alarm, then the frozen time, then the held time, + and − zoom, PageUp/PageDown move, N and P go to the next and previous alarm, L toggles Live, Backspace goes back.
 - The list beside the graph shows or hides PIDs (the seven largest are shown at first). **0-based / Fit / Log** sets the bitrate axis. **Table** shows the window as numbers. A hatched area means nothing was recorded; values are never filled in.
 
 The SRT/RIST link window keeps its own From/To controls; drag across its charts to zoom, and both charts share one crosshair.
@@ -51,7 +55,7 @@ Thumbnail generation decodes references before selecting keyframes, rather than 
 - RIST inputs (main profile), caller or listener, with AES-128/256 encryption, through `ristreceiver` (librist link statistics: RTT, loss before and after retransmission, NACK rounds, buffer headroom, link quality), received byte-for-byte, with configurable buffer and automatic reconnection
 - Three alarm priorities, per-PID alarms and alarm history with filters by input, priority group, alarm type and PID
 - One timeline for alarms, TS and per-PID bitrate, network metrics and SCTE-35: point at any moment to read every value (1 s resolution for the last hour, history for 30 days)
-- Stream-wall dashboard with fleet health, aggregate bitrate/PID counts, search, attention/disabled filters, sortable feeds, edit/enable/disable/capture actions and per-input detail view
+- Stream-wall dashboard with fleet health, aggregate bitrate/PID counts, search, Active/Attention/Inactive filters, input type labels, a report button per channel, sortable feeds, edit/enable/disable/capture actions and per-input detail view
 - Live JPEG thumbnails for a confirmed single-program, single-video transport stream (SPTS); multiple-program streams and feeds without exactly one video show why a preview is unavailable. Thumbnails refresh on a 1 s dashboard poll, use a shared low-priority decoder pool sized from CPU count (one to four jobs), and are not captured from MPTS to avoid showing the wrong service
 - Live IP/network metrics per second: MDI Delay Factor and Media Loss Rate (RFC 4445), packet inter-arrival jitter and max gap, RTP loss / reordering / duplicates and RFC 3550 jitter, TS packet loss estimated from continuity counters for plain UDP
 - Live clock metrics: PCR overall jitter (PCR value vs. arrival time), PCR clock drift in ppm over a rolling 30 s, PCR accuracy (±500 ns, only for CBR TS with null stuffing)
@@ -332,6 +336,13 @@ Each input has an optional expected bitrate (entered in Mb/s) and tolerance. A z
 
 **Edit** on an input card changes any setting except the ID (alarms and history are stored under it); saving restarts monitoring of that input, which resets its live counters, rolling buffer and 1-hour graph but keeps stored history. **Disable** stops monitoring an input without deleting it; a disabled card shows **Enable**. Alarm limits per input: MDI delay factor, PCR jitter and the PCR accuracy alarm.
 
+### Channels on the Overview
+
+- **Type label**: after each channel name (and in the channel details) a small label says how it arrives: **SRT**, **RIST**, **RTP** or **UDP** ("multicast" when the address is a multicast group). Point at it for more. It never shows the address.
+- **Active** (shown first) are the channels that are switched on, also those with no signal, because that is a fault. **Attention** are the active channels that need a look. **Inactive** are the channels you switched off; their history is kept. **Channels OK** counts active channels only. In the timeline's channel list the inactive ones are at the end.
+- **Disable** moves a channel to Inactive; **Enable** moves it back.
+- **Report**: the **Report** button on a channel box (Expert view) or in the channel details makes a report of that channel for the last 24 hours. In **Reports**, under **Report for**, choose **All channels** or tick the **Chosen channels**; with nothing ticked no report is made. The heading of a report names its channels (up to five) or says how many.
+
 ### Import and export input lists
 
 Use **Overview > Export inputs** to download a real `.xls` or `.xlsx` workbook. The export contains every configured input, including disabled inputs, and every setting except SRT/RIST passphrases, which never leave the server. Use it as an editable import template; imported rows keep each input's saved passphrase. URLs may still contain other credentials (for example an SRT `streamid`); keep exported spreadsheets private.
@@ -400,6 +411,31 @@ Verdict: **PROBLEM** if disconnected, any unrecovered packet in the last 60 s, o
 Reconnection works as for SRT: a caller that gets no response, a receiver exit, or no data for 10 s raises `INPUT_RECONNECT` with the reason and restarts the receiver (1, 2, 5, 10, then every 30 s); a listener restarts within 1 s and otherwise waits for the source.
 
 **Passphrases** (SRT and RIST) are stored only in `/etc/streamscope/config.json`, which StreamInsight writes without access for other users (mode 0640 or stricter). They are never returned by the API, shown in the UI or exported. `srt-live-transmit` and `ristreceiver` accept them only on the command line, so while an input runs its passphrase is in the receiver's process arguments, readable by any local user (`ps`). Restrict shell access to the server, or mount `/proc` with `hidepid=2` to hide other users' processes.
+
+### Errors from the SRT link, or already in the stream?
+
+A continuity (CC) error or lost packets can be made by the SRT link, or they can already be in the stream that was sent over it. StreamInsight compares, second by second, the errors with the link's own counters. **Unrecovered** packets are the ones that matter: packets that were missing and repaired by sending them again cause no error. The timeline shows this in the **SRT link** / **RIST link** track (*Packets*, *RTT*, or *Buffer and latency*) and with a mark under it; point at a mark to read it, click to freeze that time. A chosen CC error or packet loss alarm has a **Cause** part, and the SRT/RIST link window says in one line what its time range contains (**Show on timeline** opens the graph).
+
+| Mark | Meaning | What to do |
+|---|---|---|
+| **L** link | Lost on the link: packets were not recovered in time. | Raise the latency (RIST: buffer), or check the network path. |
+| **S** source | Already in the stream before the link: the link delivered every packet. For plain RTP: already there when it was sent. | Ask who sends the stream. |
+| **M** mixed | Loss on the link, and more loss than it explains. | Check both. |
+| **I** interrupted | The stream had just come back after an interruption. | Look at why it stopped. |
+| **N** network | Plain RTP: lost between the RTP sender and this monitor. | Check the network. |
+| **R** monitor | This monitor dropped packets; the stream may be fine. | Check System health. |
+| **?** unknown | It cannot be told. The text gives the reason. | |
+
+What it cannot tell:
+
+- "Source" means *before the SRT sender's output*: encoder, multiplexer, the network into the SRT sender, or an earlier SRT link. It cannot show which.
+- "Link" is a match in time (about 2 seconds), not proof for each packet. Damage already in the stream during the same 2 seconds can be hidden.
+- The unrecovered count also includes packets the sender gave up on and packets that could not be decrypted. A receiver that is too slow is probably counted there too (an assumption; the SRT documentation does not say).
+- The lost packet numbers from CC errors are a minimum, and link loss that hit only filler (null) packets gives no CC error.
+- When SRT is received by FFmpeg there are no link counters, so the answer is always unknown.
+- **Plain UDP** has no packet numbers, so it cannot show where packets were lost (only "this monitor"). Check other channels on the same network.
+- With RTP, packets that arrive very much out of order look like loss.
+- The newest seconds show "unknown" for a moment until the link's next report. Data recorded by older versions only has minute values: a minute without unrecovered packets means "source", otherwise unknown.
 
 ### Capturing a live input
 
