@@ -96,7 +96,8 @@ spec:
         - name: inbox
           persistentVolumeClaim: { claimName: {{ $.Values.media.claimName }} }
         - name: accounts
-          secret: { secretName: {{ $.Values.secrets.accountsName }}, defaultMode: 0400 }
+          # the FTP server runs as uid 10001, which cannot read a root-owned 0400 file; SFTP and SMB run as root
+          secret: { secretName: {{ $.Values.secrets.accountsName }}, defaultMode: {{ eq $proto "ftp" | ternary "0444" "0400" }} }
         - name: run
           emptyDir: { sizeLimit: 64Mi }
         {{- if and (eq $proto "sftp") $cfg.hostKeySecret }}
