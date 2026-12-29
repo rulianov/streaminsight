@@ -9,6 +9,10 @@
       'Numbers for engineers are under "Technical details". "+3 technical" means timing or table alarms that do not change the status.',
       'The Simple view shows what you need when something is wrong; "Technical details" are under "Details" there. "Expert", at the top, shows everything on each box. This browser remembers the choice.',
       'OK means the stream is delivered correctly. Black, frozen or silent content is not checked.',
+      'The small label after a name says how the channel arrives: SRT, RIST, RTP or UDP.',
+      'Active shows the channels that are switched on. A channel without signal stays there, because it is a fault. Switched-off channels are under Inactive.',
+      'In the timeline, click a time to freeze the panel beside the graph, then choose one alarm to see only that one. Esc releases it.',
+      'The marks under the SRT or RIST track say where errors came from: L lost on the link, S already in the stream, M both, I after an interruption, N network, R this monitor, ? not known. "S" means before the sender\'s output: we cannot see where exactly.',
     ],
     incidents: [
       'An incident is one channel that is Down or has been Degraded for a minute, or several that failed within a minute and share a network interface, a sender or a link.',
@@ -20,6 +24,7 @@
       'Each line is one problem of one channel, from its start to its end, however many records were stored for it.',
       '"Viewer impact" problems can be seen or heard. "Technical" ones usually cannot and are hidden until you ask for them. "Monitor" means StreamInsight itself has a problem.',
       'A problem that has lasted more than a day can be accepted: it is hidden in this browser only. Nothing is deleted.',
+      'In the timeline, click a time to freeze the panel beside the graph, then choose one alarm to see only that one. Esc releases it.',
     ],
     scte35: [
       'SCTE-35 markers say where an advertisement break starts and ends. This page lists the markers that arrived; it does not warn when they are missing.',
@@ -28,7 +33,10 @@
     inspector: ['Shows a recorded file picture by picture. It is meant for engineers.'],
     quality: ['Compares a processed video file with its original and scores how close they are. It does not measure live channels.'],
     health: ['Shows whether the computer that runs StreamInsight is coping. A problem here is a problem of the monitor, not of a channel.'],
-    reports: ['Shows how long each channel worked in a period and lists the interruptions. Figures without data are not counted as good.'],
+    reports: [
+      'Shows how long each channel worked in a period and lists the interruptions. Figures without data are not counted as good.',
+      'Under "Report for", choose all channels or tick the ones you want. The "Report" button of a channel makes its report for the last 24 hours.',
+    ],
     notifications: ['Choose where messages go (destinations) and what is sent (rules). Without a rule nobody is told about a fault.'],
     admin: ['Settings for this browser and for the server. Changes marked "Server-wide" affect everyone.'],
   };

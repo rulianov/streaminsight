@@ -16,6 +16,70 @@
   };
   const esc = (v) => root.siStatus.esc(v);
 
+  /* ---- input type (2.8.0): a short label from the address. The label and its tooltip never repeat the address, which may hold a
+     passphrase. ---- */
+  const isMulticast = (host) =>
+    /^(22[4-9]|23\d)\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) || (host.includes(':') && /^ff/i.test(host));
+  function inputType(url, linkMode, encrypted) {
+    const m = /^\s*([a-z][a-z0-9+.-]*):\/\/([^/?#]*)/i.exec(String(url || ''));
+    if (!m) return { label: '', title: '' };
+    const scheme = m[1].toLowerCase(),
+      authority = m[2].slice(m[2].lastIndexOf('@') + 1),
+      host = authority.startsWith('[') ? authority.slice(1).split(']')[0] : authority.split(':')[0];
+    if (scheme === 'srt' || scheme === 'rist') {
+      const label = scheme.toUpperCase();
+      let title = linkMode === 'listener' ? `${label} listener: the sender calls this server` : `${label} caller: this server calls the sender`;
+      if (scheme === 'srt' && encrypted !== undefined) title += encrypted ? '. Encrypted.' : '. Not encrypted.';
+      return { label, title };
+    }
+    if (scheme === 'udp' || scheme === 'rtp') {
+      const name = scheme.toUpperCase(),
+        multicast = isMulticast(host);
+      return {
+        label: multicast ? `${name} multicast` : name,
+        title: multicast ? `${name} sent to a multicast group` : `${name} sent to one address (unicast)`,
+      };
+    }
+    return { label: scheme.toUpperCase(), title: `${scheme.toUpperCase()} input` };
+  }
+
+  /* ---- the overview filter (2.8.0): Active, Attention, Inactive. Inactive means switched off. ---- */
+  const inactive = (s) => s.status === 'disabled';
+  const matches = (s, query) => `${s.name} ${s.id} ${s.url}`.toLowerCase().includes(query);
+  // `rank` says how much a channel needs attention (2 or more: yes).
+  const inFilter = (s, filter, rank) =>
+    filter === 'inactive' ? inactive(s) : !inactive(s) && (filter !== 'attention' || rank(s) >= 2);
+  const filterChannels = (list, filter, query, rank) => list.filter((s) => matches(s, query) && inFilter(s, filter, rank));
+  function filterCounts(list, rank) {
+    const count = (filter) => list.filter((s) => inFilter(s, filter, rank)).length;
+    return { active: count('active'), attention: count('attention'), inactive: count('inactive') };
+  }
+  // What to say when no card is shown. `showInactive`: offer the button that opens Inactive.
+  function emptyFilter(list, filter, query) {
+    if (!list.length) return { title: 'No channels configured', text: 'Use + Add channel to start monitoring.', showInactive: false };
+    if (filter !== 'inactive' && list.every(inactive))
+      return { title: 'All channels are switched off.', text: '', showInactive: true };
+    const off = filter === 'active' && query ? list.filter((s) => inactive(s) && matches(s, query)).length : 0;
+    if (off)
+      return {
+        title: `No active channel matches. ${off} inactive channel${off === 1 ? ' does' : 's do'}.`,
+        text: '',
+        showInactive: true,
+      };
+    if (filter === 'inactive' && !list.some(inactive))
+      return { title: 'No channel is switched off.', text: '', showInactive: false };
+    return { title: 'No channels match these filters', text: 'Change the search or status filter.', showInactive: false };
+  }
+  // The channel list of the timeline: switched-off channels come last, under their own heading (their history stays available).
+  function channelOptions(list) {
+    const option = (s) => `<option value="${esc(s.id)}">${esc(s.name)}</option>`,
+      off = list.filter(inactive);
+    return (
+      list.filter((s) => !inactive(s)).map(option).join('') +
+      (off.length ? `<optgroup label="Inactive">${off.map(option).join('')}</optgroup>` : '')
+    );
+  }
+
   /* ---- the view: Simple unless this browser chose Expert ---- */
   const storage = () => {
     try {
@@ -284,5 +348,6 @@
   root.siSimple = {
     VIEW_KEY, readMode, mode, simple, setMode, applyMode, revealGraph, pictureEvery, parseHistory, summary, barHtml, loadHistory, history,
     newFaults, wallColumns, tileHtml, wallSummary, init, openWall, wallOpen, renderWall,
+    inputType, filterChannels, filterCounts, emptyFilter, channelOptions,
   };
 })(typeof window === 'undefined' ? globalThis : window);
