@@ -52,15 +52,29 @@
     }[cause] || cause;
   }
 
-  // The cause of one alarm: {cause, text, seconds, total}, or null when nothing was recorded for it.
-  function forAlarm(events, span, protocol) {
+  // The request that answers for one alarm: its own span, not the window of the chart (whose events join neighbouring
+  // seconds and would count packets of the whole window). The sample that raised the first message was taken just before
+  // it (less than a second), and the one before that does not belong to the alarm.
+  function spanWindow(span) {
+    return {since: (span.start - 0.9).toFixed(3), until: ((span.end ?? span.start) + 0.5).toFixed(3), step: 1};
+  }
+
+  // Unrecovered packets in the answer for `spanWindow`: null when there are no 1 s values (never the per-minute ones).
+  function spanDropped(doc) {
+    const column = doc?.resolution === 'second' ? doc.columns?.dropped : null,
+      values = column ? column.filter((v) => v != null) : [];
+    return values.length ? values.reduce((a, b) => a + b, 0) : null;
+  }
+
+  // The cause of one alarm: {cause, text, seconds, total}, or null when nothing was recorded for it. `events` and
+  // `dropped` are of the alarm's own span.
+  function forAlarm(events, span, protocol, dropped = null) {
     const end = span.end ?? span.start,
-      near = (events || []).filter((e) => e.start <= end + NEAR && e.end >= span.start - NEAR),
-      sum = (list, key) => list.reduce((n, e) => n + (e[key] || 0), 0);
+      near = (events || []).filter((e) => e.start <= end + NEAR && e.end >= span.start - NEAR);
     if (LINK_CODES.has(span.code)) {
       const kind = protocol || (span.code === 'RIST_LOST' ? 'rist' : 'srt'),
-        seconds = sum(near, 'seconds');
-      return { cause: 'link', text: text({ cause: 'link', link_dropped: sum(near, 'link_dropped') }, kind), seconds, total: seconds };
+        seconds = near.reduce((n, e) => n + (e.seconds || 0), 0);
+      return { cause: 'link', text: text({ cause: 'link', link_dropped: dropped }, kind), seconds, total: seconds };
     }
     if (!near.length) return null;
     const per = new Map();
@@ -69,7 +83,7 @@
       total = [...per.values()].reduce((a, b) => a + b, 0),
       mine = near.filter((e) => e.cause === cause);
     if (per.size > 1) return { cause, seconds, total, text: `Mostly ${short(cause, protocol)} (${seconds} of ${total} s)` };
-    const merged = { cause, reason: mine[0].reason, link_dropped: sum(mine, 'link_dropped'), rtp_gap: mine.some((e) => e.rtp_gap) };
+    const merged = { cause, reason: mine[0].reason, link_dropped: dropped, rtp_gap: mine.some((e) => e.rtp_gap) };
     return { cause, seconds, total, text: text(merged, protocol) };
   }
 
@@ -108,6 +122,6 @@
   }
 
   root.siLinkLoss = {
-    LETTERS, CAUSE_CODES, OVER_RANGE, linkName, text, short, forAlarm, summary, load, available: () => !missing,
+    LETTERS, CAUSE_CODES, OVER_RANGE, linkName, text, short, spanWindow, spanDropped, forAlarm, summary, load, available: () => !missing,
   };
 })(typeof window === 'undefined' ? globalThis : window);

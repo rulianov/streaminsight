@@ -224,8 +224,20 @@ const TL = (() => {
   }
   const sameAlarm = (a, b) => !!a && !!b && a.stream_id === b.stream_id && a.code === b.code && (a.pid ?? null) === (b.pid ?? null) &&
     a.start <= b.end && b.start <= a.end;
-  // The panel ends 8 px above the bottom of the screen, wherever its top is.
-  const panelHeight = (viewport, top) => Math.max(240, Math.floor(viewport - Math.max(8, top) - 8));
+  // The panel ends 8 px above the bottom of the screen, wherever its top is (at least 240 px), and not below the chart
+  // beside it (`end`): a sticky box taller than what is left of its column is pushed up, under the value bar.
+  const panelHeight = (viewport, top, end = Infinity) =>
+    Math.floor(Math.max(160, Math.min(Math.max(240, viewport - Math.max(8, top) - 8), end - Math.max(8, top))));
+  // `text` as lines no wider than `width`; a single long word stays whole.
+  function wrapText(text, width, measure) {
+    const lines = [];
+    for (const word of String(text).split(' ')) {
+      const longer = lines.length ? `${lines[lines.length - 1]} ${word}` : word;
+      if (lines.length && measure(longer) <= width) lines[lines.length - 1] = longer;
+      else lines.push(word);
+    }
+    return lines;
+  }
   // The window that shows one alarm: its span plus 25 % on each side, at least 60 s.
   function alarmWindow(start, end) {
     const span = Math.max(60, (end - start) * 1.5), middle = (start + end) / 2;
@@ -271,7 +283,7 @@ const TL = (() => {
       (m.known ? `<button type="button" class="link" data-explain="${h(a.code)}">What does this mean?</button>` : '');
   }
 
-  const pure = {panelTime, alarmAt, sameAlarm, panelHeight, alarmWindow, keepSelection, keepOnInput, orderAlarms, alarmListHtml, detailHtml,
+  const pure = {panelTime, alarmAt, sameAlarm, panelHeight, wrapText, alarmWindow, keepSelection, keepOnInput, orderAlarms, alarmListHtml, detailHtml,
     STEPS, PRESETS, MIN_SPAN, MAX_SPAN, CLICK_PX, chooseStep, clampWindow, zoomAt, panWindow, pinchWindow, timeTicks,
     niceTicks, indexAt, sampleAt, mergeColumn, spanRows, spansAt, stepAlarm, dragMode, assignSlots, adaptRates, adaptSeries, adaptTimeline};
   if (typeof document === 'undefined') return pure;
@@ -729,6 +741,7 @@ const TL = (() => {
         this.draw();
         this.loadDetail();
         this.loadMessages();
+        this.loadAlarmCause();
         return;
       }
       this.renderChrome();
@@ -864,6 +877,7 @@ const TL = (() => {
       this.stage.classList.remove('tl-loading');
       if (S.pin != null && fresh) this.loadDetail();
       this.loadMessages();
+      this.loadAlarmCause();
     }
 
     // Link statistics and the cause of errors; nothing from a server that does not have the address.
@@ -872,6 +886,19 @@ const TL = (() => {
         step: S.linkMetric === 'buffer' && isSrt(this.o.input(id)) ? Math.max(60, step) : step};
       return this.track('link', (signal) => siLinkLoss.load(this.url('/api/link-loss', params), (url) => getJSON(url, signal)),
         (data) => {this.data.link = data;});
+    }
+
+    // The cause of the selected alarm, asked for its own span: the events and counts of the window would be wrong here.
+    loadAlarmCause() {
+      const sel = S.selected;
+      if (!sel || !causes() || !siLinkLoss.CAUSE_CODES.has(sel.code)) {this.data.alarmCause = null; this.causeKey = ''; return;}
+      const of = `${sel.stream_id}|${sel.code}|${sel.pid}`, params = {channel: sel.stream_id, ...siLinkLoss.spanWindow(sel)};
+      const key = `${of}|${params.since}|${params.until}`;
+      const waiting = this.data.alarmCause?.doc?.causes?.events?.some((e) => e.reason === 'waiting');
+      if (key === this.causeKey && !waiting) return;
+      this.causeKey = key;
+      this.track('alarmCause', (signal) => siLinkLoss.load(this.url('/api/link-loss', params), (url) => getJSON(url, signal)),
+        (doc) => {this.data.alarmCause = {of, doc};});
     }
 
     // The stored messages of the selected alarm.
@@ -951,7 +978,7 @@ const TL = (() => {
       const kept = keepSelection(sel, rows), touches = (w) => w.since <= sel.end && w.until >= sel.start;
       if (kept) {
         S.selected = kept;
-        if (kept.end !== sel.end || kept.start !== sel.start) this.loadMessages();
+        if (kept.end !== sel.end || kept.start !== sel.start) {this.loadMessages(); this.loadAlarmCause();}
       } else if (touches(win) || !touches(windowNow())) S.selected = null; // else: an answer for an older window
     }
 
@@ -966,7 +993,7 @@ const TL = (() => {
       return this.track('strip', async (signal) => {
         const series = await getJSON(this.url(`/api/streams/${encodeURIComponent(id)}/series`,
           {since: from.toFixed(0), until: end.toFixed(0), step, fields: 'bitrate_bps', format: 'columns'}), signal);
-        const spans = await this.fetchSpans({since: from, until: end}, step, signal, false).catch(() => ({rows: []}));
+        const spans = (await this.fetchSpans({since: from, until: end}, step, signal, false).catch(() => null)) || {rows: []};
         return {since: from, until: end, series: series.v ? series : adaptSeries(series, from, end, 'bitrate_bps'), spans};
       }, (data) => {this.data.strip = data;});
     }
@@ -1283,7 +1310,8 @@ const TL = (() => {
       x.fillStyle = css('--chart-axis');
       x.textAlign = 'center';
       x.textBaseline = 'middle';
-      x.fillText(text, g.left + g.width / 2, track.y + track.h / 2);
+      const lines = wrapText(text, g.width - 16, (s) => x.measureText(s).width);
+      lines.forEach((line, i) => x.fillText(line, g.left + g.width / 2, track.y + track.h / 2 + (i - (lines.length - 1) / 2) * 14));
     }
 
     drawAlarms(x, g, track, px, win) {
@@ -1593,7 +1621,7 @@ const TL = (() => {
       x.strokeStyle = css('--chart-axis');
       x.lineWidth = 1;
       drawColumn(x, {t0: data.series.t0, step: data.series.step, avg: values}, px, (v) => 34 - 24 * (v / max), css('--chart-axis'), 1);
-      for (const span of data.spans.rows || []) {
+      for (const span of data.spans?.rows || []) {
         x.fillStyle = priorityColor(span.priority);
         x.fillRect(Math.max(g.left, px(span.start)), 2, Math.max(2, px(span.end) - px(span.start)), 4);
       }
@@ -1841,7 +1869,9 @@ const TL = (() => {
       const stuck = nav && getComputedStyle(nav).position === 'sticky' ? nav.offsetHeight : 0;
       this.o.root.style.setProperty('--tl-stick', stuck + 'px');
       const narrow = window.matchMedia && window.matchMedia('(max-width: 1099px)').matches;
-      const height = narrow ? '' : panelHeight(window.innerHeight, this.readout.getBoundingClientRect().top) + 'px';
+      // where it sticks: below the menu and the value bar (ui/timeline.css); above that it is being pushed up
+      const top = Math.max(stuck + this.valueBar.offsetHeight + 8, this.readout.getBoundingClientRect().top);
+      const height = narrow ? '' : panelHeight(window.innerHeight, top, this.readout.previousElementSibling.getBoundingClientRect().bottom) + 'px';
       if (this.readout.style.maxHeight !== height) this.readout.style.maxHeight = height;
       this.showMoreBelow();
     }
@@ -1901,10 +1931,11 @@ const TL = (() => {
     }
 
     causeOf(sel) {
-      if (!causes() || !siLinkLoss.CAUSE_CODES.has(sel.code) || !this.data.link) return '';
-      const found = this.data.link.causes, protocol = this.data.link.protocol;
+      const answer = this.data.alarmCause;
+      if (!causes() || !answer?.doc || answer.of !== `${sel.stream_id}|${sel.code}|${sel.pid}`) return '';
+      const found = answer.doc.causes;
       if (found?.available === false) return found.reason === 'range' ? siLinkLoss.OVER_RANGE : '';
-      return siLinkLoss.forAlarm(found?.events, sel, protocol)?.text || '';
+      return siLinkLoss.forAlarm(found?.events, sel, answer.doc.protocol, siLinkLoss.spanDropped(answer.doc))?.text || '';
     }
 
     alarmClick(event) {
