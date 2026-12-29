@@ -18,12 +18,16 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 import psycopg
-from psycopg.rows import dict_row
+from psycopg.rows import dict_row, tuple_row
 from streamscope import history, link_loss, profiles
 
 from . import channels
 from . import schema as S
 from .config import ORIGIN_LEGACY
+
+# the seconds that may hold errors (link_loss.error_seconds); the index of them must be built with the same words
+ERROR_PREDICATE = f"loss_ts_packets > 0 OR ses_flags & {link_loss.ERROR_FLAGS} <> 0"
+ERROR_INDEX = "samples_1s_errors"
 
 SERIES_KEYS = ("t",) + tuple(c for c, _ in S.SERIES_COLUMNS)
 
@@ -335,7 +339,46 @@ class PgStore:
                 c.execute(S.SCHEMA_SQL)
                 c.execute(reports_schema())             # step 2 (cycle 22): report_15m, report_intervals, report_meta; expand only
                                                         # step 3 (2.2.0): per-second flags and report_ses; expand only
+            self._error_index(c)
             return int(c.execute("SELECT max(v) FROM schema_version").fetchone()[0])
+
+    def _error_index(self, c: psycopg.Connection) -> None:
+        """The partial index `link_errors` reads (2.8.0): without it, a week of one channel is every heap page of a week of all
+        channels. Built so that ingest is not blocked: an empty index on the parent (new partitions then get theirs when they
+        are created), and for each existing partition CREATE INDEX CONCURRENTLY, which a partitioned table itself cannot do,
+        then ATTACH. An interrupted run is continued by the next one."""
+        lock = f"metrics-service-error-index-{self.schema}"
+        # "try": a session waiting for this lock inside a statement would be waited for by CONCURRENTLY, a deadlock
+        if not c.execute("SELECT pg_try_advisory_lock(hashtext(%s))", (lock,)).fetchone()[0]:
+            return
+        try:
+            index = f'"{self.schema}"."{ERROR_INDEX}"'
+            done = c.execute("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)", (index,)).fetchone()
+            if done and done[0]:
+                return
+            on = f"(source_key, ts) WHERE {ERROR_PREDICATE}"
+            c.execute("SET lock_timeout = '5s'")          # never stand in the queue in front of the writer for long
+            c.execute(f'CREATE INDEX IF NOT EXISTS "{ERROR_INDEX}" ON ONLY "{self.schema}"."{S.RAW_TABLE}" {on}')
+            missing = c.execute(
+                "SELECT t.relname FROM pg_inherits p JOIN pg_class t ON t.oid = p.inhrelid WHERE p.inhparent = to_regclass(%s) AND NOT EXISTS "
+                "(SELECT 1 FROM pg_inherits a JOIN pg_index x ON x.indexrelid = a.inhrelid WHERE a.inhparent = to_regclass(%s) "
+                "AND x.indrelid = t.oid) ORDER BY t.relname DESC", (f'"{self.schema}"."{S.RAW_TABLE}"', index)).fetchall()
+            for (part,) in missing:
+                name = f"{part}_errors"
+                child = f'"{self.schema}"."{name}"'
+                try:
+                    c.execute("SET lock_timeout = 0")     # CONCURRENTLY waits for older transactions and blocks no writer
+                    left = c.execute("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)", (child,)).fetchone()
+                    if left and not left[0]:
+                        c.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {child}")
+                    c.execute(f'CREATE INDEX CONCURRENTLY IF NOT EXISTS "{name}" ON "{self.schema}"."{part}" {on}')
+                    c.execute("SET lock_timeout = '5s'")
+                    c.execute(f"ALTER INDEX {index} ATTACH PARTITION {child}")
+                except psycopg.errors.UndefinedTable:
+                    continue                              # the partition expired meanwhile
+        finally:
+            c.execute("RESET lock_timeout")
+            c.execute("SELECT pg_advisory_unlock(hashtext(%s))", (lock,))
 
     def drop_schema(self) -> None:
         """Tests and the scratch pipeline only."""
@@ -459,9 +502,12 @@ class PgStore:
         if key is None:
             return []
         sql = ("SELECT ts FROM samples_1s WHERE source_key = %(k)s AND ts >= %(since)s AND ts <= %(until)s "
-               "AND (loss_ts_packets > 0 OR ses_flags & %(flags)s <> 0) ORDER BY ts")
-        params = {"k": key, "since": since, "until": until, "flags": link_loss.ERROR_FLAGS}
-        return self.read(lambda cur: [r["ts"] for r in cur.execute(sql, params).fetchall()])
+               f"AND ({ERROR_PREDICATE}) ORDER BY ts")           # literal, so that the partial index applies
+        params = {"k": key, "since": since, "until": until}
+        def run(cur: Any) -> list[float]:
+            cur.row_factory = tuple_row                  # up to a row per second of a week: no dict each
+            return [r[0] for r in cur.execute(sql, params).fetchall()]
+        return self.read(run)
 
     def link_samples(self, stream_id: str, ranges: list[tuple[float, float]]) -> list[tuple]:
         """The samples (link_loss.ROW) of each range, in time order, each after the one sample before the range."""
@@ -471,13 +517,14 @@ class PgStore:
         columns = ", ".join(link_loss.ROW)
 
         def run(cur: Any) -> list[tuple]:
+            cur.row_factory = tuple_row
             out: list[tuple] = []
             for lo, hi in ranges:
                 for sql, args in ((f"SELECT {columns} FROM samples_1s WHERE source_key = %s AND ts < %s ORDER BY ts DESC LIMIT 1",
                                    (key, lo)),
                                   (f"SELECT {columns} FROM samples_1s WHERE source_key = %s AND ts >= %s AND ts <= %s ORDER BY ts",
                                    (key, lo, hi))):
-                    out += [tuple(r[c] for c in link_loss.ROW) for r in cur.execute(sql, args).fetchall()]
+                    out += cur.execute(sql, args, binary=True).fetchall()
             return out
         return self.read(run)
 

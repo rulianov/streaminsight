@@ -110,13 +110,42 @@ const event = (start, cause, seconds, more) => ({start, end: start + seconds, ca
 test('the cause of one alarm: events within 3 s, the largest share first; link alarms are always the link', () => {
   const span = {code: 'CC_ERROR', start: 100, end: 120};
   assert.strictEqual(L.forAlarm([event(130, 'link', 1)], span, 'srt'), null);
-  assert.strictEqual(L.forAlarm([event(122, 'link', 1, {link_dropped: 4})], span, 'srt').text,
+  assert.strictEqual(L.forAlarm([event(122, 'link', 1, {link_dropped: 4})], span, 'srt', 4).text,
     'Lost on the SRT link: 4 packets were not recovered in time.');
   const mixed = L.forAlarm([event(100, 'source', 12), event(115, 'link', 2, {link_dropped: 2})], span, 'srt');
   assert.deepStrictEqual([mixed.cause, mixed.text], ['source', 'Mostly before the link (12 of 14 s)']);
   for (const code of ['SRT_DROPPED', 'RIST_LOST'])
     assert.strictEqual(L.forAlarm([event(100, 'source', 3)], {...span, code}).cause, 'link');
   assert.ok(L.forAlarm([], {...span, code: 'RIST_LOST'}).text.includes('RIST link'));
+});
+
+test('an alarm is counted over its own span, not over the merged events of the window', () => {
+  const span = {code: 'CC_ERROR', start: 1000, end: 1031};
+  assert.deepStrictEqual(L.spanWindow(span), {since: '999.100', until: '1031.500', step: 1});
+  const doc = {resolution: 'second', columns: {dropped: [null, 18, 18, 0]}};
+  assert.strictEqual(L.spanDropped(doc), 36);
+  // without 1 s values there is no count: the per-minute ones cover more than the alarm
+  assert.strictEqual(L.spanDropped({resolution: 'minute', columns: {dropped: [1080]}}), null);
+  assert.strictEqual(L.spanDropped(null), null);
+  // the count of an event reaches past the span, so it is never shown
+  const events = [event(1001, 'link', 31, {link_dropped: 1353})];
+  for (const code of ['CC_ERROR', 'SRT_DROPPED']) {
+    assert.strictEqual(L.forAlarm(events, {...span, code}, 'srt', 576).text, 'Lost on the SRT link: 576 packets were not recovered in time.');
+    assert.strictEqual(L.forAlarm(events, {...span, code}, 'srt').text, 'Lost on the SRT link: packets were not recovered in time.');
+  }
+});
+
+test('the panel does not reach below the chart, or it would slide under the value bar', () => {
+  assert.strictEqual(TL.panelHeight(800, 102, 1500), 690);
+  assert.strictEqual(TL.panelHeight(800, 102, 500), 398);
+  assert.strictEqual(TL.panelHeight(800, 102, 200), 160);
+});
+
+test('a message wider than the chart is wrapped', () => {
+  const measure = (t) => t.length;
+  assert.deepStrictEqual(TL.wrapText('one two three four', 9, measure), ['one two', 'three', 'four']);
+  assert.deepStrictEqual(TL.wrapText('short', 9, measure), ['short']);
+  assert.deepStrictEqual(TL.wrapText('averyverylongword x', 9, measure), ['averyverylongword', 'x']);
 });
 
 test('the one-line summary of a window', () => {

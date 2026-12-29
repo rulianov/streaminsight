@@ -16,6 +16,7 @@ from metrics_service.api import make_context, make_handler
 from metrics_service.applier import Applier
 from metrics_service.config import Config
 from metrics_service.ingest import Delivered, decode
+from metrics_service.store import ERROR_INDEX, ERROR_PREDICATE
 from streamscope import link_loss, service_state as ss
 from streamscope.store import Store
 
@@ -101,6 +102,49 @@ class LinkLoss(unittest.TestCase):
         self.assertEqual([tuple(r) for r in rows], [(100, 3, 2, 21.5), (200, None, None, None), (201, None, None, None)])
         self.assertNotIn("link_lost", self.store.rows("metrics", "ch-a", limit=1)[0])
         self.assertEqual(list(self.store.rows("metrics", "ch-a", limit=1)[0]), list(S.LEGACY_KEYS))
+
+    def index_state(self, store):
+        """``(parent index valid, partitions of samples_1s without an index of their own in it)``."""
+        with store._conn() as c:
+            valid = c.execute("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s)",
+                              (f"{store.schema}.{ERROR_INDEX}",)).fetchone()
+            parts, indexed = (c.execute("SELECT count(*) FROM pg_inherits WHERE inhparent = to_regclass(%s)",
+                                        (f"{store.schema}.{name}",)).fetchone()[0] for name in (S.RAW_TABLE, ERROR_INDEX))
+        return valid and valid[0], parts - indexed
+
+    def test_error_seconds_are_read_from_the_partial_index(self):
+        self.assertEqual(self.index_state(self.store), (True, 0))     # also the partitions created after the migration
+        with self.store._conn() as c:
+            c.execute("SET enable_seqscan = off")                     # a few rows: a full scan would be cheaper
+            plan = "\n".join(r[0] for r in c.execute(
+                f"EXPLAIN SELECT ts FROM samples_1s WHERE source_key = 1 AND ts >= 0 AND ({ERROR_PREDICATE}) ORDER BY ts").fetchall())
+            c.execute("RESET enable_seqscan")
+        self.assertIn("_source_key_ts_idx", plan)
+        self.assertNotIn("Filter:", plan)                             # the index answers the whole condition
+        self.assertEqual(self.store.link_errors("ch-a", self.base, self.base + 600), [self.base + 100, self.base + 300, self.base + 301])
+
+    def test_index_is_added_to_existing_partitions_and_after_an_interrupted_run(self):
+        store = scratch_store()
+        try:
+            with store._conn() as c:
+                c.execute(f"DROP INDEX {ERROR_INDEX}")                # as 2.8.0 left the database: partitions, no index
+                starts = [S.align(S.RAW_TABLE, time.time()) - i * S.HOUR for i in range(3)]
+                for start in starts:
+                    c.execute(S.create_partition_sql(store.schema, S.RAW_TABLE, start))
+                # an earlier run stopped after the parent index and left one partition index invalid
+                c.execute(f"CREATE INDEX {ERROR_INDEX} ON ONLY {S.RAW_TABLE} (source_key, ts) WHERE {ERROR_PREDICATE}")
+                part = S.part_name(S.RAW_TABLE, starts[0])
+                c.execute(f"CREATE INDEX {part}_errors ON {part} (source_key, ts) WHERE {ERROR_PREDICATE}")
+                c.execute("UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass(%s)",
+                          (f"{store.schema}.{part}_errors",))
+            self.assertEqual(self.index_state(store), (False, 3))
+            store.migrate()
+            self.assertEqual(self.index_state(store), (True, 0))
+            store.migrate()
+            self.assertEqual(self.index_state(store), (True, 0))
+        finally:
+            store.close_pool()
+            store.drop_schema()
 
     def test_same_answer_as_sqlite(self):
         for step, resolution in ((1, "second"), (7, "second"), (60, "minute")):
