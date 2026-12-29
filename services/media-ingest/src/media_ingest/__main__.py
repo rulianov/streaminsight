@@ -2,12 +2,13 @@
 
 api      HTTP API + transfer workers + (leader only) the inbox watcher
 migrate  database schema (pre-install/pre-upgrade hook)
-ftp      the FTPS upload server pod: streamscope.ftpserver as a child, completions posted to the API"""
+ftp      the FTPS upload server pod: streamscope.ftpserver as a child (media_ingest.ftpchild), completions posted to the API"""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -114,6 +115,24 @@ def ftp_config(cfg: Config, accounts_dir: Path, inbox: Path, workdir: Path) -> d
             "closed_flag": str(inbox / ".closed"), "accounts": accounts}
 
 
+def start_ftp_child(config_file: Path) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-m", "media_ingest.ftpchild", "--config", str(config_file)],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+
+
+def stop_ftp_child(child: subprocess.Popen, timeout: float = 10.0) -> bool:
+    """Ask the child to exit by closing its stdin; never a signal (AppArmor may refuse it, see ftpchild)."""
+    try:
+        child.stdin.close()
+    except OSError:
+        pass
+    try:
+        child.wait(timeout)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
 def run_ftp(cfg: Config) -> int:
     from streamscope.upload_servers import UploadServers
     accounts_dir = Path(os.environ.get("MI_ACCOUNTS_DIR", "/etc/si-accounts"))
@@ -132,12 +151,15 @@ def run_ftp(cfg: Config) -> int:
                 h.update(path.name.encode() + path.read_bytes())
         return h.hexdigest()
 
+    stop = threading.Event()         # PID 1 ignores SIGTERM unless it has a handler
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, lambda *_: stop.set())
+
     while True:
         conf = ftp_config(cfg, accounts_dir, inbox, workdir)
         (workdir / "ftp.json").write_text(json.dumps(conf))
         seen = digest()
-        child = subprocess.Popen([sys.executable, "-m", "streamscope.ftpserver", "--config", str(workdir / "ftp.json")],
-                                 stdout=subprocess.PIPE, text=True, bufsize=1)
+        child = start_ftp_child(workdir / "ftp.json")
 
         def forward(proc: subprocess.Popen) -> None:
             for line in proc.stdout:
@@ -164,15 +186,19 @@ def run_ftp(cfg: Config) -> int:
 
         threading.Thread(target=forward, args=(child,), daemon=True).start()
         while child.poll() is None:
-            time.sleep(10)
+            if stop.wait(10):
+                stop_ftp_child(child)
+                return 0
             if digest() != seen:                # accounts or options changed (kubelet Secret sync): restart
                 log("ftp.reload")
-                child.terminate()
-                child.wait(10)
+                if not stop_ftp_child(child):   # leaving PID 1 ends every process; the kubelet starts a clean pod
+                    log("ftp.reload_stuck", level="error")
+                    return 1
                 break
         else:
             log("ftp.exited", level="error", code=child.returncode)
-            time.sleep(5)
+            if stop.wait(5):
+                return 0
 
 
 def main(argv: list[str] | None = None) -> int:

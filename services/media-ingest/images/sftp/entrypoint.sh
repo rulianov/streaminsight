@@ -37,6 +37,12 @@ Match Group siup-sftp
     PermitTTY no
 EOF
 
+# An account that is gone (or lost SFTP): no keys, no user; while a session keeps the user, lock it
+drop() {
+  rm -f "$RUN/keys/$1"
+  userdel "$1" 2>/dev/null || usermod -p '!' -e 1 "$1" 2>/dev/null || true
+}
+
 render() {
   for meta in "$ACC"/*.meta; do
     [ -f "$meta" ] || continue
@@ -44,15 +50,17 @@ render() {
     case "$name" in *[!a-z0-9-]*|"") continue ;; esac
     user="siup-$name"
     protocols="$(cut -d';' -f1 "$meta")"; locked="$(cut -d';' -f2 "$meta")"
-    case ",$protocols," in *,sftp,*) ;; *) continue ;; esac
+    case ",$protocols," in *,sftp,*) ;; *) if id "$user" >/dev/null 2>&1; then drop "$user"; fi; continue ;; esac
     id "$user" >/dev/null 2>&1 || useradd -M -d /srv/upload -s /usr/sbin/nologin -g si -G siup-sftp "$user"
-    if [ -f "$ACC/$name.passwd" ]; then usermod -p "$(cat "$ACC/$name.passwd")" "$user"; fi
-    if [ "$locked" = 1 ]; then usermod -L -e 1 "$user"; else usermod -e '' "$user"; usermod -U "$user" 2>/dev/null || true; fi
+    # "*" = no password works, but the account is not locked (sshd refuses "!", the useradd default, even for keys)
+    hash='*'
+    if [ -f "$ACC/$name.passwd" ]; then hash="$(cat "$ACC/$name.passwd")"; fi
+    if [ "$locked" = 1 ]; then usermod -p "!$hash" -e 1 "$user"; else usermod -p "$hash" -e '' "$user"; fi
     if [ -f "$ACC/$name.keys" ]; then install -m 0644 "$ACC/$name.keys" "$RUN/keys/$user"; else rm -f "$RUN/keys/$user"; fi
   done
   # accounts removed from the Secret
   for user in $(getent group siup-sftp | cut -d: -f4 | tr ',' ' '); do
-    [ -f "$ACC/${user#siup-}.meta" ] || { userdel "$user" 2>/dev/null || true; rm -f "$RUN/keys/$user"; }
+    [ -f "$ACC/${user#siup-}.meta" ] || drop "$user"
   done
 }
 render

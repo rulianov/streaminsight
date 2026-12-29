@@ -30,7 +30,7 @@ seccompProfile: { type: RuntimeDefault }
 {{- define "mi.uploadServers" -}}
 {{- $out := dict -}}
 {{- if .Values.uploadServers.sftp.enabled }}{{ $_ := set $out "sftp" (dict "deployment" "media-ingest-sftp" "port" .Values.uploadServers.sftp.port) }}{{ end -}}
-{{- if .Values.uploadServers.ftp.enabled }}{{ $_ := set $out "ftp" (dict "deployment" "media-ingest-ftp" "port" .Values.uploadServers.ftp.port) }}{{ end -}}
+{{- if .Values.uploadServers.ftp.enabled }}{{ $_ := set $out "ftp" (dict "deployment" "media-ingest-ftp" "port" .Values.uploadServers.ftp.port "passive_ports" (list (int .Values.uploadServers.ftp.passivePorts.from) (int .Values.uploadServers.ftp.passivePorts.to)) "masquerade_address" .Values.uploadServers.ftp.masqueradeAddress) }}{{ end -}}
 {{- if .Values.uploadServers.smb.enabled }}{{ $_ := set $out "smb" (dict "deployment" "media-ingest-smb" "port" .Values.uploadServers.smb.port) }}{{ end -}}
 {{- toJson $out -}}
 {{- end -}}
@@ -67,4 +67,40 @@ seccompProfile: { type: RuntimeDefault }
 - { name: MI_UPLOAD_SERVERS, value: {{ include "mi.uploadServers" . | quote }} }
 - { name: MI_UPLOAD_NETWORKS_MAX, value: {{ .Values.uploadServers.allowedNetworksMax | toJson | quote }} }
 - { name: MI_NFS_EXTERNAL_PATH, value: {{ .Values.uploadServers.nfs.externalPath | quote }} }
+{{- end -}}
+{{/* IPv4 address as a number */}}
+{{- define "mi.ipv4Int" -}}
+{{- $p := splitList "." . -}}
+{{- add (mul (int (index $p 0)) 16777216) (mul (int (index $p 1)) 65536) (mul (int (index $p 2)) 256) (int (index $p 3)) -}}
+{{- end -}}
+{{/* Egress peers for FTP active mode: every allowed client network, without the pod and Service CIDRs inside it (the API
+     rejects an `except` that is not a strict subnet of its `cidr`; a network inside those CIDRs is left out).
+     Takes (dict "allowed" <cidrs> "deny" <cidrs>), returns {"peers": [...]} as JSON. */}}
+{{- define "mi.clientPeers" -}}
+{{- $peers := list -}}
+{{- $deny := .deny -}}
+{{- range $net := .allowed -}}
+{{- $except := list -}}
+{{- $inside := false -}}
+{{- if not (contains ":" $net) -}}
+{{- $n := splitList "/" $net -}}
+{{- range $d := $deny -}}
+{{- if not (contains ":" $d) -}}
+{{- $c := splitList "/" $d -}}
+{{- $short := min (int (index $n 1)) (int (index $c 1)) -}}
+{{- $size := 1 -}}
+{{- range until (int (sub 32 $short)) }}{{ $size = mul $size 2 }}{{ end -}}
+{{- if eq (div (int64 (include "mi.ipv4Int" (index $n 0))) $size) (div (int64 (include "mi.ipv4Int" (index $c 0))) $size) -}}
+{{- if gt (int (index $c 1)) (int (index $n 1)) }}{{ $except = append $except $d }}{{ else }}{{ $inside = true }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $inside -}}
+{{- $block := dict "cidr" $net -}}
+{{- if $except }}{{ $_ := set $block "except" $except }}{{ end -}}
+{{- $peers = append $peers (dict "ipBlock" $block) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson (dict "peers" $peers) -}}
 {{- end -}}

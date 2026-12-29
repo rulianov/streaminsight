@@ -196,6 +196,23 @@ class ServersTests(Base):
         with self.assertRaisesRegex(ValueError, "outside the networks"):
             self.servers.put_server("sftp", {"enabled": True, "allowed_networks": ["8.8.8.0/24"]})
 
+    def test_ftp_ports_come_from_the_chart(self):
+        self.cfg.upload_servers["ftp"].update(passive_ports=[30000, 30019], masquerade_address="192.0.2.5")
+        self.store.save_upload_state({"servers": {"ftp": {"enabled": False, "allowed_networks": [], "options": {
+            "plain_allowed": False, "port": 21, "passive_ports": [50000, 50049], "masquerade_address": ""}}}})
+        self.servers.desired = self.servers._load()
+        view = self.servers.public()["servers"]["ftp"]
+        real = {"plain_allowed": False, "port": 21, "passive_ports": [30000, 30019], "masquerade_address": "192.0.2.5"}
+        self.assertEqual(view["options"], real)
+        self.assertEqual(view["fixed_options"], ["port", "passive_ports", "masquerade_address"])
+        # what the page sends back unchanged, or nothing, is accepted
+        self.servers.put_server("ftp", {"enabled": True, "options": {**real, "plain_allowed": True}})
+        self.servers.put_server("ftp", {"options": {"masquerade_address": ""}})
+        for change in ({"port": 2121}, {"passive_ports": [50000, 50049]}, {"masquerade_address": "192.0.2.9"}):
+            with self.assertRaisesRegex(ValueError, "set by the Helm chart"):
+                self.servers.put_server("ftp", {"options": change})
+        self.assertEqual(self.servers.public()["servers"]["ftp"]["options"], {**real, "plain_allowed": True})
+
     def test_account_hashes_only(self):
         self.servers.create_account({"name": "lab1", "protocols": ["sftp", "ftp"], "password": PASSWORD})
         data = self.kube.secrets["si-upload-accounts"][0]

@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from streamscope.upload_servers import UploadServers
+from streamscope.upload_servers import ServerError, UploadServers
 
 from .config import Config
 from .kube import Kube, KubeError, SecretMap
@@ -34,7 +34,33 @@ class ClusterUploadServers(UploadServers):
             if proto in state["servers"]:
                 state["servers"][proto].update(item)
         state["inbox_settings"].update(saved.get("inbox_settings", {}))
+        state["servers"]["ftp"]["options"].update(self.ftp_fixed())
         return state
+
+    # ---- FTP ports and public address: the chart sets them on the FTP pod and its Service, Admin cannot
+    def ftp_fixed(self) -> dict[str, Any]:
+        spec = self.cfg.upload_servers.get("ftp", {})
+        return {"port": int(spec.get("port") or 21),
+                "passive_ports": [int(p) for p in spec.get("passive_ports") or (30000, 30019)],
+                "masquerade_address": str(spec.get("masquerade_address") or "")}
+
+    def _clean_options(self, proto: str, options: dict[str, Any]) -> dict[str, Any]:
+        if proto != "ftp" or not isinstance(options, dict):
+            return super()._clean_options(proto, options)
+        fixed = self.ftp_fixed()
+        changed = [k for k, v in fixed.items() if options.get(k) not in (None, "", [], v)]
+        if changed:
+            raise ServerError(f"{', '.join(changed)}: set by the Helm chart on Kubernetes and cannot be changed here "
+                              f"(control port {fixed['port']}, passive ports "
+                              f"{'-'.join(map(str, fixed['passive_ports']))}, public address "
+                              f"{fixed['masquerade_address'] or 'none'}; change uploadServers.ftp.* with helm upgrade)")
+        clean = super()._clean_options(proto, {"plain_allowed": options.get("plain_allowed", False)})
+        return {**clean, **fixed}
+
+    def public(self) -> dict[str, Any]:
+        view = super().public()
+        view["servers"]["ftp"]["fixed_options"] = list(self.ftp_fixed())
+        return view
 
     def _save(self, secrets: dict[str, str] | None = None) -> None:
         self.desired["generation"] = int(self.desired.get("generation", 0)) + 1

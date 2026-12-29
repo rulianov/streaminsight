@@ -171,6 +171,13 @@ spec:
             matchLabels: {{- include "mi.selector" $ | nindent 14 }}
       ports:
         - { protocol: TCP, port: {{ $.Values.httpPort }} }
+    {{- /* active mode: the server opens the data connection to the client's unprivileged port */}}
+    {{- $peers := (include "mi.clientPeers" (dict "allowed" $us.allowedNetworksMax "deny" $.Values.config.denyCidrs) | fromJson).peers }}
+    {{- if $peers }}
+    - to: {{- toYaml $peers | nindent 8 }}
+      ports:
+        - { protocol: TCP, port: 1024, endPort: 65535 }
+    {{- end }}
   {{- end }}
 {{- end }}
 {{- end }}

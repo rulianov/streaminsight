@@ -83,6 +83,23 @@ class ChartTests(unittest.TestCase):
                         and e["to"][0]["ipBlock"]["cidr"] == "0.0.0.0/0")
         self.assertEqual(internet["to"][0]["ipBlock"]["except"], ["10.42.0.0/16", "10.43.0.0/16"])
 
+    def test_ftp_egress_for_active_mode_and_fixed_ports(self):
+        code, out, err = render("-f", str(CHART / "examples/values-lab.yaml"), "--set",
+                                "uploadServers.allowedNetworksMax={192.0.2.0/24,10.0.0.0/8,10.42.7.0/24}")
+        self.assertEqual(code, 0, err)
+        by = {(d["kind"], d["metadata"]["name"]): d for d in docs(out)}
+        egress = by[("NetworkPolicy", "media-ingest-ftp")]["spec"]["egress"]
+        self.assertEqual(len(egress), 3)                              # DNS, the API, the clients
+        self.assertEqual(egress[2]["ports"], [{"protocol": "TCP", "port": 1024, "endPort": 65535}])
+        # pod / Service CIDRs inside a client network are cut out; a network inside them is left out
+        self.assertEqual([p["ipBlock"] for p in egress[2]["to"]],
+                         [{"cidr": "192.0.2.0/24"}, {"cidr": "10.0.0.0/8", "except": ["10.42.0.0/16", "10.43.0.0/16"]}])
+        api = by[("Deployment", "media-ingest")]["spec"]["template"]["spec"]["containers"][0]
+        env = {e["name"]: e.get("value") for e in api["env"]}
+        ftp = json.loads(env["MI_UPLOAD_SERVERS"])["ftp"]
+        self.assertEqual((ftp["port"], ftp["passive_ports"], ftp["masquerade_address"]),
+                         (21, [30000, 30019], "192.0.2.105"))
+
     def test_guards(self):
         cases = [(["--set", "replicaCount=3"], "at most 2"),
                  (["--set", "uploadServers.sftp.enabled=true"], "allowRootPods"),
