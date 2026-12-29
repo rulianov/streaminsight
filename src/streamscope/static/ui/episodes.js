@@ -86,7 +86,7 @@
 <div class="ep-main"><b class="ep-channel">${name}</b>
 <p class="ep-what">${st().nameHtml(r.code)}${r.pid != null ? ` <small class="code">PID ${esc(r.pid)}</small>` : ''}</p>
 ${known && r.class !== 'technical' ? `<p class="ep-advice">Viewers: ${esc(known.viewers)} First step: ${esc(known.first_step)} Tell: ${esc(st().role(known.tell))}.</p>` : ''}
-<p class="ep-links">${known ? `<button type="button" class="link" data-explain="${esc(r.code)}">What does this mean?</button>` : ''}<span class="muted-text">${esc(r.last_message || '')}</span></p>${actions}</div>
+<p class="ep-links">${typeof TL !== 'undefined' ? `<button type="button" class="link" data-ep="timeline" data-key="${id}" data-start="${esc(r.start)}">Show on timeline</button>` : ''}${known ? `<button type="button" class="link" data-explain="${esc(r.code)}">What does this mean?</button>` : ''}<span class="muted-text">${esc(r.last_message || '')}</span></p>${actions}</div>
 <div class="ep-when"><b>${esc(durationText(r))}</b><span>from ${esc(ctx.fmtTime(r.start))}</span>${r.end ? `<span>to ${esc(ctx.fmtTime(r.end))}</span>` : ''}<span class="muted-text">${Number(r.records || 0).toLocaleString()} record${r.records === 1 ? '' : 's'}</span></div></li>`;
   }
   function render() {
@@ -118,11 +118,21 @@ ${known && r.class !== 'technical' ? `<p class="ep-advice">Viewers: ${esc(known.
         .find((e) => e.dataset.ep === mark[0] && e.dataset.key === mark[1] && e.dataset.explain === mark[2])
         ?.focus();
   }
+  // Zooms the chart above to the problem and selects it there.
+  function showOnTimeline(row) {
+    if (!row || typeof TL === 'undefined') return;
+    TL.selectAlarm({ stream_id: row.stream_id, code: row.code, pid: row.pid ?? null, start: row.start, end: row.end ?? TL.now() }, { zoom: true });
+    const chart = root.document.getElementById('tl-alarms-view');
+    chart?.focus({ preventScroll: true });
+    chart?.scrollIntoView({ block: 'start' });
+  }
   function onClick(ev) {
     const t = ev.target.closest?.('[data-ep]');
     if (!t) return;
     const what = t.dataset.ep,
       row = (state.data?.rows || []).find((r) => key(r) === t.dataset.key);
+    if (what === 'timeline')
+      return void showOnTimeline((state.data?.rows || []).find((r) => key(r) === t.dataset.key && String(r.start) === t.dataset.start));
     if (what === 'technical') state.showTechnical = t.checked;
     else if (what === 'show-accepted') state.showAccepted = t.checked;
     else if (what === 'accept' || what === 'unaccept') {

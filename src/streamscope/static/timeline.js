@@ -213,7 +213,66 @@ const TL = (() => {
     return {v: 1, since: old.since, until: old.until, bucket_s: old.bucket_s, approximate: true, rows: joined};
   }
 
-  const pure = {STEPS, PRESETS, MIN_SPAN, MAX_SPAN, CLICK_PX, chooseStep, clampWindow, zoomAt, panWindow, pinchWindow, timeTicks,
+  /* ---- the panel and the selected alarm (2.8.0) */
+  // The time the panel shows: a frozen time wins over the pointer, then the time held when the pointer left the chart.
+  const panelTime = (pin, cursor, held, latest) => pin ?? cursor ?? held ?? latest;
+  // The bar of this channel and type (null: any) nearest to t and at most `slack` seconds away.
+  function alarmAt(spans, stream, code, t, slack = 0) {
+    const away = (s) => Math.max(0, s.start - t, t - s.end);
+    return spans.filter((s) => (stream == null || s.stream_id === stream) && (code == null || s.code === code) && away(s) <= slack)
+      .sort((a, b) => away(a) - away(b) || a.priority - b.priority || a.start - b.start)[0] || null;
+  }
+  const sameAlarm = (a, b) => !!a && !!b && a.stream_id === b.stream_id && a.code === b.code && (a.pid ?? null) === (b.pid ?? null) &&
+    a.start <= b.end && b.start <= a.end;
+  // The panel ends 8 px above the bottom of the screen, wherever its top is.
+  const panelHeight = (viewport, top) => Math.max(240, Math.floor(viewport - Math.max(8, top) - 8));
+  // The window that shows one alarm: its span plus 25 % on each side, at least 60 s.
+  function alarmWindow(start, end) {
+    const span = Math.max(60, (end - start) * 1.5), middle = (start + end) / 2;
+    return {since: middle - span / 2, until: middle + span / 2};
+  }
+  // The selection after new data: every loaded run of the same alarm that touches it; null when it has left the data.
+  function keepSelection(selected, spans) {
+    const hits = selected ? spans.filter((s) => sameAlarm(s, selected)) : [];
+    if (!hits.length) return null;
+    return {stream_id: selected.stream_id, code: selected.code, pid: selected.pid ?? null,
+      priority: Math.min(...hits.map((s) => s.priority)), count: hits.reduce((n, s) => n + (s.count || 0), 0),
+      start: Math.min(...hits.map((s) => s.start)), end: Math.max(...hits.map((s) => s.end))};
+  }
+  const keepOnInput = (selected, input) => (selected && selected.stream_id === input ? selected : null);
+  const orderAlarms = (spans) => [...spans].sort((a, b) => a.start - b.start || a.priority - b.priority ||
+    a.code.localeCompare(b.code) || (a.pid ?? -1) - (b.pid ?? -1));
+  const h = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
+  const reports = (n) => (n > 1 ? ` · ${n} reports` : '');
+  // Every alarm at the panel time, each a button. o: {name(code), channel(id) or null, time(t)}
+  function alarmListHtml(spans, o) {
+    if (!spans.length) return '<p class="muted-text">None reported around this time</p>';
+    return spans.map((a, i) => `<button type="button" class="tl-alarm" data-i="${i}" data-key="${h(JSON.stringify([a.stream_id, a.code, a.pid, a.start]))}">` +
+      `<span class="priority p${h(a.priority)}">P${h(a.priority)}</span><b title="${h(a.code)}">${h(o.name(a.code))}</b>` +
+      `<span class="tl-pid">${a.pid != null ? 'PID ' + h(a.pid) : ''}</span>` +
+      `<span class="tl-when">${o.channel ? h(o.channel(a.stream_id)) + ' · ' : ''}${h(o.time(a.start))} to ${h(o.time(a.end))}${reports(a.count)}</span></button>`).join('');
+  }
+  // The selected alarm alone. m: {alarm, name, channel, from, to, duration, total, viewers, cause, firstStep, tell, known,
+  // messages: [{time, message}], or null while they load, or false when they could not be loaded}
+  function detailHtml(m) {
+    const a = m.alarm, rows = [['Viewers', m.viewers], ['Cause', m.cause], ['First step', m.firstStep], ['Tell', m.tell]];
+    const messages = m.messages === false ? '<p class="muted-text">The messages could not be loaded.</p>'
+      : !m.messages ? '<p class="muted-text">Loading…</p>'
+        : !m.messages.length ? '<p class="muted-text">No stored message</p>'
+          : m.messages.map((x) => `<div class="tl-message"><span class="mono">${h(x.time)}</span><span>${h(x.message)}</span></div>`).join('');
+    return `<button type="button" class="tl-back" data-act="all">‹ All ${h(m.total)} alarm${m.total === 1 ? '' : 's'}</button>` +
+      `<p class="tl-d-title"><span class="priority p${h(a.priority)}">P${h(a.priority)}</span> <b title="${h(a.code)}">${h(m.name)}</b>` +
+      `${a.pid != null ? ` <span class="tl-pid">PID ${h(a.pid)}</span>` : ''}</p>` +
+      `<p class="tl-d-channel">${h(m.channel)}</p><p class="tl-d-when">${h(m.from)} to ${h(m.to)}, ${h(m.duration)}${a.count > 1 ? `, ${h(a.count)} reports` : ''}</p>` +
+      `<dl class="tl-d">${rows.filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${h(v)}</dd>`).join('')}</dl>` +
+      `<h5>Messages</h5>${messages}` +
+      '<div class="tl-d-actions"><button type="button" data-act="zoom">Zoom to it</button><button type="button" data-act="prev">Previous</button>' +
+      '<button type="button" data-act="next">Next</button></div>' +
+      (m.known ? `<button type="button" class="link" data-explain="${h(a.code)}">What does this mean?</button>` : '');
+  }
+
+  const pure = {panelTime, alarmAt, sameAlarm, panelHeight, alarmWindow, keepSelection, keepOnInput, orderAlarms, alarmListHtml, detailHtml,
+    STEPS, PRESETS, MIN_SPAN, MAX_SPAN, CLICK_PX, chooseStep, clampWindow, zoomAt, panWindow, pinchWindow, timeTicks,
     niceTicks, indexAt, sampleAt, mergeColumn, spanRows, spansAt, stepAlarm, dragMode, assignSlots, adaptRates, adaptSeries, adaptTimeline};
   if (typeof document === 'undefined') return pure;
 
@@ -232,7 +291,7 @@ const TL = (() => {
   const S = {
     preset, live: true, since: now() - preset, until: now(), pin: null, input: '', back: [],
     scale: store.get('scale', 'zero'), collapsed: store.get('collapsed', {}), hidden: new Map(), slots: new Map(), expanded: new Set(),
-    allRows: false,
+    allRows: false, selected: null, linkMetric: store.get('linkMetric', 'packets'),
   };
   const views = [];
   const hiddenOf = (id) => S.hidden.get(id) || S.hidden.set(id, new Set()).get(id);
@@ -270,16 +329,44 @@ const TL = (() => {
     else {const w = windowNow(); S.since = w.since; S.until = w.until; S.live = false;}
     changed('window');
   }
+  const freezeWindow = () => {
+    if (S.live) {const w = windowNow(); S.since = w.since; S.until = w.until; S.live = false;}
+  };
   function setPin(t) {
-    if (t != null && S.live) {const w = windowNow(); S.since = w.since; S.until = w.until; S.live = false;}
+    if (t != null) {freezeWindow(); views.forEach((v) => {v.held = null;});}
     S.pin = t;
     changed('pin');
   }
   function setInput(id) {
     if (id === S.input) return;
     S.input = id;
+    S.selected = keepOnInput(S.selected, id);
     changed('input');
   }
+  // Choose one alarm (null: none). Its time is frozen; `at` is the time to freeze if it lies inside the alarm.
+  function selectAlarm(span, {zoom = false, at = null} = {}) {
+    if (!span) {
+      if (S.selected) {S.selected = null; changed('selection');}
+      return;
+    }
+    const alarm = {stream_id: span.stream_id, code: span.code, pid: span.pid ?? null, priority: span.priority, count: span.count,
+      start: span.start, end: Math.max(span.start, span.end ?? now())};
+    S.selected = null;
+    setInput(alarm.stream_id);
+    S.expanded.add(alarm.stream_id);
+    if (zoom) {
+      const w = alarmWindow(alarm.start, alarm.end);
+      setWindow(w.since, w.until);
+    }
+    freezeWindow();
+    const wanted = at ?? (zoom ? null : S.pin) ?? alarm.start;
+    S.pin = Math.min(S.until, Math.max(S.since, Math.min(alarm.end, Math.max(alarm.start, wanted))));
+    S.selected = alarm;
+    views.forEach((v) => {v.held = null;});
+    changed('selection');
+  }
+  const alarmInfo = (code) => (typeof siStatus !== 'undefined' ? siStatus.entry(code) : null);
+  const causes = () => typeof siLinkLoss !== 'undefined';
 
   /* ============================================================ drawing helpers */
   const css = (name) => cssVar(name);
@@ -429,10 +516,13 @@ const TL = (() => {
       this.abort = {};
       this.cache = new Map();
       this.cursor = null;
+      this.held = null;
       this.pointers = new Map();
       this.spansApproximate = false;
       this.build();
       views.push(this);
+      // the alarm names and advice; until they are there the codes are shown
+      if (typeof siStatus !== 'undefined') siStatus.loadCatalog().then(() => {this.alarmKey = this.layerKey = ''; this.schedule();});
     }
 
     /* ---------------------------------------------------------- DOM */
@@ -495,7 +585,26 @@ const TL = (() => {
       }
       this.custom.append(button('primary', 'Apply', '', () => this.applyCustom()));
 
-      this.sticky = el('div', 'tl-sticky mono');
+      this.linkSelect = el('select', 'tl-link-metric');
+      this.linkSelect.setAttribute('aria-label', 'Link values shown');
+      for (const [value, text] of [['packets', 'Packets'], ['rtt', 'RTT'], ['buffer', 'Buffer and latency']])
+        this.linkSelect.add(new Option(text, value));
+      this.linkSelect.value = S.linkMetric;
+      this.linkSelect.onchange = () => {
+        S.linkMetric = this.linkSelect.value;
+        store.set('linkMetric', S.linkMetric);
+        this.data.link = null;
+        this.draw();
+        this.load();
+      };
+
+      // the value bar: always on screen, always at the pointer
+      this.valueBar = el('div', 'tl-valuebar mono');
+      this.values = {};
+      for (const name of ['time', 'total', 'metric', 'link', 'alarms', 'hint']) {
+        this.values[name] = el('span', 'tl-v-' + name);
+        this.valueBar.append(this.values[name]);
+      }
       const body = el('div', 'tl-body'), main = el('div', 'tl-main');
       this.stage = el('div', 'tl-stage');
       this.base = el('canvas', 'tl-data');
@@ -508,7 +617,7 @@ const TL = (() => {
       this.strip.title = 'Recorded history. Drag the frame or click to move the window.';
       this.hint = el('p', 'tl-hint');
       this.hint.id = hintId;
-      this.hint.textContent = 'Point at any time to read every value; click to pin it. Drag to zoom, Shift+drag or drag the time axis to move, ' +
+      this.hint.textContent = 'Point at any time to read every value; click to freeze it, or click an alarm to choose it. Drag to zoom, Shift+drag or drag the time axis to move, ' +
         `${/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'}+wheel or pinch to zoom. Keys: ← → Enter Esc + − N P L Backspace.`;
       this.toast = el('div', 'tl-wheel-hint hidden', `Use ${/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'} + wheel to zoom the timeline`);
       this.stage.append(this.toast);
@@ -521,7 +630,7 @@ const TL = (() => {
       body.append(main, this.readout);
       this.announcer = el('div', 'sr-only');
       this.announcer.setAttribute('aria-live', 'polite');
-      root.replaceChildren(bar, sub, this.custom, this.sticky, body, this.announcer);
+      root.replaceChildren(bar, sub, this.custom, this.valueBar, body, this.announcer);
       this.bind();
     }
 
@@ -529,34 +638,46 @@ const TL = (() => {
       const head = el('div', 'tl-head');
       this.timeText = el('strong', 'mono');
       this.agoText = el('span', 'tl-ago');
-      this.unpin = button('tl-unpin', 'Pinned ✕', 'Remove the pin (Esc)', () => setPin(null));
+      this.unpin = button('tl-unpin', 'Frozen ✕', 'Release the frozen time (Esc)', () => setPin(null));
+      this.heldBox = el('span', 'tl-held hidden', 'Held ');
+      this.heldBox.append(button('', 'Latest', 'Show the newest values', () => {this.held = null; this.updateReadout(); this.drawCursor();}));
       const top = el('div', 'tl-head-row');
-      top.append(this.timeText, this.unpin);
+      top.append(this.timeText, this.unpin, this.heldBox);
       const nav = el('div', 'tl-head-row tl-alarm-nav');
-      nav.append(button('', '‹ alarm', 'Pin the previous alarm (P)', () => this.alarmStep(-1)),
-        button('', 'alarm ›', 'Pin the next alarm (N)', () => this.alarmStep(1)));
+      nav.append(button('', '‹ alarm', 'Freeze at the previous alarm (P)', () => this.alarmStep(-1)),
+        button('', 'alarm ›', 'Freeze at the next alarm (N)', () => this.alarmStep(1)));
       this.timeInput = el('input');
       this.timeInput.type = 'datetime-local';
       this.timeInput.step = 1;
       this.timeInput.id = `tl-${this.o.page}-at`;
-      this.timeInput.setAttribute('aria-label', 'Pin a time');
+      this.timeInput.setAttribute('aria-label', 'Freeze a time');
       this.timeInput.onchange = () => {
         const t = parseZonedInput(this.timeInput.value);
         if (Number.isFinite(t)) this.pinTime(t);
       };
       head.append(top, this.agoText, nav, this.timeInput);
 
+      // the head stays, everything below it scrolls inside the panel
+      this.scroll = el('div', 'tl-scroll');
+      this.scroll.tabIndex = 0;
+      this.scroll.setAttribute('role', 'region');
+      this.scroll.setAttribute('aria-label', 'Alarms and values');
+      this.moreBelow = button('tl-more-below hidden', 'more below ▾', 'Scroll the panel down',
+        () => this.scroll.scrollBy({top: this.scroll.clientHeight * 0.8}));
+      this.scroll.onscroll = () => this.showMoreBelow();
+
       const section = (title) => {
         const box = el('section'), h = el('h4', '', title), note = el('small', 'tl-res');
         h.append(note);
         box.append(h);
-        this.readout.append(box);
+        this.scroll.append(box);
         return {box, note, title: h.firstChild};
       };
-      this.readout.append(head);
+      this.readout.append(head, this.scroll, this.moreBelow);
       this.alarmBox = section('Alarms');
       this.alarmList = el('div', 'tl-alarms');
       this.alarmBox.box.append(this.alarmList);
+      this.alarmList.onclick = (e) => this.alarmClick(e);
       this.rateBox = section('Bitrate');
       this.search = el('input', 'tl-search hidden');
       this.search.type = 'search';
@@ -575,6 +696,9 @@ const TL = (() => {
       this.netValue = el('span', 'tl-value mono');
       this.netRow.append(this.netName, this.netValue);
       this.netBox.box.append(this.netRow);
+      this.linkBox = section('SRT link');
+      this.linkRows = el('div', 'tl-link');
+      this.linkBox.box.append(this.linkRows);
       this.scteBox = section('SCTE-35 nearby');
       this.scteList = el('div', 'tl-alarms');
       this.scteBox.box.append(this.scteList);
@@ -600,10 +724,11 @@ const TL = (() => {
       if (this.o.page === 'overview' && what === 'input' && S.input && this.o.inputSelect.value !== S.input &&
           [...this.o.inputSelect.options].some((o) => o.value === S.input)) this.o.inputSelect.value = S.input;
       if (!this.visible()) return;
-      if (what === 'pin') {
+      if (what === 'pin' || what === 'selection') {
         this.renderChrome();
         this.draw();
         this.loadDetail();
+        this.loadMessages();
         return;
       }
       this.renderChrome();
@@ -682,7 +807,7 @@ const TL = (() => {
       const metric = this.o.metric();
       this.loadedAt = Date.now();
       if (id !== this.loadedInput) {
-        this.data.rates = this.data.series = this.data.scte = this.data.stripSeries = null;
+        this.data.rates = this.data.series = this.data.scte = this.data.stripSeries = this.data.link = null;
         this.loadedInput = id;
         this.shape = '';
       }
@@ -732,11 +857,40 @@ const TL = (() => {
           this.url('/api/scte35', {...range, stream_id: id, fields: 'summary', limit: 500}), signal, fixed),
         (data) => {this.data.scte = data;}));
         jobs.push(this.loadStrip(id, win));
+        if (causes()) jobs.push(this.loadLink(id, win, step));
       }
       await Promise.all(jobs);
       clearTimeout(waiting);
       this.stage.classList.remove('tl-loading');
       if (S.pin != null && fresh) this.loadDetail();
+      this.loadMessages();
+    }
+
+    // Link statistics and the cause of errors; nothing from a server that does not have the address.
+    loadLink(id, win, step) {
+      const params = {channel: id, since: win.since.toFixed(3), until: win.until.toFixed(3),
+        step: S.linkMetric === 'buffer' && isSrt(this.o.input(id)) ? Math.max(60, step) : step};
+      return this.track('link', (signal) => siLinkLoss.load(this.url('/api/link-loss', params), (url) => getJSON(url, signal)),
+        (data) => {this.data.link = data;});
+    }
+
+    // The stored messages of the selected alarm.
+    loadMessages() {
+      const sel = S.selected;
+      if (!sel) {this.data.messages = null; this.messageKey = ''; return;}
+      const key = JSON.stringify([sel.stream_id, sel.code, sel.pid, Math.floor(sel.start), Math.ceil(sel.end)]);
+      if (key === this.messageKey) return;
+      this.messageKey = key;
+      const params = {stream_ids: sel.stream_id, codes: sel.code, since: (sel.start - 1).toFixed(3), until: (sel.end + 1).toFixed(3), limit: 50};
+      if (sel.pid != null) params.pid = sel.pid;
+      this.track('messages', (signal) => getJSON(this.url('/api/alarms/list', params), signal).catch((e) => {
+        if (signal.aborted) throw e;
+        return false;
+      }), (rows) => {
+        const of = `${sel.stream_id}|${sel.code}|${sel.pid}`;
+        this.data.messages = {of, rows: rows && rows.filter((m) => m.code === sel.code && (m.pid ?? null) === sel.pid).sort((a, b) => a.ts - b.ts)};
+        this.alarmKey = '';
+      });
     }
 
     mergeRates(rates, add, from) {
@@ -784,8 +938,21 @@ const TL = (() => {
       return this.track('spans', (signal) => this.fetchSpans(win, step, signal, fixed), (data) => {
         const before = this.focus();
         this.data.spans = data;
+        this.checkSelection(win, data);
         if (this.o.page === 'alarms' && before !== this.focus()) setTimeout(() => this.load());
       });
+    }
+
+    // A live refresh may lengthen the selected alarm; once it is gone from the data the selection ends.
+    checkSelection(win, data) {
+      const sel = S.selected;
+      if (!sel || !this.visible()) return;
+      const rows = data.approximate ? (data.rows || []).map((s) => ({...s, pid: sel.pid})) : data.rows || [];
+      const kept = keepSelection(sel, rows), touches = (w) => w.since <= sel.end && w.until >= sel.start;
+      if (kept) {
+        S.selected = kept;
+        if (kept.end !== sel.end || kept.start !== sel.start) this.loadMessages();
+      } else if (touches(win) || !touches(windowNow())) S.selected = null; // else: an answer for an older window
     }
 
     // The overview strip: a longer stretch of history with the window as a frame.
@@ -944,6 +1111,9 @@ const TL = (() => {
       };
       const all = this.alarmRows(), rowH = narrow ? 34 : 22;
       const rows = S.allRows ? all : all.slice(0, 12);
+      // the row of the selected alarm is shown even when the list of rows is cut
+      const chosen = S.selected && all.find((r, i) => i >= rows.length && r.spans.some((s) => sameAlarm(s, S.selected)));
+      if (chosen && rows.length) rows[rows.length - 1] = chosen;
       const input = this.focus(), who = this.o.page === 'alarms' && input ? ` · ${this.nameOf(input)}` : '';
       const alarms = add('alarms', 'Alarms' + (this.data.spans?.approximate ? ' · approximate' : ''),
         Math.max(1, rows.length) * rowH + (all.length > 12 ? 24 : 0));
@@ -951,6 +1121,10 @@ const TL = (() => {
       if (input) {
         add('bitrate', 'Bitrate' + who, narrow ? 180 : 220);
         add('network', 'Network & clock' + who, 130);
+        const source = this.o.input(input), link = causes() && siLinkLoss.available();
+        if (link && isSrt(source)) add('link', `${linkName(source)} link${who}`, narrow ? 100 : 110);
+        const found = link && this.data.link?.causes;
+        if (found && (found.events?.length || (isSrt(source) && found.available === false))) add('cause', 'Cause of errors' + who, 22);
         if (this.data.scte?.length) add('scte', 'SCTE-35' + who, 26);
       }
       return {tracks, axis: y, height: y + 24, left: this.gutter(), width: this.plotWidth(), narrow};
@@ -960,6 +1134,7 @@ const TL = (() => {
     renderLayer(g) {
       const key = JSON.stringify([g.narrow, g.width > 0, this.o.page, S.scale, this.o.metric(), Object.keys(this.errors), this.errors,
         g.tracks.map((t) => [t.name, t.title, t.y, t.h, t.collapsed, t.total, t.rows?.map((r) => [r.key, r.label, r.open])]),
+        S.linkMetric,
         this.o.page === 'alarms' ? this.focus() : '']);
       if (key === this.layerKey) return;
       this.layerKey = key;
@@ -994,8 +1169,15 @@ const TL = (() => {
           head.append(scales);
         }
         if (track.name === 'network' && this.o.metricSelect) head.append(this.o.metricSelect);
+        if (track.name === 'link') {
+          if (S.linkMetric === 'packets') head.append(el('span', 'tl-legend', 'red: not recovered · amber line: missing at first'));
+          if (S.linkMetric === 'buffer') head.append(el('span', 'tl-legend', 'solid: buffer · dashed: latency'));
+          this.linkSelect.value = S.linkMetric;
+          head.append(this.linkSelect);
+        }
+        if (track.name === 'cause') head.append(el('span', 'tl-legend', 'L link · S source · M mixed · I interrupted · N network · R monitor · ? unknown'));
         nodes.push(head);
-        const failed = this.errors[{alarms: 'spans', bitrate: 'rates', network: 'series', scte: 'scte'}[track.name]];
+        const failed = this.errors[{alarms: 'spans', bitrate: 'rates', network: 'series', scte: 'scte', link: 'link'}[track.name]];
         if (failed && !track.collapsed) {
           const box = el('div', 'tl-error');
           box.style.top = track.y + 'px';
@@ -1005,7 +1187,7 @@ const TL = (() => {
         if (track.name !== 'alarms' || track.collapsed) continue;
         track.rows.forEach((row, i) => {
           const input = row.kind === 'input';
-          const label = el(input ? 'div' : 'span', 'tl-row-label' + (row.indent ? ' indent' : ''));
+          const label = el(input ? 'div' : 'button', 'tl-row-label' + (row.indent ? ' indent' : ''));
           label.style.top = track.y + i * track.rowH + 'px';
           label.style.width = (g.narrow ? g.width + g.left : g.left - 8) + 'px';
           if (input) {
@@ -1020,8 +1202,15 @@ const TL = (() => {
             name.setAttribute('aria-pressed', String(this.focus() === row.key));
             label.append(toggle, name);
           } else {
+            // chooses the bar of this row nearest to the time the panel shows
+            label.type = 'button';
+            label.dataset.key = 'row:' + row.spans[0]?.stream_id + ':' + row.key;
             label.textContent = row.label;
-            label.title = row.label;
+            label.title = alarmInfo(row.key)?.name || row.label;
+            label.onclick = () => {
+              const alarm = alarmAt(row.spans, null, null, this.panelNow(), Infinity);
+              if (alarm) selectAlarm(alarm);
+            };
           }
           nodes.push(label);
         });
@@ -1074,7 +1263,10 @@ const TL = (() => {
         if (track.name === 'bitrate') this.drawBitrate(x, g, track, px, win);
         if (track.name === 'network') this.drawNetwork(x, g, track, px, win);
         if (track.name === 'scte') this.drawScte(x, g, track, px);
+        if (track.name === 'link') this.drawLink(x, g, track, px, win);
+        if (track.name === 'cause') this.drawCause(x, g, track, px);
       }
+      this.drawSelection(x, g, px, win);
       drawTimeAxis(x, g.left, g.width, g.axis + 4, win.since, win.until);
       x.fillStyle = css('--chart-axis');
       x.textAlign = 'right';
@@ -1083,6 +1275,7 @@ const TL = (() => {
       this.drawCursor();
       this.renderReadoutShape();
       this.updateReadout();
+      this.scheduleFit();
       if (!this.table.classList.contains('hidden')) this.renderTable();
     }
 
@@ -1107,20 +1300,27 @@ const TL = (() => {
           if (span.end < win.since || span.start > win.until) continue;
           const a = Math.max(g.left, px(span.start)), b = Math.min(g.left + g.width, px(span.end));
           const share = Math.min(1, span.active_s / Math.max(1, span.end - span.start));
-          x.globalAlpha = 0.4 + 0.6 * share;
+          const chosen = sameAlarm(span, S.selected);
+          x.globalAlpha = chosen ? 1 : (0.4 + 0.6 * share) * (S.selected ? 0.35 : 1);
           x.fillStyle = priorityColor(span.priority);
           x.beginPath();
           x.roundRect(a, top, Math.max(3, b - a), height, 3);
           x.fill();
           x.globalAlpha = 1;
-          if (forcedColors()) {x.strokeStyle = css('--ink'); x.stroke();}
+          if (forcedColors() || chosen) {x.strokeStyle = css('--ink'); x.lineWidth = chosen ? 2 : 1; x.stroke();}
         }
       });
     }
 
     visibleSeries(rates) {
-      const hidden = hiddenOf(this.focus());
-      return rates.pids.series.filter((s) => !hidden.has(String(s.pid)));
+      const hidden = hiddenOf(this.focus()), chosen = this.chosenPid();
+      return rates.pids.series.filter((s) => !hidden.has(String(s.pid)) || String(s.pid) === chosen);
+    }
+    // The PID of the selected alarm, when its bitrate is in this chart.
+    chosenPid() {
+      const sel = S.selected;
+      if (!sel || sel.pid == null || sel.stream_id !== this.focus()) return null;
+      return this.data.rates?.pids.series.some((s) => s.pid === sel.pid) ? String(sel.pid) : null;
     }
 
     drawGaps(x, g, track, px, win, column) {
@@ -1213,15 +1413,16 @@ const TL = (() => {
       x.rect(g.left, track.y - 2, g.width, track.h + 2);
       x.clip();
       const slots = slotsOf(this.focus());
+      const highlight = this.highlight ?? this.chosenPid();
       series.forEach((s) => {
-        const dim = this.highlight != null && this.highlight !== String(s.pid);
+        const dim = highlight != null && highlight !== String(s.pid);
         x.globalAlpha = dim ? 0.2 : 1;
         const slot = slots.get(s.pid);
-        drawColumn(x, this.pidColumn(rates, s), px, py, this.highlight === String(s.pid) && slot > 6 ? css('--ink') : seriesColor(slot),
-          this.highlight === String(s.pid) ? 2.5 : 1.5, {dash: forcedColors() ? DASHES[(slot % 7) + 1] : []});
+        drawColumn(x, this.pidColumn(rates, s), px, py, highlight === String(s.pid) && slot > 6 ? css('--ink') : seriesColor(slot),
+          highlight === String(s.pid) ? 2.5 : 1.5, {dash: forcedColors() ? DASHES[(slot % 7) + 1] : []});
       });
       if (ts) {
-        x.globalAlpha = this.highlight != null && this.highlight !== 'ts' ? 0.25 : 1;
+        x.globalAlpha = highlight != null && highlight !== 'ts' ? 0.25 : 1;
         drawColumn(x, rates.ts, px, py, css('--ink'), 2, {band: true});
       }
       x.restore();
@@ -1287,6 +1488,97 @@ const TL = (() => {
         x.closePath();
         x.fill();
       }
+    }
+
+    linkColumn(name) {
+      const d = this.data.link;
+      return d?.columns?.[name] ? {t0: d.t0, step: d.step, avg: d.columns[name]} : null;
+    }
+
+    drawLink(x, g, track, px, win) {
+      track.py = null;
+      if (!track.h) return;
+      if (!this.data.link) {
+        this.message(x, g, track, this.errors.link ? '' : 'Loading link statistics…');
+        return;
+      }
+      const names = {packets: ['dropped', 'lost'], rtt: ['rtt_ms'], buffer: ['buffer_ms', 'latency_ms']}[S.linkMetric];
+      const columns = names.map((n) => this.linkColumn(n));
+      const values = columns.flatMap((c) => (c ? c.avg.filter((v) => v != null) : []));
+      if (!values.length) {
+        this.message(x, g, track, S.linkMetric === 'buffer' ? 'No recorded buffer and latency in this window' : 'No link statistics in this window');
+        return;
+      }
+      const ticks = niceTicks(0, Math.max(1, ...values), 3), high = ticks[ticks.length - 1];
+      const py = (v) => track.y + track.h - 6 - (track.h - 12) * (v / high);
+      this.yGrid(x, g, track, ticks, py, (v) => String(+v.toPrecision(4)));
+      x.save();
+      x.beginPath();
+      x.rect(g.left, track.y - 2, g.width, track.h + 2);
+      x.clip();
+      const [first, second] = columns;
+      if (S.linkMetric === 'packets') {
+        if (second) drawColumn(x, second, px, py, css('--amber'), 1.5);
+        x.fillStyle = css('--red');
+        first?.avg.forEach((v, i) => {
+          if (!v) return;
+          const at = first.t0 + i * first.step, a = px(at), width = Math.max(2, px(at + first.step) - a - 1);
+          x.fillRect(a, py(v), width, py(0) - py(v));
+        });
+      } else {
+        if (first) drawColumn(x, first, px, py, css('--tl-s1'), 1.5);
+        if (second) drawColumn(x, second, px, py, css('--tl-s3'), 1.5, {dash: [6, 4]});
+      }
+      x.restore();
+      track.py = py;
+    }
+
+    // One mark per event: a letter as well as a colour.
+    drawCause(x, g, track, px) {
+      if (!track.h) return;
+      const found = this.data.link?.causes;
+      if (!found) return;
+      if (found.available === false) {
+        this.message(x, g, track, found.reason === 'range' ? siLinkLoss.OVER_RANGE : 'Causes are not available');
+        return;
+      }
+      const colors = {link: '--red', source: '--blue', mixed: '--amber', interrupted: '--muted', network: '--amber', monitor: '--ink', unknown: '--muted'};
+      let free = g.left;
+      x.save();
+      x.textAlign = 'center';
+      x.textBaseline = 'middle';
+      for (const event of found.events) {
+        const a = px(event.start), b = px(event.end);
+        if (b < g.left || a > g.left + g.width) continue;
+        x.fillStyle = css(colors[event.cause] || '--muted');
+        x.fillRect(Math.max(g.left, a), track.y + track.h - 4, Math.max(2, Math.min(g.left + g.width, b) - Math.max(g.left, a)), 3);
+        const left = Math.min(g.left + g.width - 15, Math.max(g.left, (a + b) / 2 - 7));
+        if (left < free) continue; // the bar below still shows it
+        free = left + 16;
+        x.beginPath();
+        x.roundRect(left, track.y + 1, 15, 15, 3);
+        x.fill();
+        x.fillStyle = css('--panel');
+        x.fillText(siLinkLoss.LETTERS[event.cause] || '?', left + 7.5, track.y + 9);
+      }
+      x.restore();
+    }
+
+    causeAt(t, slack = 0) {
+      const events = this.data.link?.causes?.events || [];
+      return events.find((e) => e.start - slack <= t && t <= e.end + slack) || null;
+    }
+
+    // A light band over every track marks the time of the selected alarm.
+    drawSelection(x, g, px, win) {
+      const sel = S.selected;
+      if (!sel || sel.end < win.since || sel.start > win.until) return;
+      const a = Math.max(g.left, px(sel.start)), b = Math.min(g.left + g.width, px(sel.end));
+      x.save();
+      x.fillStyle = css('--brand');
+      x.globalAlpha = 0.14;
+      for (const track of g.tracks) if (track.h) x.fillRect(a, track.y - 2, Math.max(3, b - a), track.h + 4);
+      x.restore();
     }
 
     drawStrip() {
@@ -1365,9 +1657,10 @@ const TL = (() => {
         x.strokeStyle = css('--panel');
         x.stroke();
       };
-      const t = this.cursor ?? S.pin;
+      const t = this.cursor ?? S.pin ?? this.held;
       line(S.pin, true);
       if (this.cursor != null && this.cursor !== S.pin) line(this.cursor, false);
+      if (this.cursor == null && S.pin == null) line(this.held, false);
       if (t == null || t < win.since || t > win.until) return;
       const rates = this.ratesAt(t), bitrate = g.tracks.find((k) => k.name === 'bitrate');
       if (rates && bitrate?.h) {
@@ -1446,13 +1739,20 @@ const TL = (() => {
         if (cell.key !== 'ts') cell.row.classList.toggle('hidden', !!term && !cell.search.includes(term));
     }
 
+    // What the value bar shows: the pointer, else the frozen, held or newest time.
+    barTime() {return this.cursor ?? S.pin ?? this.held ?? this.latestTime();}
+    panelNow() {return panelTime(S.pin, this.cursor, this.held, this.latestTime());}
+
     updateReadout() {
-      const pointing = this.cursor ?? S.pin, t = pointing ?? this.latestTime();
-      const pinned = S.pin != null && t === S.pin;
+      const win = windowNow();
+      if (this.held != null && (this.held < win.since || this.held > win.until)) this.held = null;
+      const t = this.panelNow(), pinned = S.pin != null;
       this.timeText.textContent = `${clockShort(t, true)} ${zoneAbbr(t)}`;
       const behind = now() - t;
-      this.agoText.textContent = `${pointing == null ? 'Latest values · ' : ''}${dayLabel(t)} · ${behind < 2 ? 'now' : ago(behind) + ' ago'}`;
-      this.unpin.classList.toggle('hidden', S.pin == null);
+      const latest = S.pin == null && this.cursor == null && this.held == null;
+      this.agoText.textContent = `${latest ? 'Latest values · ' : ''}${dayLabel(t)} · ${behind < 2 ? 'now' : ago(behind) + ' ago'}`;
+      this.unpin.classList.toggle('hidden', !pinned);
+      this.heldBox.classList.toggle('hidden', !(S.pin == null && this.cursor == null && this.held != null));
       this.readout.classList.toggle('pinned', pinned);
       if (document.activeElement !== this.timeInput) this.timeInput.value = zonedInput(t);
 
@@ -1480,37 +1780,118 @@ const TL = (() => {
       this.netValue.classList.toggle('tl-over', !!sample && !!meta && Math.abs(sample.avg) > limit);
       this.netBox.note.textContent = sample ? (sample.step === 1 ? '1 s' : `${{max: 'highest', sum: 'sum', avg: 'average'}[metricStat(metric)]} of ${ago(sample.step)}`) : '';
 
+      this.updateLink(t);
       this.updateAlarms(t, pinned);
-      this.sticky.textContent = `${clockShort(t, true)} · TS ${total ? fmtRate(total.avg) : 'no data'}`;
+      this.scheduleFit();
+      return this.updateValueBar();
+    }
+
+    updateLink(t) {
+      const input = this.o.input(this.focus()), data = this.data.link;
+      const event = data?.causes?.events && this.causeAt(t, this.g ? (4 * (windowNow().until - windowNow().since)) / this.g.width : 0);
+      const link = !!data && isSrt(input);
+      this.linkBox.box.classList.toggle('hidden', !this.focus() || !(link || event));
+      if (!data) return;
+      this.linkBox.title.textContent = link ? `${linkName(input)} link` : 'Cause';
+      const rows = [];
+      if (link)
+        for (const [name, label, unit] of [['dropped', 'Unrecovered', 'packets'], ['lost', 'Missing at first', 'packets'],
+          ['rtt_ms', 'Round trip', 'ms'], ['buffer_ms', 'Receive buffer', 'ms'], ['latency_ms', 'Latency', 'ms']]) {
+          const column = this.linkColumn(name);
+          if (!column) continue;
+          const sample = sampleAt(column, t), row = el('div', 'tl-row');
+          row.append(el('span', 'tl-name', label),
+            el('span', 'tl-value mono' + (sample ? '' : ' tl-none'), sample ? `${+sample.avg.toFixed(1)} ${unit}` : 'no data'));
+          rows.push(row);
+        }
+      if (event) rows.push(el('p', 'tl-cause', siLinkLoss.text(event, data.protocol)));
+      else if (data.causes?.available === false && data.causes.reason === 'range') rows.push(el('p', 'muted-text', siLinkLoss.OVER_RANGE));
+      if (!rows.length) rows.push(el('p', 'muted-text', 'No link statistics'));
+      this.linkRows.replaceChildren(...rows);
+      this.linkBox.note.textContent = link && data.resolution === 'minute' ? '1 min' : '';
+    }
+
+    updateValueBar() {
+      const t = this.barTime(), rates = this.ratesAt(t), total = rates ? sampleAt(rates.ts, t) : null;
+      const v = this.values, sample = this.focus() ? this.metricAt(t) : null, metric = this.o.metric(), meta = NET_LIMITS[metric];
+      v.time.textContent = clockShort(t, true);
+      v.total.textContent = this.focus() ? `TS ${total ? fmtRate(total.avg) : 'no data'}` : '';
+      v.metric.textContent = !sample ? '' : metric === 'loss_ts_packets' ? `Lost TS ${+sample.avg.toFixed(0)}`
+        : `${meta ? meta[1] : 'PCR interval'} ${+sample.avg.toFixed(2)} ${meta ? meta[2] : 'ms'}`;
+      const input = this.o.input(this.focus()), column = isSrt(input) ? this.linkColumn('dropped') : null;
+      const lost = column && sampleAt(column, t);
+      v.link.textContent = lost ? `${linkName(input)} unrecovered ${lost.avg}` : '';
+      const count = spansAt(this.spans(), t, this.slack()).length;
+      v.alarms.textContent = `${count} alarm${count === 1 ? '' : 's'}`;
+      v.hint.textContent = S.pin != null ? `frozen at ${clockShort(S.pin, true)}` : 'click to freeze';
       return total;
     }
 
+    // At long ranges a pixel is many seconds: allow one bucket of slack so a thin bar can be pointed at.
+    slack() {return this.g ? (2 * (windowNow().until - windowNow().since)) / this.g.width : 0;}
+
+    scheduleFit() {
+      if (this.fitting) return;
+      this.fitting = requestAnimationFrame(() => {this.fitting = 0; this.fit();});
+    }
+    // The panel always ends inside the screen; narrow screens show it below the chart at full height.
+    fit() {
+      if (!this.visible()) return;
+      const nav = document.querySelector('nav');
+      const stuck = nav && getComputedStyle(nav).position === 'sticky' ? nav.offsetHeight : 0;
+      this.o.root.style.setProperty('--tl-stick', stuck + 'px');
+      const narrow = window.matchMedia && window.matchMedia('(max-width: 1099px)').matches;
+      const height = narrow ? '' : panelHeight(window.innerHeight, this.readout.getBoundingClientRect().top) + 'px';
+      if (this.readout.style.maxHeight !== height) this.readout.style.maxHeight = height;
+      this.showMoreBelow();
+    }
+    showMoreBelow() {
+      const box = this.scroll;
+      this.moreBelow.classList.toggle('hidden', box.scrollHeight - box.scrollTop - box.clientHeight <= 4);
+    }
+
     updateAlarms(t, pinned) {
-      // At long ranges a pixel is many seconds: allow one bucket of slack so a thin bar can be pointed at.
-      const slack = this.g ? (2 * (windowNow().until - windowNow().since)) / this.g.width : 0;
+      const slack = this.slack();
       const active = spansAt(this.spans(), t, slack).sort((a, b) => a.priority - b.priority || a.start - b.start);
       const detail = pinned && this.data.detail?.t === t ? this.data.detail : null;
       const many = this.o.page === 'alarms' && this.o.selected().length !== 1;
-      const near = (this.data.scte || []).filter((e) => Math.abs(e.ts - t) <= Math.max(30, slack)).slice(0, 5);
-      const key = JSON.stringify([t && active.map((a) => [a.stream_id, a.code, a.pid, a.start, a.end]), detail?.alarms?.length, near.map((e) => e.id)]);
-      this.alarmBox.title.textContent = `Alarms at this time (${active.length})`;
+      const near = (this.data.scte || []).filter((e) => Math.abs(e.ts - t) <= Math.max(30, slack)).slice(0, 20);
+      const sel = S.selected, messages = this.data.messages;
+      const cause = sel && this.causeOf(sel);
+      const key = JSON.stringify([active.map((a) => [a.stream_id, a.code, a.pid, a.start, a.end]), sel, cause,
+        sel && messages?.of, sel && messages?.rows?.length, detail?.alarms?.length, near.map((e) => e.id)]);
+      this.alarmBox.title.textContent = sel ? 'Selected alarm' : `Alarms at this time (${active.length})`;
       this.scteBox.box.classList.toggle('hidden', !near.length);
       if (key === this.alarmKey) return;
       this.alarmKey = key;
-      const items = active.slice(0, 8).map((a) => {
-        const item = el('div', 'tl-alarm');
-        item.append(el('span', `priority p${a.priority}`, 'P' + a.priority), el('b', '', `${a.code}${a.pid != null ? ` · PID ${a.pid}` : ''}`));
-        item.append(el('span', 'muted-text', `${many ? this.nameOf(a.stream_id) + ' · ' : ''}${clockShort(a.start, true)} to ${clockShort(a.end, true)}${a.count > 1 ? ` · ${a.count} reports` : ''}`));
-        return item;
-      });
-      if (active.length > 8) items.push(el('div', 'muted-text', `and ${active.length - 8} more`));
-      if (!active.length) items.push(el('div', 'muted-text', 'None reported around this time'));
-      for (const m of (detail?.alarms || []).slice(0, 6)) {
-        const item = el('div', 'tl-message');
-        item.append(el('span', 'mono', clockShort(m.ts, true)), el('span', '', m.message));
-        items.push(item);
+      // keyboard users stay where they were when the list and the single alarm replace each other
+      const held = this.alarmList.contains(document.activeElement) ? document.activeElement.dataset : null;
+      const focus = held ? {key: held.key, act: held.act} : null;
+      this.listed = active;
+      if (sel) {
+        const info = alarmInfo(sel.code);
+        const mine = messages?.of === `${sel.stream_id}|${sel.code}|${sel.pid}` ? messages.rows : null;
+        this.alarmList.innerHTML = detailHtml({
+          alarm: sel, known: !!info, name: info?.name || sel.code, channel: this.nameOf(sel.stream_id),
+          from: clockShort(sel.start, true), to: clockShort(sel.end, true), duration: ago(sel.end - sel.start), total: active.length,
+          viewers: info?.viewers, firstStep: info?.first_step, tell: info && siStatus.role(info.tell), cause,
+          messages: mine && mine.map((m) => ({time: clockShort(m.ts, true), message: m.message})),
+        });
+      } else {
+        this.alarmList.innerHTML = alarmListHtml(active, {name: (code) => alarmInfo(code)?.name || code,
+          channel: many ? (id) => this.nameOf(id) : null, time: (at) => clockShort(at, true)});
+        for (const m of detail?.alarms || []) {
+          const item = el('div', 'tl-message');
+          item.append(el('span', 'mono', clockShort(m.ts, true)), el('span', '', m.message));
+          this.alarmList.append(item);
+        }
       }
-      this.alarmList.replaceChildren(...items);
+      if (focus) {
+        const nodes = [...this.alarmList.querySelectorAll('button')];
+        const next = sel ? nodes.find((n) => n.dataset.act === focus.act) || nodes[0]
+          : nodes.find((n) => n.dataset.key === this.lastKey) || nodes[0];
+        (next || this.scroll).focus({preventScroll: true});
+      }
       this.scteList.replaceChildren(...near.map((e) => {
         const item = el('div', 'tl-message');
         item.append(el('span', 'mono', clockShort(e.ts, true)),
@@ -1519,8 +1900,35 @@ const TL = (() => {
       }));
     }
 
+    causeOf(sel) {
+      if (!causes() || !siLinkLoss.CAUSE_CODES.has(sel.code) || !this.data.link) return '';
+      const found = this.data.link.causes, protocol = this.data.link.protocol;
+      if (found?.available === false) return found.reason === 'range' ? siLinkLoss.OVER_RANGE : '';
+      return siLinkLoss.forAlarm(found?.events, sel, protocol)?.text || '';
+    }
+
+    alarmClick(event) {
+      const node = event.target.closest('button');
+      if (!node) return;
+      const act = node.dataset.act;
+      if (node.dataset.i != null) {
+        const alarm = this.listed?.[+node.dataset.i];
+        if (!alarm) return;
+        this.lastKey = node.dataset.key;
+        this.scroll.scrollTop = 0;
+        selectAlarm(alarm, {at: this.panelNow()});
+      } else if (act === 'all') selectAlarm(null);
+      else if (act === 'zoom') selectAlarm(S.selected, {zoom: true});
+      else if (act === 'prev' || act === 'next') {
+        const list = orderAlarms(this.spans()), at = list.findIndex((a) => sameAlarm(a, S.selected));
+        const alarm = at >= 0 ? list[at + (act === 'next' ? 1 : -1)] : null;
+        if (alarm) selectAlarm(alarm, {at: alarm.start});
+        else window.toast(`No ${act === 'next' ? 'later' : 'earlier'} alarm in this window`);
+      }
+    }
+
     announce(total) {
-      const t = this.cursor ?? S.pin;
+      const t = this.cursor ?? S.pin ?? this.held;
       if (t == null || Date.now() - (this.announced || 0) < 500) return;
       this.announced = Date.now();
       const count = spansAt(this.spans(), t).length;
@@ -1577,6 +1985,7 @@ const TL = (() => {
       return win.since + share * (win.until - win.since);
     }
     hover(t) {
+      if (t == null && this.cursor != null) this.held = this.cursor; // the panel keeps the last time pointed at
       this.cursor = t;
       if (this.frame) return;
       this.frame = requestAnimationFrame(() => {
@@ -1603,7 +2012,11 @@ const TL = (() => {
         if (!this.g) return;
         const p = this.point(e);
         if (!this.pointers.has(e.pointerId)) {
-          if (e.pointerType !== 'touch') this.hover(p.x >= this.g.left ? this.timeAt(p.x) : null);
+          if (e.pointerType !== 'touch') {
+            this.hover(p.x >= this.g.left ? this.timeAt(p.x) : null);
+            const mark = this.markAt(p);
+            over.title = mark ? siLinkLoss.text(mark, this.data.link.protocol) : '';
+          }
           return;
         }
         this.pointers.set(e.pointerId, p);
@@ -1636,11 +2049,13 @@ const TL = (() => {
           this.cursor = null;
           setWindow(a, b);
         } else if (!d.moved && d.mode !== 'pinch' && p.x >= this.g.left) {
-          if (Date.now() - (this.lastClick || 0) > 500) this.pinBefore = S.pin; // a double-click restores it
+          if (Date.now() - (this.lastClick || 0) > 500) {this.pinBefore = S.pin; this.selectedBefore = S.selected;} // a double-click restores them
           this.lastClick = Date.now();
           const at = this.timeAt(p.x); // read before pinning stops the live window
-          this.cursor = null; // the readout shows the pinned time until the pointer moves again
-          setPin(at);
+          const alarm = this.barAt(p), mark = this.markAt(p);
+          this.cursor = null; // the readout shows the frozen time until the pointer moves again
+          if (alarm) selectAlarm(alarm, {at});
+          else setPin(mark ? (mark.start + mark.end) / 2 : at);
         } else if (d.mode === 'scrub') this.hover(this.timeAt(p.x));
         else this.drawCursor();
       };
@@ -1649,7 +2064,13 @@ const TL = (() => {
       over.addEventListener('pointerleave', (e) => {
         if (e.pointerType !== 'touch' && !this.pointers.size) this.hover(null);
       });
-      over.addEventListener('dblclick', () => goBack(this.pinBefore ?? null));
+      over.addEventListener('dblclick', () => {
+        S.selected = this.selectedBefore ?? null;
+        goBack(this.pinBefore ?? null);
+      });
+      // the panel is measured again whenever the page moves under it
+      window.addEventListener('scroll', () => this.scheduleFit(), {passive: true});
+      window.addEventListener('resize', () => this.scheduleFit());
       this.stage.addEventListener('wheel', (e) => {
         if (!this.g) return;
         const horizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY);
@@ -1696,6 +2117,21 @@ const TL = (() => {
       }).observe(this.stage);
     }
 
+    // The alarm bar and the cause mark under a point of the chart.
+    barAt(p) {
+      const track = this.g.tracks.find((k) => k.name === 'alarms');
+      if (!track?.h || p.y < track.y || p.y >= track.y + track.h) return null;
+      const row = track.rows[Math.floor((p.y - track.y) / track.rowH)];
+      const win = windowNow();
+      return row ? alarmAt(row.spans, null, null, this.timeAt(p.x), (4 * (win.until - win.since)) / this.g.width) : null;
+    }
+    markAt(p) {
+      const track = this.g.tracks.find((k) => k.name === 'cause');
+      if (!track?.h || p.x < this.g.left || p.y < track.y || p.y >= track.y + track.h) return null;
+      const win = windowNow();
+      return this.causeAt(this.timeAt(p.x), (8 * (win.until - win.since)) / this.g.width);
+    }
+
     apply(next, drag) {
       setWindow(next.since, next.until, {remember: !drag.remembered});
       drag.remembered = true;
@@ -1710,13 +2146,15 @@ const TL = (() => {
     key(e) {
       if (e.target.closest('input, select, textarea, summary') && e.key !== 'Escape') return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      // inside the panel the scrolling keys scroll the panel
+      if (e.target.closest('.tl-readout') && /^(Arrow|Page|Home$|End$| $)/.test(e.key)) return;
       const win = windowNow(), span = win.until - win.since;
       const step = this.data.rates?.ts.step || Math.max(1, Math.round(span / 900));
       const move = (t) => {
         const at = Math.min(win.until, Math.max(win.since, t));
         this.hover(at);
       };
-      const from = this.cursor ?? S.pin ?? this.latestTime();
+      const from = this.barTime();
       const actions = {
         ArrowLeft: () => move(from - step * (e.shiftKey ? 10 : 1)),
         ArrowRight: () => move(from + step * (e.shiftKey ? 10 : 1)),
@@ -1725,7 +2163,11 @@ const TL = (() => {
         '+': () => this.zoom(0.5), '=': () => this.zoom(0.5), '-': () => this.zoom(2),
         n: () => this.alarmStep(1), p: () => this.alarmStep(-1), l: () => setLive(!S.live),
         Backspace: () => goBack(),
-        Escape: () => {this.cursor = null; if (S.pin != null) setPin(null); else this.hover(null);},
+        Escape: () => {
+          if (S.selected) selectAlarm(null);
+          else if (S.pin != null) {this.cursor = null; setPin(null);}
+          else {this.cursor = this.held = null; this.hover(null);}
+        },
         Enter: () => {if (this.cursor != null) setPin(this.cursor);},
       };
       if (e.key === 'Enter' && e.target !== this.o.root) return; // buttons keep their own Enter
@@ -1816,7 +2258,7 @@ const TL = (() => {
     };
   }
 
-  return {...pure, state: S, views, View, linePlot, setWindow, setPreset, setPin, setInput, windowNow, setServerTime, now,
+  return {...pure, state: S, views, View, linePlot, setWindow, setPreset, setPin, setInput, selectAlarm, windowNow, setServerTime, now,
     redraw: () => views.forEach((v) => {v.layerKey = v.shape = v.tableKey = v.alarmKey = ''; v.draw(); v.renderChrome();}),
     seriesColor};
 })();
