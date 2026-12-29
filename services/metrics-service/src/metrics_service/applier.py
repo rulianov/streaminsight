@@ -13,12 +13,15 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import psycopg
+from streamscope import link_loss
 
 from . import schema as S
 from .config import ORIGIN_LEGACY, ORIGIN_PROBE
 from .log import log
 
-RAW_COLS = ("source_key", "ts", "origin") + S.ROW_COLUMNS + ("ses_flags",)       # ses_flags: report input only, not a legacy column
+# ses_flags: report input only; link_loss.COLUMNS: where errors came from (2.8.0). Neither is a legacy column.
+RAW_COLS = ("source_key", "ts", "origin") + S.ROW_COLUMNS + ("ses_flags",) + link_loss.COLUMNS
+NO_LINK = (None,) * len(link_loss.COLUMNS)
 REPORT_LAG_S = 90.0             # the report rollup's lag: older quarter hours may already be rolled up (`report_dirty`)
 QUARTER_S = 900
 SRT_VALUE_COLS = S.SRT_COLUMNS                                   # samples .. packets_belated
@@ -304,7 +307,8 @@ class Applier:
         if not self._has_partition(S.RAW_TABLE, ts):
             res.reject("out_of_range")
             return
-        stage.samples.append((key, ts, origin) + values + (ses_flags(op["row"]),))
+        link = link_loss.columns(op.get("srt")) if origin == ORIGIN_PROBE else NO_LINK
+        stage.samples.append((key, ts, origin) + values + (ses_flags(op["row"]),) + link)
         res.applied_ts.append(ts)
         if cur["ts"] is None or ts >= cur["ts"]:
             cur["origin"], cur["ts"] = origin, ts
@@ -389,7 +393,7 @@ class Applier:
                 continue
             if table == "metrics":
                 try:
-                    stage.samples.append((key, ts, ORIGIN_LEGACY) + sample_values(dict(zip(S.ROW_COLUMNS, r[1:]))) + (None,))
+                    stage.samples.append((key, ts, ORIGIN_LEGACY) + sample_values(dict(zip(S.ROW_COLUMNS, r[1:]))) + (None,) + NO_LINK)
                 except BadRow as exc:
                     res.reject(exc.reason)
             elif table == "pid_metrics":

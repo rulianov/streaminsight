@@ -141,7 +141,7 @@ class Ses(unittest.TestCase):
             self.assertEqual(roll.ses_backfill(c, time.monotonic(), 60), 0)
 
     def test_migrate_twice_and_prune(self):
-        self.assertEqual((self.store.migrate(), self.store.migrate()), (3, 3))
+        self.assertEqual((self.store.migrate(), self.store.migrate()), (4, 4))
         first = self.now - 3600
         load(self.store, self.ops(first, 1800, no_sound=range(100, 200)), clock=lambda: self.now)
         roll = self.rollup()
@@ -175,7 +175,7 @@ class Rollback(unittest.TestCase):
         with store._conn() as c:
             self.assertEqual(c.execute("SELECT count(*) FROM report_15m WHERE err_only_s IS NULL AND bucket >= %s",
                                        (int(now) - 1800,)).fetchone()[0], 0)
-        self.assertEqual(store.migrate(), 3)
+        self.assertEqual(store.migrate(), 4)
 
 
 if __name__ == "__main__":

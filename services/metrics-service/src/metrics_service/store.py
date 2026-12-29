@@ -19,7 +19,7 @@ from typing import Any, Iterator
 
 import psycopg
 from psycopg.rows import dict_row
-from streamscope import history, profiles
+from streamscope import history, link_loss, profiles
 
 from . import channels
 from . import schema as S
@@ -453,6 +453,44 @@ class PgStore:
         upper = (straddle_end if parts else max(since, floor_)) if until >= (straddle_end if parts else floor_) else None
         return parts, upper
 
+    # ------------------------------------------------------------------ link loss (2.8.0, streamscope/link_loss.py)
+    def link_errors(self, stream_id: str, since: float, until: float) -> list[float]:
+        key = self.source_key(stream_id)
+        if key is None:
+            return []
+        sql = ("SELECT ts FROM samples_1s WHERE source_key = %(k)s AND ts >= %(since)s AND ts <= %(until)s "
+               "AND (loss_ts_packets > 0 OR ses_flags & %(flags)s <> 0) ORDER BY ts")
+        params = {"k": key, "since": since, "until": until, "flags": link_loss.ERROR_FLAGS}
+        return self.read(lambda cur: [r["ts"] for r in cur.execute(sql, params).fetchall()])
+
+    def link_samples(self, stream_id: str, ranges: list[tuple[float, float]]) -> list[tuple]:
+        """The samples (link_loss.ROW) of each range, in time order, each after the one sample before the range."""
+        key = self.source_key(stream_id)
+        if key is None:
+            return []
+        columns = ", ".join(link_loss.ROW)
+
+        def run(cur: Any) -> list[tuple]:
+            out: list[tuple] = []
+            for lo, hi in ranges:
+                for sql, args in ((f"SELECT {columns} FROM samples_1s WHERE source_key = %s AND ts < %s ORDER BY ts DESC LIMIT 1",
+                                   (key, lo)),
+                                  (f"SELECT {columns} FROM samples_1s WHERE source_key = %s AND ts >= %s AND ts <= %s ORDER BY ts",
+                                   (key, lo, hi))):
+                    out += [tuple(r[c] for c in link_loss.ROW) for r in cur.execute(sql, args).fetchall()]
+            return out
+        return self.read(run)
+
+    def link_buckets(self, stream_id: str, since: float, until: float, step: int) -> list[tuple]:
+        key = self.source_key(stream_id)
+        if key is None:
+            return []
+        sql = ("SELECT floor(ts / %(b)s::float8)::bigint * %(b)s::bigint AS t, sum(link_lost)::bigint AS lost, "
+               "sum(link_dropped)::bigint AS dropped, max(link_rtt_ms)::float8 AS rtt FROM samples_1s WHERE source_key = %(k)s "
+               "AND ts >= %(since)s AND ts <= %(until)s AND link_dropped IS NOT NULL GROUP BY 1 ORDER BY 1")
+        params = {"b": step, "k": key, "since": since, "until": until}
+        return self.read(lambda cur: [(r["t"], r["lost"], r["dropped"], r["rtt"]) for r in cur.execute(sql, params).fetchall()])
+
     def bitrate_series(self, stream_id: str, since: float, until: float, bucket: int) -> list[dict[str, Any]]:
         key = self.source_key(stream_id)
         if key is None:
@@ -699,8 +737,8 @@ class PgStore:
 
 
 def reports_schema() -> str:
-    from .reports import SCHEMA_SQL, SCHEMA_SQL_3
-    return SCHEMA_SQL + SCHEMA_SQL_3
+    from .reports import SCHEMA_SQL, SCHEMA_SQL_3, SCHEMA_SQL_4
+    return SCHEMA_SQL + SCHEMA_SQL_3 + SCHEMA_SQL_4
 
 
 def finite(value: Any) -> bool:

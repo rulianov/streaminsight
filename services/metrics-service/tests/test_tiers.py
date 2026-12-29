@@ -68,7 +68,7 @@ class PartitionLifecycle(unittest.TestCase):
         self.assertEqual(avail, {S.align(S.RAW_TABLE, self.now - 3600)})
 
     def test_migrate_twice(self):
-        self.assertEqual((self.store.migrate(), self.store.migrate()), (3, 3))          # step 2 report tables, step 3 method 2
+        self.assertEqual((self.store.migrate(), self.store.migrate()), (4, 4))          # steps: report tables, method 2, link counters
 
 
 @unittest.skipUnless(PG_URL, "MS_TEST_DB_URL is not set")

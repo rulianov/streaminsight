@@ -86,6 +86,16 @@ INSERT INTO schema_version VALUES (3) ON CONFLICT DO NOTHING;
 """
 
 
+# Schema step 4 (2.8.0, expand only): the SRT/RIST link counters of each second (streamscope.link_loss); 2.7.1 names its
+# columns and ignores these.
+SCHEMA_SQL_4 = f"""
+{_add_column('samples_1s', 'link_lost', 'int')}
+{_add_column('samples_1s', 'link_dropped', 'int')}
+{_add_column('samples_1s', 'link_rtt_ms', 'real')}
+INSERT INTO schema_version VALUES (4) ON CONFLICT DO NOTHING;
+"""
+
+
 # ------------------------------------------------------------------------------------------------ window computation
 def ses_window(cur: Any, key: int, start: float, end: float) -> tuple[list[list[Any]], dict[int, float]]:
     """`rollup.ses_window` of the monolith on PostgreSQL."""
