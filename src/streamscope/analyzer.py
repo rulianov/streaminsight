@@ -503,6 +503,7 @@ class TsAnalyzer:
     def reconnected(self) -> None:
         """The input was re-established: nothing measured across the gap is a stream error, and the clock is learnt anew."""
         self.last_cc.clear()
+        self.last_rtp_seq = None        # RTP inside SRT/RIST: the outage is not RTP loss either
         self.last_pcr.clear()
         self.pcr_per_packet = 0.0
         self.last_main_pcr = None

@@ -44,13 +44,19 @@ class Registry:
             log("registry.unavailable", level="warning", error=str(exc)[:200])
             return 0, None
 
-    def known(self, source_id: str) -> bool | None:
+    def lookup(self, source_id: str) -> tuple[bool | None, str | None]:
+        """``(configured, address)``; ``(None, None)`` when it cannot be told."""
         if self.client is None:
-            return None
+            return None, None
         status, doc = self._get(f"/v1/sources/{quote(source_id, safe='')}")
         if status == 200:
-            return True
-        return False if status == 404 and isinstance(doc, dict) and doc.get("error") == "unknown input" else None
+            url = doc.get("url") if isinstance(doc, dict) else None
+            return True, url if isinstance(url, str) else None
+        unknown = status == 404 and isinstance(doc, dict) and doc.get("error") == "unknown input"
+        return False if unknown else None, None
+
+    def known(self, source_id: str) -> bool | None:
+        return self.lookup(source_id)[0]
 
     def ids(self) -> set[str] | None:
         if self.client is None:

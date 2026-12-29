@@ -23,7 +23,7 @@ import psycopg_pool
 from streamscope import profiles
 from streamscope.app import ApiHandler, history_window
 from streamscope.reporting import channel_history
-from streamscope import channel_settings
+from streamscope import channel_settings, link_loss
 
 from . import channels, reports
 from . import schema as S
@@ -273,6 +273,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
             elif path == channel_history.PATH:             # 2.5.0: the single application's route module, on PostgreSQL
                 hours, ids = channel_history.parse(query)
                 self._json(reports.channel_history_data(ctx.store, hours, ids, configured=ctx.registry.ids()))
+            elif path == link_loss.PATH:                   # 2.8.0: the single application's route module, on PostgreSQL
+                self._link_loss(query)
             elif path == "/v1/admin/removed":                  # cluster-internal: not in the HTTPRoute
                 with ctx.store._conn() as conn:
                     self._json({"removed": channels.removed(conn)})
@@ -291,6 +293,18 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._json({"error": "not found"}, 404)
             else:
                 self._static(path)              # the baseline's fall-through: send_error(404) for every unknown path
+
+        def _link_loss(self, query: dict[str, str]) -> None:
+            now = time.time()
+            channel, since, until, step = link_loss.parse(query, now)
+            configured, url = ctx.registry.lookup(channel)
+            if configured is False:
+                self._json({"error": "unknown input"}, 404)
+                return
+            with ctx.store._conn() as conn:
+                gone = channels.removed(conn).get(channel, 0.0)
+            protocol = None if url is None else link_loss.protocol_of(url)
+            self._json(link_loss.report(ctx.store, channel, protocol, since, until, step, now, gone))
 
         def _learn_samples(self, channel: str, since: float, until: float) -> list[tuple]:
             if ctx.registry.known(channel) is False:

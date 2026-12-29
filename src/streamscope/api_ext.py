@@ -15,13 +15,14 @@ import time
 from typing import Any
 
 from . import (channel_metrics, channel_settings, evidence, expected_content, history, incident_api, incident_messages, input_test,
-               mutes, profiles, scte35_watch, share, webhooks)
+               link_loss, mutes, profiles, scte35_watch, share, webhooks)
 from .reporting import channel_history
 
 LOG = logging.getLogger(__name__)
 EPISODE_PATHS = ("/api/alarms/episodes", "/v1/alarms/episodes")
 MODULES = (expected_content, channel_settings, input_test, mutes, evidence, channel_history, share, webhooks, channel_metrics, profiles,
-           incident_api, scte35_watch, incident_messages)
+           incident_api, scte35_watch, incident_messages,
+           link_loss)
 
 
 def alarm_filters(query: dict[str, str], now: float) -> dict[str, Any]:

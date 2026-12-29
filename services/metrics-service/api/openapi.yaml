@@ -55,6 +55,19 @@ paths:
         "200": {description: '{v, hours, since, until, channels: {id: [[start, end, ok|degraded|down|unknown, cause]]}, coarsened: [id]}; a channel without measurements is not listed'}
         "400": {description: bad parameter}
         "503": {description: database unavailable}
+  /api/link-loss:
+    get:
+      summary: Where continuity errors came from, SRT/RIST link or the stream (2.8.0), same answer as the single application. Through the gateway (route.enabled).
+      parameters:
+        - {name: channel, in: query, required: true, schema: {type: string}}
+        - {name: since, in: query, schema: {type: number}, description: 'default until - 900'}
+        - {name: until, in: query, schema: {type: number}, description: 'default now; the window is at most 30 days'}
+        - {name: step, in: query, schema: {type: integer, minimum: 1}, description: 'default max(1, window/900); raised so that there are at most 10,000 steps'}
+      responses:
+        "200": {description: '{v, channel, protocol, since, until, t0, step, resolution: second|minute|none, columns: {lost, dropped, rtt_ms, buffer_ms, latency_ms}, causes: {available, reason, truncated, totals, events}}; causes only for windows of at most 7 days'}
+        "400": {description: bad parameter}
+        "404": {description: unknown input}
+        "503": {description: database unavailable}
   /api/learn-normal/{id}:
     get:
       summary: Limits proposed from stored 1 s samples; Down, faulty and unmeasured seconds are left out; saves nothing (2.6.0). Through the gateway (route.enabled).

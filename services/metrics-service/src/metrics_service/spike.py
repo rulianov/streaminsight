@@ -69,7 +69,9 @@ def copy_rows(src_path: str, dst_path: Path, stream_id: str, since: float, until
     db.execute("ATTACH DATABASE ? AS src", (f"file:{src_path}?mode=ro",))
     counts = {}
     for table in ("metrics", "pid_metrics", "srt_metrics"):
-        cur = db.execute(f"INSERT INTO main.{table} SELECT * FROM src.{table} WHERE stream_id = ? AND ts >= ? AND ts <= ?", (stream_id, since, until))
+        columns = ", ".join(r[1] for r in db.execute(f"PRAGMA src.table_info({table})"))     # an older source has fewer columns
+        cur = db.execute(f"INSERT INTO main.{table} ({columns}) SELECT {columns} FROM src.{table} "
+                         "WHERE stream_id = ? AND ts >= ? AND ts <= ?", (stream_id, since, until))
         counts[table] = cur.rowcount
     db.commit()
     db.close()

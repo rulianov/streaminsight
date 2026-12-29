@@ -110,7 +110,8 @@ class RouteTest(unittest.TestCase):
         self.assertEqual([m.__name__.rsplit(".", 1)[-1] for m in api_ext.MODULES],
                          ["expected_content", "channel_settings", "input_test", "mutes", "evidence",
                           "channel_history", "share", "webhooks", "channel_metrics", "profiles",
-                          "incident_api", "scte35_watch", "incident_messages"])
+                          "incident_api", "scte35_watch", "incident_messages",
+                          "link_loss"])
         for module in api_ext.MODULES[1:]:
             self.assertFalse(module.handle(None, "GET", "/api/status", {}))
 

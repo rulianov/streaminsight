@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import history
+from . import history, link_loss
 from .psi import scte35_brief, scte35_direction
 from .reporting import store as report_tables
 
@@ -220,6 +220,9 @@ class Store:
                 self.db.execute(f"ALTER TABLE metrics ADD COLUMN {column} REAL")
         if "ses_flags" not in existing:  # 2.2.0: null = not measured; 2.1.0 names its columns, so it keeps working
             self.db.execute("ALTER TABLE metrics ADD COLUMN ses_flags INTEGER")
+        for column, kind in zip(link_loss.COLUMNS, ("INTEGER", "INTEGER", "REAL")):  # 2.8.0, same rule as ses_flags
+            if column not in existing:
+                self.db.execute(f"ALTER TABLE metrics ADD COLUMN {column} {kind}")
         meta_columns = {row[1] for row in self.db.execute("PRAGMA table_info(capture_meta)")}
         for column, spec in self.MEDIA_META_COLUMNS.items():
             if column not in meta_columns:
@@ -315,11 +318,12 @@ class Store:
     def metric(self, stream_id: str, sample: dict[str, Any]) -> None:
         net = sample.get("network") or {}
         extra = [sample.get(c, net.get(c)) for c in self.NETWORK_COLUMNS]
+        extra += link_loss.columns(sample.get("srt"))
         self.last_metric[stream_id] = float(sample.get("sampled_at") or time.time())
         with self.lock:
             self.db.execute(
                 "INSERT INTO metrics(ts,stream_id,bitrate_bps,packets,cc_errors,tei_errors,sync_errors,rtp_loss,"
-                f"pcr_interval_max_ms,ses_flags,{','.join(self.NETWORK_COLUMNS)}) VALUES({','.join('?' * (10 + len(extra)))})",
+                f"pcr_interval_max_ms,ses_flags,{','.join(self.NETWORK_COLUMNS + link_loss.COLUMNS)}) VALUES({','.join('?' * (10 + len(extra)))})",
                 (
                     sample.get("sampled_at", time.time()),
                     stream_id,
@@ -461,6 +465,32 @@ class Store:
                 (bucket, bucket, stream_id, int(since // 60) * 60, until, bucket),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    # ------------------------------------------------------------ link loss (2.8.0, link_loss.py)
+    def link_errors(self, stream_id: str, since: float, until: float) -> list[float]:
+        with self._reading() as db:
+            return [row[0] for row in db.execute(
+                "SELECT ts FROM metrics WHERE stream_id=? AND ts>=? AND ts<=? AND (loss_ts_packets>0 OR ses_flags & ?) ORDER BY ts",
+                (stream_id, since, until, link_loss.ERROR_FLAGS))]
+
+    def link_samples(self, stream_id: str, ranges: list[tuple[float, float]]) -> list[tuple]:
+        """The samples (link_loss.ROW) of each range, in time order, each after the one sample before the range."""
+        columns = ",".join(link_loss.ROW)
+        out: list[tuple] = []
+        with self._reading() as db:
+            for lo, hi in ranges:
+                out += map(tuple, db.execute(f"SELECT {columns} FROM metrics WHERE stream_id=? AND ts<? ORDER BY ts DESC LIMIT 1",
+                                             (stream_id, lo)).fetchall())
+                out += map(tuple, db.execute(f"SELECT {columns} FROM metrics WHERE stream_id=? AND ts>=? AND ts<=? ORDER BY ts",
+                                             (stream_id, lo, hi)).fetchall())
+        return out
+
+    def link_buckets(self, stream_id: str, since: float, until: float, step: int) -> list[tuple]:
+        with self._reading() as db:
+            return [tuple(row) for row in db.execute(
+                "SELECT CAST(ts/? AS INTEGER)*?, SUM(link_lost), SUM(link_dropped), MAX(link_rtt_ms) FROM metrics "
+                "WHERE stream_id=? AND ts>=? AND ts<=? AND link_dropped IS NOT NULL GROUP BY CAST(ts/? AS INTEGER) ORDER BY 1",
+                (step, step, stream_id, since, until, step))]
 
     def bitrate_series(self, stream_id: str, since: float, until: float, bucket: int) -> list[dict[str, Any]]:
         with self._reading() as db:
@@ -750,9 +780,10 @@ class Store:
                 (*values, limit),
             ).fetchall()
         result = [dict(row) for row in rows]
-        if table == "metrics":  # ses_flags is input for reports only; this response keeps the 2.1.0 columns
+        if table == "metrics":  # ses_flags and the link counters are not part of this response: it keeps the 2.1.0 columns
             for item in result:
-                item.pop("ses_flags", None)
+                for column in ("ses_flags", *link_loss.COLUMNS):
+                    item.pop(column, None)
         if table == "scte35":
             for item in result:
                 item["data"] = json.loads(item["data"])
