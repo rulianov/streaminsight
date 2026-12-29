@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.8.0
+
+- Overview shows the input type (SRT, RIST, RTP, UDP) and has Active / Attention / Inactive views.
+- Alarm timeline: a click freezes the panel, the panel stays on screen and scrolls, one alarm can be chosen, SRT/RIST link track and cause of CC errors.
+- Reports: the channel choice is always visible, a Report button on each channel; no report when no channel is chosen.
+
 ## 2.7.1
 
 - Incident messages: a channel reported late as down now waits for its incident instead of being reported on its own, and a "down" that was sent is always followed by its "restored".

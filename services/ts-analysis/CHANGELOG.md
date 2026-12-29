@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.0
+
+- Product release 2.8.0; no change in this service.
+
 ## 2.7.1
 
 - Incident messages: a channel reported late as down now waits for its incident instead of being reported on its own, and a "down" that was sent is always followed by its "restored".

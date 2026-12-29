@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.0
+
+- Stores SRT/RIST link counters per second and answers GET /api/link-loss: were CC errors lost on the link or already in the stream.
+
 ## 2.7.1
 
 - Incident messages: a channel reported late as down now waits for its incident instead of being reported on its own, and a "down" that was sent is always followed by its "restored".

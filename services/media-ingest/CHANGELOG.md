@@ -1,5 +1,9 @@
 # media-ingest changelog
 
+## 2.8.0
+
+- The FTP server can read the upload accounts (it crashed as soon as one account existed).
+
 ## 2.7.1
 
 - Incident messages: a channel reported late as down now waits for its incident instead of being reported on its own, and a "down" that was sent is always followed by its "restored".
