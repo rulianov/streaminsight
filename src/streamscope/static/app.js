@@ -11666,16 +11666,18 @@ function renderUploadServers(data, poll) {
   cards.innerHTML = Object.entries(data.servers).map(([proto, s]) => {
     const blocked = s.state === 'not permitted';
     const o = s.options || {};
+    // Kubernetes: ports and the public address come from the Helm chart and cannot be edited here
+    const fixed = (key) => (s.fixed_options || []).includes(key) ? ' readonly title="Set by the Helm chart"' : '';
     const ep = s.endpoint || {};
     let options = '';
     if (proto === 'sftp')
       options = `<label class="check"><input type="checkbox" data-k="password_auth" ${o.password_auth !== false ? 'checked' : ''}> Allow passwords (keys always work)</label>`;
     if (proto === 'ftp')
       options = `<label class="check"><input type="checkbox" data-k="plain_allowed" ${o.plain_allowed ? 'checked' : ''}> Also allow plain FTP (clear text)</label>
-        <div class="field-row"><label>Control port<input data-k="port" type="number" min="1" max="65535" value="${esc(o.port || 21)}"></label>
-        <label>Passive ports<input data-k="passive" value="${esc((o.passive_ports || []).join('-'))}" placeholder="50000-50049"></label></div>
+        <div class="field-row"><label>Control port<input data-k="port"${fixed('port')} type="number" min="1" max="65535" value="${esc(o.port || 21)}"></label>
+        <label>Passive ports<input data-k="passive"${fixed('passive_ports')} value="${esc((o.passive_ports || []).join('-'))}" placeholder="50000-50049"></label></div>
         <div class="field-row">
-        <label>Public address (NAT)<input data-k="masquerade" value="${esc(o.masquerade_address || '')}" placeholder="optional IPv4"></label></div>`;
+        <label>Public address (NAT)<input data-k="masquerade"${fixed('masquerade_address')} value="${esc(o.masquerade_address || '')}" placeholder="optional IPv4"></label></div>`;
     if (proto === 'smb')
       options = `<label>Encryption<select data-k="encrypt"><option value="desired" ${o.encrypt !== 'required' ? 'selected' : ''}>When the client supports it</option><option value="required" ${o.encrypt === 'required' ? 'selected' : ''}>Required (SMB 3 clients only)</option></select></label>`;
     const prints = [

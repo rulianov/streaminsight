@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.1
+
+- GET /api/link-loss is much faster over long windows (a new index, built without blocking writes).
+
 ## 2.8.0
 
 - Stores SRT/RIST link counters per second and answers GET /api/link-loss: were CC errors lost on the link or already in the stream.

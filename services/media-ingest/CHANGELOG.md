@@ -1,5 +1,9 @@
 # media-ingest changelog
 
+## 2.8.1
+
+- FTP no longer restarts when an account changes; FTP active mode works; SFTP accounts with only a key can sign in; Admin shows the real FTP ports.
+
 ## 2.8.0
 
 - The FTP server can read the upload accounts (it crashed as soon as one account existed).
