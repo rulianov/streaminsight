@@ -26,6 +26,7 @@ from media_catalog.adapters import Catalog, validate_deletable
 A = app.ApiHandler
 # sha256 of inspect.getsource(...) of the shared code (src/). A mismatch means the originals changed: re-check reuse and copy.
 # cycle 27: Library and LibraryRoots re-pinned after reading the diff (TS recognised by content in the TS roots; pq/references and pq/outputs are TS roots).
+# 2.8.2: LibraryRoots re-pinned: pq/inbox is a TS root too (files in inbox/other are never moved away).
 BASELINE_DIGESTS = {
     "ApiHandler._upload": ("f4cdf44095ff870a82f48068d171649999774a7f86b7000ee8cc1a5b748a3f1d", A._upload),
     "ApiHandler._serve_file": ("d0f7bbdd19296a6c5c0cd789d6b89bbb7ef32d3ae1228d317d93a61969ce68ec", A._serve_file),
@@ -48,7 +49,7 @@ BASELINE_DIGESTS = {
     "Store.delete_capture_meta": ("ce7f8ada3909b70e2b9de6c0635ba33c6a6d27a96773deb0c97e55cf52a1ed48", Store.delete_capture_meta),
     # ---- 1.2.0: reused unchanged
     "Library": ("4732c2bb81085024230ce82648f5c2de184f4d6c1db892291c0b4c0773d38d72", Library),
-    "LibraryRoots": ("3dee2eee9ca22688d323754bdf2439ea309b4ead99fd9695265ff1e848a09607", LibraryRoots),
+    "LibraryRoots": ("cab6ea848b06223255160adcc034775f2ef83d8ffd8ffc1809cffd0f243c97b5", LibraryRoots),
     "Root": ("89e05e24203d1274932232fe23ac759a435a2a738db128ad97e56b82e6a2e4fd", Root),
     "public_meta": ("c32290a112d8181fabfc9ffdcc757370ec2ea669f23fbc4bd44b1a54d76b6404", public_meta),
     "clean_media_meta": ("d9d567f6fd4a308cd0df464ef856bdaf4c3a78d1e7b12366f46bd2d7e29d3388", clean_media_meta),

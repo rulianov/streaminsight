@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.2
+
+- Transport streams in the upload folder (FTP, SFTP, SMB; including `inbox/other`) are listed in TS Analyzer.
+
 ## 2.8.1
 
 - The cause of an alarm counts only that alarm's own time; panel head, long chart messages and the menu fit the screen; FTP ports set by Kubernetes are read-only.

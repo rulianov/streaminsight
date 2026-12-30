@@ -47,7 +47,7 @@ class Static(unittest.TestCase):
         self.assertIn("whatever the file extension", JS)
         self.assertNotIn("pqIsTs", JS)
         self.assertNotIn("m2ts|mts", JS)
-        self.assertIn("Available once the file is picked up from the inbox", JS)
+        self.assertNotIn("Available once the file is picked up from the inbox", JS)
 
     def test_transport_matches_by_exact_path_only(self):
         body = JS[JS.index("async function pqTransport"):][:900]

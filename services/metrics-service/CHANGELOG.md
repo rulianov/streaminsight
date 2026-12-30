@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.2
+
+- Product release 2.8.2; no change in this service.
+
 ## 2.8.1
 
 - GET /api/link-loss is much faster over long windows (a new index, built without blocking writes).

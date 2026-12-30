@@ -9016,7 +9016,6 @@ const pqTsOk = (path) => !!Lib.byPath.get(path)?.kinds?.ts;
 /* The TS button is always shown for library rows; disabled with the reason when the TS Analyzer cannot open the file. */
 function pqTsReason(path) {
   if (pqTsOk(path)) return '';
-  if (Lib.byPath.get(path)?.root === 'pq-inbox') return 'Available once the file is picked up from the inbox';
   return 'Transport analysis needs an MPEG-TS file (a transport stream with 188- or 192-byte packets, whatever the file extension)';
 }
 const pqTsButton = (path, attr = 'data-act="ts"') => {

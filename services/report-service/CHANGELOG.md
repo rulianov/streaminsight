@@ -1,5 +1,9 @@
 # report-service changelog
 
+## 2.8.2
+
+- Product release 2.8.2; no change in this service.
+
 ## 2.8.1
 
 - Product release 2.8.1; no change in this service.

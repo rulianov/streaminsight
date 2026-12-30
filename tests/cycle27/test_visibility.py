@@ -61,18 +61,18 @@ class VisibilityTests(unittest.TestCase):
         self.manager.store.db.close()
         self.tmp.cleanup()
 
-    def test_ts_kind_includes_pq_ts_but_never_inbox_or_non_ts(self):
+    def test_ts_kind_includes_pq_and_inbox_ts_but_never_non_ts(self):
         by = {i["name"]: i for i in self.library.list()["files"]}
-        for name in ("ref.ts", "out.m2ts", "rec.ts", "up.ts"):
+        for name in ("ref.ts", "out.m2ts", "rec.ts", "up.ts", "in.ts"):
             self.assertTrue(by[name]["kinds"]["ts"], name)
-        for name in ("clip.mxf", "enc.mp4", "in.ts"):
+        for name in ("clip.mxf", "enc.mp4"):
             self.assertFalse(by[name]["kinds"]["ts"], name)
         self.assertTrue(by["in.ts"]["kinds"]["pq"])
         self.assertEqual(sorted(i["name"] for i in self.library.list(kind="ts")["files"]),
-                         ["out.m2ts", "rec.ts", "ref.ts", "up.ts"])
+                         ["in.ts", "out.m2ts", "rec.ts", "ref.ts", "up.ts"])
         self.assertEqual({r["id"]: r["kinds"]["ts"] for r in self.library.list()["roots"]},
                          {"captures": True, "uploads": True, "pq-references": True, "pq-outputs": True,
-                          "pq-inbox": False})
+                          "pq-inbox": True})
 
     def test_any_extension_ts_in_pq_roots(self):
         for rel in ("pq/outputs/stream.bin", "pq/outputs/noext", "pq/references/odd.dat", "pq/inbox/in.bin"):
@@ -82,7 +82,8 @@ class VisibilityTests(unittest.TestCase):
         by = {i["name"]: i for i in self.library.list()["files"]}
         for name in ("stream.bin", "noext", "odd.dat"):
             self.assertEqual(by[name]["kinds"], {"ts": True, "pq": False}, name)
-        self.assertNotIn("in.bin", by)          # the inbox stays outside the TS Analyzer
+        self.assertTrue(by["in.bin"]["kinds"]["ts"])   # 2.8.2: the upload inbox is a TS Analyzer folder too
+        self.assertEqual(self.manager.resolve_media(by["in.bin"]["path"]), (self.root / "pq/inbox/in.bin").resolve())
         self.assertNotIn("fake.dat", by)
         self.assertNotIn("notes.txt", by)       # known non-media extension: never sniffed
         for name in ("stream.bin", "noext", "odd.dat"):

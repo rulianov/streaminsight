@@ -1,5 +1,9 @@
 # media-ingest changelog
 
+## 2.8.2
+
+- Product release 2.8.2; no change in this service.
+
 ## 2.8.1
 
 - FTP no longer restarts when an account changes; FTP active mode works; SFTP accounts with only a key can sign in; Admin shows the real FTP ports.

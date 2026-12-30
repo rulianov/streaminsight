@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.2
+
+- Transport streams in the upload folder (FTP, SFTP, SMB; including `inbox/other`) are listed in TS Analyzer.
+
 ## 2.8.1
 
 - Product release 2.8.1; no change in this service.

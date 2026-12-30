@@ -55,7 +55,7 @@ class Root:
 
 class LibraryRoots:
     """The roots of the library in one runtime. pq/references and pq/outputs are TS roots (cycle 27: a TS-family file there is
-    listed for the TS Analyzer too); pq/inbox stays ts=False (transient, moved by the inbox watcher). `extra` lets later work streams (ingest in-place sources) add roots."""
+    listed for the TS Analyzer too); pq/inbox as well (2.8.2: files in inbox/other stay there for good). `extra` lets later work streams (ingest in-place sources) add roots."""
 
     def __init__(self, manager: MonitorManager, pq_dir: Path, extra: list[Root] | None = None) -> None:
         self.pq_dir = Path(pq_dir)
@@ -69,7 +69,7 @@ class LibraryRoots:
                  default_role="reference", upload_targets=["pq-references"]),
             Root("pq-outputs", "PQ outputs", self.pq_dir / "outputs", writable=True,
                  default_role="encode", upload_targets=["pq-outputs"]),
-            Root("pq-inbox", "PQ inbox", self.inbox, kind="inbox", ts=False, writable=True,
+            Root("pq-inbox", "PQ inbox", self.inbox, kind="inbox", writable=True,
                  upload_targets=["pq-inbox"]),
             *(extra or []),
         ]
