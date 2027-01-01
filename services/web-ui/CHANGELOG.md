@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.9.0
+
+- Alarms page redesigned: one filter bar (channel, search, severity, type, PID) that applies to the graph and the list; one alarm list that changes only on click, not on pointing.
+
 ## 2.8.2
 
 - Transport streams in the upload folder (FTP, SFTP, SMB; including `inbox/other`) are listed in TS Analyzer.

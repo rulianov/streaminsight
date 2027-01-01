@@ -14,6 +14,7 @@
     <title>StreamInsight</title>
     <link rel="stylesheet" href="/styles.css" />
     <link rel="stylesheet" href="/ui/timeline.css" />
+    <link rel="stylesheet" href="/ui/alarms.css" />
   </head>
   <body>
     <header>
@@ -972,16 +973,13 @@
       </section>
 
       <section id="alarms" class="view">
-        <div class="section-head">
-          <div>
-            <h2 class="view-title">Alarms</h2>
-            <p>
-              One line per problem, from start to end. A continuing fault counts once, however often it was stored. <button type="button" class="word-help" data-word="P1" title="What is P1?" aria-label="What is P1?">?</button>
-            </p>
-          </div>
+        <div class="al-titlebar">
+          <h2 class="view-title">Alarms</h2>
+          <button type="button" class="word-help" data-word="P1" title="What is P1?" aria-label="What is P1?">?</button>
         </div>
-        <div class="alarm-filters">
-          <div class="type-picker" id="af-inputs">
+        <div class="al-filters" role="search" aria-label="Alarm filters">
+          <div class="al-time">
+            <div class="type-picker" id="af-inputs">
             <span class="picker-label">Channels</span>
             <button
               type="button"
@@ -1017,56 +1015,50 @@
               </p>
             </div>
           </div>
-          <div class="type-picker" id="af-types">
-            <span class="picker-label">Alarm types</span>
-            <button
-              type="button"
-              id="af-types-btn"
-              aria-haspopup="true"
-              aria-expanded="false"
-            >
-              <span id="af-types-summary">All types</span> ▾
-            </button>
-            <div
-              class="picker-panel hidden"
-              id="af-types-panel"
-              role="dialog"
-              aria-label="Choose alarm types"
-            >
-              <div class="picker-quick">
-                <button type="button" data-quick="all">All</button
-                ><button type="button" data-quick="1">P1 only</button
-                ><button type="button" data-quick="12">P1 + P2</button
-                ><button type="button" data-quick="none">Clear</button>
+            <div id="al-toolbar" class="al-toolbar"></div>
+          </div>
+          <div class="al-fields">
+            <input type="search" id="af-search" placeholder="Search: name, PID, text" aria-label="Search alarms" autocomplete="off" />
+            <div class="al-severity" id="af-severity" role="group" aria-label="Severity">
+              <span class="picker-label">Severity</span>
+              <button type="button" data-severity="1" aria-pressed="true"><span class="priority p1">P1</span> Serious <span class="mono count">0</span></button>
+              <button type="button" data-severity="2" aria-pressed="true"><span class="priority p2">P2</span> Timing <span class="mono count">0</span></button>
+              <button type="button" data-severity="3" aria-pressed="true"><span class="priority p3">P3</span> Minor <span class="mono count">0</span></button>
+            </div>
+            <div class="type-picker" id="af-types">
+              <span class="picker-label">Type</span>
+              <button type="button" id="af-types-btn" aria-haspopup="true" aria-expanded="false">
+                <span id="af-types-summary">All</span> ▾
+              </button>
+              <div class="picker-panel hidden" id="af-types-panel" role="dialog" aria-label="Choose alarm types">
+                <div class="picker-quick">
+                  <button type="button" id="af-types-all">All types</button>
+                </div>
+                <input type="search" id="af-types-search" placeholder="Find alarm type…" autocomplete="off" />
+                <div id="af-types-list" class="picker-list"></div>
+                <p class="hint-text">Tick the types to show. Counts are the alarms under the other filters.</p>
               </div>
-              <input
-                type="search"
-                id="af-types-search"
-                placeholder="Find alarm type…"
-                autocomplete="off"
-              />
-              <div id="af-types-list" class="picker-list"></div>
-              <p class="hint-text">
-                Tick a priority to include every type in it, including types
-                that appear later. Counts are for the selected time range.
-              </p>
+            </div>
+            <label class="al-pidfield">PID
+              <select id="af-pid">
+                <option value="">All PIDs</option>
+              </select></label>
+          </div>
+        </div>
+        <div class="al-status">
+          <span id="af-label" role="status" aria-live="polite">Loading alarms…</span>
+          <span id="af-chips" class="chips"></span>
+          <button type="button" id="af-clear" class="hidden">Clear filters</button>
+        </div>
+        <div class="al-work">
+          <div class="al-graph">
+            <div id="tl-alarms-view">
+              <p class="muted-text">The graphs could not be loaded: <code>timeline.js</code> is not being served.</p>
             </div>
           </div>
-          <label
-            >PID
-            <select id="af-pid">
-              <option value="">All PIDs</option>
-            </select></label
-          >
-          <button id="af-reset">Reset</button>
+          <div id="alarm-episodes" class="al-pane"></div>
         </div>
-        <div id="af-chips" class="chips"></div>
-        <p id="af-label" class="mono" style="margin-top: 8px"></p>
-        <div class="graph-band" style="margin-top: 10px">
-          <div id="tl-alarms-view">
-            <p class="muted-text">The graphs could not be loaded: <code>timeline.js</code> is not being served.</p>
-          </div>
-        </div>
+        <details id="alarm-records" class="ch-tech"><summary>Statistics for this range</summary>
         <div id="alarm-compare-wrap" class="hidden">
           <h3>Channel comparison</h3>
           <div class="table-wrap">
@@ -1089,9 +1081,6 @@
             </table>
           </div>
         </div>
-        <h3>Problems in this time range</h3>
-        <div id="alarm-episodes" class="episodes"></div>
-        <details id="alarm-records" class="ch-tech"><summary>All stored alarm records (technical)</summary>
         <h3>Report — alarms per channel, type and PID <button type="button" class="word-help" data-word="PID" title="What is PID?" aria-label="What is PID?">?</button></h3>
         <div class="table-wrap">
           <table>
@@ -1109,25 +1098,6 @@
               </tr>
             </thead>
             <tbody id="alarm-report"></tbody>
-          </table>
-        </div>
-        <div class="section-head" style="margin-top: 18px">
-          <h3 style="margin: 0">Alarm log</h3>
-          <div class="toolbar-actions"><button id="al-csv">⤓ CSV</button></div>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Time <span class="tz" data-tz-label></span></th>
-                <th>Priority</th>
-                <th>Channel</th>
-                <th>Alarm</th>
-                <th>PID</th>
-                <th>Detail</th>
-              </tr>
-            </thead>
-            <tbody id="alarm-table"></tbody>
           </table>
         </div>
         </details>
@@ -3252,6 +3222,8 @@
     <script src="/ui/link-loss.js"></script>
     <script src="/ui/help.js"></script>
     <script src="/ui/episodes.js"></script>
+    <script src="/ui/alarm-filter.js"></script>
+    <script src="/ui/alarm-list.js"></script>
     <script src="/ui/care.js"></script>
     <script src="/ui/content.js"></script>
     <script src="/ui/channel-form.js"></script>

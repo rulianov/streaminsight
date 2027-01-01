@@ -171,7 +171,8 @@ class Tables(unittest.TestCase):
         tz = '<span class="tz" data-tz-label></span>'
         for header in ("Time", "First", "Last"):
             self.assertNotIn(f"<th>{header}</th>", INDEX)
-        self.assertEqual(INDEX.count(f"<th>Time {tz}</th>"), 3)             # health events, notification log, alarm log
+        self.assertEqual(INDEX.count(f"<th>Time {tz}</th>"), 2)             # health events, notification log
+        self.assertIn(f"<th>Time {tz}</th>", (STATIC / "ui/alarm-list.js").read_text())   # the alarm records (2.9.0)
         self.assertEqual(INDEX.count(f"<th>First {tz}</th>"), 2)            # compare, report
         self.assertIn(f"<th>Received {tz}</th>", INDEX)
         labels = block("renderZoneLabels")

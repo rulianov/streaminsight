@@ -1,2 +1,2 @@
 """media-inspector: frame stepping, index, probe, metrics and queued playback proxies over the unmodified streamscope code."""
-__version__ = "2.8.2"
+__version__ = "2.9.0"

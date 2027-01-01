@@ -11,7 +11,7 @@
       'OK means the stream is delivered correctly. Black, frozen or silent content is not checked.',
       'The small label after a name says how the channel arrives: SRT, RIST, RTP or UDP.',
       'Active shows the channels that are switched on. A channel without signal stays there, because it is a fault. Switched-off channels are under Inactive.',
-      'In the timeline, click a time to freeze the panel beside the graph, then choose one alarm to see only that one. Esc releases it.',
+      'In the timeline, point at a time to see a small card. Click it and the panel beside the graph shows that moment; it does not change until the next click. "Back to latest" or Esc returns.',
       'The marks under the SRT or RIST track say where errors came from: L lost on the link, S already in the stream, M both, I after an interruption, N network, R this monitor, ? not known. "S" means before the sender\'s output: we cannot see where exactly.',
     ],
     incidents: [
@@ -21,10 +21,11 @@
       'An incident closes by itself when all its channels have been OK for 5 minutes. Planned work opens none.',
     ],
     alarms: [
-      'Each line is one problem of one channel, from its start to its end, however many records were stored for it.',
-      '"Viewer impact" problems can be seen or heard. "Technical" ones usually cannot and are hidden until you ask for them. "Monitor" means StreamInsight itself has a problem.',
-      'A problem that has lasted more than a day can be accepted: it is hidden in this browser only. Nothing is deleted.',
-      'In the timeline, click a time to freeze the panel beside the graph, then choose one alarm to see only that one. Esc releases it.',
+      'The list shows every alarm in the chosen time range. A line is one kind of problem of one channel: open it to see each time it happened.',
+      'The filters above work on the graph, the list, the records and the CSV together. What is left out is always shown as a chip; "Clear filters" removes all.',
+      'Point at the graph to see a small card about that time. Click to list only the alarms of that moment. The list changes only on a click, never when the pointer moves.',
+      '"Viewers may notice" problems can be seen or heard. "Technical" ones usually cannot. "Monitoring system" means StreamInsight itself has a problem.',
+      'An alarm type you do not want to see can be hidden ("Hide this type"): it is hidden in this browser only. Nothing is deleted.',
     ],
     scte35: [
       'SCTE-35 markers say where an advertisement break starts and ends. This page lists the markers that arrived; it does not warn when they are missing.',

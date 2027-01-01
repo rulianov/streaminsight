@@ -28,15 +28,14 @@ Clock display defaults to the browser's locale preference; the header also offer
 
 ### The Timeline (Overview and Alarms)
 
-One view with four tracks over a shared time axis: **Alarms** (a bar for as long as an alarm was reported), **Bitrate** (TS total with its min-max band, and PIDs), **Network & clock** (one metric with its limit) and **SCTE-35** (when there are events). Overview shows the chosen input; Alarms shows the inputs and types picked in the filters, and you click an input's name to see its bitrate and network tracks. Both pages share the time window and the frozen time.
+One view with four tracks over a shared time axis: **Alarms** (a bar for as long as an alarm was reported), **Bitrate** (TS total with its min-max band, and PIDs), **Network & clock** (one metric with its limit) and **SCTE-35** (when there are events). Overview shows the chosen input; Alarms shows what passes its filters, and with several inputs you click an input's name to see its bitrate and network tracks. Both pages share the time window.
 
-- **The bar above the graph** always follows the pointer: time, total bitrate, the chosen network value, loss on the SRT or RIST link and the number of alarms.
-- **Read any moment**: point at the graphs and the panel beside them (below them on screens narrower than 1100 px) shows that time: the alarms, SCTE-35 events, TS and PID bitrates, network and link values. When the pointer leaves the graph, the panel **keeps** the last time ("Held"); **Latest** goes back to the newest values.
-- **Freeze the panel**: **click** a time. Pointing elsewhere then moves only the crosshair and the bar above, so you can scroll the panel and read it. Another click moves the frozen time; **Esc** or **x** releases it. The panel fits the visible screen and scrolls inside; "more below" shows when something is hidden. Exact 1 s values and the alarm messages load for a frozen time (where they are still stored).
-- **Look at one alarm**: all alarms at the time are listed. Click one in the panel, its name beside a row, or its bar in the graph, or press **Show on timeline** under "Problems in this time range". The panel then shows only that alarm: when it started and ended, its PID, what viewers notice, the first thing to do, whom to tell and its messages. The other bars are dimmed and its time is marked in all tracks. **All alarms** or **Esc** goes back. With a finger, a tap freezes the time and selects.
+- **Point at a time**: a small card beside the pointer names the alarms there and the values. Nothing else changes: lists and panels never follow the pointer.
+- **Choose a moment**: **click** a time or a bar. On Overview the panel beside the graph (below it on screens narrower than 1100 px) then shows that time: alarms, SCTE-35 events, TS and PID bitrates, network and link values; **Back to latest** or **Esc** returns. On Alarms the list shows only the alarms of that moment; **Show the whole range** or **Esc** returns. Choosing a moment pauses **Live**, removing it resumes it.
+- **Look at one alarm** (Overview): click an alarm in the panel or its bar in the graph. The panel then shows only that alarm: when it started and ended, its PID, what viewers notice, the first thing to do, whom to tell and its messages. **All alarms** or **Esc** goes back.
 - **Where did the errors come from?** SRT and RIST channels have an extra **SRT link** / **RIST link** track, and marks under it (under Network & clock for RTP and UDP). See [Errors from the SRT link, or already in the stream?](#errors-from-the-srt-link-or-already-in-the-stream).
-- **Choose the window**: presets from 5 minutes to 30 days, **Custom…** for From/To, drag across the graphs to zoom, **Back** or double-click to return. Shift+drag, dragging the time axis, or the small history strip below moves the window. ⌘/Ctrl+wheel and pinch zoom. **Live** follows the present; any zoom into the past or freezing a time pauses it.
-- **Keyboard** (with the Timeline focused): ← → move the crosshair (Shift: faster), Home/End, Enter freezes the panel, Esc releases the chosen alarm, then the frozen time, then the held time, + and − zoom, PageUp/PageDown move, N and P go to the next and previous alarm, L toggles Live, Backspace goes back.
+- **Choose the window**: presets from 5 minutes to 30 days, **Custom…** for From/To, drag across the graphs to zoom, **Back** or double-click to return. Shift+drag, dragging the time axis, or the small history strip below moves the window. ⌘/Ctrl+wheel and pinch zoom. **Live** follows the present; any zoom into the past or choosing a moment pauses it.
+- **Keyboard** (with the Timeline focused): ← → move the crosshair (Shift: faster), Home/End, Enter chooses the moment, Esc releases the chosen alarm, then the moment, + and − zoom, PageUp/PageDown move, N and P go to the next and previous alarm, L toggles Live, Backspace goes back. On the Alarms page **/** goes to the search.
 - The list beside the graph shows or hides PIDs (the seven largest are shown at first). **0-based / Fit / Log** sets the bitrate axis. **Table** shows the window as numbers. A hatched area means nothing was recorded; values are never filled in.
 
 The SRT/RIST link window keeps its own From/To controls; drag across its charts to zoom, and both charts share one crosshair.
@@ -414,7 +413,7 @@ Reconnection works as for SRT: a caller that gets no response, a receiver exit, 
 
 ### Errors from the SRT link, or already in the stream?
 
-A continuity (CC) error or lost packets can be made by the SRT link, or they can already be in the stream that was sent over it. StreamInsight compares, second by second, the errors with the link's own counters. **Unrecovered** packets are the ones that matter: packets that were missing and repaired by sending them again cause no error. The timeline shows this in the **SRT link** / **RIST link** track (*Packets*, *RTT*, or *Buffer and latency*) and with a mark under it; point at a mark to read it, click to freeze that time. A chosen CC error or packet loss alarm has a **Cause** part, and the SRT/RIST link window says in one line what its time range contains (**Show on timeline** opens the graph).
+A continuity (CC) error or lost packets can be made by the SRT link, or they can already be in the stream that was sent over it. StreamInsight compares, second by second, the errors with the link's own counters. **Unrecovered** packets are the ones that matter: packets that were missing and repaired by sending them again cause no error. The timeline shows this in the **SRT link** / **RIST link** track (*Packets*, *RTT*, or *Buffer and latency*) and with a mark under it; point at a mark to read it, click to choose that time. A chosen CC error or packet loss alarm has a **Cause** part, and the SRT/RIST link window says in one line what its time range contains (**Show on timeline** opens the graph).
 
 | Mark | Meaning | What to do |
 |---|---|---|
@@ -510,7 +509,7 @@ Each channel card shows one status with a sentence saying what is wrong and sinc
 
 The card also says what viewers notice, the first thing to check and whom to tell. These texts are drafts until an engineer has
 approved them. Technical numbers are under "Technical details". The number beside **Alarms** is the channels Down or Degraded now.
-The Alarms page shows one line for each continuing problem; timing and table problems are hidden until you ask for them.
+The Alarms page lists every alarm of the chosen time range; those viewers may notice come first, technical ones below.
 
 **Reports** use the same Down rule (availability method 2). Availability figures can be lower than before. Choose method 1 in a report
 to get the figures as version 2.1.0 calculated them.
@@ -527,24 +526,27 @@ Repeated alarms of the same type, input and PID are suppressed for 10 seconds.
 
 Errors that belong to a PID (CC, transport error, PCR repetition and discontinuity, PTS, CRC, PCR jitter and accuracy) are raised once per affected PID, with the PID and its content in the message, for example `Continuity counter discontinuity on PID 256 (0x0100) H.264/AVC video (3 new)`. A burst across more than five PIDs is summarised in one extra alarm.
 
-### Filtering alarms
+### The Alarms page
 
-- **Inputs**: open the picker to tick one or more inputs (search box, alarm count per input for the selected range). **All inputs** clears the selection; **Inputs with alarms** ticks every input that alarmed in the range. No selection means all inputs combined.
-- **Alarm types**: open the picker to tick whole priority groups (P1, P2, P3) or individual types; quick buttons select All, P1 only or P1 + P2, and a search box finds a type. A ticked priority group also includes types that appear later. Counts are for the selected time range.
-- **PID**: shows only alarms raised for that PID.
-- Active filters are shown as chips under the filter bar; click a chip's x to remove it, or **Clear all filters**.
-- Click a report row to show only that input, type and PID; click a row in the Timeline's readout or table to inspect a moment.
+The filter bar is always at the top. Below it are the graph and one list of alarms, each scrolling on its own (one column on screens narrower than 1000 px).
 
-The report groups alarms per input, type and PID. The tab badge counts P1 alarms in the last hour. Alarms are not acknowledged; they are kept for the retention period.
+- **Filters**: channels, time range, **search** (name, code, PID or channel), **severity** (P1 Serious, P2 Timing, P3 Minor), **alarm type** and **PID**. They work on the graph lanes, the list, the records and the CSV together. Counts are for the chosen time range under the other filters.
+- The line under the filters says how many alarms are shown of how many, with a chip for each filter; click a chip to remove it. **Clear filters** removes all of them and keeps the channels and the time range.
+- **Hide this type** (in an opened line of the list, or **×** beside a lane name) leaves that kind of alarm out, in this browser only; its chip brings it back. Nothing is deleted. It replaces "Accept" of earlier versions: alarms accepted before are shown again.
+- Click a **lane name** in the graph to show only that type; click it again to show all.
+- **The list** groups alarms by channel and type, under **Viewers may notice**, **Technical** and **Monitoring system**. Open a group to see each alarm, then an alarm to see its messages; **Show on graph** marks it.
+- **A moment**: click in the graph to list only the alarms of that time; **‹ earlier** and **later ›** step between alarms. The list changes only when you click. While you are reading it, new alarms wait behind a **new - show** button.
+- **Records** shows the stored records instead of alarms, with **CSV** export. **Statistics for this range**, below, counts alarms per channel, type and PID. The tab badge counts P1 alarms in the last hour. Alarms are not acknowledged; they are kept for the retention period.
+- Severity, types, PID, hidden types and channels are remembered in the browser; search text and the chosen moment are not.
 
 ### Comparing inputs
 
 When two or more inputs are picked (or none, meaning all):
 
-- The Timeline has one row per input; open a row to see its alarm types, click the name to show that input's bitrate and network tracks.
+- The Timeline has one row per input; open a row to see its alarm types, click the name to show that input's bitrate and network tracks. The list has one line per input and type.
 - An **Input comparison** table: P1/P2/P3 and total counts, alarms per hour, most frequent type, shared-time buckets, first and last alarm per input.
 
-Input colour swatches are also shown in the report and alarm log. The selection is remembered in the browser.
+Input colour swatches are also shown in the statistics. The selection is remembered in the browser.
 
 ## Notifications (Microsoft Teams, Slack, Telegram)
 

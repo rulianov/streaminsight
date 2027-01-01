@@ -2112,28 +2112,6 @@ label {
   padding: 8px;
   margin: 0;
 }
-.alarm-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  align-items: flex-end;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  padding: 10px 12px;
-  margin-top: 14px;
-}
-.alarm-filters label {
-  margin: 0;
-}
-.alarm-filters label.check {
-  align-self: center;
-}
-.alarm-filters input[type='number'] {
-  width: 90px;
-}
-.alarm-filters .segmented button {
-  padding: 6px 9px;
-}
 .legend label.dim {
   opacity: 0.4;
 }
@@ -5591,12 +5569,9 @@ label.tl-row:hover { background: var(--chip-bg); }
 .tl-alarm > span:last-child { grid-column: 2; }
 .tl-alarm b { overflow-wrap: anywhere; }
 .tl-message { display: flex; gap: 8px; margin-top: 4px; overflow-wrap: anywhere; }
-.tl-sticky { display: none; }
 @media (max-width: 1099px) {
   .tl-body { grid-template-columns: minmax(0, 1fr); }
   .tl-readout { position: static; max-height: none; }
-  .tl-sticky { display: block; position: sticky; top: 0; z-index: 4; padding: 6px 10px; margin-bottom: 6px; border: 1px solid var(--line);
-    border-radius: 6px; background: var(--panel); font-size: 13px; font-variant-numeric: tabular-nums; }
 }
 @media (max-width: 559px) {
   .tl-presets { display: none; }

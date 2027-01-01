@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.9.0
+
+- No change in this service; released together with web-ui 2.9.0.
+
 ## 2.8.2
 
 - Transport streams in the upload folder (FTP, SFTP, SMB; including `inbox/other`) are listed in TS Analyzer.

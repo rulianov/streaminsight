@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.9.0
+
+- No change in this service; released together with web-ui 2.9.0.
+
 ## 2.8.2
 
 - Product release 2.8.2; no change in this service.

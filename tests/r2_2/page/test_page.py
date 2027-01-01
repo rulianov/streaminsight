@@ -21,8 +21,8 @@ def node(expr: str, setup: str = ""):
     if not shutil.which("node"):
         raise unittest.SkipTest("node not available")
     catalog = (STATIC / "ui/alarm-catalog.json").read_text()
-    files = "".join((STATIC / "ui" / name).read_text() for name in ("status.js", "help.js", "episodes.js"))
-    script = (f"{files}\nconst S = siStatus, E = siEpisodes;\nS.setCatalog({catalog});\n{setup}\n"
+    files = "".join((STATIC / "ui" / name).read_text() for name in ("status.js", "help.js", "episodes.js", "alarm-filter.js", "alarm-list.js"))
+    script = (f"{files}\nconst S = siStatus, F = siAlarmFilter, L = siAlarmList;\nS.setCatalog({catalog});\n{setup}\n"
               f"process.stdout.write(JSON.stringify({expr}));\n")
     out = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, timeout=30)
     if out.returncode:
@@ -94,50 +94,41 @@ class Status(unittest.TestCase):
         self.assertNotIn("ch-advice", html)
 
 
-class Episodes(unittest.TestCase):
+class AlarmList(unittest.TestCase):
+    """The 2.2 "Problems in this time range" list became the one alarm list of 2.9.0 (ui/alarm-list.js)."""
+
     def test_durations(self):
         cases = {"9 days": (True, 800000), "constant": (True, 518400), "going": (True, 90), "ended": (False, 600)}
-        got = {k: node(f"E.durationText({{active: {str(a).lower()}, duration_s: {d}}})") for k, (a, d) in cases.items()}
+        got = {k: node(f"L.durationText({{active: {str(a).lower()}, duration_s: {d}}})") for k, (a, d) in cases.items()}
         self.assertEqual(got, {"9 days": "7 days or more, still going", "constant": "constant for 6 days",
                                "going": "90 s, still going", "ended": "10 min"})
+        self.assertEqual(node("L.durationText({active: false, duration_s: 604800})"), "7 days or more")
 
-    def test_rows_are_in_the_server_order(self):
-        rows = [{"class": c, "active": a, "start": t, "code": f"{c[0]}{int(a)}{t}", "stream_id": "a"}
-                for c, a, t in (("technical", True, 9), ("viewer", False, 8), ("monitor", True, 7), ("viewer", True, 1), ("viewer", True, 5))]
-        got = node(f"E.visible({json.dumps(rows)}, {{showTechnical: true}}).map((r) => r.code)")
-        self.assertEqual(got, ["v15", "v11", "v08", "m17", "t19"])
-        self.assertEqual(node("E.durationText({active: false, duration_s: 604800})"), "7 days or more")
+    def test_viewers_come_first_then_technical_then_monitoring_and_in_a_section_still_going_first(self):
+        rows = [{"class": c, "active": a, "start": t, "priority": 1, "code": f"{c[0]}{int(a)}{t}", "stream_id": "a"}
+                for c, a, t in (("technical", True, 9), ("viewer", False, 8), ("monitor", True, 7), ("viewer", True, 1),
+                                ("viewer", False, 5))]
+        got = node(f"L.group({json.dumps(rows)}).flatMap((s) => s.groups.map((g) => g.code))")
+        self.assertEqual(got, ["v11", "v08", "v05", "t19", "m17"])
 
-    def test_the_server_is_asked_at_most_every_30_seconds_unless_the_view_or_filter_changed(self):
-        setup = """let calls = 0;
-const ctx = (query) => ({query, box: {dataset: {}, addEventListener() {}, contains: () => false, innerHTML: ''},
-  api: async () => { calls += 1; throw new Error('off'); }});
-S.loadCatalog = async () => null;
-const at = [];
-const ask = (query, t) => { E.load(ctx(query), t); at.push(calls); };
-ask('minutes=15', 100000); ask('minutes=15.0000001', 105000); ask('minutes=15', 129999); ask('minutes=15', 130000);
-ask('minutes=60', 131000); E.expire(); ask('minutes=60', 132000);"""
-        self.assertEqual(node("at", setup), [1, 1, 1, 2, 3, 4])
-
-    def test_technical_is_hidden_until_asked_and_accept_hides_only_long_running(self):
+    def test_technical_is_shown_from_the_start_and_a_hidden_type_is_not(self):
         rows = json.dumps(EPISODES["rows"])
-        codes = lambda options: node(f"E.visible({rows}, {options}).map((r) => r.code)")
-        self.assertEqual(sorted(codes("{}")), ["PID_ERROR", "RECEIVER_DROPS"])
-        self.assertIn("PTS_ERROR", codes("{showTechnical: true}"))
-        self.assertNotIn("PTS_ERROR", codes("{showTechnical: true, accepted: new Set(['a|PTS_ERROR|257'])}"))
-        self.assertIn("PID_ERROR", codes("{accepted: new Set(['a|PID_ERROR|258'])}"))
 
-    def test_an_accepted_problem_that_ended_is_forgotten(self):
-        setup = ("const m = {'streaminsight.acceptedEpisodes': '[\"a|PID_ERROR|258\",\"a|PTS_ERROR|257\"]'};\n"
-                 "globalThis.localStorage = {getItem: (k) => m[k], setItem: (k, v) => (m[k] = v)};")
-        self.assertEqual(node(f"[...E.prune({json.dumps(EPISODES['rows'])})]", setup), ["a|PTS_ERROR|257"])
+        def codes(state):
+            return node(f"{rows}.filter((r) => F.match(r, Object.assign(F.empty(), {state}))).map((r) => r.code)")
+        self.assertIn("PTS_ERROR", codes("{}"))
+        self.assertNotIn("PTS_ERROR", codes("{hidden: new Set(['PTS_ERROR'])}"))
 
-    def test_a_long_running_row_offers_the_three_actions(self):
-        ctx = "{inputName: (id) => id, fmtTime: String}"
-        html = node(f"E.rowHtml({json.dumps(EPISODES['rows'][0])}, {ctx}, new Set())")
-        for text in ("Accept (hide on this browser)", "Change limit", "Open Details", "constant for 6 days", "8,640 records"):
+    def test_a_long_running_alarm_offers_the_limit_and_the_channel(self):
+        row = json.dumps(EPISODES["rows"][0])
+        ctx = "{channelName: (id) => id, when: String, details: new Map()}"
+        setup = f"const row = {row}, ctx = {ctx}, key = L.group([row])[0].groups[0].key;"
+        ui = "{open: new Set([key]), more: new Map(), openAlarm: L.alarmKey(row), view: 'alarms', records: 200}"
+        html = node(f"L.listHtml({{rows: [row], total: 1, many: false}}, {ui}, ctx)", setup)
+        for text in ("Hide this type", "Change limit", "Open channel details", "Show on graph", "constant for 6 days",
+                     "8,640 reports"):
             self.assertIn(text, html)
-
+        self.assertNotIn("Accept", html)
 
 class Page(unittest.TestCase):
     def test_help_covers_every_tab(self):

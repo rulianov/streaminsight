@@ -1,6 +1,8 @@
 'use strict';
 /* The Timeline: alarms, bitrate, network/clock and SCTE-35 tracks over one time axis, one crosshair and one readout
-   (docs/design/timeline-graphs.md). Mounted on Overview and Alarms; both share the window, the pinned time and the input.
+   (docs/design/timeline-graphs.md). Mounted on Overview and Alarms; both share the window, the chosen moment and the input.
+   Rule (docs/design/release-2.9.0.md): the pointer (`cursor`) moves only the crosshair and the card beside it. Nothing that can be
+   scrolled or clicked depends on it; only a click (or Enter) chooses a moment, through setPin.
    The first part is pure (no DOM, no globals) and runs in node for tests; the rest uses helpers of app.js at run time. */
 const TL = (() => {
   /* ============================================================ pure functions */
@@ -213,9 +215,22 @@ const TL = (() => {
     return {v: 1, since: old.since, until: old.until, bucket_s: old.bucket_s, approximate: true, rows: joined};
   }
 
-  /* ---- the panel and the selected alarm (2.8.0) */
-  // The time the panel shows: a frozen time wins over the pointer, then the time held when the pointer left the chart.
-  const panelTime = (pin, cursor, held, latest) => pin ?? cursor ?? held ?? latest;
+  /* ---- the chosen moment (2.9.0) and the selected alarm */
+  // What a click chooses: the bar's start and end, else the clicked time with the tolerance of two pixels.
+  const momentOf = (bar, t, slack) => (bar ? {since: bar.start, until: bar.end} : {since: t - slack, until: t + slack});
+  // The previous (direction < 0) or next group of bars that overlap each other, by its start relative to the moment;
+  // without a moment the newest or the oldest group. null when there is none.
+  function momentStep(spans, around, direction, slack = 0) {
+    const groups = [];
+    for (const s of [...spans].sort((a, b) => a.start - b.start)) {
+      const last = groups[groups.length - 1];
+      if (last && s.start <= last.until + slack) last.until = Math.max(last.until, s.end);
+      else groups.push({since: s.start, until: s.end});
+    }
+    if (!around) return groups[direction < 0 ? groups.length - 1 : 0] || null;
+    if (direction > 0) return groups.find((g) => g.since > around.since + 0.05) || null;
+    return [...groups].reverse().find((g) => g.since < around.since - 0.05) || null;
+  }
   // The bar of this channel and type (null: any) nearest to t and at most `slack` seconds away.
   function alarmAt(spans, stream, code, t, slack = 0) {
     const away = (s) => Math.max(0, s.start - t, t - s.end);
@@ -225,7 +240,7 @@ const TL = (() => {
   const sameAlarm = (a, b) => !!a && !!b && a.stream_id === b.stream_id && a.code === b.code && (a.pid ?? null) === (b.pid ?? null) &&
     a.start <= b.end && b.start <= a.end;
   // The panel ends 8 px above the bottom of the screen, wherever its top is (at least 240 px), and not below the chart
-  // beside it (`end`): a sticky box taller than what is left of its column is pushed up, under the value bar.
+  // beside it (`end`): a sticky box taller than what is left of its column is pushed up.
   const panelHeight = (viewport, top, end = Infinity) =>
     Math.floor(Math.max(160, Math.min(Math.max(240, viewport - Math.max(8, top) - 8), end - Math.max(8, top))));
   // `text` as lines no wider than `width`; a single long word stays whole.
@@ -283,7 +298,7 @@ const TL = (() => {
       (m.known ? `<button type="button" class="link" data-explain="${h(a.code)}">What does this mean?</button>` : '');
   }
 
-  const pure = {panelTime, alarmAt, sameAlarm, panelHeight, wrapText, alarmWindow, keepSelection, keepOnInput, orderAlarms, alarmListHtml, detailHtml,
+  const pure = {momentOf, momentStep, alarmAt, sameAlarm, panelHeight, wrapText, alarmWindow, keepSelection, keepOnInput, orderAlarms, alarmListHtml, detailHtml,
     STEPS, PRESETS, MIN_SPAN, MAX_SPAN, CLICK_PX, chooseStep, clampWindow, zoomAt, panWindow, pinchWindow, timeTicks,
     niceTicks, indexAt, sampleAt, mergeColumn, spanRows, spansAt, stepAlarm, dragMode, assignSlots, adaptRates, adaptSeries, adaptTimeline};
   if (typeof document === 'undefined') return pure;
@@ -301,8 +316,11 @@ const TL = (() => {
   const setServerTime = (t) => {if (typeof t === 'number') skew = Math.abs(t - Date.now() / 1000) > 2 ? t - Date.now() / 1000 : 0;};
   const preset = store.get('preset', 900);
   const S = {
-    preset, live: true, since: now() - preset, until: now(), pin: null, input: '', back: [],
-    scale: store.get('scale', 'zero'), collapsed: store.get('collapsed', {}), hidden: new Map(), slots: new Map(), expanded: new Set(),
+    preset, live: true, since: now() - preset, until: now(), input: '', back: [],
+    // the chosen moment: `pin` is its line, `around` {since, until} the span it stands for; `resume`: it paused a live window
+    pin: null, around: null, resume: false,
+    scale: store.get('scale', 'zero'), collapsed: store.get('collapsed', {}),
+    collapsedAlarms: store.get('collapsedAlarms', {network: true, link: true, cause: true}), hidden: new Map(), slots: new Map(), expanded: new Set(),
     allRows: false, selected: null, linkMetric: store.get('linkMetric', 'packets'),
   };
   const views = [];
@@ -311,43 +329,60 @@ const TL = (() => {
   const windowNow = () => (S.live ? {since: now() - (S.until - S.since), until: now()} : {since: S.since, until: S.until});
   const changed = (what) => views.forEach((v) => v.onState(what));
 
-  function setWindow(since, until, {remember = true, keepLive = false} = {}) {
-    if (remember) {
-      S.back.push({since: S.since, until: S.until, live: S.live, preset: S.preset, pin: S.pin});
-      if (S.back.length > 20) S.back.shift();
-    }
+  const snapshot = () => ({since: S.since, until: S.until, live: S.live, preset: S.preset, pin: S.pin, around: S.around, resume: S.resume});
+  function remember() {
+    S.back.push(snapshot());
+    if (S.back.length > 20) S.back.shift();
+  }
+  const forget = () => {S.pin = S.around = null;};
+  function setWindow(since, until, {remember: keep = true, keepLive = false} = {}) {
+    if (keep) remember();
     const win = clampWindow(since, until, now());
-    S.since = win.since; S.until = win.until; S.preset = null; S.live = keepLive;
+    S.since = win.since; S.until = win.until; S.preset = null; S.live = keepLive; S.resume = false;
+    // a moment that has left the window would leave the list empty
+    if (S.around && (S.around.until < win.since || S.around.since > win.until)) forget();
     changed('window');
   }
   function setPreset(seconds) {
-    S.back.push({since: S.since, until: S.until, live: S.live, preset: S.preset, pin: S.pin});
-    if (S.back.length > 20) S.back.shift();
-    S.preset = seconds; S.live = true; S.pin = null; S.until = now(); S.since = S.until - seconds;
+    remember();
+    S.preset = seconds; S.live = true; S.resume = false; forget(); S.until = now(); S.since = S.until - seconds;
     store.set('preset', seconds);
     changed('window');
   }
-  function goBack(pin) {
+  function goBack(moment) {
     const last = S.back.pop();
-    if (!last) return;
-    Object.assign(S, last);
-    if (pin !== undefined) S.pin = pin;
+    if (!last) return false;
+    Object.assign(S, last, moment);
     if (S.live) {const span = S.until - S.since; S.until = now(); S.since = S.until - span;}
     changed('window');
+    return true;
   }
   function setLive(on) {
     const span = S.until - S.since;
-    if (on) {S.pin = null; S.live = true; S.until = now(); S.since = S.until - span;}
+    if (on) {forget(); S.live = true; S.until = now(); S.since = S.until - span;}
     else {const w = windowNow(); S.since = w.since; S.until = w.until; S.live = false;}
+    S.resume = false;
     changed('window');
   }
   const freezeWindow = () => {
     if (S.live) {const w = windowNow(); S.since = w.since; S.until = w.until; S.live = false;}
   };
-  function setPin(t) {
-    if (t != null) {freezeWindow(); views.forEach((v) => {v.held = null;});}
-    S.pin = t;
+  // The ONLY way to choose a moment (t) with the span it stands for; null removes it and resumes Live if it was on.
+  function setPin(t, around) {
+    if (t != null) {
+      if (S.live) S.resume = true;
+      freezeWindow();
+      S.pin = t;
+      S.around = around || {since: t, until: t};
+      changed('pin');
+      return;
+    }
+    const resume = S.resume;
+    S.resume = false;
+    S.selected = null;
+    forget();
     changed('pin');
+    if (resume) setLive(true);
   }
   function setInput(id) {
     if (id === S.input) return;
@@ -355,8 +390,8 @@ const TL = (() => {
     S.selected = keepOnInput(S.selected, id);
     changed('input');
   }
-  // Choose one alarm (null: none). Its time is frozen; `at` is the time to freeze if it lies inside the alarm.
-  function selectAlarm(span, {zoom = false, at = null} = {}) {
+  // Mark one alarm in the graph (null: none). It does not choose a moment.
+  function selectAlarm(span, {zoom = false} = {}) {
     if (!span) {
       if (S.selected) {S.selected = null; changed('selection');}
       return;
@@ -370,11 +405,7 @@ const TL = (() => {
       const w = alarmWindow(alarm.start, alarm.end);
       setWindow(w.since, w.until);
     }
-    freezeWindow();
-    const wanted = at ?? (zoom ? null : S.pin) ?? alarm.start;
-    S.pin = Math.min(S.until, Math.max(S.since, Math.min(alarm.end, Math.max(alarm.start, wanted))));
     S.selected = alarm;
-    views.forEach((v) => {v.held = null;});
     changed('selection');
   }
   const alarmInfo = (code) => (typeof siStatus !== 'undefined' ? siStatus.entry(code) : null);
@@ -520,7 +551,10 @@ const TL = (() => {
   /* ============================================================ one mounted timeline */
   class View {
     /* options: page 'overview'|'alarms', root, filters() -> URLSearchParams without times (alarms page), inputs() -> [{id,name}],
-       inputSelect / metricSelect (existing elements moved into the timeline), onWindow(since, until). */
+       inputSelect / metricSelect (existing elements moved into the timeline), onWindow(live).
+       2.9.0: panel 'values' (a panel beside the chart) | 'list' (the page has its own alarm list), match(row) applied to every
+       alarm drawn or counted, onMoment() when the chosen moment changed, onChoose(pointerType) after a click chose one,
+       onLane(code) / onHide(code) / only() for the lane names, toolbarHost (the time controls go there). */
     constructor(options) {
       this.o = options;
       this.data = {};
@@ -528,7 +562,7 @@ const TL = (() => {
       this.abort = {};
       this.cache = new Map();
       this.cursor = null;
-      this.held = null;
+      this.list = options.panel === 'list';
       this.pointers = new Map();
       this.spansApproximate = false;
       this.build();
@@ -573,14 +607,20 @@ const TL = (() => {
         button('icon', '−', 'Zoom out', () => this.zoom(2)), button('icon', '+', 'Zoom in', () => this.zoom(0.5)),
         button('icon', '‹', 'Earlier', () => this.pan(-0.5)), button('icon', '›', 'Later', () => this.pan(0.5)));
       this.liveButton = button('tl-live', 'Live', '', () => setLive(!S.live));
-      bar.append(this.presets, this.presetSelect, this.customButton, moves, this.liveButton);
+      bar.append(this.presets, this.presetSelect, this.customButton, moves);
 
       const sub = el('div', 'tl-sub');
       this.windowLabel = el('span', 'tl-window mono');
       this.backButton = button('', 'Back', 'Back to the previous window (Backspace)', () => goBack());
       this.tableButton = button('', 'Table', 'Show the window as a table', () => this.toggleTable());
       this.tableButton.setAttribute('aria-pressed', 'false');
-      sub.append(this.windowLabel, this.backButton, this.tableButton);
+      if (this.o.toolbarHost) {
+        bar.append(this.backButton, this.liveButton);
+        sub.append(this.windowLabel, this.tableButton);
+      } else {
+        bar.append(this.liveButton);
+        sub.append(this.windowLabel, this.backButton, this.tableButton);
+      }
 
       this.custom = el('div', 'tl-custom hidden');
       this.from = el('input');
@@ -610,39 +650,52 @@ const TL = (() => {
         this.load();
       };
 
-      // the value bar: always on screen, always at the pointer
-      this.valueBar = el('div', 'tl-valuebar mono');
-      this.values = {};
-      for (const name of ['time', 'total', 'metric', 'link', 'alarms', 'hint']) {
-        this.values[name] = el('span', 'tl-v-' + name);
-        this.valueBar.append(this.values[name]);
-      }
       const body = el('div', 'tl-body'), main = el('div', 'tl-main');
-      this.stage = el('div', 'tl-stage');
-      this.base = el('canvas', 'tl-data');
-      this.over = el('canvas', 'tl-over');
-      this.base.setAttribute('aria-hidden', 'true');
-      this.over.setAttribute('aria-hidden', 'true');
-      this.layer = el('div', 'tl-layer');
-      this.stage.append(this.base, this.over, this.layer);
+      // The chart. On a narrow Alarms page it is split after the alarm lanes, so that the list can stand between them (`slot`).
+      const part = (cls) => {
+        const stage = el('div', 'tl-stage ' + cls), base = el('canvas', 'tl-data'), over = el('canvas', 'tl-over'), layer = el('div', 'tl-layer');
+        base.setAttribute('aria-hidden', 'true');
+        over.setAttribute('aria-hidden', 'true');
+        stage.append(base, over, layer);
+        return {stage, base, over, layer, offset: 0, height: 0};
+      };
+      this.parts = [part('tl-upper')];
+      if (this.list) this.parts.push(part('tl-lower hidden'));
+      this.stage = this.parts[0].stage;
+      this.slot = el('div', 'tl-slot');
       this.strip = el('canvas', 'tl-strip');
       this.strip.title = 'Recorded history. Drag the frame or click to move the window.';
       this.hint = el('p', 'tl-hint');
       this.hint.id = hintId;
-      this.hint.textContent = 'Point at any time to read every value; click to freeze it, or click an alarm to choose it. Drag to zoom, Shift+drag or drag the time axis to move, ' +
+      this.hint.textContent = `Point at the graph to see a moment; click to ${this.list ? 'list its alarms' : 'show its values in the panel'}. ` +
+        'Drag to zoom, Shift+drag or drag the time axis to move, ' +
         `${/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'}+wheel or pinch to zoom. Keys: ← → Enter Esc + − N P L Backspace.`;
       this.toast = el('div', 'tl-wheel-hint hidden', `Use ${/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'} + wheel to zoom the timeline`);
       this.stage.append(this.toast);
       this.table = el('div', 'table-wrap tl-table hidden');
-      main.append(this.stage, this.strip, this.hint, this.table);
+      // the card beside the pointer: never takes the pointer, never changes anything
+      this.card = el('div', 'tl-card hidden');
+      this.card.setAttribute('aria-hidden', 'true');
+      document.body.append(this.card);
 
       this.readout = el('aside', 'tl-readout');
-      this.readout.setAttribute('aria-label', 'Values at the selected time');
+      this.readout.setAttribute('aria-label', 'Values at the chosen time');
       this.buildReadout();
-      body.append(main, this.readout);
+      if (this.list) {
+        const legend = el('div', 'tl-series');
+        legend.append(this.rows, this.more);
+        main.append(this.stage, this.slot, this.parts[1].stage, legend, this.strip, this.hint, this.table);
+        body.append(main);
+      } else {
+        main.append(this.stage, this.strip, this.hint, this.table);
+        body.append(main, this.readout);
+      }
       this.announcer = el('div', 'sr-only');
       this.announcer.setAttribute('aria-live', 'polite');
-      root.replaceChildren(bar, sub, this.custom, this.valueBar, body, this.announcer);
+      if (this.o.toolbarHost) {
+        this.o.toolbarHost.replaceChildren(bar, this.custom);
+        root.replaceChildren(sub, body, this.announcer);
+      } else root.replaceChildren(bar, sub, this.custom, body, this.announcer);
       this.bind();
     }
 
@@ -650,19 +703,17 @@ const TL = (() => {
       const head = el('div', 'tl-head');
       this.timeText = el('strong', 'mono');
       this.agoText = el('span', 'tl-ago');
-      this.unpin = button('tl-unpin', 'Frozen ✕', 'Release the frozen time (Esc)', () => setPin(null));
-      this.heldBox = el('span', 'tl-held hidden', 'Held ');
-      this.heldBox.append(button('', 'Latest', 'Show the newest values', () => {this.held = null; this.updateReadout(); this.drawCursor();}));
+      this.unpin = button('tl-unpin', 'Back to latest', 'Show the newest values (Esc)', () => setPin(null));
       const top = el('div', 'tl-head-row');
-      top.append(this.timeText, this.unpin, this.heldBox);
+      top.append(this.timeText, this.unpin);
       const nav = el('div', 'tl-head-row tl-alarm-nav');
-      nav.append(button('', '‹ alarm', 'Freeze at the previous alarm (P)', () => this.alarmStep(-1)),
-        button('', 'alarm ›', 'Freeze at the next alarm (N)', () => this.alarmStep(1)));
+      nav.append(button('', '‹ alarm', 'Go to the previous alarm (P)', () => this.alarmStep(-1)),
+        button('', 'alarm ›', 'Go to the next alarm (N)', () => this.alarmStep(1)));
       this.timeInput = el('input');
       this.timeInput.type = 'datetime-local';
       this.timeInput.step = 1;
       this.timeInput.id = `tl-${this.o.page}-at`;
-      this.timeInput.setAttribute('aria-label', 'Freeze a time');
+      this.timeInput.setAttribute('aria-label', 'Choose a time');
       this.timeInput.onchange = () => {
         const t = parseZonedInput(this.timeInput.value);
         if (Number.isFinite(t)) this.pinTime(t);
@@ -735,7 +786,8 @@ const TL = (() => {
     onState(what) {
       if (this.o.page === 'overview' && what === 'input' && S.input && this.o.inputSelect.value !== S.input &&
           [...this.o.inputSelect.options].some((o) => o.value === S.input)) this.o.inputSelect.value = S.input;
-      if (!this.visible()) return;
+      if (!this.visible()) {this.hideCard(); return;}
+      if (this.o.onMoment && this.moment !== S.around) {this.moment = S.around; this.o.onMoment();}
       if (what === 'pin' || what === 'selection') {
         this.renderChrome();
         this.draw();
@@ -774,7 +826,8 @@ const TL = (() => {
     }
 
     plotWidth() {return Math.max(100, (this.stage.clientWidth || 1000) - this.gutter() - 10);}
-    gutter() {return this.stage.clientWidth < 560 ? 52 : 148;}
+    gutter() {return this.stage.clientWidth < 560 ? 52 : this.list && this.stage.clientWidth >= 640 ? 210 : 148;}
+    collapsed() {return this.list ? S.collapsedAlarms : S.collapsed;}
 
     url(path, params) {return `${path}?${new URLSearchParams(params)}`;}
 
@@ -827,7 +880,7 @@ const TL = (() => {
       const windowKey = [id, step, Math.round(span)].join('|');
       const fresh = !tail || windowKey !== this.windowKey;
       this.windowKey = windowKey;
-      const waiting = fresh ? setTimeout(() => this.stage.classList.add('tl-loading'), 150) : 0;
+      const waiting = fresh ? setTimeout(() => this.o.root.classList.add('tl-loading'), 150) : 0;
       const range = {since: win.since.toFixed(3), until: win.until.toFixed(3)};
       const jobs = [];
       jobs.push(this.loadSpans(win, step, fixed));
@@ -874,7 +927,7 @@ const TL = (() => {
       }
       await Promise.all(jobs);
       clearTimeout(waiting);
-      this.stage.classList.remove('tl-loading');
+      this.o.root.classList.remove('tl-loading');
       if (S.pin != null && fresh) this.loadDetail();
       this.loadMessages();
       this.loadAlarmCause();
@@ -890,7 +943,7 @@ const TL = (() => {
 
     // The cause of the selected alarm, asked for its own span: the events and counts of the window would be wrong here.
     loadAlarmCause() {
-      const sel = S.selected;
+      const sel = this.list ? null : S.selected; // the Alarms list asks for its own
       if (!sel || !causes() || !siLinkLoss.CAUSE_CODES.has(sel.code)) {this.data.alarmCause = null; this.causeKey = ''; return;}
       const of = `${sel.stream_id}|${sel.code}|${sel.pid}`, params = {channel: sel.stream_id, ...siLinkLoss.spanWindow(sel)};
       const key = `${of}|${params.since}|${params.until}`;
@@ -903,7 +956,7 @@ const TL = (() => {
 
     // The stored messages of the selected alarm.
     loadMessages() {
-      const sel = S.selected;
+      const sel = this.list ? null : S.selected;
       if (!sel) {this.data.messages = null; this.messageKey = ''; return;}
       const key = JSON.stringify([sel.stream_id, sel.code, sel.pid, Math.floor(sel.start), Math.ceil(sel.end)]);
       if (key === this.messageKey) return;
@@ -1013,8 +1066,8 @@ const TL = (() => {
         const [rates, series, alarms, scte] = await Promise.all([
           id ? quiet(getJSON(this.url(base + '/bitrates', {...range(30), step: 1, format: 'columns'}), signal)) : null,
           id ? quiet(getJSON(this.url(base + '/series', {...range(30), step: 1, fields: metric, format: 'columns'}), signal)) : null,
-          quiet(getJSON('/api/alarms/list?' + filters, signal)),
-          id ? quiet(getJSON(this.url('/api/scte35', {...range(30), stream_id: id, fields: 'summary', limit: 20}), signal)) : null,
+          this.list ? null : quiet(getJSON('/api/alarms/list?' + filters, signal)),
+          id && !this.list ? quiet(getJSON(this.url('/api/scte35', {...range(30), stream_id: id, fields: 'summary', limit: 20}), signal)) : null,
         ]);
         return {t, id, metric, rates: rates?.v ? rates : null, series: series?.v ? series : null, alarms, scte};
       }, (data) => {this.data.detail = data;});
@@ -1042,8 +1095,15 @@ const TL = (() => {
       return sampleAt(this.metricColumn(this.data.series), t);
     }
     pidColumn(rates, series) {return {t0: rates.pids.t0, step: rates.pids.step, avg: series.avg, min: series.min, max: series.max};}
-    // The spans the readout, the arrows and the table count: the visible rows.
-    spans() {return this.data.spans?.rows || [];}
+    // The spans that are drawn and counted: those that pass the page's filter.
+    matching(rows) {return this.o.match ? rows.filter(this.o.match) : rows;}
+    spans() {return this.matching(this.data.spans?.rows || []);}
+    // Called by the page when its filter changed.
+    refilter() {
+      this.layerKey = this.tableKey = this.alarmKey = '';
+      this.hideCard();
+      this.draw();
+    }
 
     latestTime() {
       const ts = this.data.rates?.ts;
@@ -1094,25 +1154,34 @@ const TL = (() => {
       const win = windowNow(), next = panWindow(win, (win.until - win.since) * share, now());
       setWindow(next.since, next.until, {keepLive: share > 0 && next.until >= now() - 1});
     }
+    // Choose the moment `around`; its line is at t (or its middle), inside the window.
+    choose(around, t) {
+      const win = windowNow();
+      setPin(Math.min(win.until, Math.max(win.since, t ?? (around.since + around.until) / 2)), around);
+    }
+    chooseTime(t) {this.choose(momentOf(null, t, this.slack()), t);}
     pinTime(t) {
       const win = windowNow(), span = win.until - win.since;
       t = Math.min(now(), t);
       if (t < win.since || t > win.until) setWindow(t - span / 2, t + span / 2);
-      setPin(t);
+      S.selected = null;
+      this.chooseTime(t);
     }
+    // Earlier / later: the previous or next group of bars that pass the filter.
     alarmStep(direction) {
-      const win = windowNow(), from = S.pin ?? this.cursor ?? (direction < 0 ? win.until : win.since);
-      const t = stepAlarm(this.spans(), from, direction);
-      if (t == null) window.toast(`No ${direction < 0 ? 'earlier' : 'later'} alarm in this window`);
-      else setPin(Math.max(win.since, t));
+      const next = momentStep(this.spans(), S.around, direction, this.slack());
+      if (!next) window.toast(`No ${direction < 0 ? 'earlier' : 'later'} alarm in this window`);
+      else {S.selected = null; this.choose(next, next.since);}
     }
 
     /* ---------------------------------------------------------- layout */
+    // The lane of one alarm type: its plain name.
+    laneName(code) {return alarmInfo(code)?.name || code;}
     alarmRows() {
       const spans = this.spans(), chosen = this.o.page === 'alarms' ? this.o.selected() : [this.focus()];
       const order = this.o.inputs().map((i) => i.id);
       const codes = (list, indent) => spanRows(list, (s) => s.code).sort((a, b) => a.priority - b.priority || a.key.localeCompare(b.key))
-        .map((r) => ({...r, label: `P${r.priority} ${r.key}`, kind: 'code', indent}));
+        .map((r) => ({...r, label: `P${r.priority} ${this.laneName(r.key)}`, kind: 'code', indent}));
       if (this.o.page === 'overview' || chosen.length === 1) return codes(spans, false);
       const rows = [];
       const inputs = spanRows(spans, (s) => s.stream_id);
@@ -1130,20 +1199,20 @@ const TL = (() => {
       const tracks = [];
       let y = 0;
       const add = (name, title, body) => {
-        const collapsed = !!S.collapsed[name];
+        const collapsed = !!this.collapsed()[name];
         const track = {name, title, top: y, head: 28, y: y + 28, h: collapsed ? 0 : body, collapsed};
         y = track.y + track.h + 8;
         tracks.push(track);
         return track;
       };
       const all = this.alarmRows(), rowH = narrow ? 34 : 22;
-      const rows = S.allRows ? all : all.slice(0, 12);
+      const rows = S.allRows || this.list ? all : all.slice(0, 12);
       // the row of the selected alarm is shown even when the list of rows is cut
       const chosen = S.selected && all.find((r, i) => i >= rows.length && r.spans.some((s) => sameAlarm(s, S.selected)));
       if (chosen && rows.length) rows[rows.length - 1] = chosen;
       const input = this.focus(), who = this.o.page === 'alarms' && input ? ` · ${this.nameOf(input)}` : '';
       const alarms = add('alarms', 'Alarms' + (this.data.spans?.approximate ? ' · approximate' : ''),
-        Math.max(1, rows.length) * rowH + (all.length > 12 ? 24 : 0));
+        Math.max(1, rows.length) * rowH + (all.length > 12 && !this.list ? 24 : 0));
       Object.assign(alarms, {rows, rowH, total: all.length});
       if (input) {
         add('bitrate', 'Bitrate' + who, narrow ? 180 : 220);
@@ -1154,25 +1223,26 @@ const TL = (() => {
         if (found && (found.events?.length || (isSrt(source) && found.available === false))) add('cause', 'Cause of errors' + who, 22);
         if (this.data.scte?.length) add('scte', 'SCTE-35' + who, 26);
       }
-      return {tracks, axis: y, height: y + 24, left: this.gutter(), width: this.plotWidth(), narrow};
+      const split = this.list && window.matchMedia?.('(max-width: 999px)').matches && tracks.length > 1 ? tracks[1].top : null;
+      return {tracks, axis: y, height: y + 24, left: this.gutter(), width: this.plotWidth(), narrow, split};
     }
 
     // Headers and row labels are real HTML over the canvas; rebuilt only when they change.
     renderLayer(g) {
-      const key = JSON.stringify([g.narrow, g.width > 0, this.o.page, S.scale, this.o.metric(), Object.keys(this.errors), this.errors,
+      const key = JSON.stringify([g.narrow, g.width > 0, g.split, this.o.only?.(), this.o.page, S.scale, this.o.metric(), Object.keys(this.errors), this.errors,
         g.tracks.map((t) => [t.name, t.title, t.y, t.h, t.collapsed, t.total, t.rows?.map((r) => [r.key, r.label, r.open])]),
         S.linkMetric,
         this.o.page === 'alarms' ? this.focus() : '']);
       if (key === this.layerKey) return;
       this.layerKey = key;
-      const focused = document.activeElement, focusKey = this.layer.contains(focused) ? focused.dataset.key : null;
+      const focused = document.activeElement, focusKey = this.parts.some((p) => p.layer.contains(focused)) ? focused.dataset.key : null;
       const nodes = [];
       for (const track of g.tracks) {
         const head = el('div', 'tl-track-head');
         head.style.top = track.top + 'px';
         const title = button('tl-track-title', `${track.collapsed ? '▸' : '▾'} ${track.title}`, '', () => {
-          S.collapsed[track.name] = !S.collapsed[track.name];
-          store.set('collapsed', S.collapsed);
+          this.collapsed()[track.name] = !this.collapsed()[track.name];
+          store.set(this.list ? 'collapsedAlarms' : 'collapsed', this.collapsed());
           this.draw();
         });
         title.dataset.key = 'track:' + track.name;
@@ -1214,7 +1284,7 @@ const TL = (() => {
         if (track.name !== 'alarms' || track.collapsed) continue;
         track.rows.forEach((row, i) => {
           const input = row.kind === 'input';
-          const label = el(input ? 'div' : 'button', 'tl-row-label' + (row.indent ? ' indent' : ''));
+          const label = el(input || this.o.onLane ? 'div' : 'button', 'tl-row-label' + (row.indent ? ' indent' : ''));
           label.style.top = track.y + i * track.rowH + 'px';
           label.style.width = (g.narrow ? g.width + g.left : g.left - 8) + 'px';
           if (input) {
@@ -1228,20 +1298,33 @@ const TL = (() => {
             name.dataset.key = 'input:' + row.key;
             name.setAttribute('aria-pressed', String(this.focus() === row.key));
             label.append(toggle, name);
+          } else if (this.o.onLane) {
+            // the lane name filters: a click shows only this type, a second click all again
+            const code = row.key, name = this.laneName(code), only = this.o.only?.() === code;
+            label.classList.add('tl-lane');
+            const pick = button('tl-lane-name', row.label, '', () => this.o.onLane(code));
+            pick.title = `${name} (${code}): ${only ? 'show all types again' : 'show only this type'}`;
+            pick.setAttribute('aria-pressed', String(only));
+            pick.dataset.key = 'row:' + row.spans[0]?.stream_id + ':' + code;
+            const hide = button('tl-lane-hide', '×', `Hide this type: ${name}`, () => this.o.onHide(code));
+            hide.dataset.key = 'hide:' + row.spans[0]?.stream_id + ':' + code;
+            label.append(pick, hide);
           } else {
             // chooses the bar of this row nearest to the time the panel shows
             label.type = 'button';
             label.dataset.key = 'row:' + row.spans[0]?.stream_id + ':' + row.key;
             label.textContent = row.label;
-            label.title = alarmInfo(row.key)?.name || row.label;
+            label.title = `${this.laneName(row.key)} (${row.key})`;
             label.onclick = () => {
               const alarm = alarmAt(row.spans, null, null, this.panelNow(), Infinity);
-              if (alarm) selectAlarm(alarm);
+              if (!alarm) return;
+              this.choose(momentOf(alarm), S.pin != null ? Math.min(alarm.end, Math.max(alarm.start, S.pin)) : alarm.start);
+              selectAlarm(alarm);
             };
           }
           nodes.push(label);
         });
-        if (track.total > 12) {
+        if (track.total > 12 && !this.list) {
           const more = button('tl-show-all', S.allRows ? 'Show fewer rows' : `Show all ${track.total}`, '', () => {
             S.allRows = !S.allRows;
             this.draw();
@@ -1251,26 +1334,62 @@ const TL = (() => {
           nodes.push(more);
         }
       }
-      this.layer.replaceChildren(...nodes);
-      if (focusKey) [...this.layer.querySelectorAll('[data-key]')].find((n) => n.dataset.key === focusKey)?.focus();
+      const below = g.split == null ? [] : nodes.filter((n) => parseFloat(n.style.top) >= g.split);
+      for (const node of below) node.style.top = parseFloat(node.style.top) - g.split + 'px';
+      this.parts[0].layer.replaceChildren(...nodes.filter((n) => !below.includes(n)));
+      this.parts[1]?.layer.replaceChildren(...below);
+      if (focusKey) [...this.o.root.querySelectorAll('[data-key]')].find((n) => n.dataset.key === focusKey)?.focus();
     }
 
     /* ---------------------------------------------------------- drawing */
+    // Where each part of the chart starts and how tall it is; one part unless the chart is split.
+    sizeParts(g) {
+      const [top, lower] = this.parts, split = g.split;
+      Object.assign(top, {offset: 0, height: split == null ? g.height : split + 24, axis: split == null ? g.axis : split});
+      if (lower) {
+        lower.stage.classList.toggle('hidden', split == null);
+        Object.assign(lower, {offset: split ?? 0, height: split == null ? 0 : g.height - split, axis: split == null ? 0 : g.axis - split});
+      }
+      for (const part of this.parts) part.stage.style.height = part.height + 'px';
+      return this.parts.filter((p) => p.height);
+    }
+
     draw() {
       if (!this.visible() || !this.stage.clientWidth) return;
       const g = (this.g = this.layout()), win = windowNow();
-      this.stage.style.height = g.height + 'px';
+      const parts = this.sizeParts(g);
       this.renderLayer(g);
-      const x = canvasSize(this.base, this.stage.clientWidth, g.height);
-      this.over.width !== this.base.width || this.over.height !== this.base.height ? canvasSize(this.over, this.stage.clientWidth, g.height) : 0;
       const px = (t) => g.left + (g.width * (t - win.since)) / (win.until - win.since);
-      x.font = `11px ${css('--mono')}`;
-      const ticks = timeTicks(win.since, win.until, g.width, (t) => zoneOffset(t));
+      for (const part of parts) {
+        const x = canvasSize(part.base, this.stage.clientWidth, part.height);
+        if (part.over.width !== part.base.width || part.over.height !== part.base.height) canvasSize(part.over, this.stage.clientWidth, part.height);
+        x.font = `11px ${css('--mono')}`;
+        x.save();
+        x.beginPath();
+        x.rect(0, 0, this.stage.clientWidth, part.axis);
+        x.clip();
+        x.translate(0, -part.offset);
+        this.paint(x, g, px, win);
+        x.restore();
+        drawTimeAxis(x, g.left, g.width, part.axis + 4, win.since, win.until);
+        x.fillStyle = css('--chart-axis');
+        x.textAlign = 'right';
+        x.fillText(zoneAbbr(win.until), g.left - 8, part.axis + 4);
+      }
+      this.drawStrip();
+      this.drawCursor();
+      this.renderReadoutShape();
+      this.updateReadout();
+      this.scheduleFit();
+      if (!this.table.classList.contains('hidden')) this.renderTable();
+    }
+
+    paint(x, g, px, win) {
       // vertical guides at the axis ticks, behind every track
       x.strokeStyle = css('--chart-grid');
       x.lineWidth = 1;
       x.beginPath();
-      for (const tick of ticks) {
+      for (const tick of timeTicks(win.since, win.until, g.width, (t) => zoneOffset(t))) {
         const at = Math.round(px(tick.t)) + 0.5;
         for (const track of g.tracks) if (track.h) {x.moveTo(at, track.y); x.lineTo(at, track.y + track.h);}
       }
@@ -1294,16 +1413,6 @@ const TL = (() => {
         if (track.name === 'cause') this.drawCause(x, g, track, px);
       }
       this.drawSelection(x, g, px, win);
-      drawTimeAxis(x, g.left, g.width, g.axis + 4, win.since, win.until);
-      x.fillStyle = css('--chart-axis');
-      x.textAlign = 'right';
-      x.fillText(zoneAbbr(win.until), g.left - 8, g.axis + 4);
-      this.drawStrip();
-      this.drawCursor();
-      this.renderReadoutShape();
-      this.updateReadout();
-      this.scheduleFit();
-      if (!this.table.classList.contains('hidden')) this.renderTable();
     }
 
     message(x, g, track, text) {
@@ -1316,7 +1425,8 @@ const TL = (() => {
 
     drawAlarms(x, g, track, px, win) {
       if (!track.rows.length) {
-        this.message(x, g, track, this.data.spans ? 'No alarms in this window' : 'Loading alarms…');
+        this.message(x, g, track, !this.data.spans ? 'Loading alarms…' : this.data.spans.rows?.length ? 'No alarm matches the filters'
+          : 'No alarms in this window');
         return;
       }
       x.clip();
@@ -1597,15 +1707,16 @@ const TL = (() => {
       return events.find((e) => e.start - slack <= t && t <= e.end + slack) || null;
     }
 
-    // A light band over every track marks the time of the selected alarm.
+    // A solid band over every track marks the chosen moment; a light one the selected alarm.
     drawSelection(x, g, px, win) {
-      const sel = S.selected;
-      if (!sel || sel.end < win.since || sel.start > win.until) return;
-      const a = Math.max(g.left, px(sel.start)), b = Math.min(g.left + g.width, px(sel.end));
       x.save();
       x.fillStyle = css('--brand');
-      x.globalAlpha = 0.14;
-      for (const track of g.tracks) if (track.h) x.fillRect(a, track.y - 2, Math.max(3, b - a), track.h + 4);
+      for (const [span, alpha] of [[S.around && {start: S.around.since, end: S.around.until}, 0.24], [S.selected, 0.14]]) {
+        if (!span || span.end < win.since || span.start > win.until) continue;
+        const a = Math.max(g.left, px(span.start)), b = Math.min(g.left + g.width, px(span.end));
+        x.globalAlpha = alpha;
+        for (const track of g.tracks) if (track.h) x.fillRect(a, track.y - 2, Math.max(3, b - a), track.h + 4);
+      }
       x.restore();
     }
 
@@ -1621,7 +1732,7 @@ const TL = (() => {
       x.strokeStyle = css('--chart-axis');
       x.lineWidth = 1;
       drawColumn(x, {t0: data.series.t0, step: data.series.step, avg: values}, px, (v) => 34 - 24 * (v / max), css('--chart-axis'), 1);
-      for (const span of data.spans?.rows || []) {
+      for (const span of this.matching(data.spans?.rows || [])) {
         x.fillStyle = priorityColor(span.priority);
         x.fillRect(Math.max(g.left, px(span.start)), 2, Math.max(2, px(span.end) - px(span.start)), 4);
       }
@@ -1640,13 +1751,24 @@ const TL = (() => {
       x.fillText(ago(data.until - data.since), g.left - 8, 20);
     }
 
-    // The upper canvas only: crosshair, dots, time flag, selection. Cheap enough for every pointer move.
+    // The upper canvases only: crosshair, dots, time flag, selection. Cheap enough for every pointer move.
     drawCursor() {
       const g = this.g;
       if (!g) return;
-      const x = canvasSize(this.over, this.stage.clientWidth, g.height), win = windowNow();
+      for (const part of this.parts) {
+        if (!part.height) continue;
+        const x = canvasSize(part.over, this.stage.clientWidth, part.height);
+        x.font = `11px ${css('--mono')}`;
+        x.save();
+        x.translate(0, -part.offset);
+        this.paintCursor(x, g, part);
+        x.restore();
+      }
+    }
+
+    paintCursor(x, g, part) {
+      const win = windowNow(), axis = part.axis + part.offset;
       const px = (t) => g.left + (g.width * (t - win.since)) / (win.until - win.since);
-      x.font = `11px ${css('--mono')}`;
       if (this.selection) {
         const [a, b] = this.selection;
         x.fillStyle = css('--brand');
@@ -1661,19 +1783,19 @@ const TL = (() => {
         x.lineWidth = 1;
         x.setLineDash(pinned ? [] : [4, 3]);
         x.beginPath();
-        for (const track of g.tracks) if (track.h) {x.moveTo(at, track.y - 2); x.lineTo(at, track.y + track.h + 2);}
+        for (const track of g.tracks) if (track.h && track.y < axis) {x.moveTo(at, track.y - 2); x.lineTo(at, track.y + track.h + 2);}
         x.stroke();
         x.setLineDash([]);
         const label = clockShort(t, true), w = x.measureText(label).width + 12;
         const left = Math.min(g.left + g.width - w, Math.max(g.left, at - w / 2));
         x.fillStyle = css(pinned ? '--brand' : '--ink');
         x.beginPath();
-        x.roundRect(left, g.axis + 1, w, 18, 4);
+        x.roundRect(left, axis + 1, w, 18, 4);
         x.fill();
         x.fillStyle = css(pinned ? '--on-brand' : '--panel');
         x.textAlign = 'center';
         x.textBaseline = 'middle';
-        x.fillText(label, left + w / 2, g.axis + 10);
+        x.fillText(label, left + w / 2, axis + 10);
       };
       const dot = (t, value, track, color) => {
         if (value == null || !track?.py) return;
@@ -1685,10 +1807,9 @@ const TL = (() => {
         x.strokeStyle = css('--panel');
         x.stroke();
       };
-      const t = this.cursor ?? S.pin ?? this.held;
+      const t = this.cursor ?? S.pin;
       line(S.pin, true);
       if (this.cursor != null && this.cursor !== S.pin) line(this.cursor, false);
-      if (this.cursor == null && S.pin == null) line(this.held, false);
       if (t == null || t < win.since || t > win.until) return;
       const rates = this.ratesAt(t), bitrate = g.tracks.find((k) => k.name === 'bitrate');
       if (rates && bitrate?.h) {
@@ -1718,7 +1839,8 @@ const TL = (() => {
       const shape = [id, document.documentElement.dataset.theme, isDarkTheme(), ...rates.pids.series.map((s) => `${s.pid}:${s.name}:${hidden.has(String(s.pid))}`), hidden.has('ts')].join('|');
       if (shape === this.shape) return;
       this.shape = shape;
-      const focused = this.readout.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+      const box = this.list ? this.rows.parentNode : this.readout;
+      const focused = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
       const make = (key, name, color) => {
         const row = el('label', 'tl-row');
         const box = el('input');
@@ -1759,7 +1881,7 @@ const TL = (() => {
       this.moreSummary.textContent = `${rest.length} more PID${rest.length === 1 ? '' : 's'}`;
       this.search.classList.toggle('hidden', rates.pids.series.length <= 20);
       this.filterRows();
-      if (focused) [...this.readout.querySelectorAll('input[data-key]')].find((n) => n.dataset.key === focused)?.focus();
+      if (focused) [...box.querySelectorAll('input[data-key]')].find((n) => n.dataset.key === focused)?.focus();
     }
     filterRows() {
       const term = this.search.value.trim().toLowerCase();
@@ -1767,20 +1889,15 @@ const TL = (() => {
         if (cell.key !== 'ts') cell.row.classList.toggle('hidden', !!term && !cell.search.includes(term));
     }
 
-    // What the value bar shows: the pointer, else the frozen, held or newest time.
-    barTime() {return this.cursor ?? S.pin ?? this.held ?? this.latestTime();}
-    panelNow() {return panelTime(S.pin, this.cursor, this.held, this.latestTime());}
+    // The time of the values shown: the chosen moment, else the newest.
+    panelNow() {return S.pin ?? this.latestTime();}
 
     updateReadout() {
-      const win = windowNow();
-      if (this.held != null && (this.held < win.since || this.held > win.until)) this.held = null;
       const t = this.panelNow(), pinned = S.pin != null;
       this.timeText.textContent = `${clockShort(t, true)} ${zoneAbbr(t)}`;
       const behind = now() - t;
-      const latest = S.pin == null && this.cursor == null && this.held == null;
-      this.agoText.textContent = `${latest ? 'Latest values · ' : ''}${dayLabel(t)} · ${behind < 2 ? 'now' : ago(behind) + ' ago'}`;
+      this.agoText.textContent = `${pinned ? '' : 'Latest values · '}${dayLabel(t)} · ${behind < 2 ? 'now' : ago(behind) + ' ago'}`;
       this.unpin.classList.toggle('hidden', !pinned);
-      this.heldBox.classList.toggle('hidden', !(S.pin == null && this.cursor == null && this.held != null));
       this.readout.classList.toggle('pinned', pinned);
       if (document.activeElement !== this.timeInput) this.timeInput.value = zonedInput(t);
 
@@ -1799,6 +1916,7 @@ const TL = (() => {
         if (rates.pids.source === 'minute') note += ' · PIDs: 1-minute averages';
         this.rateBox.note.textContent = note;
       }
+      if (this.list) return total; // the page has its own list; the chart and the card show the rest
       const sample = this.metricAt(t), metric = this.o.metric(), meta = NET_LIMITS[metric];
       this.netName.textContent = meta ? meta[1] : metric === 'loss_ts_packets' ? 'Lost TS packets' : 'Max PCR interval';
       const unit = meta ? meta[2] : metric === 'loss_ts_packets' ? 'packets' : 'ms';
@@ -1811,7 +1929,7 @@ const TL = (() => {
       this.updateLink(t);
       this.updateAlarms(t, pinned);
       this.scheduleFit();
-      return this.updateValueBar();
+      return total;
     }
 
     updateLink(t) {
@@ -1839,22 +1957,6 @@ const TL = (() => {
       this.linkBox.note.textContent = link && data.resolution === 'minute' ? '1 min' : '';
     }
 
-    updateValueBar() {
-      const t = this.barTime(), rates = this.ratesAt(t), total = rates ? sampleAt(rates.ts, t) : null;
-      const v = this.values, sample = this.focus() ? this.metricAt(t) : null, metric = this.o.metric(), meta = NET_LIMITS[metric];
-      v.time.textContent = clockShort(t, true);
-      v.total.textContent = this.focus() ? `TS ${total ? fmtRate(total.avg) : 'no data'}` : '';
-      v.metric.textContent = !sample ? '' : metric === 'loss_ts_packets' ? `Lost TS ${+sample.avg.toFixed(0)}`
-        : `${meta ? meta[1] : 'PCR interval'} ${+sample.avg.toFixed(2)} ${meta ? meta[2] : 'ms'}`;
-      const input = this.o.input(this.focus()), column = isSrt(input) ? this.linkColumn('dropped') : null;
-      const lost = column && sampleAt(column, t);
-      v.link.textContent = lost ? `${linkName(input)} unrecovered ${lost.avg}` : '';
-      const count = spansAt(this.spans(), t, this.slack()).length;
-      v.alarms.textContent = `${count} alarm${count === 1 ? '' : 's'}`;
-      v.hint.textContent = S.pin != null ? `frozen at ${clockShort(S.pin, true)}` : 'click to freeze';
-      return total;
-    }
-
     // At long ranges a pixel is many seconds: allow one bucket of slack so a thin bar can be pointed at.
     slack() {return this.g ? (2 * (windowNow().until - windowNow().since)) / this.g.width : 0;}
 
@@ -1864,13 +1966,13 @@ const TL = (() => {
     }
     // The panel always ends inside the screen; narrow screens show it below the chart at full height.
     fit() {
-      if (!this.visible()) return;
+      if (!this.visible() || this.list) return;
       const nav = document.querySelector('nav');
       const stuck = nav && getComputedStyle(nav).position === 'sticky' ? nav.offsetHeight : 0;
       this.o.root.style.setProperty('--tl-stick', stuck + 'px');
       const narrow = window.matchMedia && window.matchMedia('(max-width: 1099px)').matches;
-      // where it sticks: below the menu and the value bar (ui/timeline.css); above that it is being pushed up
-      const top = Math.max(stuck + this.valueBar.offsetHeight + 8, this.readout.getBoundingClientRect().top);
+      // where it sticks: below the menu (ui/timeline.css); above that it is being pushed up
+      const top = Math.max(stuck + 8, this.readout.getBoundingClientRect().top);
       const height = narrow ? '' : panelHeight(window.innerHeight, top, this.readout.previousElementSibling.getBoundingClientRect().bottom) + 'px';
       if (this.readout.style.maxHeight !== height) this.readout.style.maxHeight = height;
       this.showMoreBelow();
@@ -1882,7 +1984,8 @@ const TL = (() => {
 
     updateAlarms(t, pinned) {
       const slack = this.slack();
-      const active = spansAt(this.spans(), t, slack).sort((a, b) => a.priority - b.priority || a.start - b.start);
+      const within = S.around || momentOf(null, t, slack);
+      const active = this.spans().filter((s) => s.start <= within.until && s.end >= within.since).sort((a, b) => a.priority - b.priority || a.start - b.start);
       const detail = pinned && this.data.detail?.t === t ? this.data.detail : null;
       const many = this.o.page === 'alarms' && this.o.selected().length !== 1;
       const near = (this.data.scte || []).filter((e) => Math.abs(e.ts - t) <= Math.max(30, slack)).slice(0, 20);
@@ -1947,23 +2050,78 @@ const TL = (() => {
         if (!alarm) return;
         this.lastKey = node.dataset.key;
         this.scroll.scrollTop = 0;
-        selectAlarm(alarm, {at: this.panelNow()});
+        if (S.pin == null) this.choose(momentOf(alarm), alarm.end);
+        selectAlarm(alarm);
       } else if (act === 'all') selectAlarm(null);
       else if (act === 'zoom') selectAlarm(S.selected, {zoom: true});
       else if (act === 'prev' || act === 'next') {
         const list = orderAlarms(this.spans()), at = list.findIndex((a) => sameAlarm(a, S.selected));
         const alarm = at >= 0 ? list[at + (act === 'next' ? 1 : -1)] : null;
-        if (alarm) selectAlarm(alarm, {at: alarm.start});
+        if (alarm) {this.choose(momentOf(alarm), alarm.start); selectAlarm(alarm);}
         else window.toast(`No ${act === 'next' ? 'later' : 'earlier'} alarm in this window`);
       }
     }
 
     announce(total) {
-      const t = this.cursor ?? S.pin ?? this.held;
+      const t = this.cursor;
       if (t == null || Date.now() - (this.announced || 0) < 500) return;
       this.announced = Date.now();
       const count = spansAt(this.spans(), t).length;
       this.announcer.textContent = `${clockShort(t, true)}, TS total ${total ? fmtRate(total.avg) : 'no data'}, ${count} alarm${count === 1 ? '' : 's'}`;
+    }
+
+    /* ---------------------------------------------------------- the card beside the pointer */
+    hideCard() {this.card.classList.add('hidden');}
+    // `at`: pointer position {x, y} on the screen; `p`: the same in the chart.
+    showCard(t, p, at) {
+      const g = this.g, bar = p ? this.barAt(p) : null, around = momentOf(bar, t, this.slack());
+      const found = this.spans().filter((s) => s.start <= around.until && s.end >= around.since)
+        .sort((a, b) => a.priority - b.priority || a.start - b.start);
+      const byCode = new Map();
+      for (const s of found) byCode.set(s.code, (byCode.get(s.code) || 0) + 1);
+      const shown = [...byCode].slice(0, 4), rest = found.length - shown.reduce((n, [, c]) => n + c, 0);
+      const nodes = [el('strong', '', `${dayLabel(t)}, ${clockShort(t, true)}`)];
+      for (const [code, count] of shown) nodes.push(el('div', 'tl-card-alarm', this.laneName(code) + (count > 1 ? ` ×${count}` : '')));
+      if (rest) nodes.push(el('div', '', `and ${rest} more`));
+      if (!found.length) nodes.push(el('div', 'tl-card-none', 'No alarm here'));
+      const rates = this.focus() ? this.ratesAt(t) : null, total = rates ? sampleAt(rates.ts, t) : null;
+      if (this.focus()) nodes.push(el('div', 'tl-card-value', `Total ${total ? fmtRate(total.avg) : 'no data'}`));
+      const under = p && this.valueUnder(t, p, rates);
+      if (under) nodes.push(el('div', 'tl-card-value', under));
+      nodes.push(el('em', '', this.list ? 'Click to list these' : 'Click to show these values'));
+      const card = this.card;
+      card.replaceChildren(...nodes);
+      card.classList.remove('hidden');
+      const w = card.offsetWidth, h = card.offsetHeight, width = document.documentElement.clientWidth, height = window.innerHeight;
+      let left = at.x + 14, top = at.y + 14;
+      if (left + w > width - 4) left = at.x - 14 - w;
+      if (top + h > height - 4) top = at.y - 14 - h;
+      card.style.left = Math.max(4, Math.min(width - w - 4, left)) + 'px';
+      card.style.top = Math.max(4, Math.min(height - h - 4, top)) + 'px';
+      return g;
+    }
+    // The value of the track under the pointer.
+    valueUnder(t, p, rates) {
+      const track = this.g.tracks.find((k) => k.h && p.y >= k.y && p.y < k.y + k.h);
+      if (track?.name === 'network') {
+        const sample = this.metricAt(t), metric = this.o.metric(), meta = NET_LIMITS[metric];
+        const name = meta ? meta[1] : metric === 'loss_ts_packets' ? 'Lost TS packets' : 'Max PCR interval';
+        return `${name} ${sample ? +sample.avg.toFixed(3) + (meta ? ' ' + meta[2] : '') : 'no data'}`;
+      }
+      if (track?.name === 'bitrate' && track.py && rates) {
+        let best = null;
+        for (const s of this.visibleSeries(rates)) {
+          const sample = sampleAt(this.pidColumn(rates, s), t);
+          const away = sample ? Math.abs(track.py(sample.avg) - p.y) : Infinity;
+          if (away < 24 && (!best || away < best.away)) best = {away, s, sample};
+        }
+        return best && `${best.s.pid < 0 ? best.s.name : 'PID ' + best.s.pid} ${fmtRate(best.sample.avg)}`;
+      }
+      if (track?.name === 'link') {
+        const column = this.linkColumn('dropped'), sample = column && sampleAt(column, t);
+        return sample ? `Not recovered: ${sample.avg}` : '';
+      }
+      return '';
     }
 
     /* ---------------------------------------------------------- table */
@@ -2007,119 +2165,34 @@ const TL = (() => {
     }
 
     /* ---------------------------------------------------------- pointer, wheel, keyboard */
-    point(event) {
-      const r = this.over.getBoundingClientRect();
-      return {x: event.clientX - r.left, y: event.clientY - r.top};
+    point(event, part) {
+      const r = part.over.getBoundingClientRect();
+      return {x: event.clientX - r.left, y: event.clientY - r.top + part.offset};
     }
     timeAt(x) {
       const win = windowNow(), share = Math.min(1, Math.max(0, (x - this.g.left) / this.g.width));
       return win.since + share * (win.until - win.since);
     }
-    hover(t) {
-      if (t == null && this.cursor != null) this.held = this.cursor; // the panel keeps the last time pointed at
+    // The pointer (or an arrow key) is at t: crosshair and card only.
+    hover(t, p, at) {
       this.cursor = t;
+      this.pointed = t == null || !at ? null : {p, at};
       if (this.frame) return;
       this.frame = requestAnimationFrame(() => {
         this.frame = 0;
         this.drawCursor();
-        this.announce(this.updateReadout());
+        if (this.cursor == null || !this.pointed) {this.hideCard(); return;}
+        this.showCard(this.cursor, this.pointed.p, this.pointed.at);
+        const rates = this.ratesAt(this.cursor);
+        this.announce(rates && sampleAt(rates.ts, this.cursor));
       });
     }
 
     bind() {
-      const over = this.over;
-      over.addEventListener('pointerdown', (e) => {
-        if (!this.g || (e.pointerType === 'mouse' && e.button !== 0)) return;
-        const p = this.point(e);
-        if (p.x < this.g.left && e.pointerType !== 'touch') return;
-        this.pointers.set(e.pointerId, p);
-        over.setPointerCapture(e.pointerId);
-        const mode = dragMode({pointerType: e.pointerType, shift: e.shiftKey, onAxis: p.y >= this.g.axis, pointers: this.pointers.size});
-        this.drag = {mode, x: p.x, y: p.y, moved: false, win: windowNow(), live: S.live, start: [...this.pointers.values()].map((q) => ({...q}))};
-        this.selection = null;
-        this.o.root.focus({preventScroll: true});
-      });
-      over.addEventListener('pointermove', (e) => {
-        if (!this.g) return;
-        const p = this.point(e);
-        if (!this.pointers.has(e.pointerId)) {
-          if (e.pointerType !== 'touch') {
-            this.hover(p.x >= this.g.left ? this.timeAt(p.x) : null);
-            const mark = this.markAt(p);
-            over.title = mark ? siLinkLoss.text(mark, this.data.link.protocol) : '';
-          }
-          return;
-        }
-        this.pointers.set(e.pointerId, p);
-        const d = this.drag;
-        if (!d) return;
-        if (Math.abs(p.x - d.x) >= CLICK_PX) d.moved = true;
-        if (d.mode === 'pinch') {
-          const [a, b] = [...this.pointers.values()];
-          if (!b || d.start.length < 2) return;
-          const share = (q) => (q.x - this.g.left) / this.g.width;
-          this.apply(pinchWindow(d.win, share(d.start[0]), share(d.start[1]), share(a), share(b), now()), d);
-        } else if (d.mode === 'pan' && d.moved) {
-          this.apply(panWindow(d.win, -((p.x - d.x) / this.g.width) * (d.win.until - d.win.since), now()), d);
-        } else if (d.mode === 'select' && d.moved) {
-          this.selection = [Math.max(this.g.left, d.x), Math.min(this.g.left + this.g.width, Math.max(this.g.left, p.x))];
-          this.hover(this.timeAt(p.x));
-        } else if (d.mode === 'scrub' && d.moved) this.hover(this.timeAt(p.x));
-      });
-      const end = (e, cancelled) => {
-        if (!this.pointers.has(e.pointerId)) return;
-        const p = this.point(e), d = this.drag;
-        this.pointers.delete(e.pointerId);
-        if (!d || this.pointers.size) return;
-        this.drag = null;
-        const selection = this.selection;
-        this.selection = null;
-        if (cancelled) {this.draw(); return;}
-        if (d.mode === 'select' && d.moved && selection) {
-          const [a, b] = selection.map((x) => this.timeAt(x)).sort((m, n) => m - n);
-          this.cursor = null;
-          setWindow(a, b);
-        } else if (!d.moved && d.mode !== 'pinch' && p.x >= this.g.left) {
-          if (Date.now() - (this.lastClick || 0) > 500) {this.pinBefore = S.pin; this.selectedBefore = S.selected;} // a double-click restores them
-          this.lastClick = Date.now();
-          const at = this.timeAt(p.x); // read before pinning stops the live window
-          const alarm = this.barAt(p), mark = this.markAt(p);
-          this.cursor = null; // the readout shows the frozen time until the pointer moves again
-          if (alarm) selectAlarm(alarm, {at});
-          else setPin(mark ? (mark.start + mark.end) / 2 : at);
-        } else if (d.mode === 'scrub') this.hover(this.timeAt(p.x));
-        else this.drawCursor();
-      };
-      over.addEventListener('pointerup', (e) => end(e, false));
-      over.addEventListener('pointercancel', (e) => end(e, true));
-      over.addEventListener('pointerleave', (e) => {
-        if (e.pointerType !== 'touch' && !this.pointers.size) this.hover(null);
-      });
-      over.addEventListener('dblclick', () => {
-        S.selected = this.selectedBefore ?? null;
-        goBack(this.pinBefore ?? null);
-      });
-      // the panel is measured again whenever the page moves under it
-      window.addEventListener('scroll', () => this.scheduleFit(), {passive: true});
-      window.addEventListener('resize', () => this.scheduleFit());
-      this.stage.addEventListener('wheel', (e) => {
-        if (!this.g) return;
-        const horizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY);
-        if (e.ctrlKey || e.metaKey) {
-          e.preventDefault();
-          const factor = Math.exp(Math.max(-120, Math.min(120, e.deltaY)) * 0.004);
-          const next = zoomAt(windowNow(), this.timeAt(this.point(e).x), factor, now());
-          this.wheelWindow(next);
-        } else if (horizontal || e.shiftKey) {
-          e.preventDefault();
-          const win = windowNow(), delta = horizontal ? e.deltaX : e.deltaY;
-          this.wheelWindow(panWindow(win, (delta / this.g.width) * (win.until - win.since), now()));
-        } else if (!store.get('wheelHint', false)) {
-          store.set('wheelHint', true);
-          this.toast.classList.remove('hidden');
-          setTimeout(() => this.toast.classList.add('hidden'), 3000);
-        }
-      }, {passive: false});
+      for (const part of this.parts) this.bindPart(part);
+      // the panel is measured again whenever the page moves under it; the card would be left behind
+      window.addEventListener('scroll', () => {this.hideCard(); this.scheduleFit();}, {passive: true, capture: true});
+      window.addEventListener('resize', () => {this.hideCard(); this.scheduleFit(); if (this.list) this.schedule();});
       this.strip.addEventListener('pointerdown', (e) => {
         if (!this.stripScale || !this.g) return;
         const at = (event) => this.stripScale.since + ((event.clientX - this.strip.getBoundingClientRect().left - this.g.left) / this.g.width) *
@@ -2146,6 +2219,112 @@ const TL = (() => {
         this.schedule();
         if (grew) this.load();
       }).observe(this.stage);
+    }
+
+    bindPart(part) {
+      const over = part.over;
+      over.addEventListener('pointerdown', (e) => {
+        if (!this.g || (e.pointerType === 'mouse' && e.button !== 0)) return;
+        const p = this.point(e, part);
+        if (p.x < this.g.left && e.pointerType !== 'touch') return;
+        this.hideCard();
+        this.pointers.set(e.pointerId, p);
+        over.setPointerCapture(e.pointerId);
+        const mode = dragMode({pointerType: e.pointerType, shift: e.shiftKey, onAxis: p.y - part.offset >= part.axis,
+          pointers: this.pointers.size});
+        this.drag = {mode, x: p.x, y: p.y, moved: false, win: windowNow(), live: S.live, start: [...this.pointers.values()].map((q) => ({...q}))};
+        this.selection = null;
+        this.o.root.focus({preventScroll: true});
+      });
+      over.addEventListener('pointermove', (e) => {
+        if (!this.g) return;
+        const p = this.point(e, part), at = {x: e.clientX, y: e.clientY};
+        if (!this.pointers.has(e.pointerId)) {
+          if (e.pointerType !== 'touch') {
+            this.hover(p.x >= this.g.left ? this.timeAt(p.x) : null, p, at);
+            const mark = this.markAt(p);
+            over.title = mark ? siLinkLoss.text(mark, this.data.link.protocol) : '';
+          }
+          return;
+        }
+        this.pointers.set(e.pointerId, p);
+        const d = this.drag;
+        if (!d) return;
+        if (Math.abs(p.x - d.x) >= CLICK_PX) d.moved = true;
+        if (d.mode === 'pinch') {
+          const [a, b] = [...this.pointers.values()];
+          if (!b || d.start.length < 2) return;
+          const share = (q) => (q.x - this.g.left) / this.g.width;
+          this.apply(pinchWindow(d.win, share(d.start[0]), share(d.start[1]), share(a), share(b), now()), d);
+        } else if (d.mode === 'pan' && d.moved) {
+          this.apply(panWindow(d.win, -((p.x - d.x) / this.g.width) * (d.win.until - d.win.since), now()), d);
+        } else if (d.mode === 'select' && d.moved) {
+          this.selection = [Math.max(this.g.left, d.x), Math.min(this.g.left + this.g.width, Math.max(this.g.left, p.x))];
+          this.hover(this.timeAt(p.x));
+        } else if (d.mode === 'scrub' && d.moved) this.hover(this.timeAt(p.x));
+      });
+      const end = (e, cancelled) => {
+        if (!this.pointers.has(e.pointerId)) return;
+        const p = this.point(e, part), d = this.drag;
+        this.pointers.delete(e.pointerId);
+        if (!d || this.pointers.size) return;
+        this.drag = null;
+        const selection = this.selection;
+        this.selection = null;
+        if (cancelled) {this.draw(); return;}
+        if (d.mode === 'select' && d.moved && selection) {
+          const [a, b] = selection.map((x) => this.timeAt(x)).sort((m, n) => m - n);
+          this.hover(null);
+          setWindow(a, b);
+        } else if (!d.moved && d.mode !== 'pinch' && p.x >= this.g.left) {
+          if (Date.now() - (this.lastClick || 0) > 500) this.before = {pin: S.pin, around: S.around, selected: S.selected}; // a double-click restores them
+          this.lastClick = Date.now();
+          this.click(p, e.pointerType);
+        } else if (d.mode === 'scrub') this.hover(null);
+        else this.drawCursor();
+      };
+      over.addEventListener('pointerup', (e) => end(e, false));
+      over.addEventListener('pointercancel', (e) => end(e, true));
+      over.addEventListener('pointerleave', (e) => {
+        if (e.pointerType !== 'touch' && !this.pointers.size) this.hover(null);
+      });
+      over.addEventListener('dblclick', () => {
+        const before = this.before || {pin: null, around: null, selected: null};
+        S.selected = before.selected;
+        if (!goBack({pin: before.pin, around: before.around})) setPin(before.pin, before.around);
+      });
+      part.stage.addEventListener('wheel', (e) => {
+        if (!this.g) return;
+        this.hideCard();
+        const horizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          const factor = Math.exp(Math.max(-120, Math.min(120, e.deltaY)) * 0.004);
+          const next = zoomAt(windowNow(), this.timeAt(this.point(e, part).x), factor, now());
+          this.wheelWindow(next);
+        } else if (horizontal || e.shiftKey) {
+          e.preventDefault();
+          const win = windowNow(), delta = horizontal ? e.deltaX : e.deltaY;
+          this.wheelWindow(panWindow(win, (delta / this.g.width) * (win.until - win.since), now()));
+        } else if (!store.get('wheelHint', false)) {
+          store.set('wheelHint', true);
+          this.toast.classList.remove('hidden');
+          setTimeout(() => this.toast.classList.add('hidden'), 3000);
+        }
+      }, {passive: false});
+    }
+
+    // A click chooses the moment: a bar's own time, else the clicked time.
+    click(p, pointerType) {
+      const at = this.timeAt(p.x); // read before choosing stops the live window
+      const bar = this.barAt(p), mark = this.markAt(p);
+      const t = bar ? Math.min(bar.end, Math.max(bar.start, at)) : mark ? (mark.start + mark.end) / 2 : at;
+      const around = momentOf(bar, t, this.slack());
+      this.hover(null); // the card covers nothing that was just chosen
+      S.selected = null;
+      this.choose(around, t);
+      if (bar && !this.list) selectAlarm(bar);
+      this.o.onChoose?.(pointerType);
     }
 
     // The alarm bar and the cause mark under a point of the chart.
@@ -2177,15 +2356,18 @@ const TL = (() => {
     key(e) {
       if (e.target.closest('input, select, textarea, summary') && e.key !== 'Escape') return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target.closest('.al-pane')) return; // the list, where it stands inside the chart
       // inside the panel the scrolling keys scroll the panel
       if (e.target.closest('.tl-readout') && /^(Arrow|Page|Home$|End$| $)/.test(e.key)) return;
       const win = windowNow(), span = win.until - win.since;
       const step = this.data.rates?.ts.step || Math.max(1, Math.round(span / 900));
       const move = (t) => {
-        const at = Math.min(win.until, Math.max(win.since, t));
-        this.hover(at);
+        const to = Math.min(win.until, Math.max(win.since, t));
+        const r = this.parts[0].over.getBoundingClientRect();
+        const x = this.g.left + (this.g.width * (to - win.since)) / span;
+        this.hover(to, null, {x: r.left + x, y: r.top + 30});
       };
-      const from = this.barTime();
+      const from = this.cursor ?? S.pin ?? this.latestTime();
       const actions = {
         ArrowLeft: () => move(from - step * (e.shiftKey ? 10 : 1)),
         ArrowRight: () => move(from + step * (e.shiftKey ? 10 : 1)),
@@ -2195,11 +2377,18 @@ const TL = (() => {
         n: () => this.alarmStep(1), p: () => this.alarmStep(-1), l: () => setLive(!S.live),
         Backspace: () => goBack(),
         Escape: () => {
-          if (S.selected) selectAlarm(null);
-          else if (S.pin != null) {this.cursor = null; setPin(null);}
-          else {this.cursor = this.held = null; this.hover(null);}
+          this.hover(null);
+          if (S.selected && !this.list) selectAlarm(null);
+          else if (S.pin != null) setPin(null);
+          else selectAlarm(null);
         },
-        Enter: () => {if (this.cursor != null) setPin(this.cursor);},
+        Enter: () => {
+          const t = this.cursor;
+          if (t == null) return;
+          this.hover(null);
+          S.selected = null;
+          this.chooseTime(t);
+        },
       };
       if (e.key === 'Enter' && e.target !== this.o.root) return; // buttons keep their own Enter
       const action = actions[e.key] || actions[e.key.toLowerCase?.()];
@@ -2290,7 +2479,7 @@ const TL = (() => {
   }
 
   return {...pure, state: S, views, View, linePlot, setWindow, setPreset, setPin, setInput, selectAlarm, windowNow, setServerTime, now,
-    redraw: () => views.forEach((v) => {v.layerKey = v.shape = v.tableKey = v.alarmKey = ''; v.draw(); v.renderChrome();}),
+    redraw: () => views.forEach((v) => {v.layerKey = v.shape = v.tableKey = v.alarmKey = ''; v.hideCard(); v.draw(); v.renderChrome();}),
     seriesColor};
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = TL;

@@ -1,0 +1,125 @@
+/* The Alarms page (2.9.0): one filter bar, the graph and the one alarm list. Loaded after styles.css and timeline.css.
+   --al-top (top of the workspace) and --al-stick (height of a sticky menu) are set by app.js. */
+main:has(> #alarms.active) { max-width: 2200px; padding: 10px 20px 16px; }
+main:has(> #alarms.active) > .page-help { margin-bottom: 6px; }
+
+.al-titlebar { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; }
+.al-titlebar .view-title { margin: 0; font-size: 20px; }
+
+.al-filters { display: flex; flex-direction: column; gap: 6px; padding: 6px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.al-time, .al-fields, .al-toolbar, .al-severity { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.al-severity { gap: 4px; }
+.al-filters label { display: flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; }
+.al-filters .picker-label { margin: 0; }
+.al-filters .type-picker { display: flex; flex-direction: row; align-items: center; gap: 6px; }
+.al-filters button, .al-filters select, .al-filters input { min-height: 30px; padding-top: 3px; padding-bottom: 3px; }
+.al-toolbar { flex: 1 1 300px; min-width: 0; }
+.al-toolbar .tl-moves { flex-wrap: wrap; }
+.al-toolbar .tl-toolbar { flex: 1; margin: 0; gap: 6px 10px; }
+.al-toolbar .tl-custom { flex-basis: 100%; margin: 0; }
+#af-search { flex: 1 1 200px; max-width: 320px; }
+.al-severity button { display: inline-flex; align-items: center; gap: 5px; }
+.al-severity button[aria-pressed='false'] { opacity: 0.5; border-style: dashed; }
+.al-severity button[aria-pressed='true'] { border-color: var(--brand-border); background: var(--brand-soft); }
+.al-severity .count { color: var(--muted); }
+#af-pid { max-width: 220px; }
+.al-filters .picker-head { margin: 0; cursor: default; }
+
+.al-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; box-sizing: border-box; min-height: 36px; padding: 4px 2px; font-size: 13px; }
+.al-status .chips { margin: 0; }
+.al-status button#af-clear { min-height: 26px; padding: 2px 10px; }
+
+.al-work { display: flex; flex-direction: column; gap: 10px; }
+.al-graph { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+.al-graph .tl-sub { margin-bottom: 4px; }
+.al-graph .tl-body { display: block; }
+.tl-slot:not(:empty) { margin: 8px 0; }
+.tl-series .tl-rows { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.tl-series .tl-row { padding: 2px 4px; }
+.tl-series .tl-more summary { font-size: 12px; }
+.tl-series .tl-more .tl-rows { margin-top: 4px; }
+
+/* lane names: a button that filters, and one that hides the type */
+div.tl-row-label.tl-lane { gap: 0; }
+.tl-row-label.tl-lane button.tl-lane-name { flex: 1; min-width: 0; height: 22px; padding: 0 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  text-align: left; font-weight: 400; }
+.tl-row-label.tl-lane button.tl-lane-name[aria-pressed='true'] { font-weight: 700; background: var(--brand-soft); }
+.tl-row-label.tl-lane button.tl-lane-name:hover { text-decoration: underline; }
+.tl-row-label.tl-lane button.tl-lane-hide { flex: none; width: 18px; color: var(--muted); opacity: 0; }
+.tl-row-label.tl-lane:hover button.tl-lane-hide, .tl-row-label.tl-lane button.tl-lane-hide:focus-visible { opacity: 1; }
+@media (hover: none) { .tl-row-label.tl-lane button.tl-lane-hide { opacity: 1; } }
+
+/* the list */
+.al-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.al-head { flex: none; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.al-head h3 { margin: 0; font-size: 14px; }
+.al-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; margin-top: 4px; }
+.al-head button, .al-actions button, .al-show-more, .al-empty button { min-height: 26px; padding: 2px 9px; font-size: 12px; }
+.al-count { font-weight: 700; font-size: 13px; }
+.al-steps { display: inline-flex; gap: 4px; }
+.al-steps button, .al-views button { white-space: nowrap; }
+.al-views { margin-left: auto; }
+.al-new { display: block; width: 100%; margin-top: 4px; background: var(--brand-soft); border-color: var(--brand-border); }
+.al-new.hidden, .al-range.hidden, .al-csv.hidden { display: none; }
+.al-body { flex: 1 1 auto; min-height: 0; padding: 0 6px 8px; }
+.al-body h4 { margin: 8px 4px 2px; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.al-body button.al-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 7px; align-items: center; width: 100%; height: auto;
+  min-height: 40px; margin: 0 0 3px; padding: 3px 6px; text-align: left; text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 12px; line-height: 16px; }
+.al-row b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
+.al-row .priority { grid-row: span 2; }
+.al-row b { grid-column: 2 / -1; }
+.al-meta, .al-last { color: var(--muted); white-space: nowrap; }
+.al-meta { grid-column: 2; overflow: hidden; text-overflow: ellipsis; }
+.al-last em { font-style: normal; font-weight: 700; color: var(--ink); }
+.al-body button.al-row[aria-expanded='true'] { background: var(--brand-soft); border-color: var(--brand-border); }
+.al-detail { margin: 0 0 8px; padding: 2px 4px 2px 8px; border-left: 3px solid var(--brand-border); font-size: 12px; }
+.al-detail ul { list-style: none; margin: 0; padding: 0; }
+.al-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 4px 0; }
+.al-actions button.link { font-size: 12px; min-height: 22px; padding: 0; }
+.al-body button.al-alarm { display: flex; flex-wrap: wrap; gap: 0 10px; width: 100%; height: auto; margin: 0 0 3px; padding: 4px 6px; text-align: left;
+  text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 12px; }
+.al-alarm .al-pid { font-weight: 700; }
+.al-alarm .al-reports { color: var(--muted); }
+.al-body button.al-alarm[aria-expanded='true'] { border-color: var(--brand-border); box-shadow: inset 3px 0 0 var(--brand); }
+.al-one { margin: 0 0 6px; padding: 0 6px; overflow-wrap: anywhere; }
+.al-long { color: var(--warn-ink); margin: 4px 0; }
+.al-empty { padding: 8px 4px; font-size: 13px; }
+.al-records { width: 100%; border-collapse: collapse; font-size: 11px; table-layout: fixed; }
+.al-records th, .al-records td { padding: 3px 4px; text-align: left; vertical-align: top; overflow-wrap: anywhere; white-space: normal; }
+.al-records th:nth-child(1) { width: 24%; }
+.al-records th:nth-child(3) { width: 12%; }
+
+/* Short windows: at least five rows must show without scrolling the page. */
+@media (min-width: 1000px) and (max-height: 700px) {
+  .al-head { padding: 3px 8px; }
+  .al-head h3 { font-size: 13px; line-height: 16px; }
+  .al-head button { min-height: 22px; padding: 0 7px; }
+  .al-line { margin-top: 2px; }
+  .al-body h4 { margin: 3px 4px 1px; }
+  .al-body button.al-row { min-height: 34px; margin-bottom: 2px; padding: 1px 6px; line-height: 14px; }
+  .al-row b { font-size: 12px; }
+}
+
+/* From 1000 px: a workspace that fills the window; graph and list scroll on their own. */
+@media (min-width: 1000px) {
+  .al-work { display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr); gap: 10px;
+    height: max(290px, calc(100vh - var(--al-top, 240px) - 8px)); height: max(290px, calc(100dvh - var(--al-top, 240px) - 8px)); }
+  .al-graph { overflow-y: auto; overflow-x: hidden; min-height: 0; }
+  .al-body { overflow-y: auto; }
+}
+/* Where the workspace fits in the window, the wheel stays in the list. In a lower window it goes on to the page, which brings the last row into view. */
+@media (min-width: 1000px) and (min-height: 600px) {
+  .al-body { overscroll-behavior: contain; }
+}
+@media (min-width: 1400px) { .al-work { grid-template-columns: minmax(0, 1fr) 420px; } }
+@media (min-width: 1900px) { .al-work { grid-template-columns: minmax(0, 1fr) 480px; } }
+
+/* Below 1000 px: one column, the page scrolls; only the status line stays. */
+@media (max-width: 999px) {
+  .al-status { position: sticky; top: var(--al-stick, 0px); z-index: 3; background: var(--paper); flex-wrap: nowrap; height: 36px; overflow: hidden; }
+  #af-label { white-space: nowrap; }
+  .al-status .chips { flex: 1; min-width: 0; flex-wrap: nowrap; overflow-x: auto; }
+  .al-status .chip { flex: none; white-space: nowrap; }
+  .al-status #af-clear { flex: none; margin-left: auto; white-space: nowrap; }
+  .al-pane, .al-graph .tl-body, .al-records-link { scroll-margin-top: calc(var(--al-stick, 0px) + 36px); }
+}

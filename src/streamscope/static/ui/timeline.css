@@ -1,24 +1,14 @@
-/* The Timeline's value bar and alarm panel (2.8.0). Loaded after styles.css and overrides its .tl- rules.
+/* The Timeline's values panel (2.8.0) and the card beside the pointer (2.9.0). Loaded after styles.css and overrides its .tl- rules.
    --tl-stick is the height of the sticky page menu, set by timeline.js. */
 .tl { scroll-margin-top: var(--tl-stick, 0px); }
 
-.tl-valuebar { position: sticky; top: var(--tl-stick, 0px); z-index: 3; display: flex; flex-wrap: wrap; align-content: center; gap: 0 16px;
-  height: 34px; box-sizing: border-box; overflow: hidden; padding: 0 10px; margin-bottom: 8px; border: 1px solid var(--line);
-  border-radius: 6px; background: var(--panel); font-size: 13px; line-height: 17px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tl-valuebar > span:empty { display: none; }
-.tl-v-time { font-weight: 700; }
-.tl-v-hint { margin-left: auto; color: var(--muted); }
-
 .tl-body { grid-template-columns: minmax(0, 1fr) 270px; }
-/* 34 px value bar and 8 px space */
-.tl-readout { position: sticky; top: calc(var(--tl-stick, 0px) + 42px); display: flex; flex-direction: column; overflow: hidden;
+.tl-readout { position: sticky; top: calc(var(--tl-stick, 0px) + 8px); display: flex; flex-direction: column; overflow: hidden;
   max-height: calc(100vh - 16px); padding: 0; }
 .tl-readout .tl-head { flex: none; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .tl-head-row { flex-wrap: wrap; }
 .tl-head .tl-ago { margin: 0 0 4px; }
 .tl-head input { margin-top: 4px; }
-.tl-held { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
-.tl-held button { font-size: 11px; padding: 2px 8px; min-height: 0; }
 .tl-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 10px 12px; }
 .tl-scroll > section:first-child h4 { border-top: 0; margin-top: 4px; }
 .tl-more-below { flex: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; min-height: 0; padding: 4px; font-size: 11px;
@@ -59,7 +49,13 @@ button.tl-row-label:hover { text-decoration: underline; }
   .tl-scroll { overflow: visible; }
 }
 @media (max-width: 559px) {
-  .tl-valuebar { height: 56px; gap: 0 10px; font-size: 12px; }
-  .tl-v-hint { display: none; }
   .tl-legend { display: none; }
 }
+
+/* the card beside the pointer never takes the pointer */
+.tl-card { position: fixed; z-index: 40; pointer-events: none; max-width: 300px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--ink); box-shadow: 0 6px 20px #0004; font-size: 12px; line-height: 17px; font-variant-numeric: tabular-nums; }
+.tl-card.hidden { display: none; }
+.tl-card strong, .tl-card em { display: block; }
+.tl-card em { margin-top: 2px; color: var(--muted); }
+.tl-card-value { color: var(--muted); }

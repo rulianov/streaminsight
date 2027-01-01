@@ -253,7 +253,10 @@ function retime() {
   drawTimelines();
   refresh();
   if ($('#srt-dialog').open) renderSrt();
-  if ($('#alarms').classList.contains('active') && state.alarmSummary) loadAlarms();
+  if ($('#alarms').classList.contains('active') && AF.base) {
+    renderAlarmPage();
+    siAlarmList.reset();
+  }
   if (Array.isArray(state.scte35)) renderScte();
   window.siViews?.reports?.retime?.();
 }
@@ -414,7 +417,7 @@ function show(view) {
     history.replaceState(null, '', location.pathname + location.search);
   if (view === 'inspector') requestAnimationFrame(() => Insp.render());
   if (view === 'analysis') loadFiles();
-  if (view === 'alarms') {siEpisodes.expire(); loadAlarms(); timelines.alarms?.show();}
+  if (view === 'alarms') {AF.askedAt = 0; sizeAlarmPage(); loadAlarms(); timelines.alarms?.show();}
   if (view === 'scte35') loadScte();
   if (view === 'scte35') globalThis.siLinks?.loadWatch();
   if (view === 'analysis') loadAnalyses();
@@ -1640,7 +1643,25 @@ function setupTimelines() {
     filters: () => alarmFilterParams().toString(), onWindow: (live) => {
       clearTimeout(AF.windowTimer);
       AF.windowTimer = setTimeout(loadAlarms, live ? 0 : 300);
-    }});
+    },
+    panel: 'list', toolbarHost: $('#al-toolbar'), match: (span) => alarmSpanMatch(span),
+    onMoment: () => {
+      siAlarmList.reset();
+      renderAlarmPage();
+      renderAlarmFilters();
+      if (AF.base?.truncated || AF.narrow) loadNarrow();
+      loadRecords();
+      loadStats();
+    },
+    onChoose: () => {
+      if (alarmNarrowPage.matches) $('#alarm-episodes').scrollIntoView({ block: 'start' });
+    },
+    onLane: (code) => {
+      AF.state.types = AF.state.types.size === 1 && AF.state.types.has(code) ? new Set() : new Set([code]);
+      alarmFilterChanged();
+    },
+    only: () => (AF.state.types.size === 1 ? [...AF.state.types][0] : null),
+    onHide: (code) => hideAlarmType(code)});
   const change = (select) => {
     metric.value = alarmMetric.value = select.value;
     for (const view of Object.values(timelines)) if (view.visible()) {view.data.series = null; view.draw(); view.load();}
@@ -1673,13 +1694,24 @@ function sizeCanvas(c) {
   return { w, h, dpr };
 }
 /* ------------------------------------------------------------ alarms */
+// 2.9.0 (docs/design/release-2.9.0.md): one filter (ui/alarm-filter.js) for the lanes, the list (ui/alarm-list.js), Records, CSV
+// and the statistics. The server gets the channels and the time range; the rest is filtered here, unless an answer was cut.
 const AF = {
   inputs: new Set(),
   inputCounts: new Map(),
-  timer: null,
-  sel: { priorities: new Set(), codes: new Set() },
-  codes: [],
-  pid: '',
+  state: siAlarmFilter.empty(),
+  legacy: [], // priority groups of a filter saved by 2.8, until the alarm types are known
+  codes: [], // [{code, priority}] of the time range
+  pids: [],
+  base: null, // /api/alarms/episodes of the channels and range
+  narrow: null, // the same asked again with the filter, when `base` was cut
+  records: null,
+  stats: null,
+  request: 0,
+  asked: '',
+  askedAt: 0,
+  error: '',
+  spanMatch: null,
 };
 // Colour-blind-safe and distinct from the P1/P2/P3 red, amber and blue.
 const INPUT_COLORS = [
@@ -1723,14 +1755,10 @@ function alarmRange() {
   const s = TL.state;
   return s.live ? { minutes: (s.until - s.since) / 60 } : { since: s.since, until: s.until };
 }
-// The pickers as query parameters, without the time window (the Timeline adds its own).
+// The scope as query parameters, without the time window (the Timeline adds its own).
 function alarmFilterParams() {
   const p = new URLSearchParams();
   if (AF.inputs.size) p.set('stream_ids', [...AF.inputs].join(','));
-  if (AF.sel.priorities.size)
-    p.set('priorities', [...AF.sel.priorities].join(','));
-  if (AF.sel.codes.size) p.set('codes', [...AF.sel.codes].join(','));
-  if (AF.pid !== '') p.set('pid', AF.pid);
   return p;
 }
 function alarmQuery() {
@@ -1738,168 +1766,143 @@ function alarmQuery() {
   for (const [k, v] of Object.entries(alarmRange())) p.set(k, v);
   return p.toString();
 }
-function saveAlarmPrefs() {
-  localStorage.setItem(
-    'streamscope.alarmFilters',
-    JSON.stringify({
-      inputs: [...AF.inputs],
-      priorities: [...AF.sel.priorities],
-      codes: [...AF.sel.codes],
-      pid: AF.pid,
-    }),
-  );
-}
+const saveAlarmPrefs = () => siAlarmFilter.save(AF.state, AF.inputs); // 'streamscope.alarmFilters'
 function restoreAlarmPrefs() {
-  try {
-    const p = JSON.parse(
-      localStorage.getItem('streamscope.alarmFilters') || '{}',
-    );
-    AF.pending = p;
-    AF.inputs = new Set(p.inputs || (p.stream ? [p.stream] : []));
-    AF.sel.priorities = new Set((p.priorities || []).map(Number));
-    AF.sel.codes = new Set(p.codes || []);
-    AF.pid = p.pid ?? '';
-  } catch {
-    /* ignore broken preferences */
-  }
+  const saved = siAlarmFilter.load();
+  AF.state = saved.state;
+  AF.inputs = saved.inputs;
+  AF.legacy = saved.legacy;
+}
+const alarmMoment = () => (typeof TL === 'undefined' ? null : TL.state.around);
+const alarmNow = () => (typeof TL === 'undefined' ? Date.now() / 1000 : TL.now());
+const alarmRows = () => (AF.narrow || AF.base)?.rows || [];
+// The lanes and the history strip ask this for every bar.
+const alarmSpanMatch = (span) => (AF.spanMatch ||= siAlarmFilter.forSpans(AF.state, alarmRows()))(span);
+const alarmsFiltered = () => siAlarmFilter.chips(AF.state).length > 0;
+// The codes the page knows of: the types of the range, of the loaded alarms and of the filter.
+function alarmCodes() {
+  const codes = new Map(AF.codes.map((c) => [c.code, c.priority]));
+  for (const row of AF.base?.rows || []) if (!codes.has(row.code)) codes.set(row.code, row.priority);
+  for (const code of [...AF.state.types, ...AF.state.hidden]) if (!codes.has(code)) codes.set(code, 3);
+  return [...codes].map(([code, priority]) => ({ code, priority }));
+}
+// Channels, range (or the chosen moment) and what the server can filter.
+function alarmServerQuery() {
+  const p = alarmFilterParams(), around = alarmMoment();
+  for (const [k, v] of Object.entries(around ? { since: around.since.toFixed(3), until: around.until.toFixed(3) } : alarmRange())) p.set(k, v);
+  for (const [k, v] of Object.entries(siAlarmFilter.serverParams(AF.state, alarmCodes()))) p.set(k, v);
+  return p.toString();
+}
+// "Dec 14, 2:39 – 4:41 AM"
+function alarmDay(t) {
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', ...(displayZone() ? { timeZone: displayZone() } : {}) }).format(new Date(t * 1000));
+}
+const alarmClock = (t, seconds) => fmtClock(new Date(t * 1000), false, seconds ? {} : { second: undefined });
+function alarmSpanText(around) {
+  const short = around.until - around.since < 120;
+  const from = `${alarmDay(around.since)}, ${alarmClock(around.since, short)}`;
+  const day = alarmDay(around.until) === alarmDay(around.since) ? '' : `${alarmDay(around.until)}, `;
+  return `${from} – ${day}${alarmClock(around.until, short)}`;
+}
+const alarmWhen = (t) => (alarmDay(t) === alarmDay(Date.now() / 1000) ? alarmClock(t, true) : `${alarmDay(t)}, ${alarmClock(t, true)}`);
+function alarmPidName(stream, pid) {
+  const view = timelines.alarms;
+  if (!view || view.loadedInput !== stream) return '';
+  const name = view.data.rates?.pids.series.find((s) => s.pid === pid)?.name;
+  return name && name !== 'not in PSI' ? name : '';
 }
 
-/* alarm type picker: whole priority groups or individual types */
-const codesOf = (p) =>
-  AF.codes.filter((c) => c.priority === p).map((c) => c.code);
-const codeSelected = (c) =>
-  AF.sel.priorities.has(c.priority) || AF.sel.codes.has(c.code);
-function normaliseSelection() {
-  for (const p of [1, 2, 3]) {
-    const codes = codesOf(p);
-    if (codes.length && codes.every((c) => AF.sel.codes.has(c))) {
-      codes.forEach((c) => AF.sel.codes.delete(c));
-      AF.sel.priorities.add(p);
-    }
+/* ---- the list and the status line */
+function renderAlarmPage({ refresh = false } = {}) {
+  const around = alarmMoment(), loaded = !!AF.base;
+  const inRange = siAlarmList.inMoment(alarmRows(), around, alarmNow());
+  const rows = inRange.filter((r) => siAlarmFilter.match(r, AF.state));
+  const totals = AF.base?.totals || {};
+  const total = AF.base?.truncated ? (totals.viewer || 0) + (totals.technical || 0) + (totals.monitor || 0) : AF.base?.rows.length || 0;
+  const cut = (AF.narrow || AF.base)?.truncated;
+  const filtered = alarmsFiltered();
+  const count = `${rows.length.toLocaleString()} alarm${rows.length === 1 ? '' : 's'}`;
+  let records = AF.records;
+  if (records) {
+    const match = siAlarmFilter.forRecords(AF.state, alarmRows());
+    records = records.filter((r) => (!around || (r.ts >= around.since && r.ts <= around.until)) && match(r));
   }
-  if ([1, 2, 3].every((p) => AF.sel.priorities.has(p)) && !AF.sel.codes.size)
-    AF.sel.priorities.clear(); // everything = no filter
-}
-function toggleGroup(p) {
-  if (AF.sel.priorities.has(p)) AF.sel.priorities.delete(p);
-  else {
-    AF.sel.priorities.add(p);
-    codesOf(p).forEach((c) => AF.sel.codes.delete(c));
-  }
-  normaliseSelection();
-  typesChanged();
-}
-function toggleCode(code) {
-  const item = AF.codes.find((c) => c.code === code),
-    p = item?.priority;
-  if (p && AF.sel.priorities.has(p)) {
-    AF.sel.priorities.delete(p);
-    codesOf(p)
-      .filter((c) => c !== code)
-      .forEach((c) => AF.sel.codes.add(c));
-  } else if (AF.sel.codes.has(code)) AF.sel.codes.delete(code);
-  else AF.sel.codes.add(code);
-  normaliseSelection();
-  typesChanged();
-}
-function typesSummary() {
-  const g = [...AF.sel.priorities].sort().map((p) => `P${p}`),
-    n = AF.sel.codes.size;
-  if (!g.length && !n) return 'All types';
-  if (!g.length && n === 1) return siStatus.alarmName([...AF.sel.codes][0]);
-  return [
-    g.length ? `${g.join(' + ')} (all types)` : '',
-    n ? `${n} type${n > 1 ? 's' : ''}` : '',
-  ]
-    .filter(Boolean)
-    .join(' + ');
-}
-function renderTypePicker() {
-  const term = $('#af-types-search').value.trim().toLowerCase();
-  $('#af-types-summary').textContent = typesSummary();
-  $('#af-types-btn').classList.toggle(
-    'active',
-    AF.sel.priorities.size + AF.sel.codes.size > 0,
-  );
-  const groups = [1, 2, 3]
-    .map((p) => {
-      const items = AF.codes.filter(
-        (c) =>
-          c.priority === p && (!term || `${c.code} ${siStatus.alarmName(c.code)}`.toLowerCase().includes(term)),
-      );
-      const all = codesOf(p),
-        picked = AF.sel.priorities.has(p)
-          ? all.length
-          : all.filter((c) => AF.sel.codes.has(c)).length;
-      if (term && !items.length) return '';
-      const total = AF.codes
-        .filter((c) => c.priority === p)
-        .reduce((s, c) => s + c.count, 0);
-      return `<div class="picker-group"><label class="picker-head p${p}"><input type="checkbox" data-group="${p}" ${AF.sel.priorities.has(p) ? 'checked' : ''} ${!AF.sel.priorities.has(p) && picked ? 'data-mixed="1"' : ''}>
-<span class="priority p${p}">P${p}</span> ${esc(PRIORITY_NAMES[p].split(' · ')[1])}<span class="mono count">${total}</span></label>
-${items.map((c) => `<label class="picker-item"><input type="checkbox" data-code="${esc(c.code)}" ${codeSelected(c) ? 'checked' : ''}><span>${siStatus.nameHtml(c.code)}</span><span class="mono count">${c.count}</span></label>`).join('') || '<span class="hint-text picker-item">No alarms of this priority in the range</span>'}</div>`;
-    })
-    .join('');
-  $('#af-types-list').innerHTML =
-    groups || '<p class="hint-text">No alarm type matches.</p>';
-  $$('#af-types-list [data-mixed]').forEach((cb) => (cb.indeterminate = true));
-  $$('#af-types-list [data-group]').forEach(
-    (cb) => (cb.onchange = () => toggleGroup(+cb.dataset.group)),
-  );
-  $$('#af-types-list [data-code]').forEach(
-    (cb) => (cb.onchange = () => toggleCode(cb.dataset.code)),
-  );
-}
-function typesChanged() {
-  renderTypePicker();
-  renderInputPicker();
+  siAlarmList.show({
+    rows, total, records, filtered, around, loaded, error: AF.error,
+    many: AF.inputs.size !== 1 && inputOrder().length > 1,
+    title: around ? alarmSpanText(around) : 'All alarms in this range',
+    count,
+    truncated: cut ? `Only the first ${alarmRows().length.toLocaleString()} alarms are loaded. Narrow the time range or the filters.` : '',
+  }, { refresh });
+  const label = !loaded ? 'Loading alarms…'
+    : AF.base.truncated && !AF.narrow && !filtered && !around ? `Showing the first ${rows.length.toLocaleString()} of ${total.toLocaleString()} alarms`
+      : filtered || around ? `Showing ${cut ? 'the first ' : ''}${rows.length.toLocaleString()} of ${total.toLocaleString()} alarms`
+        : `Showing all ${total.toLocaleString()} alarm${total === 1 ? '' : 's'}`;
+  if ($('#af-label').textContent !== label) $('#af-label').textContent = label; // a live region: only changes are read out
   renderChips();
-  saveAlarmPrefs();
-  clearTimeout(AF.typesTimer);
-  AF.typesTimer = setTimeout(() => {loadAlarms(); timelines.alarms?.show();}, 300);
+  renderSeverity();
 }
 function renderChips() {
-  const chips = selectedInputs().map((id) => [
-    'i:' + id,
-    `Channel: ${inputLabel(id)}`,
-  ]);
-  [...AF.sel.priorities]
-    .sort()
-    .forEach((p) => chips.push(['p' + p, `All P${p} types`]));
-  [...AF.sel.codes].sort().forEach((c) => chips.push(['c:' + c, siStatus.alarmName(c)]));
-  if (AF.pid !== '') chips.push(['pid', `PID ${AF.pid} (${hex(+AF.pid)})`]);
-  $('#af-chips').innerHTML =
-    chips
-      .map(
-        ([k, t]) =>
-          `<span class="chip">${esc(t)}<button type="button" data-chip="${esc(k)}" title="Remove this filter" aria-label="Remove filter ${esc(t)}">×</button></span>`,
-      )
-      .join('') +
-    (chips.length > 1
-      ? '<button type="button" class="link" id="af-chips-clear">Clear all filters</button>'
-      : '');
-  $$('#af-chips [data-chip]').forEach(
-    (b) =>
-      (b.onclick = () => {
-        const k = b.dataset.chip;
-        if (k.startsWith('i:')) {
-          AF.inputs.delete(k.slice(2));
-        } else if (k === 'pid') {
-          AF.pid = '';
-          $('#af-pid').value = '';
-        } else if (k.startsWith('c:')) AF.sel.codes.delete(k.slice(2));
-        else AF.sel.priorities.delete(+k.slice(1));
-        typesChanged();
-      }),
-  );
-  $('#af-chips-clear')?.addEventListener('click', () => {
-    AF.inputs.clear();
-    AF.pid = '';
-    $('#af-pid').value = '';
-    AF.sel.priorities.clear();
-    AF.sel.codes.clear();
-    typesChanged();
-  });
+  const chips = siAlarmFilter.chips(AF.state).map((c) => [c.key, c.label]);
+  const around = alarmMoment();
+  if (around) chips.push(['moment', alarmSpanText(around)]);
+  const html = chips.map(([k, t]) =>
+    `<span class="chip">${esc(t)}<button type="button" data-chip="${esc(k)}" title="Remove this filter" aria-label="Remove filter ${esc(t)}">×</button></span>`).join('');
+  const box = $('#af-chips');
+  if (box.dataset.html !== html) {
+    box.dataset.html = html;
+    box.innerHTML = html;
+  }
+  $('#af-clear').classList.toggle('hidden', !chips.length);
+}
+$('#af-chips').onclick = (ev) => {
+  const key = ev.target.closest('[data-chip]')?.dataset.chip;
+  if (!key) return;
+  if (key === 'moment') return TL.setPin(null);
+  siAlarmFilter.remove(AF.state, key);
+  alarmFilterChanged();
+};
+// Counts on a filter: the alarms under the other filters.
+const alarmCounts = () => siAlarmFilter.counts(siAlarmList.inMoment(alarmRows(), alarmMoment(), alarmNow()), AF.state);
+function renderSeverity() {
+  const counts = alarmCounts(), on = AF.state.severities;
+  for (const b of $$('#af-severity [data-severity]')) {
+    const p = +b.dataset.severity, pressed = !on.size || on.has(p);
+    b.setAttribute('aria-pressed', String(pressed));
+    b.querySelector('.count').textContent = (counts.severity.get(p) || 0).toLocaleString();
+  }
+}
+$$('#af-severity [data-severity]').forEach((b) => (b.onclick = () => {
+  siAlarmFilter.toggleSeverity(AF.state, +b.dataset.severity);
+  alarmFilterChanged();
+}));
+
+/* ---- type picker */
+function renderTypePicker() {
+  const term = $('#af-types-search').value.trim().toLowerCase(), state = AF.state, counts = alarmCounts().type;
+  const types = [...state.types];
+  $('#af-types-summary').textContent = !types.length ? 'All' : types.length === 1 ? siStatus.alarmName(types[0]) : `${types.length} types`;
+  $('#af-types-btn').classList.toggle('active', types.length > 0);
+  const codes = alarmCodes().filter((c) => !term || `${c.code} ${siStatus.alarmName(c.code)}`.toLowerCase().includes(term))
+    .sort((a, b) => siStatus.alarmName(a.code).localeCompare(siStatus.alarmName(b.code)));
+  const groups = siAlarmFilter.SEVERITIES.map(([p, word]) => {
+    const items = codes.filter((c) => c.priority === p);
+    if (!items.length) return '';
+    return `<div class="picker-group"><p class="picker-head"><span class="priority p${p}">P${p}</span> ${word}</p>${items.map((c) =>
+      `<label class="picker-item" title="${esc(c.code)}"><input type="checkbox" data-code="${esc(c.code)}" ${state.types.has(c.code) ? 'checked' : ''}><span>${esc(siStatus.alarmName(c.code))}</span><span class="mono count">${counts.get(c.code) || 0}</span></label>`).join('')}</div>`;
+  }).join('');
+  const list = $('#af-types-list');
+  const html = groups || '<p class="hint-text">No alarm type matches.</p>';
+  if (list.dataset.html === html && $$('#af-types-list [data-code]').every((cb) => cb.checked === state.types.has(cb.dataset.code))) return;
+  list.dataset.html = html;
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.code : null;
+  list.innerHTML = html;
+  $$('#af-types-list [data-code]').forEach((cb) => (cb.onchange = () => {
+    state.types[cb.checked ? 'add' : 'delete'](cb.dataset.code);
+    if (cb.checked) state.hidden.delete(cb.dataset.code);
+    alarmFilterChanged();
+  }));
+  if (focused) [...list.querySelectorAll('[data-code]')].find((n) => n.dataset.code === focused)?.focus();
 }
 function openTypePicker(open) {
   $('#af-types-panel').classList.toggle('hidden', !open);
@@ -1921,20 +1924,72 @@ $('#af-types').addEventListener('keydown', (ev) => {
     $('#af-types-btn').focus();
   }
 });
-$$('#af-types-panel [data-quick]').forEach(
-  (b) =>
-    (b.onclick = () => {
-      AF.sel.codes.clear();
-      AF.sel.priorities = new Set(
-        { all: [], none: [], 1: [1], 12: [1, 2] }[b.dataset.quick],
-      );
-      typesChanged();
-    }),
-);
-$('#af-pid').onchange = () => {
-  AF.pid = $('#af-pid').value;
-  typesChanged();
+$('#af-types-all').onclick = () => {
+  AF.state.types.clear();
+  alarmFilterChanged();
 };
+function renderPidPicker() {
+  const counts = alarmCounts().pid, input = AF.inputs.size === 1 ? [...AF.inputs][0] : timelines.alarms?.loadedInput;
+  const pids = new Set(AF.pids);
+  for (const row of AF.base?.rows || []) if (row.pid != null) pids.add(row.pid);
+  if (typeof AF.state.pid === 'number') pids.add(AF.state.pid);
+  const option = (value, text) => `<option value="${value}">${esc(text)}</option>`;
+  const html = option('', 'All PIDs') + option('none', `${siAlarmFilter.pidLabel('none')} · ${counts.get('none') || 0}`) +
+    [...pids].sort((a, b) => a - b).map((p) => option(p, `${p} ${alarmPidName(input, p)} (${hex(p)}) · ${counts.get(p) || 0}`)).join('');
+  const select = $('#af-pid');
+  if (document.activeElement !== select && select.dataset.html !== html) {
+    select.dataset.html = html;
+    select.innerHTML = html;
+  }
+  select.value = String(AF.state.pid);
+}
+$('#af-pid').onchange = () => {
+  const value = $('#af-pid').value;
+  AF.state.pid = value === '' || value === 'none' ? value : +value;
+  $('#af-pid').blur();
+  alarmFilterChanged();
+};
+let alarmSearchTimer = 0;
+$('#af-search').oninput = () => {
+  clearTimeout(alarmSearchTimer);
+  alarmSearchTimer = setTimeout(() => {
+    AF.state.text = $('#af-search').value;
+    alarmFilterChanged();
+  }, 150);
+};
+function renderAlarmFilters() {
+  if (document.activeElement !== $('#af-search')) $('#af-search').value = AF.state.text;
+  renderSeverity();
+  renderPidPicker();
+  renderInputPicker();
+  if (!$('#af-types-panel').classList.contains('hidden')) renderTypePicker();
+  else {
+    const types = [...AF.state.types];
+    $('#af-types-summary').textContent = !types.length ? 'All' : types.length === 1 ? siStatus.alarmName(types[0]) : `${types.length} types`;
+    $('#af-types-btn').classList.toggle('active', types.length > 0);
+  }
+}
+// Anything but the channel: filtered at once from what is loaded.
+function alarmFilterChanged() {
+  saveAlarmPrefs();
+  AF.spanMatch = null;
+  siAlarmList.reset();
+  if ($('#af-search').value !== AF.state.text) $('#af-search').value = AF.state.text;
+  renderAlarmFilters();
+  renderAlarmPage();
+  timelines.alarms?.refilter();
+  if (AF.base?.truncated || AF.narrow) loadNarrow();
+  loadRecords();
+  loadStats();
+}
+$('#af-clear').onclick = clearAlarmFilters;
+// Everything but the channels and the time range.
+function clearAlarmFilters() {
+  siAlarmFilter.clear(AF.state);
+  $('#af-search').value = '';
+  if (typeof TL !== 'undefined' && TL.state.pin != null) TL.setPin(null);
+  alarmFilterChanged();
+}
 
 /* input picker: several inputs are compared lane by lane */
 function renderInputPicker() {
@@ -1946,7 +2001,7 @@ function renderInputPicker() {
       ? inputName(ids[0])
       : `${ids.length} channels`;
   $('#af-inputs-btn').classList.toggle('active', ids.length > 0);
-  $('#af-inputs-list').innerHTML =
+  const list = $('#af-inputs-list'), html =
     inputOrder()
       .filter(
         (id) =>
@@ -1959,12 +2014,15 @@ function renderInputPicker() {
           `<label class="picker-item"><input type="checkbox" data-input="${esc(id)}" ${AF.inputs.has(id) ? 'checked' : ''}>${inputCell(id, inputLabel(id))}<span class="mono count">${AF.inputCounts.get(id) || 0}</span></label>`,
       )
       .join('') || '<p class="hint-text">No channel matches.</p>';
+  if (list.dataset.html === html && $$('#af-inputs-list [data-input]').every((cb) => cb.checked === AF.inputs.has(cb.dataset.input))) return;
+  list.dataset.html = html;
+  list.innerHTML = html;
   $$('#af-inputs-list [data-input]').forEach(
     (cb) =>
       (cb.onchange = () => {
         if (cb.checked) AF.inputs.add(cb.dataset.input);
         else AF.inputs.delete(cb.dataset.input);
-        typesChanged();
+        alarmScopeChanged();
       }),
   );
 }
@@ -1997,10 +2055,20 @@ $$('#af-inputs-panel [data-iquick]').forEach(
               [...AF.inputCounts].filter(([, n]) => n > 0).map(([id]) => id),
             )
           : new Set();
-      typesChanged();
+      alarmScopeChanged();
     }),
 );
+// The channels changed: ask the server again.
+function alarmScopeChanged() {
+  saveAlarmPrefs();
+  siAlarmList.reset();
+  renderAlarmFilters();
+  AF.askedAt = 0;
+  loadAlarms();
+  timelines.alarms?.show();
+}
 
+/* ---- loading */
 async function loadFacets() {
   let since = null;
   try {
@@ -2011,34 +2079,15 @@ async function loadFacets() {
   }
   const f = await api('/api/alarms/facets' + (since ? `?since=${since}` : ''));
   AF.inputCounts = new Map(f.streams.map((s) => [s.stream_id, s.count]));
-  // Keep selected types in the list even when they have no alarms in this range.
-  const counts = new Map(f.codes.map((c) => [c.code, c]));
-  for (const code of AF.sel.codes)
-    if (!counts.has(code))
-      counts.set(code, {
-        code,
-        priority: AF.codes.find((c) => c.code === code)?.priority || 3,
-        count: 0,
-      });
-  AF.codes = [...counts.values()].sort(
-    (a, b) => a.priority - b.priority || a.code.localeCompare(b.code),
-  );
-  const pids = f.pids.map((p) => String(p.pid));
-  if (AF.pid !== '' && !pids.includes(String(AF.pid)))
-    pids.push(String(AF.pid));
-  $('#af-pid').innerHTML =
-    '<option value="">All PIDs</option>' +
-    pids
-      .map(
-        (p) =>
-          `<option value="${p}">${p} (${hex(+p)})${f.pids.find((x) => String(x.pid) === p) ? ' · ' + f.pids.find((x) => String(x.pid) === p).count : ''}</option>`,
-      )
-      .join('');
-  $('#af-pid').value = String(AF.pid);
-  AF.pending = null;
-  renderTypePicker();
-  renderInputPicker();
-  renderChips();
+  AF.codes = f.codes.map((c) => ({ code: c.code, priority: c.priority }));
+  AF.pids = f.pids.map((p) => p.pid);
+  if (AF.legacy.length && AF.codes.length) {
+    siAlarmFilter.expand(AF.state, AF.legacy, AF.codes);
+    AF.legacy = [];
+    AF.spanMatch = null;
+    saveAlarmPrefs();
+  }
+  renderAlarmFilters();
 }
 const pidCell = (pid) =>
   pid == null
@@ -2047,83 +2096,175 @@ const pidCell = (pid) =>
 async function loadAlarms() {
   let q;
   try {
+    await loadFacets();
     q = alarmQuery();
   } catch (e) {
     return toast(e.message);
   }
+  // A moving window differs only by rounding from one refresh to the next; such a refresh never moves what is being read.
+  const key = q.replace(/minutes=([\d.]+)/, (_, m) => `minutes=${Math.round(m)}`);
+  const range = alarmRange(), span = range.minutes ? range.minutes * 60 : range.until - range.since;
+  const refresh = key === AF.asked && !!AF.base;
+  // the server may need seconds for a long range: at most this often for the same view
+  if (key === AF.asked && Date.now() - AF.askedAt < Math.min(30, Math.max(5, span / 100)) * 1000) return;
+  if (!refresh) {
+    siAlarmList.reset();
+    AF.records = null;
+  }
+  AF.asked = key;
+  AF.askedAt = Date.now();
+  const request = ++AF.request;
   try {
-    await loadFacets();
-    q = alarmQuery();
-    siEpisodes.load({
-      box: $('#alarm-episodes'),
-      api,
-      query: q,
-      inputName,
-      fmtTime,
-      openDetails: (id) => openStreamDetails(id),
-      changeLimit: (id) => {
-        const s = state.streams.find((x) => x.id === id);
-        if (s) openStreamDialog(s).catch((e) => toast(e.message));
-        else toast('This channel is no longer configured');
-      },
-      unavailable: () => ($('#alarm-records').open = true),
-    });
-    // The Timeline loads on its own: a slow table never holds the graph back.
-    const [summary, list, timeline] = await Promise.all([
+    const [data] = await Promise.all([api('/api/alarms/episodes?limit=2000&' + q), siStatus.loadCatalog()]);
+    if (request !== AF.request) return;
+    if (!data || !Array.isArray(data.rows)) throw new Error('unexpected answer');
+    AF.base = data;
+    AF.error = '';
+    AF.narrow = null;
+    if (data.truncated) await fetchNarrow(request);
+    if (request !== AF.request) return;
+  } catch (e) {
+    if (request !== AF.request) return;
+    AF.asked = '';
+    AF.error = `The list of alarms is not available (${e.message}).`;
+    if (!refresh) AF.base = AF.narrow = null;
+  }
+  AF.spanMatch = null;
+  renderAlarmFilters();
+  renderAlarmPage({ refresh });
+  if (AF.state.text) timelines.alarms?.refilter();
+  loadRecords(refresh);
+  loadStats();
+}
+async function fetchNarrow(request) {
+  if (!alarmsFiltered() && !alarmMoment()) {
+    AF.narrow = null;
+    return;
+  }
+  const q = alarmServerQuery(), data = await api('/api/alarms/episodes?limit=2000&' + q);
+  if (request === AF.request && q === alarmServerQuery()) AF.narrow = data;
+}
+// The answer was cut: ask again with the filter.
+async function loadNarrow() {
+  const request = AF.request;
+  try {
+    await fetchNarrow(request);
+  } catch (e) {
+    return toast(e.message);
+  }
+  AF.spanMatch = null;
+  renderAlarmFilters();
+  renderAlarmPage();
+  timelines.alarms?.refilter();
+}
+async function fetchRecords() {
+  const rows = await api('/api/alarms/list?limit=2000&' + alarmServerQuery());
+  AF.records = rows;
+  return rows;
+}
+// The stored records, only while they are shown.
+async function loadRecords(refresh = false) {
+  if (siAlarmList.view() !== 'records') {
+    AF.records = null;
+    return;
+  }
+  try {
+    await fetchRecords();
+  } catch {
+    AF.records = false;
+  }
+  renderAlarmPage({ refresh });
+}
+async function alarmCsv() {
+  let records;
+  try {
+    records = await fetchRecords();
+  } catch (e) {
+    return toast(e.message);
+  }
+  const around = alarmMoment(), match = siAlarmFilter.forRecords(AF.state, alarmRows());
+  const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
+  const rows = [
+    ['time_utc', 'priority', 'input', 'input_name', 'alarm', 'pid', 'message', 'value'],
+    ...records.filter((r) => (!around || (r.ts >= around.since && r.ts <= around.until)) && match(r)).map((a) => [
+      new Date(a.ts * 1000).toISOString(),
+      'P' + a.priority,
+      a.stream_id,
+      inputName(a.stream_id),
+      a.code,
+      a.pid ?? '',
+      a.message,
+      a.value,
+    ]),
+  ];
+  const blob = new Blob([rows.map((r) => r.map(q).join(',')).join('\n')], {
+    type: 'text/csv',
+  });
+  const u = URL.createObjectURL(blob),
+    l = document.createElement('a');
+  l.href = u;
+  l.download = `alarms_${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '')}Z.csv`;
+  l.click();
+  setTimeout(() => URL.revokeObjectURL(u), 1000);
+}
+
+/* ---- statistics for the range (or the chosen moment) */
+async function loadStats() {
+  if (!$('#alarm-records').open) return;
+  const q = alarmServerQuery(), match = (r) => siAlarmFilter.match(r, AF.state);
+  try {
+    const [summary, timeline] = await Promise.all([
       api('/api/alarms/summary?' + q),
-      api('/api/alarms/list?limit=2000&' + q),
       comparing() ? api('/api/alarms/timeline?' + q) : null,
     ]);
-    state.alarms = list;
-    state.alarmTimeline = timeline;
-    state.alarmSummary = summary;
-    const hours = (summary.until - summary.since) / 3600;
-    $('#af-label').textContent =
-      `${fmtTime(summary.since)} → ${fmtTime(summary.until)} · ${list.length}${list.length >= 2000 ? '+' : ''} alarm(s) shown`;
-    const total = summary.rows.reduce((s, r) => s + r.count, 0);
-    $('#alarm-report').innerHTML =
-      summary.rows
-        .map(
-          (
-            r,
-          ) => `<tr class="clickable" title="Show only these alarms" data-rstream="${esc(r.stream_id)}" data-rcode="${esc(r.code)}" data-rpid="${r.pid ?? ''}"><td><span class="priority p${r.priority}">P${r.priority}</span></td><td>${inputCell(r.stream_id)}</td><td>${siStatus.nameHtml(r.code)}</td><td>${pidCell(r.pid)}</td>
-<td class="num"><b>${r.count}</b></td><td class="num">${fmtNum(r.count / hours, 1)}</td><td class="mono">${fmtTime(r.first_ts)}</td><td class="mono">${fmtTime(r.last_ts)}</td><td class="wrap">${esc(r.last_message)}</td></tr>`,
-        )
-        .join('') +
-      (summary.rows.length
-        ? `<tr><td colspan="4"><b>Total</b></td><td class="num"><b>${total}</b></td><td class="num">${fmtNum(total / hours, 1)}</td><td colspan="3"></td></tr>`
-        : '<tr><td colspan="9">No alarms match the filters in this time range.</td></tr>');
-    $$('#alarm-report [data-rcode]').forEach(
-      (tr) =>
-        (tr.onclick = () => {
-          AF.inputs = new Set([tr.dataset.rstream]);
-          AF.sel.priorities.clear();
-          AF.sel.codes = new Set([tr.dataset.rcode]);
-          AF.pid = tr.dataset.rpid;
-          typesChanged();
-        }),
-    );
-    renderAlarms();
-    renderCompare();
+    if (q !== alarmServerQuery() && alarmMoment()) return;
+    summary.rows = summary.rows.filter(match);
+    if (timeline) {
+      const listed = new Set(summary.rows.map((r) => `${r.stream_id}|${r.code}`));
+      timeline.rows = timeline.rows.filter((r) => listed.has(`${r.stream_id}|${r.code}`));
+    }
+    AF.stats = { summary, timeline };
   } catch (e) {
-    toast(e.message);
+    return toast(e.message);
   }
+  renderReport();
+  renderCompare();
 }
-function renderAlarms() {
-  $('#alarm-table').innerHTML =
-    state.alarms
+$('#alarm-records').ontoggle = loadStats;
+function renderReport() {
+  const { summary } = AF.stats, hours = (summary.until - summary.since) / 3600;
+  const total = summary.rows.reduce((s, r) => s + r.count, 0);
+  $('#alarm-report').innerHTML =
+    summary.rows
       .map(
-        (x) =>
-          `<tr><td class="mono">${fmtTime(x.ts)}</td><td><span class="priority p${x.priority}">P${x.priority}</span></td><td>${inputCell(x.stream_id)}</td><td>${siStatus.nameHtml(x.code)}</td><td>${pidCell(x.pid)}</td><td class="detail">${esc(x.message)}</td></tr>`,
+        (
+          r,
+        ) => `<tr class="clickable" title="Show only these alarms" data-rstream="${esc(r.stream_id)}" data-rcode="${esc(r.code)}" data-rpid="${r.pid ?? 'none'}"><td><span class="priority p${r.priority}">P${r.priority}</span></td><td>${inputCell(r.stream_id)}</td><td>${siStatus.nameHtml(r.code)}</td><td>${pidCell(r.pid)}</td>
+<td class="num"><b>${r.count}</b></td><td class="num">${fmtNum(r.count / hours, 1)}</td><td class="mono">${fmtTime(r.first_ts)}</td><td class="mono">${fmtTime(r.last_ts)}</td><td class="wrap">${esc(r.last_message)}</td></tr>`,
       )
-      .join('') || '<tr><td colspan="6">No alarms.</td></tr>';
+      .join('') +
+    (summary.rows.length
+      ? `<tr><td colspan="4"><b>Total</b></td><td class="num"><b>${total}</b></td><td class="num">${fmtNum(total / hours, 1)}</td><td colspan="3"></td></tr>`
+      : '<tr><td colspan="9">No alarms match the filters in this time range.</td></tr>');
+  $$('#alarm-report [data-rcode]').forEach(
+    (tr) =>
+      (tr.onclick = () => {
+        siAlarmFilter.clear(AF.state);
+        AF.state.types = new Set([tr.dataset.rcode]);
+        AF.state.pid = tr.dataset.rpid === 'none' ? 'none' : +tr.dataset.rpid;
+        AF.inputs = new Set([tr.dataset.rstream]);
+        alarmFilterChanged();
+        alarmScopeChanged();
+      }),
+  );
 }
 function renderCompare() {
   const compare = comparing();
-  $('#alarm-compare-wrap').classList.toggle('hidden', !compare || !state.alarmTimeline);
-  if (!compare || !state.alarmTimeline) return;
-  const s = state.alarmSummary,
-    tl = state.alarmTimeline,
+  const shown = compare && !!AF.stats?.timeline;
+  $('#alarm-compare-wrap').classList.toggle('hidden', !shown);
+  if (!shown) return;
+  const s = AF.stats.summary,
+    tl = AF.stats.timeline,
     hours = (s.until - s.since) / 3600,
     buckets = new Map(),
     shared = new Map();
@@ -2153,39 +2294,105 @@ function renderCompare() {
     })
     .join('');
 }
-$('#af-reset').onclick = () => {
-  AF.inputs.clear();
-  AF.pid = '';
-  AF.sel.priorities.clear();
-  AF.sel.codes.clear();
-  if (typeof TL !== 'undefined') TL.setPreset(900);
-  typesChanged();
-};
-$('#al-csv').onclick = () => {
-  const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
-  const rows = [
-    ['time_utc', 'priority', 'input', 'input_name', 'alarm', 'pid', 'message', 'value'],
-    ...state.alarms.map((a) => [
-      new Date(a.ts * 1000).toISOString(),
-      'P' + a.priority,
-      a.stream_id,
-      inputName(a.stream_id),
-      a.code,
-      a.pid ?? '',
-      a.message,
-      a.value,
-    ]),
-  ];
-  const blob = new Blob([rows.map((r) => r.map(q).join(',')).join('\n')], {
-    type: 'text/csv',
+
+/* ---- what the list and the graph ask of the page */
+const alarmAsSpan = (row) => ({ stream_id: row.stream_id, code: row.code, pid: row.pid ?? null, priority: row.priority, count: row.records,
+  start: row.start, end: row.end ?? alarmNow() });
+const alarmNarrowPage = window.matchMedia('(max-width: 999px)');
+function setupAlarmList() {
+  siAlarmFilter.names.channel = inputName;
+  // Esc removes the chosen moment from the list too, not only from the graph.
+  $('#alarm-episodes').addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || typeof TL === 'undefined' || !TL.state.around) return;
+    e.stopPropagation();
+    TL.setPin(null);
+    $('#alarm-episodes .al-title')?.focus();
   });
-  const u = URL.createObjectURL(blob),
-    l = document.createElement('a');
-  l.href = u;
-  l.download = `alarms_${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '')}Z.csv`;
-  l.click();
-  setTimeout(() => URL.revokeObjectURL(u), 1000);
-};
+  siAlarmList.mount($('#alarm-episodes'), {
+    channelName: inputName,
+    when: alarmWhen,
+    pidName: alarmPidName,
+    rendered: renderZoneLabels,
+    messages: async (row) => {
+      const p = new URLSearchParams({ stream_ids: row.stream_id, codes: row.code, since: (row.start - 1).toFixed(3),
+        until: ((row.end ?? alarmNow()) + 1).toFixed(3), limit: 50 });
+      if (row.pid != null) p.set('pid', row.pid);
+      const rows = await api('/api/alarms/list?' + p);
+      return rows.filter((m) => m.code === row.code && (m.pid ?? null) === (row.pid ?? null)).sort((a, b) => a.ts - b.ts);
+    },
+    cause: async (row) => {
+      if (typeof siLinkLoss === 'undefined' || !siLinkLoss.CAUSE_CODES.has(row.code)) return '';
+      const span = alarmAsSpan(row);
+      const p = new URLSearchParams({ channel: row.stream_id, ...siLinkLoss.spanWindow(span) });
+      const doc = await siLinkLoss.load('/api/link-loss?' + p, (url) => api(url));
+      const found = doc?.causes;
+      if (!found) return '';
+      if (found.available === false) return found.reason === 'range' ? siLinkLoss.OVER_RANGE : '';
+      return siLinkLoss.forAlarm(found.events, span, doc.protocol, siLinkLoss.spanDropped(doc))?.text || '';
+    },
+    mark: (row) => {if (typeof TL !== 'undefined') TL.selectAlarm(alarmAsSpan(row));},
+    unmark: () => {if (typeof TL !== 'undefined') TL.selectAlarm(null);},
+    step: (direction) => timelines.alarms?.alarmStep(direction),
+    range: () => {if (typeof TL !== 'undefined') TL.setPin(null);},
+    clear: clearAlarmFilters,
+    csv: alarmCsv,
+    view: () => loadRecords(),
+    onlyType: (code) => {
+      AF.state.types = new Set([code]);
+      alarmFilterChanged();
+    },
+    hideType: hideAlarmType,
+    onlyPid: (pid) => {
+      AF.state.pid = pid;
+      alarmFilterChanged();
+    },
+    showOnGraph: (row) => {
+      if (typeof TL === 'undefined') return;
+      TL.selectAlarm(alarmAsSpan(row), { zoom: true });
+      $('#tl-alarms-view').scrollIntoView({ block: 'nearest' });
+    },
+    changeLimit: (id) => {
+      const s = state.streams.find((x) => x.id === id);
+      if (s) openStreamDialog(s).catch((e) => toast(e.message));
+      else toast('This channel is no longer configured');
+    },
+    openDetails: (id) => openStreamDetails(id),
+  });
+  alarmNarrowPage.addEventListener('change', placeAlarmList);
+  placeAlarmList();
+  // the workspace fills the window below the filters
+  const observer = new ResizeObserver(sizeAlarmPage);
+  for (const node of [$('.al-filters'), $('.al-status'), $('#page-help')]) observer.observe(node);
+  window.addEventListener('resize', sizeAlarmPage);
+  renderAlarmFilters();
+}
+function hideAlarmType(code) {
+  AF.state.hidden.add(code);
+  AF.state.types.delete(code);
+  alarmFilterChanged();
+}
+// On a narrow page the list stands between the alarm lanes and the other graphs.
+function placeAlarmList() {
+  const slot = alarmNarrowPage.matches && timelines.alarms?.slot, list = $('#alarm-episodes');
+  if (slot) slot.append(list);
+  else $('.al-work').append(list);
+  timelines.alarms?.schedule();
+}
+function sizeAlarmPage() {
+  const work = $('.al-work');
+  if (!work.getClientRects().length) return;
+  const nav = document.querySelector('nav');
+  const stick = nav && getComputedStyle(nav).position === 'sticky' ? nav.offsetHeight : 0;
+  const view = $('#alarms');
+  view.style.setProperty('--al-top', Math.round(work.getBoundingClientRect().top + window.scrollY) + 'px');
+  view.style.setProperty('--al-stick', stick + 'px');
+}
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== '/' || ev.ctrlKey || ev.metaKey || ev.altKey || !$('#alarms').classList.contains('active')) return;
+  if (ev.target.closest?.('input, select, textarea, dialog')) return;
+  ev.preventDefault();
+  $('#af-search').focus();
+});
 restoreAlarmPrefs();
 
 /* ------------------------------------------------------------ SCTE-35 */
@@ -7705,7 +7912,7 @@ async function refresh() {
     background('graph', () => timelines.overview?.tick());
   }
   if (view === 'alarms') {
-    const alarmsLive = !state.alarmSummary || typeof TL === 'undefined' || TL.state.live;
+    const alarmsLive = !AF.base || typeof TL === 'undefined' || TL.state.live;
     background('alarms', alarmsLive ? loadAlarms : loadFacets);
     background('timeline-alarms', () => timelines.alarms?.tick());
   } else if (view === 'scte35') background('scte35', () => loadScte());
@@ -7748,6 +7955,7 @@ siSimple.init({
   },
 });
 setupTimelines();
+setupAlarmList();
 renderZoneLabels();
 siCare.init({
   fmtTime,
@@ -11585,10 +11793,10 @@ async function loadAdminServer() {
 $('#admin-server-refresh').onclick = loadAdminServer;
 function resetAlarmView() {
   AF.inputs = new Set();
-  AF.sel.priorities = new Set();
-  AF.sel.codes = new Set();
-  AF.pid = '';
-  AF.pending = null;
+  AF.state = siAlarmFilter.empty();
+  AF.legacy = [];
+  AF.spanMatch = null;
+  AF.askedAt = 0;
 }
 $('#admin-reset-filters').onclick = () => {
   try {

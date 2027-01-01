@@ -16,6 +16,6 @@ class PanelScriptTest(unittest.TestCase):
 
     def test_the_styles_override_the_old_panel(self):
         css = (ROOT / "src/streamscope/static/ui/timeline.css").read_text()
-        for rule in (".tl-valuebar {", ".tl-scroll {", "overscroll-behavior: contain", "@media (max-width: 1099px)",
+        for rule in (".tl-card {", ".tl-scroll {", "overscroll-behavior: contain", "@media (max-width: 1099px)",
                      "@media (min-width: 1400px)", "minmax(0, 1fr) 330px"):
             self.assertIn(rule, css)

@@ -8,14 +8,6 @@ const L = globalThis.siLinkLoss;
 
 const alarm = (over) => ({stream_id: 'ch-a', code: 'CC_ERROR', pid: 101, priority: 1, start: 100, end: 120, count: 1, ...over});
 
-test('panel time: frozen, then pointer, then held, then latest', () => {
-  for (let mask = 0; mask < 8; mask++) {
-    const pin = mask & 1 ? 1 : null, cursor = mask & 2 ? 2 : null, held = mask & 4 ? 3 : null;
-    assert.strictEqual(TL.panelTime(pin, cursor, held, 4), mask & 1 ? 1 : mask & 2 ? 2 : mask & 4 ? 3 : 4, String(mask));
-  }
-  assert.strictEqual(TL.panelTime(0, 2, 3, 4), 0);
-});
-
 test('the bar of a channel and type nearest to a time, within the slack', () => {
   const spans = [alarm(), alarm({start: 200, end: 210}), alarm({code: 'PAT_ERROR', pid: 0, start: 150, end: 151}),
     alarm({stream_id: 'ch-b', start: 160, end: 170})];
@@ -166,16 +158,4 @@ test('a server without the address: no error, and it is not asked again', async 
   assert.ok(!L.available());
   assert.strictEqual(await L.load('/api/link-loss', fail(404)), null);
   assert.strictEqual(asked, 2);
-});
-
-test('the problem list offers "Show on timeline" only where there is a timeline', () => {
-  require('../../../src/streamscope/static/ui/status.js');
-  require('../../../src/streamscope/static/ui/episodes.js');
-  const row = {stream_id: 'ch-a', code: 'CC_ERROR', pid: 101, class: 'viewer', start: 100, end: 120, duration_s: 20, records: 1};
-  const ctx = {inputName: (id) => id, fmtTime: String};
-  assert.ok(!globalThis.siEpisodes.rowHtml(row, ctx, new Set()).includes('Show on timeline'));
-  globalThis.TL = TL;
-  const html = globalThis.siEpisodes.rowHtml(row, ctx, new Set());
-  delete globalThis.TL;
-  assert.ok(html.includes('data-ep="timeline" data-key="ch-a|CC_ERROR|101" data-start="100">Show on timeline'));
 });
