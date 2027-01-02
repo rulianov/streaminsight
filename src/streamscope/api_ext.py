@@ -14,7 +14,7 @@ import math
 import time
 from typing import Any
 
-from . import (channel_metrics, channel_settings, evidence, expected_content, history, incident_api, incident_messages, input_test,
+from . import (alarm_search, channel_metrics, channel_settings, evidence, expected_content, history, incident_api, incident_messages, input_test,
                link_loss, mutes, profiles, scte35_watch, share, webhooks)
 from .reporting import channel_history
 
@@ -22,7 +22,7 @@ LOG = logging.getLogger(__name__)
 EPISODE_PATHS = ("/api/alarms/episodes", "/v1/alarms/episodes")
 MODULES = (expected_content, channel_settings, input_test, mutes, evidence, channel_history, share, webhooks, channel_metrics, profiles,
            incident_api, scte35_watch, incident_messages,
-           link_loss)
+           link_loss, alarm_search)
 
 
 def alarm_filters(query: dict[str, str], now: float) -> dict[str, Any]:
@@ -44,6 +44,8 @@ def alarm_filters(query: dict[str, str], now: float) -> dict[str, Any]:
 
 def alarm_episodes(store: Any, query: dict[str, str]) -> dict[str, Any]:
     now = time.time()
+    if query.get("format") == "columns":
+        return history.episodes_columns(store, alarm_filters(query, now), now)
     limit = int(query.get("limit") or history.DEFAULT_EPISODES)
     if limit < 0:
         raise ValueError("limit must not be negative")

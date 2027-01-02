@@ -10,6 +10,7 @@ import math
 from datetime import timedelta
 from typing import Any, Iterable
 
+from .. import tr101290
 from . import onepage, periods, ses
 from .render.model import fmt_datetime
 from .state import BUCKET_S, NO_SIGNAL, UNKNOWN, UP, merge_touching, no_signal_runs, split_runs
@@ -20,12 +21,7 @@ DEFAULT_SECTIONS = list(SECTIONS)          # of a definition without a list (and
 SECTIONS = (onepage.SECTION, *SECTIONS)
 NEW_SECTIONS = list(SECTIONS)              # of a report defined from 2.5.0 on: the one page first
 INCIDENT_WINDOW_S = 60.0
-TR101290_CODES = {  # stored alarm code -> (priority, TR 101 290 reference)
-    "TS_SYNC_LOSS": (1, "1.1"), "PAT_ERROR": (1, "1.3"), "CC_ERROR": (1, "1.4"), "PMT_ERROR": (1, "1.5"),
-    "PID_ERROR": (1, "1.6"), "TRANSPORT_ERROR": (2, "2.1"), "CRC_ERROR": (2, "2.2"), "PCR_REPETITION_ERROR": (2, "2.3a"),
-    "PCR_DISCONTINUITY_ERROR": (2, "2.3b"), "PCR_ACCURACY": (2, "2.4"), "PTS_ERROR": (2, "2.5"), "SDT_ERROR": (3, "3.5"),
-    "UNREFERENCED_PID": (3, "3.4"),
-}
+TR101290_CODES = {row["code"]: (row["priority"], row["no"]) for row in tr101290.indicators() if row["code"]}  # code -> (P, no.)
 DEFINITIONS = [
     ("Up", "A second with a sample that carried TS packets."),
     ("No signal", "A second with a sample that carried no TS packets (UDP silence, SRT/RIST reconnecting, input failed)."),
@@ -535,51 +531,59 @@ def _name(sid: str, by_id: dict[str, Any], streams: dict[str, Any]) -> str:
 
 
 def _alarms(codes: list[tuple], by_id: dict[str, Any], streams: dict[str, Any], opts: dict[str, Any]) -> dict[str, Any]:
-    sev = {1: 0, 2: 0, 3: 0}
-    by_code: dict[tuple[str, int], dict[str, Any]] = {}
-    per_input: dict[str, dict[int, int]] = {}
+    """P1, P2, P3 and Other by the alarm code (TR 101 290), so records of older releases are grouped right too."""
+    groups = {"P1": "p1", "P2": "p2", "P3": "p3", "other": "other"}
+    sev = {key: 0 for key in groups.values()}
+    by_code: dict[str, dict[str, Any]] = {}
+    per_input: dict[str, dict[str, int]] = {}
     for sid, _, kind, code, prio, n in codes:
         if kind != "alarm" or sid not in by_id:
             continue
-        sev[prio] = sev.get(prio, 0) + n
-        row = by_code.setdefault((code, prio), {"code": code, "priority": prio, "events": 0, "inputs": set()})
+        key = groups[tr101290.group(code)]
+        sev[key] += n
+        row = by_code.setdefault(code, {"code": code, "priority": tr101290.label(code), "urgency": prio, "events": 0,
+                                        "inputs": set()})
+        row["urgency"] = min(row["urgency"], prio)
         row["events"] += n
         row["inputs"].add(sid)
-        per_input.setdefault(sid, {1: 0, 2: 0, 3: 0})[prio] = per_input.setdefault(sid, {1: 0, 2: 0, 3: 0}).get(prio, 0) + n
-    rows = sorted(({**r, "inputs": len(r["inputs"])} for r in by_code.values()), key=lambda r: (r["priority"], -r["events"]))
-    inputs = sorted(({"input": sid, "name": _name(sid, by_id, streams), "p1": v.get(1, 0), "p2": v.get(2, 0),
-                      "p3": v.get(3, 0), "total": sum(v.values())} for sid, v in per_input.items()),
-                    key=lambda r: (-r["p1"], -r["total"], r["name"]))
-    return {"by_severity": {"p1": sev.get(1, 0), "p2": sev.get(2, 0), "p3": sev.get(3, 0)}, "by_code": rows,
-            "by_input": inputs, "total": sum(sev.values())}
+        found = per_input.setdefault(sid, {name: 0 for name in groups.values()})
+        found[key] += n
+    order = {"P1": 0, "P2": 1, "P3": 2, "Other": 3}
+    rows = sorted(({**r, "inputs": len(r["inputs"])} for r in by_code.values()),
+                  key=lambda r: (order[r["priority"]], r["urgency"], -r["events"]))
+    inputs = sorted(({"input": sid, "name": _name(sid, by_id, streams), **v, "total": sum(v.values())}
+                     for sid, v in per_input.items()), key=lambda r: (-r["p1"], -r["total"], r["name"]))
+    return {"by_severity": sev, "by_code": rows, "by_input": inputs, "total": sum(sev.values())}
 
 
 def _tr101290(codes: list[tuple], by_id: dict[str, Any], streams: dict[str, Any], data: dict[str, Any], start: float,
               end: float) -> dict[str, Any]:
     exact_from = float((data.get("coverage") or {}).get("tr101290_exact_from") or end)
-    exact: dict[tuple[str, int], dict[str, Any]] = {}
-    approx: dict[tuple[str, int], dict[str, Any]] = {}
+    exact: dict[str, dict[str, Any]] = {}
+    approx: dict[str, dict[str, Any]] = {}
     for sid, bucket, kind, code, prio, n in codes:
         if sid not in by_id:
             continue
         if kind == "tr101290" and bucket + BUCKET_S > exact_from:
-            row = exact.setdefault((code, prio), {"count": 0, "inputs": set()})
+            row = exact.setdefault(code, {"count": 0, "inputs": set()})
         elif kind == "alarm" and code in TR101290_CODES and bucket < exact_from:
-            row = approx.setdefault((code, prio), {"count": 0, "inputs": set()})
+            row = approx.setdefault(code, {"count": 0, "inputs": set()})
         else:
             continue
         row["count"] += n
         row["inputs"].add(sid)
     rows = []
-    for code, (prio, ref) in TR101290_CODES.items():
-        e = exact.get((code, prio)) or {"count": 0, "inputs": set()}
-        a = approx.get((code, prio)) or {"count": 0, "inputs": set()}
-        rows.append({"code": code, "priority": prio, "reference": ref, "exact": e["count"], "approx_events": a["count"],
+    for item in tr101290.indicators():          # all 27, the one that is not monitored too
+        code = item["code"]
+        e = exact.get(code) or {"count": 0, "inputs": set()}
+        a = approx.get(code) or {"count": 0, "inputs": set()}
+        rows.append({"code": code or "not monitored", "priority": f"P{item['priority']}", "reference": item["no"],
+                     "name": item["name"], "exact": e["count"] if code else None, "approx_events": a["count"] if code else None,
                      "inputs": len(e["inputs"] | a["inputs"])})
-    for (code, prio), e in exact.items():  # codes outside the table (a newer analyzer)
+    for code, e in exact.items():               # counted checks outside the standard
         if code not in TR101290_CODES:
-            rows.append({"code": code, "priority": prio, "reference": "", "exact": e["count"], "approx_events": 0,
-                         "inputs": len(e["inputs"])})
+            rows.append({"code": code, "priority": "Other", "reference": "", "name": "", "exact": e["count"],
+                         "approx_events": 0, "inputs": len(e["inputs"])})
     return {"exact_from": exact_from, "approximate": start < exact_from, "rows": rows}
 
 

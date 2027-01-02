@@ -148,7 +148,7 @@ class ServiceTests(Base):
         a = rep["inputs"][0]
         self.assertEqual((a["outages"], a["down_s"]), (1, 300.0))
         self.assertEqual(rep["outages"][0]["reason"], "SRT/RIST reconnecting")
-        self.assertEqual(rep["alarms"]["by_severity"], {"p1": 4, "p2": 2, "p3": 0})
+        self.assertEqual(rep["alarms"]["by_severity"], {"p1": 4, "p2": 2, "p3": 0, "other": 0})
         self.assertEqual(rep["scte35"]["total"], 3)
         self.assertEqual(rep["transport"][0]["lost"], 5)
         self.assertEqual(rep["monitoring"]["starts"], 1)

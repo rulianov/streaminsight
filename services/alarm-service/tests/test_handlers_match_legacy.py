@@ -116,6 +116,25 @@ class Matrix(unittest.TestCase):
                 with self.subTest(kind=kind, extra=extra):
                     self.same(f"/api/alarms/{kind}?" + self.q(**w, **extra))
 
+    def test_search_records_and_csv(self):               # 2.10.0: one implementation over two stores
+        from streamscope.app import ExtApiHandler
+        handler = type("SearchHandler", (ExtApiHandler,), {"manager": StubManager(self.legacy_store), "log_message": lambda *a: None})
+        httpd, port = serve(handler)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+        def same(path):
+            (ls, _, lb), (ps, _, pb) = http_call(port, "GET", path), http_call(self.pport, "GET", path)
+            self.assertEqual((ps, ls), (200, 200), path)
+            self.assertEqual(pb, lb, path)
+        w = self.window
+        for extra in ({}, {"q": "msg cc"}, {"q": "3 zed"}, {"q": "msg_1"}, {"groups": "other"}, {"groups": "P1,other", "pid": 257},
+                      {"exclude_codes": "NO_SIGNAL", "q": "news1"}, {"codes": "CC_ERRORS", "pid": "none"}):
+            with self.subTest(extra=extra):
+                same("/api/alarms/matches?" + self.q(**w, **extra))
+                same("/api/alarms/records?" + self.q(**w, limit=50, **extra))
+                same("/api/alarms/export.csv?" + self.q(**w, **extra))
+
     def test_limits(self):
         w = self.window
         for limit in ("50", "2000", "10000", "99999", "-1", "0", "1"):

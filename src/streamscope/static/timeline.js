@@ -122,7 +122,8 @@ const TL = (() => {
       row.count += span.count;
       row.spans.push(span);
     }
-    for (const row of rows.values()) row.spans.sort((a, b) => b.priority - a.priority || a.start - b.start);
+    // drawn in this order, so the most important bar is on top: P1 over P2, P3 and Other, then by urgency
+    for (const row of rows.values()) row.spans.sort((a, b) => byGroup(b, a) || a.start - b.start);
     return [...rows.values()];
   }
   const spansAt = (spans, t, slack = 0) => spans.filter((s) => s.start - slack <= t && t <= s.end + slack);
@@ -271,11 +272,21 @@ const TL = (() => {
     a.code.localeCompare(b.code) || (a.pid ?? -1) - (b.pid ?? -1));
   const h = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
   const reports = (n) => (n > 1 ? ` · ${n} reports` : '');
+  // 2.10.0: P1, P2, P3 and Other come from the alarm code (ui/tr101290.js), the stored priority is only the urgency.
+  const tr = () => (typeof siTr !== 'undefined' ? siTr : null);
+  const byGroup = (a, b) => (tr()?.rank(a.code) ?? 0) - (tr()?.rank(b.code) ?? 0) || a.priority - b.priority;
+  const badge = (a) => tr()?.badge(a.code, a.priority) || '';
+  // "1.4 Continuity count error" and the plain name for a TR 101 290 alarm, else the plain name.
+  const titled = (code, name) => (tr()?.number(code) ? {main: tr().title(code), plain: name === code ? '' : name} : {main: name, plain: ''});
+  const titleHtml = (code, name) => {
+    const t = titled(code, name);
+    return `<b title="${h(code)}">${h(t.main)}${t.plain ? ` <span class="alarm-plain">${h(t.plain)}</span>` : ''}</b>`;
+  };
   // Every alarm at the panel time, each a button. o: {name(code), channel(id) or null, time(t)}
   function alarmListHtml(spans, o) {
     if (!spans.length) return '<p class="muted-text">None reported around this time</p>';
     return spans.map((a, i) => `<button type="button" class="tl-alarm" data-i="${i}" data-key="${h(JSON.stringify([a.stream_id, a.code, a.pid, a.start]))}">` +
-      `<span class="priority p${h(a.priority)}">P${h(a.priority)}</span><b title="${h(a.code)}">${h(o.name(a.code))}</b>` +
+      badge(a) + titleHtml(a.code, o.name(a.code)) +
       `<span class="tl-pid">${a.pid != null ? 'PID ' + h(a.pid) : ''}</span>` +
       `<span class="tl-when">${o.channel ? h(o.channel(a.stream_id)) + ' · ' : ''}${h(o.time(a.start))} to ${h(o.time(a.end))}${reports(a.count)}</span></button>`).join('');
   }
@@ -288,7 +299,7 @@ const TL = (() => {
         : !m.messages.length ? '<p class="muted-text">No stored message</p>'
           : m.messages.map((x) => `<div class="tl-message"><span class="mono">${h(x.time)}</span><span>${h(x.message)}</span></div>`).join('');
     return `<button type="button" class="tl-back" data-act="all">‹ All ${h(m.total)} alarm${m.total === 1 ? '' : 's'}</button>` +
-      `<p class="tl-d-title"><span class="priority p${h(a.priority)}">P${h(a.priority)}</span> <b title="${h(a.code)}">${h(m.name)}</b>` +
+      `<p class="tl-d-title">${badge(a)} ${titleHtml(a.code, m.name)}` +
       `${a.pid != null ? ` <span class="tl-pid">PID ${h(a.pid)}</span>` : ''}</p>` +
       `<p class="tl-d-channel">${h(m.channel)}</p><p class="tl-d-when">${h(m.from)} to ${h(m.to)}, ${h(m.duration)}${a.count > 1 ? `, ${h(a.count)} reports` : ''}</p>` +
       `<dl class="tl-d">${rows.filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${h(v)}</dd>`).join('')}</dl>` +
@@ -414,7 +425,11 @@ const TL = (() => {
   /* ============================================================ drawing helpers */
   const css = (name) => cssVar(name);
   const seriesColor = (slot) => (slot == null || slot > 6 ? css('--tl-extra') : css('--tl-s' + (slot + 1)));
-  const priorityColor = (p) => css(p === 1 ? '--red' : p === 2 ? '--amber' : '--blue');
+  // The colour of a bar follows its group; Other is neutral, dark when critical.
+  const groupColor = (a) => {
+    const g = tr()?.group(a.code);
+    return css(g === 'P1' ? '--red' : g === 'P2' ? '--amber' : g === 'P3' ? '--blue' : a.priority === 1 ? '--muted' : '--chart-axis');
+  };
   const forcedColors = () => window.matchMedia && window.matchMedia('(forced-colors: active)').matches;
   const DASHES = [[], [6, 3], [2, 3], [8, 3, 2, 3], [1, 2], [12, 4], [4, 4], [3, 6]];
   function canvasSize(canvas, width, height) {
@@ -1176,12 +1191,18 @@ const TL = (() => {
 
     /* ---------------------------------------------------------- layout */
     // The lane of one alarm type: its plain name.
-    laneName(code) {return alarmInfo(code)?.name || code;}
+    laneName(code) {
+      const name = alarmInfo(code)?.name || code;
+      return tr()?.number(code) ? tr().title(code) : name;
+    }
     alarmRows() {
       const spans = this.spans(), chosen = this.o.page === 'alarms' ? this.o.selected() : [this.focus()];
       const order = this.o.inputs().map((i) => i.id);
-      const codes = (list, indent) => spanRows(list, (s) => s.code).sort((a, b) => a.priority - b.priority || a.key.localeCompare(b.key))
-        .map((r) => ({...r, label: `P${r.priority} ${this.laneName(r.key)}`, kind: 'code', indent}));
+      const codes = (list, indent) => spanRows(list, (s) => s.code)
+        .sort((a, b) => (tr()?.rank(a.key) ?? 0) - (tr()?.rank(b.key) ?? 0)     // P1, P2, P3, Other; inside P1 to P3 by number
+          || String(tr()?.number(a.key) || '').localeCompare(String(tr()?.number(b.key) || ''), undefined, {numeric: true})
+          || a.priority - b.priority || a.key.localeCompare(b.key))
+        .map((r) => ({...r, label: `${tr()?.label(r.key) || ''} ${this.laneName(r.key)}`.trim(), kind: 'code', indent}));
       if (this.o.page === 'overview' || chosen.length === 1) return codes(spans, false);
       const rows = [];
       const inputs = spanRows(spans, (s) => s.stream_id);
@@ -1213,7 +1234,12 @@ const TL = (() => {
       const input = this.focus(), who = this.o.page === 'alarms' && input ? ` · ${this.nameOf(input)}` : '';
       const alarms = add('alarms', 'Alarms' + (this.data.spans?.approximate ? ' · approximate' : ''),
         Math.max(1, rows.length) * rowH + (all.length > 12 && !this.list ? 24 : 0));
-      Object.assign(alarms, {rows, rowH, total: all.length});
+      const hidden = new Map();
+      for (const row of all) if (!rows.includes(row) && row.kind === 'code') {
+        const group = tr()?.label(row.key) || 'more';
+        hidden.set(group, (hidden.get(group) || 0) + 1);
+      }
+      Object.assign(alarms, {rows, rowH, total: all.length, hidden: [...hidden].map(([group, n]) => `${n} ${group}`).join(', '), cut: all.length - rows.length});
       if (input) {
         add('bitrate', 'Bitrate' + who, narrow ? 180 : 220);
         add('network', 'Network & clock' + who, 130);
@@ -1325,7 +1351,7 @@ const TL = (() => {
           nodes.push(label);
         });
         if (track.total > 12 && !this.list) {
-          const more = button('tl-show-all', S.allRows ? 'Show fewer rows' : `Show all ${track.total}`, '', () => {
+          const more = button('tl-show-all', S.allRows ? 'Show fewer rows' : `Show all ${track.total}${track.hidden ? ` (${track.cut} more: ${track.hidden})` : ''}`, '', () => {
             S.allRows = !S.allRows;
             this.draw();
           });
@@ -1440,7 +1466,7 @@ const TL = (() => {
           const share = Math.min(1, span.active_s / Math.max(1, span.end - span.start));
           const chosen = sameAlarm(span, S.selected);
           x.globalAlpha = chosen ? 1 : (0.4 + 0.6 * share) * (S.selected ? 0.35 : 1);
-          x.fillStyle = priorityColor(span.priority);
+          x.fillStyle = groupColor(span);
           x.beginPath();
           x.roundRect(a, top, Math.max(3, b - a), height, 3);
           x.fill();
@@ -1733,7 +1759,7 @@ const TL = (() => {
       x.lineWidth = 1;
       drawColumn(x, {t0: data.series.t0, step: data.series.step, avg: values}, px, (v) => 34 - 24 * (v / max), css('--chart-axis'), 1);
       for (const span of this.matching(data.spans?.rows || [])) {
-        x.fillStyle = priorityColor(span.priority);
+        x.fillStyle = groupColor(span);
         x.fillRect(Math.max(g.left, px(span.start)), 2, Math.max(2, px(span.end) - px(span.start)), 4);
       }
       const win = windowNow(), a = Math.max(g.left, px(win.since)), b = Math.min(g.left + g.width, px(win.until));
@@ -1985,7 +2011,7 @@ const TL = (() => {
     updateAlarms(t, pinned) {
       const slack = this.slack();
       const within = S.around || momentOf(null, t, slack);
-      const active = this.spans().filter((s) => s.start <= within.until && s.end >= within.since).sort((a, b) => a.priority - b.priority || a.start - b.start);
+      const active = this.spans().filter((s) => s.start <= within.until && s.end >= within.since).sort((a, b) => byGroup(a, b) || a.start - b.start);
       const detail = pinned && this.data.detail?.t === t ? this.data.detail : null;
       const many = this.o.page === 'alarms' && this.o.selected().length !== 1;
       const near = (this.data.scte || []).filter((e) => Math.abs(e.ts - t) <= Math.max(30, slack)).slice(0, 20);
@@ -2076,7 +2102,7 @@ const TL = (() => {
     showCard(t, p, at) {
       const g = this.g, bar = p ? this.barAt(p) : null, around = momentOf(bar, t, this.slack());
       const found = this.spans().filter((s) => s.start <= around.until && s.end >= around.since)
-        .sort((a, b) => a.priority - b.priority || a.start - b.start);
+        .sort((a, b) => byGroup(a, b) || a.start - b.start);
       const byCode = new Map();
       for (const s of found) byCode.set(s.code, (byCode.get(s.code) || 0) + 1);
       const shown = [...byCode].slice(0, 4), rest = found.length - shown.reduce((n, [, c]) => n + c, 0);

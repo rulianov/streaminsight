@@ -12,7 +12,7 @@ Recipients:        1
 INFO (1)
   17:13:20  Example input — Example — not a real alarm
             This row shows where an alarm would appear. Nothing is wrong.
-            P3 · EXAMPLE
+            Other alarm · EXAMPLE
 
 Open: http://streaminsight.example/#alarms
 --

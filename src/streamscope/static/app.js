@@ -94,7 +94,7 @@ async function apiResponse(path, opts = {}) {
   try {
     const r = await fetch(path, init);
     const j = await r.json().catch(() => ({ error: r.statusText }));
-    if (!r.ok) throw new Error(j.error || r.statusText);
+    if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { status: r.status });
     return { data: j, headers: r.headers };
   } catch (e) {
     if (ctrl?.signal.aborted)
@@ -597,8 +597,8 @@ function inputProblems(s, now = statusNow()) {
     out.push(s.last_packet_at ? `signal loss: no TS packets for ${fmtAgo(now - s.last_packet_at)}` : 'signal loss: no TS packets received yet');
   if ((m.mlr_pps || 0) > 0) out.push(`${fmtNum(m.mlr_pps, 1)} TS packets lost/s`);
   if ((m.socket_drops || 0) > 0) out.push(`${m.socket_drops} datagram(s) dropped by the kernel in the last second`);
-  const p1 = (s.active_alarms || []).filter((a) => a.priority === 1).length;
-  if (p1) out.push(`${p1} active P1 alarm${p1 > 1 ? 's' : ''}`);
+  const p1 = (s.active_alarms || []).filter((a) => a.priority === 1).length; // urgency 1
+  if (p1) out.push(`${p1} critical alarm${p1 > 1 ? 's' : ''}`);
   return out;
 }
 function monitoringProblems(s, windowS = STATUS.telemetryWindow) {
@@ -621,7 +621,7 @@ function activeAlarmChips(s, max = 3) {
   const list = s.active_alarms || [];
   if (!list.length) return '';
   const chip = (a) =>
-    `<span class="active-alarm" title="${esc(a.message || '')}${a.since ? ` · since ${esc(fmtTime(a.since))}` : ''}"><span class="priority p${a.priority}">P${a.priority}</span>${siStatus.nameHtml(a.code)}${a.pid != null ? ` · PID ${a.pid}` : ''}</span>`;
+    `<span class="active-alarm" title="${esc(a.message || '')}${a.since ? ` · since ${esc(fmtTime(a.since))}` : ''}">${siTr.badge(a.code, a.priority)}${siTr.nameHtml(a.code)}${a.pid != null ? ` · PID ${a.pid}` : ''}</span>`;
   return `<div class="active-alarms" aria-label="Active alarms"><span class="active-alarms-label">Active now</span>${list.slice(0, max).map(chip).join('')}${list.length > max ? `<span class="active-alarm more">+${list.length - max} more</span>` : ''}</div>`;
 }
 function problemLines(s) {
@@ -816,7 +816,7 @@ function triggerText(t) {
   if (t.packet_loss) parts.push('packet loss');
   if (t.alarm)
     parts.push(
-      `alarm up to P${t.alarm_priority}${t.alarm_codes?.length ? ' ' + t.alarm_codes.join('/') : ''}`,
+      `alarm, urgency up to ${t.alarm_priority}${t.alarm_codes?.length ? ' ' + t.alarm_codes.join('/') : ''}`,
     );
   return `${parts.join(' or ')} → ${fmtDur(t.pre_s)} before + ${fmtDur(t.post_s)} after${t.rearm ? ', re-arms' : ''}`;
 }
@@ -1081,7 +1081,7 @@ ${[...scte]
         .slice(0, 8)
         .map(
           (a) =>
-            `<div><span class="priority p${a.priority}">P${a.priority}</span><span class="mono">${fmtTime(a.ts)}</span><b>${siStatus.nameHtml(a.code)}${a.pid != null ? ` · PID ${a.pid} (${hex(a.pid)})` : ''}</b><span>${esc(a.message)}</span></div>`,
+            `<div>${siTr.badge(a.code, a.priority)}<span class="mono">${fmtTime(a.ts)}</span><b>${siTr.nameHtml(a.code)}${a.pid != null ? ` · PID ${a.pid} (${hex(a.pid)})` : ''}</b><span>${esc(a.message)}</span></div>`,
         )
         .join('') ||
       '<p class="muted-text">No alarms in the last 15 minutes.</p>'
@@ -1141,7 +1141,7 @@ function activeAlarmTable(s) {
   return `<div class="detail-alarms">${list
     .map(
       (a) =>
-        `<div><span class="priority p${a.priority}">P${a.priority}</span><span class="mono">since ${esc(fmtTime(a.since))}</span><b>${siStatus.nameHtml(a.code)}${a.pid != null ? ` · PID ${a.pid} (${hex(a.pid)})` : ''}</b><span>${esc(a.message || '')}${a.reports ? ` · ${a.reports} report(s)` : ''}</span></div>`,
+        `<div>${siTr.badge(a.code, a.priority)}<span class="mono">since ${esc(fmtTime(a.since))}</span><b>${siTr.nameHtml(a.code)}${a.pid != null ? ` · PID ${a.pid} (${hex(a.pid)})` : ''}</b><span>${esc(a.message || '')}${a.reports ? ` · ${a.reports} report(s)` : ''}</span></div>`,
     )
     .join('')}</div>`;
 }
@@ -1649,7 +1649,6 @@ function setupTimelines() {
       siAlarmList.reset();
       renderAlarmPage();
       renderAlarmFilters();
-      if (AF.base?.truncated || AF.narrow) loadNarrow();
       loadRecords();
       loadStats();
     },
@@ -1704,8 +1703,9 @@ const AF = {
   codes: [], // [{code, priority}] of the time range
   pids: [],
   base: null, // /api/alarms/episodes of the channels and range
-  narrow: null, // the same asked again with the filter, when `base` was cut
-  records: null,
+  found: new Map(), // search word -> "channel|type|PID" -> periods with a stored message that has it
+  foundAsked: '',
+  records: null, // {rows, total, next}: the loaded pages of the records, null while loading, false when they failed
   stats: null,
   request: 0,
   asked: '',
@@ -1775,7 +1775,7 @@ function restoreAlarmPrefs() {
 }
 const alarmMoment = () => (typeof TL === 'undefined' ? null : TL.state.around);
 const alarmNow = () => (typeof TL === 'undefined' ? Date.now() / 1000 : TL.now());
-const alarmRows = () => (AF.narrow || AF.base)?.rows || [];
+const alarmRows = () => AF.base?.rows || [];
 // The lanes and the history strip ask this for every bar.
 const alarmSpanMatch = (span) => (AF.spanMatch ||= siAlarmFilter.forSpans(AF.state, alarmRows()))(span);
 const alarmsFiltered = () => siAlarmFilter.chips(AF.state).length > 0;
@@ -1786,12 +1786,29 @@ function alarmCodes() {
   for (const code of [...AF.state.types, ...AF.state.hidden]) if (!codes.has(code)) codes.set(code, 3);
   return [...codes].map(([code, priority]) => ({ code, priority }));
 }
-// Channels, range (or the chosen moment) and what the server can filter.
+// Channels and range, or the chosen moment.
 function alarmServerQuery() {
   const p = alarmFilterParams(), around = alarmMoment();
   for (const [k, v] of Object.entries(around ? { since: around.since.toFixed(3), until: around.until.toFixed(3) } : alarmRange())) p.set(k, v);
-  for (const [k, v] of Object.entries(siAlarmFilter.serverParams(AF.state, alarmCodes()))) p.set(k, v);
   return p.toString();
+}
+// The same with the filter, for the routes where the server filters: Records and CSV.
+function alarmRecordsQuery() {
+  const p = new URLSearchParams(alarmServerQuery());
+  for (const [k, v] of Object.entries(siAlarmFilter.serverParams(AF.state, inputOrder()))) p.set(k, v);
+  return p.toString();
+}
+// The compact list of 2.10 (`v: 2`: every alarm, as columns) as rows; an older server answers with rows, possibly cut.
+function decodeEpisodes(data, now) {
+  if (data.v !== 2) return data;
+  const at = Object.fromEntries(data.columns.map((name, i) => [name, i]));
+  const rows = data.rows.map((r) => {
+    const code = data.codes[r[at.code]], start = data.since + r[at.start], end = r[at.end] == null ? null : data.since + r[at.end];
+    return { stream_id: data.streams[r[at.stream]], code, pid: r[at.pid], start, end, active: end == null,
+      duration_s: Math.max(0, (end ?? Math.min(now, data.until)) - start), records: r[at.records], alarms: r[at.alarms],
+      priority: r[at.priority], class: siStatus.alarmClass(code) || 'technical' };
+  });
+  return { ...data, rows, truncated: false };
 }
 // "Dec 14, 2:39 – 4:41 AM"
 function alarmDay(t) {
@@ -1815,29 +1832,27 @@ function alarmPidName(stream, pid) {
 /* ---- the list and the status line */
 function renderAlarmPage({ refresh = false } = {}) {
   const around = alarmMoment(), loaded = !!AF.base;
+  const sum = (list) => list.reduce((n, r) => n + (r.alarms || 1), 0);
   const inRange = siAlarmList.inMoment(alarmRows(), around, alarmNow());
   const rows = inRange.filter((r) => siAlarmFilter.match(r, AF.state));
   const totals = AF.base?.totals || {};
-  const total = AF.base?.truncated ? (totals.viewer || 0) + (totals.technical || 0) + (totals.monitor || 0) : AF.base?.rows.length || 0;
-  const cut = (AF.narrow || AF.base)?.truncated;
+  const all = sum(alarmRows()), cut = !!AF.base?.truncated;  // cut: only from a server older than the page
+  const total = cut ? (totals.viewer || 0) + (totals.technical || 0) + (totals.monitor || 0) : all;
   const filtered = alarmsFiltered();
-  const count = `${rows.length.toLocaleString()} alarm${rows.length === 1 ? '' : 's'}`;
-  let records = AF.records;
-  if (records) {
-    const match = siAlarmFilter.forRecords(AF.state, alarmRows());
-    records = records.filter((r) => (!around || (r.ts >= around.since && r.ts <= around.until)) && match(r));
-  }
+  const shown = sum(rows);
+  const many = (n) => `${n.toLocaleString()} alarm${n === 1 ? '' : 's'}`;
   siAlarmList.show({
-    rows, total, records, filtered, around, loaded, error: AF.error,
+    rows, total, filtered, around, loaded, error: AF.error,
+    records: AF.records ? AF.records.rows : AF.records, recordsTotal: AF.records?.total, recordsMore: !!AF.records?.next,
     many: AF.inputs.size !== 1 && inputOrder().length > 1,
     title: around ? alarmSpanText(around) : 'All alarms in this range',
-    count,
-    truncated: cut ? `Only the first ${alarmRows().length.toLocaleString()} alarms are loaded. Narrow the time range or the filters.` : '',
+    count: many(shown),
+    truncated: cut ? `Only ${all.toLocaleString()} of ${total.toLocaleString()} alarms are listed: the alarm service is older than this page.`
+      : AF.base?.joined_s ? 'Short pauses between alarms are joined.' : '',
   }, { refresh });
   const label = !loaded ? 'Loading alarms…'
-    : AF.base.truncated && !AF.narrow && !filtered && !around ? `Showing the first ${rows.length.toLocaleString()} of ${total.toLocaleString()} alarms`
-      : filtered || around ? `Showing ${cut ? 'the first ' : ''}${rows.length.toLocaleString()} of ${total.toLocaleString()} alarms`
-        : `Showing all ${total.toLocaleString()} alarm${total === 1 ? '' : 's'}`;
+    : filtered || around ? `Showing ${shown.toLocaleString()} of ${many(total)}`
+      : cut ? `Showing ${shown.toLocaleString()} of ${many(total)}` : `Showing all ${many(total)}`;
   if ($('#af-label').textContent !== label) $('#af-label').textContent = label; // a live region: only changes are read out
   renderChips();
   renderSeverity();
@@ -1867,39 +1882,62 @@ const alarmCounts = () => siAlarmFilter.counts(siAlarmList.inMoment(alarmRows(),
 function renderSeverity() {
   const counts = alarmCounts(), on = AF.state.severities;
   for (const b of $$('#af-severity [data-severity]')) {
-    const p = +b.dataset.severity, pressed = !on.size || on.has(p);
+    const p = b.dataset.severity === 'other' ? 'other' : +b.dataset.severity, pressed = !on.size || on.has(p);
     b.setAttribute('aria-pressed', String(pressed));
     b.querySelector('.count').textContent = (counts.severity.get(p) || 0).toLocaleString();
   }
 }
 $$('#af-severity [data-severity]').forEach((b) => (b.onclick = () => {
-  siAlarmFilter.toggleSeverity(AF.state, +b.dataset.severity);
+  siAlarmFilter.toggleSeverity(AF.state, b.dataset.severity === 'other' ? 'other' : +b.dataset.severity);
   alarmFilterChanged();
 }));
 
 /* ---- type picker */
-function renderTypePicker() {
-  const term = $('#af-types-search').value.trim().toLowerCase(), state = AF.state, counts = alarmCounts().type;
-  const types = [...state.types];
-  $('#af-types-summary').textContent = !types.length ? 'All' : types.length === 1 ? siStatus.alarmName(types[0]) : `${types.length} types`;
+// Why a TR 101 290 check has nothing to report, from the `tr101290` field of the chosen channels; '' when it is checked.
+const TR_STATES = { not_in_stream: 'Not in this stream', needs_cbr: 'Needs a constant-bitrate UDP/RTP stream', off: 'Switched off' };
+function trState(no) {
+  const chosen = AF.inputs.size ? state.streams.filter((s) => AF.inputs.has(s.id)) : state.streams;
+  const known = chosen.filter((s) => s.status === 'running');
+  if (!known.length) return '';
+  if (known.every((s) => !s.tr101290)) return 'Needs receiver 2.10';
+  const found = new Set(known.map((s) => s.tr101290?.states?.[no] || ''));
+  return found.size === 1 ? TR_STATES[[...found][0]] || '' : '';
+}
+function typesSummary() {
+  const types = [...AF.state.types];
+  $('#af-types-summary').textContent = !types.length ? 'All' : types.length === 1 ? siTr.title(types[0]) : `${types.length} types`;
   $('#af-types-btn').classList.toggle('active', types.length > 0);
-  const codes = alarmCodes().filter((c) => !term || `${c.code} ${siStatus.alarmName(c.code)}`.toLowerCase().includes(term))
+}
+function renderTypePicker() {
+  const words = siTr.words($('#af-types-search').value), state_ = AF.state, counts = alarmCounts().type;
+  typesSummary();
+  const wanted = (code, extra = '') => words.every((w) => (code && siTr.codeMatches(code, w)) || extra.toLowerCase().includes(w));
+  const item = (code, label, why) => {
+    const n = counts.get(code) || 0;
+    const note = why && !(n && why !== 'Checked in part') ? `<span class="why">${esc(why)}</span>` : '';
+    return `<label class="picker-item${why && !n ? ' off' : ''}" title="${esc(code || '')}">` +
+      (code ? `<input type="checkbox" data-code="${esc(code)}" ${state_.types.has(code) ? 'checked' : ''}>` : '') +
+      `<span>${esc(label)}</span>${note}${code ? `<span class="mono count">${n}</span>` : ''}</label>`;
+  };
+  const group = (head, items) => (items.length ? `<div class="picker-group"><p class="picker-head">${head}</p>${items.join('')}</div>` : '');
+  const groups = [1, 2, 3].map((p) => group(`<span class="priority p${p}">P${p}</span> Priority ${p}`,
+    siTr.indicators().filter((r) => r.priority === p && wanted(r.code, `${r.no} ${r.name}`)).map((r) => {
+      const why = !r.code ? 'Not monitored: needs a decoder buffer simulation'
+        : trState(r.no) || (r.no === '3.3' || r.no === '3.10' ? 'Checked in part' : '');
+      return item(r.code, `${r.no} ${r.name}`, why);
+    })));
+  const others = alarmCodes().filter((c) => !siTr.number(c.code) && wanted(c.code))
     .sort((a, b) => siStatus.alarmName(a.code).localeCompare(siStatus.alarmName(b.code)));
-  const groups = siAlarmFilter.SEVERITIES.map(([p, word]) => {
-    const items = codes.filter((c) => c.priority === p);
-    if (!items.length) return '';
-    return `<div class="picker-group"><p class="picker-head"><span class="priority p${p}">P${p}</span> ${word}</p>${items.map((c) =>
-      `<label class="picker-item" title="${esc(c.code)}"><input type="checkbox" data-code="${esc(c.code)}" ${state.types.has(c.code) ? 'checked' : ''}><span>${esc(siStatus.alarmName(c.code))}</span><span class="mono count">${counts.get(c.code) || 0}</span></label>`).join('')}</div>`;
-  }).join('');
+  groups.push(group('<span class="priority other">Other</span> Outside TR 101 290', others.map((c) => item(c.code, siStatus.alarmName(c.code), ''))));
   const list = $('#af-types-list');
-  const html = groups || '<p class="hint-text">No alarm type matches.</p>';
-  if (list.dataset.html === html && $$('#af-types-list [data-code]').every((cb) => cb.checked === state.types.has(cb.dataset.code))) return;
+  const html = groups.join('') || '<p class="hint-text">No alarm type matches.</p>';
+  if (list.dataset.html === html && $$('#af-types-list [data-code]').every((cb) => cb.checked === state_.types.has(cb.dataset.code))) return;
   list.dataset.html = html;
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.code : null;
   list.innerHTML = html;
   $$('#af-types-list [data-code]').forEach((cb) => (cb.onchange = () => {
-    state.types[cb.checked ? 'add' : 'delete'](cb.dataset.code);
-    if (cb.checked) state.hidden.delete(cb.dataset.code);
+    state_.types[cb.checked ? 'add' : 'delete'](cb.dataset.code);
+    if (cb.checked) state_.hidden.delete(cb.dataset.code);
     alarmFilterChanged();
   }));
   if (focused) [...list.querySelectorAll('[data-code]')].find((n) => n.dataset.code === focused)?.focus();
@@ -1963,11 +2001,7 @@ function renderAlarmFilters() {
   renderPidPicker();
   renderInputPicker();
   if (!$('#af-types-panel').classList.contains('hidden')) renderTypePicker();
-  else {
-    const types = [...AF.state.types];
-    $('#af-types-summary').textContent = !types.length ? 'All' : types.length === 1 ? siStatus.alarmName(types[0]) : `${types.length} types`;
-    $('#af-types-btn').classList.toggle('active', types.length > 0);
-  }
+  else typesSummary();
 }
 // Anything but the channel: filtered at once from what is loaded.
 function alarmFilterChanged() {
@@ -1978,9 +2012,51 @@ function alarmFilterChanged() {
   renderAlarmFilters();
   renderAlarmPage();
   timelines.alarms?.refilter();
-  if (AF.base?.truncated || AF.narrow) loadNarrow();
+  loadMatches();
   loadRecords();
   loadStats();
+}
+// Text of stored messages: the server says for which channel, type, PID and time a word occurs.
+async function loadMatches() {
+  const words = siTr.words(AF.state.text).filter(siTr.searchesMessages).slice(0, 10);
+  const p = new URLSearchParams(alarmQuery());
+  p.set('q', words.join(' ').slice(0, 200));
+  const q = words.length ? p.toString() : '';
+  if (!q) {
+    AF.found = new Map();
+    AF.foundAsked = '';
+    return;
+  }
+  const key = `${q.replace(/minutes=([\d.]+)/, (_, m) => `minutes=${Math.round(m)}`)}|${AF.askedAt}`;
+  if (key === AF.foundAsked) return;
+  AF.foundAsked = key;
+  let doc;
+  try {
+    doc = await api('/api/alarms/matches?' + q);
+  } catch (e) {
+    if (e.status !== 404) toast(e.message);  // 404: a server without message search; the last messages are still searched
+    return;
+  }
+  if (AF.foundAsked !== key) return;
+  AF.found = new Map(doc.words.map((w) => {
+    const periods = new Map();
+    for (const [stream, code, pid, first, last] of w.periods) {
+      const id = `${stream}|${code}|${pid ?? ''}`;
+      (periods.get(id) || periods.set(id, []).get(id)).push([first, last]);
+    }
+    return [w.word, periods];
+  }));
+  AF.spanMatch = null;
+  renderAlarmFilters();
+  renderAlarmPage();
+  timelines.alarms?.refilter();
+}
+function alarmMessaged(row, word) {
+  const periods = AF.found.get(word)?.get(`${row.stream_id}|${row.code}|${row.pid ?? ''}`);
+  if (!periods) return false;
+  const from = row.start ?? row.first_ts ?? row.ts ?? row.t;
+  const to = row.end === null ? Infinity : row.end ?? row.last_ts ?? row.ts ?? from;
+  return periods.some(([first, last]) => first <= to + 1 && last >= from - 1);
 }
 $('#af-clear').onclick = clearAlarmFilters;
 // Everything but the channels and the time range.
@@ -2115,97 +2191,91 @@ async function loadAlarms() {
   AF.askedAt = Date.now();
   const request = ++AF.request;
   try {
-    const [data] = await Promise.all([api('/api/alarms/episodes?limit=2000&' + q), siStatus.loadCatalog()]);
+    const [data] = await Promise.all([api('/api/alarms/episodes?format=columns&limit=2000&' + q), siStatus.loadCatalog()]);
     if (request !== AF.request) return;
     if (!data || !Array.isArray(data.rows)) throw new Error('unexpected answer');
-    AF.base = data;
+    AF.base = decodeEpisodes(data, alarmNow());
     AF.error = '';
-    AF.narrow = null;
-    if (data.truncated) await fetchNarrow(request);
-    if (request !== AF.request) return;
   } catch (e) {
     if (request !== AF.request) return;
     AF.asked = '';
     AF.error = `The list of alarms is not available (${e.message}).`;
-    if (!refresh) AF.base = AF.narrow = null;
+    if (!refresh) AF.base = null;
   }
   AF.spanMatch = null;
   renderAlarmFilters();
   renderAlarmPage({ refresh });
   if (AF.state.text) timelines.alarms?.refilter();
+  loadMatches();
   loadRecords(refresh);
   loadStats();
 }
-async function fetchNarrow(request) {
-  if (!alarmsFiltered() && !alarmMoment()) {
-    AF.narrow = null;
-    return;
-  }
-  const q = alarmServerQuery(), data = await api('/api/alarms/episodes?limit=2000&' + q);
-  if (request === AF.request && q === alarmServerQuery()) AF.narrow = data;
-}
-// The answer was cut: ask again with the filter.
-async function loadNarrow() {
-  const request = AF.request;
+const RECORD_PAGE = 500;
+let recordsRequest = 0;
+// One page of the records that pass the filter. A server without the route gets the old list, filtered here.
+async function recordsPage(query, limit, before) {
   try {
-    await fetchNarrow(request);
+    return await api(`/api/alarms/records?${query}&limit=${limit}${before ? '&before=' + encodeURIComponent(before) : ''}`);
   } catch (e) {
-    return toast(e.message);
+    if (e.status !== 404) throw e;
+    const match = siAlarmFilter.forRecords(AF.state, alarmRows());
+    const rows = (await api('/api/alarms/list?limit=2000&' + alarmServerQuery())).filter(match);
+    return { rows, total: rows.length, next: null, old: true };
   }
-  AF.spanMatch = null;
-  renderAlarmFilters();
-  renderAlarmPage();
-  timelines.alarms?.refilter();
-}
-async function fetchRecords() {
-  const rows = await api('/api/alarms/list?limit=2000&' + alarmServerQuery());
-  AF.records = rows;
-  return rows;
 }
 // The stored records, only while they are shown.
 async function loadRecords(refresh = false) {
+  const request = ++recordsRequest;
   if (siAlarmList.view() !== 'records') {
     AF.records = null;
     return;
   }
-  try {
-    await fetchRecords();
-  } catch {
-    AF.records = false;
+  const query = alarmRecordsQuery(), key = query.replace(/minutes=([\d.]+)/, (_, m) => `minutes=${Math.round(m)}`);
+  const loaded = refresh && AF.records && AF.records.key === key ? AF.records.rows.length : 0;
+  if (loaded > 5000) return;  // more than one request holds: keep what is being read
+  if (!loaded && AF.records) {
+    AF.records = null;
+    renderAlarmPage();
   }
+  let page;
+  try {
+    page = await recordsPage(query, Math.max(RECORD_PAGE, loaded));
+  } catch (e) {
+    if (request !== recordsRequest) return;
+    toast(e.message);
+    page = false;
+  }
+  if (request !== recordsRequest) return;
+  AF.records = page && { ...page, key, query };
   renderAlarmPage({ refresh });
 }
-async function alarmCsv() {
-  let records;
+async function moreRecords() {
+  const held = AF.records;
+  if (!held?.next) return;
+  let page;
   try {
-    records = await fetchRecords();
+    page = await recordsPage(held.query, RECORD_PAGE, held.next);
   } catch (e) {
+    renderAlarmPage();
     return toast(e.message);
   }
-  const around = alarmMoment(), match = siAlarmFilter.forRecords(AF.state, alarmRows());
-  const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
-  const rows = [
-    ['time_utc', 'priority', 'input', 'input_name', 'alarm', 'pid', 'message', 'value'],
-    ...records.filter((r) => (!around || (r.ts >= around.since && r.ts <= around.until)) && match(r)).map((a) => [
-      new Date(a.ts * 1000).toISOString(),
-      'P' + a.priority,
-      a.stream_id,
-      inputName(a.stream_id),
-      a.code,
-      a.pid ?? '',
-      a.message,
-      a.value,
-    ]),
-  ];
-  const blob = new Blob([rows.map((r) => r.map(q).join(',')).join('\n')], {
-    type: 'text/csv',
-  });
-  const u = URL.createObjectURL(blob),
-    l = document.createElement('a');
-  l.href = u;
-  l.download = `alarms_${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '')}Z.csv`;
-  l.click();
-  setTimeout(() => URL.revokeObjectURL(u), 1000);
+  if (AF.records !== held) return;
+  const seen = new Set(held.rows.map((r) => r.id));
+  AF.records = { ...held, rows: held.rows.concat(page.rows.filter((r) => !seen.has(r.id))), next: page.next };
+  renderAlarmPage();
+}
+// All matching records, made by the server.
+function alarmCsv() {
+  if (!AF.records) return;
+  if (AF.records.old) return toast('The alarm service is older than this page: it cannot export all records');
+  const p = new URLSearchParams(AF.records.query), names = {};
+  for (const id of AF.inputs.size ? AF.inputs : inputOrder()) if (inputName(id) !== id) names[id] = inputName(id);
+  const text = JSON.stringify(names);
+  if (text.length < 5000) p.set('names', text);  // longer would not fit in an address; the ids are in the file anyway
+  const link = document.createElement('a');
+  link.href = '/api/alarms/export.csv?' + p;
+  link.download = '';
+  link.click();
 }
 
 /* ---- statistics for the range (or the chosen moment) */
@@ -2239,7 +2309,7 @@ function renderReport() {
       .map(
         (
           r,
-        ) => `<tr class="clickable" title="Show only these alarms" data-rstream="${esc(r.stream_id)}" data-rcode="${esc(r.code)}" data-rpid="${r.pid ?? 'none'}"><td><span class="priority p${r.priority}">P${r.priority}</span></td><td>${inputCell(r.stream_id)}</td><td>${siStatus.nameHtml(r.code)}</td><td>${pidCell(r.pid)}</td>
+        ) => `<tr class="clickable" title="Show only these alarms" data-rstream="${esc(r.stream_id)}" data-rcode="${esc(r.code)}" data-rpid="${r.pid ?? 'none'}"><td>${siTr.badge(r.code, r.priority)}</td><td>${inputCell(r.stream_id)}</td><td>${siTr.nameHtml(r.code)}</td><td>${pidCell(r.pid)}</td>
 <td class="num"><b>${r.count}</b></td><td class="num">${fmtNum(r.count / hours, 1)}</td><td class="mono">${fmtTime(r.first_ts)}</td><td class="mono">${fmtTime(r.last_ts)}</td><td class="wrap">${esc(r.last_message)}</td></tr>`,
       )
       .join('') +
@@ -2280,17 +2350,17 @@ function renderCompare() {
   $('#alarm-compare').innerHTML = selectedInputs()
     .map((id) => {
       const rows = s.rows.filter((r) => r.stream_id === id),
-        by = { 1: 0, 2: 0, 3: 0 },
+        by = { P1: 0, P2: 0, P3: 0, other: 0 },
         codes = new Map();
       rows.forEach((r) => {
-        by[r.priority] = (by[r.priority] || 0) + r.count;
+        by[siTr.group(r.code)] += r.count;
         codes.set(r.code, (codes.get(r.code) || 0) + r.count);
       });
       const total = rows.reduce((a, r) => a + r.count, 0),
         common = [...codes].sort((a, b) => b[1] - a[1])[0],
         first = rows.length ? Math.min(...rows.map((r) => r.first_ts)) : null,
         last = rows.length ? Math.max(...rows.map((r) => r.last_ts)) : null;
-      return `<tr><td>${inputCell(id, inputLabel(id))}</td>${[1, 2, 3].map((p) => `<td class="num">${by[p] ? `<span class="priority p${p}">${by[p]}</span>` : '0'}</td>`).join('')}<td class="num"><b>${total}</b></td><td class="num">${fmtNum(total / hours, 1)}</td><td>${common ? `${siStatus.nameHtml(common[0])} ×${common[1]}` : '—'}</td><td class="num">${shared.get(id) || 0}</td><td class="mono">${first ? fmtTime(first) : '—'}</td><td class="mono">${last ? fmtTime(last) : '—'}</td></tr>`;
+      return `<tr><td>${inputCell(id, inputLabel(id))}</td>${Object.entries(by).map(([g, n]) => `<td class="num">${n ? `<span class="priority ${g.toLowerCase()}">${n}</span>` : '0'}</td>`).join('')}<td class="num"><b>${total}</b></td><td class="num">${fmtNum(total / hours, 1)}</td><td>${common ? `${siTr.nameHtml(common[0])} ×${common[1]}` : '—'}</td><td class="num">${shared.get(id) || 0}</td><td class="mono">${first ? fmtTime(first) : '—'}</td><td class="mono">${last ? fmtTime(last) : '—'}</td></tr>`;
     })
     .join('');
 }
@@ -2301,6 +2371,7 @@ const alarmAsSpan = (row) => ({ stream_id: row.stream_id, code: row.code, pid: r
 const alarmNarrowPage = window.matchMedia('(max-width: 999px)');
 function setupAlarmList() {
   siAlarmFilter.names.channel = inputName;
+  siAlarmFilter.names.messaged = alarmMessaged;
   // Esc removes the chosen moment from the list too, not only from the graph.
   $('#alarm-episodes').addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || typeof TL === 'undefined' || !TL.state.around) return;
@@ -2336,6 +2407,7 @@ function setupAlarmList() {
     range: () => {if (typeof TL !== 'undefined') TL.setPin(null);},
     clear: clearAlarmFilters,
     csv: alarmCsv,
+    moreRecords,
     view: () => loadRecords(),
     onlyType: (code) => {
       AF.state.types = new Set([code]);
@@ -3743,9 +3815,10 @@ function renderReport() {
   const a = state.report,
     r = a.result || {};
   if (state.reportTab === 'video') loadReportVideoMetadata(a);
+  // the analyzer's keys are the alarm codes in mixed case (TS_sync_loss is TS_SYNC_LOSS)
   const tr = r.tr101290 || [],
-    sum = (p) =>
-      tr.filter((x) => x.priority === p).reduce((s, x) => s + x.count, 0);
+    sum = (g) =>
+      tr.filter((x) => siTr.group(x.code.toUpperCase()) === g).reduce((s, x) => s + x.count, 0);
   const legacy = (r.analyzer_version || 0) < 4;
   const cap = a.capture || {},
     file = state.files.find((f) => f.path === a.path),
@@ -3770,9 +3843,10 @@ ${legacy ? '<p style="color:var(--amber);margin-top:8px">This analysis was produ
         (r.pids || []).length || Object.keys(r.pid_packets || {}).length,
       ],
       ['SCTE-35', r.scte35_count ?? 0],
-      ['P1 errors', sum(1)],
-      ['P2 errors', sum(2)],
-      ['P3 errors', sum(3)],
+      ['P1 errors', sum('P1')],
+      ['P2 errors', sum('P2')],
+      ['P3 errors', sum('P3')],
+      ['Other errors', sum('other')],
     ]
       .map(
         ([k, v]) =>
@@ -3853,8 +3927,8 @@ function findings(r) {
     .filter((x) => x.count)
     .forEach((x) =>
       out.push([
-        x.priority,
-        `${x.code}: ${x.count} occurrence(s) — ${x.description}` +
+        siTr.badge(x.code.toUpperCase(), x.priority),
+        `${siTr.number(x.code.toUpperCase()) ? siTr.title(x.code.toUpperCase()) : x.code}: ${x.count} occurrence(s) — ${x.description}` +
           (x.first_stream_time_s != null
             ? ` (first at ${fmtSec(x.first_stream_time_s)})`
             : ''),
@@ -3864,48 +3938,63 @@ function findings(r) {
     const multi = Object.keys(v.slices_per_picture || {}).some((k) => +k > 1);
     if (multi)
       out.push([
-        2,
+        siTr.badge('', 2),
         `PID ${pid}: pictures coded with multiple slices ${JSON.stringify(v.slices_per_picture)} — multi-slice ads caused NoOutputPics on the vDCM splicer.`,
       ]);
     if (v.ga94_caption_markers)
       out.push([
-        3,
+        siTr.badge('', 3),
         `PID ${pid}: ${v.ga94_caption_markers} A/53 (GA94) caption markers — captions in ads caused blanked first GOPs on the vDCM.`,
       ]);
     if (v.eos_nals)
-      out.push([3, `PID ${pid}: ${v.eos_nals} End-of-Sequence NAL units.`]);
+      out.push([siTr.badge('', 3), `PID ${pid}: ${v.eos_nals} End-of-Sequence NAL units.`]);
     if (
       v.codec === 'H.264' &&
       v.idr_pictures != null &&
       v.picture_types?.I > v.idr_pictures * 5
     )
       out.push([
-        3,
+        siTr.badge('', 3),
         `PID ${pid}: mostly non-IDR I-frames (${v.picture_types.I} I vs ${v.idr_pictures} IDR) — open-GOP style, fewer clean splice points.`,
       ]);
   });
   if (r.pcr_over_40ms)
     out.push([
-      3,
-      `${r.pcr_over_40ms} PCR intervals above 40 ms (DVB recommendation); max ${fmtNum(r.pcr_interval_max_ms, 1)} ms.`,
+      siTr.badge('', 3),
+      `${r.pcr_over_40ms} PCR intervals above 40 ms (allowed by TR 101 290 up to 100 ms); max ${fmtNum(r.pcr_interval_max_ms, 1)} ms.`,
     ]);
   (r.scte35 || []).forEach((e) => {
     const d = e.detail || {};
     if (d.splice_immediate)
       out.push([
-        3,
+        siTr.badge('', 3),
         `SCTE-35 ${e.command} at ${fmtSec(e.stream_time_s)} uses splice_immediate (no splice PTS).`,
       ]);
     if (e.crc_ok === false)
-      out.push([2, `SCTE-35 section with invalid CRC at packet ${e.packet}.`]);
+      out.push([siTr.badge('', 2), `SCTE-35 section with invalid CRC at packet ${e.packet}.`]);
   });
   (r.timing_issues || []).forEach((t) =>
     out.push([
-      t.priority,
+      siTr.timingBadge(t.code, t.priority),
       `Timing: ${t.parameter} on PID ${t.pid ?? '—'} — ${t.code} ×${t.count}, worst ${fmtNum(t.worst?.value, 3)} ${t.unit} at ${fmtSec(t.worst?.stream_time_s)} (see PCR & timing).`,
     ]),
   );
-  return out.sort((a, b) => a[0] - b[0]);
+  const at = (html) => ['p1', 'p2', 'p3', 'other'].findIndex((g) => html.includes(`priority ${g}`));
+  return out.sort((a, b) => at(a[0]) - at(b[0]));
+}
+// The TR table of a file: P1, P2, P3 by number, then the checks outside the standard.
+function trTableRows(r) {
+  const rank = (x) => [siTr.rank(x.code.toUpperCase()), Number.parseFloat(siTr.number(x.code.toUpperCase()) || 99), siTr.number(x.code.toUpperCase()) || ''];
+  const rows = [...(r.tr101290 || [])].sort((a, b) => {
+    const x = rank(a), y = rank(b);
+    return x[0] - y[0] || x[1] - y[1] || x[2].localeCompare(y[2]);
+  }).map((x) => {
+    const code = x.code.toUpperCase(), label = siTr.number(code) ? siTr.title(code) : x.code;
+    return `<tr><td>${siTr.badge(code, x.priority)}</td><td title="${esc(x.code)}">${x.count ? pill(label, 'bad') : pill(label, 'ok')}</td><td class="wrap">${esc(x.description)}</td><td class="num">${x.count}</td><td class="mono">${x.first_stream_time_s != null ? fmtSec(x.first_stream_time_s) : '—'}</td></tr>`;
+  });
+  const not = siTr.indicators().filter((i) => !i.code).map((i) =>
+    `<tr><td><span class="priority p${i.priority}">P${i.priority}</span></td><td>${esc(i.no)} ${esc(i.name)}</td><td class="wrap muted-text">Not monitored: needs a decoder buffer simulation</td><td class="num">—</td><td>—</td></tr>`);
+  return rows.concat(not).join('');
 }
 const REPORT_RENDER = {
   captions() {
@@ -3913,9 +4002,9 @@ const REPORT_RENDER = {
   },
   summary(r) {
     const f = findings(r);
-    return `<h3>Findings</h3><div class="table-wrap"><table><tbody>${f.map(([p, t]) => `<tr><td><span class="priority p${p}">P${p}</span></td><td class="wrap">${esc(t)}</td></tr>`).join('') || '<tr><td>No issues detected.</td></tr>'}</tbody></table></div>
+    return `<h3>Findings</h3><div class="table-wrap"><table><tbody>${f.map(([p, t]) => `<tr><td>${p}</td><td class="wrap">${esc(t)}</td></tr>`).join('') || '<tr><td>No issues detected.</td></tr>'}</tbody></table></div>
 <h3>ETSI TR 101 290</h3><div class="table-wrap"><table><thead><tr><th>Priority</th><th>Indicator</th><th>Description</th><th class="num">Count</th><th>First at</th></tr></thead><tbody>
-${(r.tr101290 || []).map((x) => `<tr><td><span class="priority p${x.priority}">P${x.priority}</span></td><td>${x.count ? pill(x.code, 'bad') : pill(x.code, 'ok')}</td><td class="wrap">${esc(x.description)}</td><td class="num">${x.count}</td><td class="mono">${x.first_stream_time_s != null ? fmtSec(x.first_stream_time_s) : '—'}</td></tr>`).join('')}</tbody></table></div>
+${trTableRows(r)}</tbody></table></div>
 <h3>Table versions</h3><div class="table-wrap"><table><thead><tr><th>Table</th><th>Program</th><th class="num">Version</th><th class="num">Packet</th><th>Stream time</th></tr></thead><tbody>
 ${(r.table_versions || []).map((v) => `<tr><td>${esc(v.table)}</td><td>${v.program_number ?? '—'}</td><td class="num">${v.version}</td><td class="num">${v.packet}</td><td class="mono">${v.stream_time_s != null ? fmtSec(v.stream_time_s) : '—'}</td></tr>`).join('') || '<tr><td colspan="5">—</td></tr>'}</tbody></table></div>`;
   },
@@ -4011,7 +4100,7 @@ ${r.pids ? total : ''}${rows.map((p) => `<tr><td class="num">${p.pid}</td><td cl
             (
               t,
               i,
-            ) => `<div class="psi-card"><header><span class="priority p${t.priority}">P${t.priority}</span><strong>${esc(t.parameter)}</strong><span>PID ${t.pid ?? '—'} ${esc(name(t.pid))}</span><span class="mono">${esc(t.code)}</span><span>${t.count} occurrence(s)</span>${t.limit != null ? `<span>limit ${t.limit} ${esc(t.unit)}</span>` : ''}</header>
+            ) => `<div class="psi-card"><header>${siTr.timingBadge(t.code, t.priority)}<strong>${esc(t.parameter)}</strong><span>PID ${t.pid ?? '—'} ${esc(name(t.pid))}</span><span class="mono">${esc(t.code)}</span><span>${t.count} occurrence(s)</span>${t.limit != null ? `<span>limit ${t.limit} ${esc(t.unit)}</span>` : ''}</header>
 <dl class="kv"><dt>Worst</dt><dd>${t.worst ? loc(t.worst, t.unit, t) : '—'}</dd><dt>Why it matters</dt><dd style="font-family:inherit;font-size:13px">${esc(t.explanation)}</dd>
 <dt>Where</dt><dd><details ${i < 2 ? 'open' : ''}><summary>${Math.min(t.locations.length, t.count)} of ${t.count} location(s)</summary>${t.locations.map((l) => `<div>${loc(l, t.unit, t)}</div>`).join('')}</details></dd></dl></div>`,
           )
@@ -4640,7 +4729,7 @@ const REPORT_AFTER = {
     if (!entries.length) return '<p class="pes-note">No problems found in this PID.</p>';
     return `<div class="pes-problems">${entries.map(([code, count]) => {
       const i = info[code] || {};
-      return `<div class="pes-problem"><span class="priority p${i.priority ?? 3}">P${i.priority ?? 3}</span><b class="mono">${esc(code)}</b><span>${esc(i.parameter || '')}</span><span class="muted-text">${num(count)}×</span>
+      return `<div class="pes-problem">${siTr.timingBadge(code, i.priority ?? 3)}<b class="mono">${esc(code)}</b><span>${esc(i.parameter || '')}</span><span class="muted-text">${num(count)}×</span>
 <button data-first="${esc(code)}">First ▸</button><button data-next="${esc(code)}">Next ▸</button><details><summary>why</summary><div class="pes-why">${esc(i.explanation || '')}</div></details></div>`;
     }).join('')}</div>`;
   }
@@ -4703,7 +4792,7 @@ ${types.length ? `<label>Type <select data-f="type"><option value="">any</option
       const worst = codes.reduce((m, c) => Math.min(m, info[c]?.priority ?? 3), 9);
       const cls = [codes.length ? `row-p${worst}` : '', data.columns.type && !data.columns.type[i] ? 'pes-cont' : '', v.flash === i ? 'pes-flash' : ''].join(' ');
       if (data.columns.f[i] & 8) body += `<tr class="pes-splice"><td colspan="${width}">PCR discontinuity / new PCR segment before this row</td></tr>`;
-      body += `<tr class="${cls}" data-pos="${i}">${cols.map((c) => `<td class="${c.cls}">${c.html(i)}</td>`).join('')}<td>${codes.map((c) => `<span class="priority p${info[c]?.priority ?? 3}" title="${esc(info[c]?.explanation || '')}">${esc(c)}</span>`).join(' ')}</td><td><button data-ptgoto="${data.columns.packet[i] * 188}">Inspect</button></td></tr>`;
+      body += `<tr class="${cls}" data-pos="${i}">${cols.map((c) => `<td class="${c.cls}">${c.html(i)}</td>`).join('')}<td>${codes.map((c) => `<span class="priority ${siTr.timingIndicator(c) ? 'p' + siTr.timingIndicator(c).priority : 'other'}" title="${esc(info[c]?.explanation || '')}">${esc(c)}</span>`).join(' ')}</td><td><button data-ptgoto="${data.columns.packet[i] * 188}">Inspect</button></td></tr>`;
     }
     root.innerHTML = `${selector}${kpis(r, a, meta, data, v)}<h3>Problems</h3>${problemSummary(meta, info)}${filters}${pager}
 <div class="table-wrap pes-wrap"><table class="pes-table"><thead><tr>${cols.map((c) => `<th class="${c.cls}">${esc(c.label)}</th>`).join('')}<th>Problems</th><th></th></tr></thead><tbody>${body || `<tr><td colspan="${width}">No rows match the filters.</td></tr>`}</tbody></table></div>${pager}`;
@@ -8613,7 +8702,7 @@ function renderNotifications() {
         const tags = [
           r.inputs.length ? `${r.inputs.length} input${r.inputs.length > 1 ? 's' : ''}: ${r.inputs.slice(0, 3).map(ntStreamName).join(', ')}${r.inputs.length > 3 ? '…' : ''}` : 'All inputs',
           r.input_state && 'Input down / restored',
-          r.alarms && `Alarms: ${[...r.priorities.map((p) => 'P' + p), ...(r.codes.length ? [`${r.codes.length} type${r.codes.length > 1 ? 's' : ''}`] : [])].join(' + ')}`,
+          r.alarms && `Alarms: ${[...r.priorities.map((p) => ({1: 'Critical', 2: 'Warning', 3: 'Information'})[p]), ...(r.codes.length ? [`${r.codes.length} type${r.codes.length > 1 ? 's' : ''}`] : [])].join(' + ')}`,
           r.health && `Health ≥ ${r.health_min_severity}`,
           r.resolved && 'Recovery messages',
           r.repeat_window_s ? `Repeats: once per ${NT_REPEAT[r.repeat_window_s] || r.repeat_window_s + ' s'}${r.repeat_digest ? ' + summary' : ''}` : 'Repeats: every alarm',
@@ -8625,7 +8714,7 @@ function renderNotifications() {
 <footer><span class="spacer"></span><button type="button" data-rule-edit="${r.id}">Edit</button><button type="button" data-rule-copy="${r.id}">Duplicate</button><button type="button" class="danger-text" data-rule-del="${r.id}">Delete</button></footer></article>`;
       })
       .join('') ||
-    `<div class="nt-empty">No rules yet. A good start: <b>all channels · P1 alarms · channel down/restored · server health · repeats once per 15 min</b>.</div>`;
+    `<div class="nt-empty">No rules yet. A good start: <b>all channels · critical alarms · channel down/restored · server health · repeats once per 15 min</b>.</div>`;
   if (!NT.generalDirty) {
     const form = $('#nt-general');
     for (const key of ['instance_name', 'public_url', 'input_down_after_s', 'group_window_s', 'max_per_minute', 'heartbeat_url', 'heartbeat_interval_s'])
@@ -9103,7 +9192,7 @@ function openRule(rule) {
   [1, 2, 3].forEach((p) => (f['p' + p].checked = rule.priorities.includes(p)));
   const catalog = [...NT.data.catalog.alarms, ...rule.codes.filter((c) => !NT.data.catalog.alarms.some((a) => a.code === c)).map((code) => ({ code, priority: 3, label: code }))];
   $('#nt-rule-codes').innerHTML = catalog
-    .map((a) => `<label class="check" title="${esc(a.code)}"><input type="checkbox" data-code="${esc(a.code)}" ${rule.codes.includes(a.code) ? 'checked' : ''}><span class="priority p${a.priority}">P${a.priority}</span> ${esc(a.label)}</label>`)
+    .map((a) => `<label class="check" title="${esc(a.code)}"><input type="checkbox" data-code="${esc(a.code)}" ${rule.codes.includes(a.code) ? 'checked' : ''}>${siTr.badge(a.code, a.priority)} ${a.tr ? esc(a.tr) + ' ' : ''}${esc(a.label)}${a.quiet ? ' <span class="muted-text">(only if ticked)</span>' : ''}</label>`)
     .join('');
   $('#nt-rule-codes-box').open = rule.codes.length > 0;
   f.input_state.checked = rule.input_state;

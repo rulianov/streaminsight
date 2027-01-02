@@ -64,7 +64,8 @@
    "cause": "Likely: damaged data on the way, or the sender sends something other than a transport stream.",
    "first_step": "Check the address and the sender's output format.",
    "tell": "sender",
-   "standard": "TR 101 290 1.1"
+   "standard": "TR 101 290 1.1",
+   "search": "sync"
   },
   "PAT_ERROR": {
    "name": "Channel list missing",
@@ -74,7 +75,8 @@
    "cause": "Likely: a fault or a change at the encoder or multiplexer.",
    "first_step": "Ask the encoder team to check the multiplexer output.",
    "tell": "encoder",
-   "standard": "TR 101 290 1.3"
+   "standard": "TR 101 290 1.3",
+   "search": "pat"
   },
   "PMT_ERROR": {
    "name": "Programme description missing",
@@ -84,7 +86,8 @@
    "cause": "Likely: a fault or a change at the encoder or multiplexer.",
    "first_step": "Ask the encoder team to check the multiplexer output.",
    "tell": "encoder",
-   "standard": "TR 101 290 1.5"
+   "standard": "TR 101 290 1.5",
+   "search": "pmt"
   },
   "CC_ERROR": {
    "name": "Packets missing or out of order",
@@ -94,7 +97,8 @@
    "cause": "Likely: packet loss on the network, or a fault where streams are combined.",
    "first_step": "If it comes together with packet loss, check the network. If not, ask the encoder team.",
    "tell": "network",
-   "standard": "TR 101 290 1.4"
+   "standard": "TR 101 290 1.4",
+   "search": "cc counter discontinuity"
   },
   "PID_ERROR": {
    "name": "Picture or sound missing",
@@ -114,7 +118,8 @@
      "name": "Sound missing",
      "viewers": "No sound, or one language is missing."
     }
-   }
+   },
+   "search": "pid"
   },
   "TRANSPORT_ERROR": {
    "name": "Damaged packets",
@@ -124,7 +129,8 @@
    "cause": "Likely: poor reception or a faulty receiver at an earlier stage, for example a satellite downlink.",
    "first_step": "Ask whoever delivers the signal to check their reception.",
    "tell": "sender",
-   "standard": "TR 101 290 2.1"
+   "standard": "TR 101 290 2.1",
+   "search": "tei"
   },
   "MDI_DELAY_FACTOR": {
    "name": "Uneven packet arrival",
@@ -144,7 +150,8 @@
    "cause": "Likely: the encoder or multiplexer writes the clock inaccurately.",
    "first_step": "Note it; no urgent action.",
    "tell": "encoder",
-   "standard": "TR 101 290 2.4"
+   "standard": "TR 101 290 2.4",
+   "search": "pcr"
   },
   "PCR_REPETITION_ERROR": {
    "name": "Stream clock sent too rarely",
@@ -154,7 +161,8 @@
    "cause": "Likely: an encoder or multiplexer setting.",
    "first_step": "Ask the encoder team to check the clock (PCR) interval in office hours.",
    "tell": "encoder",
-   "standard": "TR 101 290 2.3"
+   "standard": "TR 101 290 2.3a",
+   "search": "pcr"
   },
   "PCR_DISCONTINUITY_ERROR": {
    "name": "Stream clock jumps",
@@ -164,7 +172,8 @@
    "cause": "Likely: the source was switched or the encoder restarted.",
    "first_step": "Check whether a switch or restart happened at that time.",
    "tell": "encoder",
-   "standard": "TR 101 290 2.3"
+   "standard": "TR 101 290 2.3b",
+   "search": "pcr discontinuity"
   },
   "PCR_JITTER": {
    "name": "Stream clock arrives unevenly",
@@ -173,7 +182,8 @@
    "viewers": "Usually nothing. Sensitive receivers may drift or stutter.",
    "cause": "Likely: uneven delay on the network.",
    "first_step": "Note it. Compare with other channels on the same network.",
-   "tell": "network"
+   "tell": "network",
+   "search": "pcr"
   },
   "PTS_ERROR": {
    "name": "Picture or sound timing gap",
@@ -183,7 +193,8 @@
    "cause": "Likely: an encoder setting, or packet loss just before.",
    "first_step": "Note it. If viewers report that sound and picture are apart, ask the encoder team.",
    "tell": "encoder",
-   "standard": "TR 101 290 2.5"
+   "standard": "TR 101 290 2.5",
+   "search": "pts"
   },
   "CRC_ERROR": {
    "name": "Damaged stream table",
@@ -193,7 +204,8 @@
    "cause": "Likely: a damaged packet, or a fault in the multiplexer.",
    "first_step": "If it repeats without packet loss, ask the encoder team to check the multiplexer.",
    "tell": "encoder",
-   "standard": "TR 101 290 2.2"
+   "standard": "TR 101 290 2.2",
+   "search": "crc checksum"
   },
   "BITRATE": {
    "name": "Data rate out of range",
@@ -212,7 +224,8 @@
    "cause": "Likely: the multiplexer does not send the table.",
    "first_step": "Ask the encoder team whether the table should be there.",
    "tell": "encoder",
-   "standard": "TR 101 290 3.5"
+   "standard": "TR 101 290 3.5a",
+   "search": "sdt"
   },
   "UNREFERENCED_PID": {
    "name": "Unlisted data in the stream",
@@ -222,7 +235,8 @@
    "cause": "Likely: a leftover or wrongly configured output of the multiplexer.",
    "first_step": "Note it; no urgent action.",
    "tell": "encoder",
-   "standard": "TR 101 290 3.4"
+   "standard": "TR 101 290 3.4",
+   "search": "pid"
   },
   "RECEIVER_DROPS": {
    "name": "Monitor dropped packets",
@@ -259,7 +273,8 @@
    "viewers": "A black screen.",
    "cause": "Likely: the encoder lost its video source, or the programme itself shows black.",
    "first_step": "Look at the channel's picture, then check the source that feeds the encoder.",
-   "tell": "encoder"
+   "tell": "encoder",
+   "search": "black"
   },
   "FROZEN_PICTURE": {
    "name": "Frozen picture",
@@ -269,7 +284,8 @@
    "viewers": "A still picture.",
    "cause": "Likely: the source or the encoder repeats one frame, or the programme shows a still picture.",
    "first_step": "Look at the channel's picture. If a still picture is not intended, check the source that feeds the encoder.",
-   "tell": "encoder"
+   "tell": "encoder",
+   "search": "freeze frozen"
   },
   "SILENT_AUDIO": {
    "name": "Silent sound",
@@ -279,7 +295,8 @@
    "viewers": "No sound.",
    "cause": "Likely: the sound source is muted or disconnected, or the programme is quiet.",
    "first_step": "Listen to the channel, then check the sound source that feeds the encoder.",
-   "tell": "encoder"
+   "tell": "encoder",
+   "search": "silent audio silence"
   },
   "CONTENT_CHANGED": {
    "name": "Content changed",
@@ -330,6 +347,168 @@
    "cause": "Likely: the marker that ends the break is late, or the announced length is wrong.",
    "first_step": "Compare the break with the schedule and ask the sender to check the markers.",
    "tell": "sender"
+  },
+  "SYNC_BYTE_ERROR": {
+   "name": "Damaged packet header",
+   "class": "viewer",
+   "plain": "A packet does not start with the byte every packet must start with.",
+   "viewers": "Possibly a short block in the picture or a click in the sound.",
+   "cause": "Likely: damage on the way, or a fault in the equipment that builds the stream.",
+   "first_step": "If it repeats, check the network path and the sender's output.",
+   "tell": "network",
+   "standard": "TR 101 290 1.2",
+   "search": "sync"
+  },
+  "CAT_ERROR": {
+   "name": "Conditional access table missing",
+   "class": "technical",
+   "plain": "Parts of the stream are scrambled but the table that describes the scrambling is missing or wrong.",
+   "viewers": "Receivers may not be able to unscramble the channel.",
+   "cause": "Likely: a fault or a change at the scrambler or multiplexer.",
+   "first_step": "Ask whoever scrambles the stream to check the CAT.",
+   "tell": "encoder",
+   "standard": "TR 101 290 2.6",
+   "search": "cat scrambled"
+  },
+  "NIT_ACTUAL_ERROR": {
+   "name": "Network table missing or wrong",
+   "class": "technical",
+   "plain": "The table that describes this network is missing, late or repeated too fast.",
+   "viewers": "Usually nothing. Receivers may not find the channel in a scan.",
+   "cause": "Likely: a fault or a change at the multiplexer.",
+   "first_step": "Ask the encoder or multiplexer team to check the table output.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.1a",
+   "search": "nit"
+  },
+  "NIT_OTHER_ERROR": {
+   "name": "Other networks' table is late",
+   "class": "technical",
+   "plain": "A table that describes another network is repeated too rarely.",
+   "viewers": "Usually nothing.",
+   "cause": "Likely: a fault or a change at the multiplexer.",
+   "first_step": "Ask the encoder or multiplexer team to check the table output.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.1b",
+   "search": "nit"
+  },
+  "SI_REPETITION_ERROR": {
+   "name": "Service tables repeat too slowly",
+   "class": "technical",
+   "plain": "A service information table comes back later than DVB allows.",
+   "viewers": "Usually nothing. The programme guide or channel names may appear late.",
+   "cause": "Likely: the multiplexer sends its tables too rarely.",
+   "first_step": "Ask the encoder or multiplexer team to check the table output.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.2"
+  },
+  "BUFFER_ERROR": {
+   "name": "Data arrives after its play time",
+   "class": "technical",
+   "plain": "Picture or sound data arrives after the moment it should already be shown.",
+   "viewers": "Possibly freezes, dropped pictures or gaps in the sound.",
+   "cause": "Likely: too little delay set in the encoder or multiplexer, or late delivery.",
+   "first_step": "Ask the encoder team to check the mux delay and the bitrate peaks.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.3",
+   "search": "buffer underflow"
+  },
+  "SDT_OTHER_ERROR": {
+   "name": "Other services' names are late",
+   "class": "technical",
+   "plain": "A table that names services of another stream is repeated too rarely.",
+   "viewers": "Usually nothing.",
+   "cause": "Likely: a fault or a change at the multiplexer.",
+   "first_step": "Ask the encoder or multiplexer team to check the table output.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.5b",
+   "search": "sdt"
+  },
+  "EIT_ACTUAL_ERROR": {
+   "name": "Programme guide missing",
+   "class": "technical",
+   "plain": "The now-and-next programme information of this stream is missing, late or wrong.",
+   "viewers": "The programme guide may be empty or out of date.",
+   "cause": "Likely: a fault in the guide system or the multiplexer.",
+   "first_step": "Ask the encoder or multiplexer team to check the table output.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.6a",
+   "search": "eit epg"
+  },
+  "EIT_OTHER_ERROR": {
+   "name": "Other channels' guide is late",
+   "class": "technical",
+   "plain": "Programme information about other streams is repeated too rarely.",
+   "viewers": "The guide of other channels may be out of date.",
+   "cause": "Likely: a fault in the guide system or the multiplexer.",
+   "first_step": "Ask the encoder or multiplexer team to check the table output.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.6b",
+   "search": "eit epg"
+  },
+  "EIT_PF_ERROR": {
+   "name": "Programme guide incomplete",
+   "class": "technical",
+   "plain": "Only one of the 'now' and 'next' programme entries is sent.",
+   "viewers": "The guide may show the current or the next programme only.",
+   "cause": "Likely: a fault in the guide system.",
+   "first_step": "Ask the encoder or multiplexer team to check the table output.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.6c",
+   "search": "eit epg"
+  },
+  "RST_ERROR": {
+   "name": "Running status table wrong",
+   "class": "technical",
+   "plain": "Something unexpected is on the PID of the running status table, or it repeats too fast.",
+   "viewers": "Usually nothing.",
+   "cause": "Likely: a fault or a change at the multiplexer.",
+   "first_step": "Ask the encoder or multiplexer team to check the table output.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.7",
+   "search": "rst"
+  },
+  "TDT_ERROR": {
+   "name": "Clock and date table missing",
+   "class": "technical",
+   "plain": "The table with the current date and time is missing, late or wrong.",
+   "viewers": "Receivers may show a wrong time.",
+   "cause": "Likely: a fault or a change at the multiplexer.",
+   "first_step": "Ask the encoder or multiplexer team to check the table output.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.8",
+   "search": "tdt tot"
+  },
+  "DATA_DELAY_ERROR": {
+   "name": "Data waits too long",
+   "class": "technical",
+   "plain": "Data arrives so long before its play time that receivers may not be able to hold it (an estimate).",
+   "viewers": "Possibly freezes or gaps on some receivers.",
+   "cause": "Likely: too much delay set in the encoder or multiplexer, or clock and time stamps that do not fit.",
+   "first_step": "Ask the encoder team to check the mux delay settings.",
+   "tell": "encoder",
+   "standard": "TR 101 290 3.10",
+   "search": "buffer delay"
+  },
+  "PCR_INTERVAL_40MS": {
+   "name": "Stream clock above 40 ms",
+   "class": "technical",
+   "plain": "Two clock values are more than 40 ms but not more than 100 ms apart. TR 101 290 allows this; this input is set to report it.",
+   "viewers": "Usually nothing.",
+   "cause": "Likely: the encoder or multiplexer writes the clock less often than every 40 ms.",
+   "first_step": "Note it. Ask the encoder team only if receivers have clock problems.",
+   "tell": "encoder",
+   "search": "pcr"
+  },
+  "TABLE_CRC_ERROR": {
+   "name": "Damaged marker or guide table",
+   "class": "technical",
+   "plain": "An ad marker (SCTE-35) or ATSC table fails its checksum.",
+   "viewers": "An ad break or guide entry may be missed.",
+   "cause": "Likely: a fault in the equipment that inserts the table.",
+   "first_step": "Ask the encoder team to check that table.",
+   "tell": "encoder",
+   "search": "crc checksum scte"
   }
  },
  "roles": {
@@ -354,11 +533,358 @@
   "Bitrate": "How much data arrives per second.",
   "SRT": "A way to send streams over the internet that repairs lost packets.",
   "RIST": "Another way to send streams over the internet that repairs lost packets.",
-  "P1": "Alarm priority 1, the most serious.",
-  "P2": "Alarm priority 2.",
-  "P3": "Alarm priority 3, the least serious.",
-  "TR 101 290": "The European guideline that defines the usual transport stream checks.",
+  "P1": "ETSI TR 101 290 priority 1: needed to decode the stream.",
+  "P2": "ETSI TR 101 290 priority 2: recommended for continuous or periodic monitoring.",
+  "P3": "ETSI TR 101 290 priority 3: checks that depend on the application.",
+  "TR 101 290": "The ETSI guideline that defines the P1, P2 and P3 transport stream checks. Other alarms are outside it.",
   "SCTE-35": "Hidden markers that say where an advertisement break starts and ends.",
   "VMAF": "A score from 0 to 100 for how close a compressed picture is to the original."
+ },
+ "tr101290": {
+  "edition": "ETSI TR 101 290 V1.4.1 (2020-06)",
+  "indicators": [
+   {
+    "no": "1.1",
+    "priority": 1,
+    "indicator": "TS_sync_loss",
+    "name": "TS sync loss",
+    "code": "TS_SYNC_LOSS",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "1.2",
+    "priority": 1,
+    "indicator": "Sync_byte_error",
+    "name": "Sync byte error",
+    "code": "SYNC_BYTE_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "1.3",
+    "priority": 1,
+    "indicator": "PAT_error_2",
+    "name": "PAT error",
+    "code": "PAT_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "1.4",
+    "priority": 1,
+    "indicator": "Continuity_count_error",
+    "name": "Continuity count error",
+    "code": "CC_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "1.5",
+    "priority": 1,
+    "indicator": "PMT_error_2",
+    "name": "PMT error",
+    "code": "PMT_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "1.6",
+    "priority": 1,
+    "indicator": "PID_error",
+    "name": "PID error",
+    "code": "PID_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "2.1",
+    "priority": 2,
+    "indicator": "Transport_error",
+    "name": "Transport error",
+    "code": "TRANSPORT_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "2.2",
+    "priority": 2,
+    "indicator": "CRC_error",
+    "name": "CRC error",
+    "code": "CRC_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "2.3a",
+    "priority": 2,
+    "indicator": "PCR_repetition_error",
+    "name": "PCR repetition error",
+    "code": "PCR_REPETITION_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [
+     "2.3"
+    ],
+    "note": ""
+   },
+   {
+    "no": "2.3b",
+    "priority": 2,
+    "indicator": "PCR_discontinuity_indicator_error",
+    "name": "PCR discontinuity indicator error",
+    "code": "PCR_DISCONTINUITY_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [
+     "2.3"
+    ],
+    "note": ""
+   },
+   {
+    "no": "2.4",
+    "priority": 2,
+    "indicator": "PCR_accuracy_error",
+    "name": "PCR accuracy error",
+    "code": "PCR_ACCURACY",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [],
+    "note": "Needs a constant-bitrate UDP/RTP stream"
+   },
+   {
+    "no": "2.5",
+    "priority": 2,
+    "indicator": "PTS_error",
+    "name": "PTS error",
+    "code": "PTS_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "2.6",
+    "priority": 2,
+    "indicator": "CAT_error",
+    "name": "CAT error",
+    "code": "CAT_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "3.1a",
+    "priority": 3,
+    "indicator": "NIT_actual_error",
+    "name": "NIT actual error",
+    "code": "NIT_ACTUAL_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": true,
+    "old": [
+     "3.1"
+    ],
+    "note": ""
+   },
+   {
+    "no": "3.1b",
+    "priority": 3,
+    "indicator": "NIT_other_error",
+    "name": "NIT other error",
+    "code": "NIT_OTHER_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": true,
+    "old": [
+     "3.1"
+    ],
+    "note": ""
+   },
+   {
+    "no": "3.2",
+    "priority": 3,
+    "indicator": "SI_repetition_error",
+    "name": "SI repetition error",
+    "code": "SI_REPETITION_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": true,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "3.3",
+    "priority": 3,
+    "indicator": "Buffer_error",
+    "name": "Buffer error",
+    "code": "BUFFER_ERROR",
+    "live": "partial",
+    "file": "partial",
+    "dvb": false,
+    "old": [],
+    "note": "Checked in part"
+   },
+   {
+    "no": "3.4",
+    "priority": 3,
+    "indicator": "Unreferenced_PID",
+    "name": "Unreferenced PID",
+    "code": "UNREFERENCED_PID",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "3.5a",
+    "priority": 3,
+    "indicator": "SDT_actual_error",
+    "name": "SDT actual error",
+    "code": "SDT_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": false,
+    "old": [
+     "3.5"
+    ],
+    "note": ""
+   },
+   {
+    "no": "3.5b",
+    "priority": 3,
+    "indicator": "SDT_other_error",
+    "name": "SDT other error",
+    "code": "SDT_OTHER_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": true,
+    "old": [
+     "3.5"
+    ],
+    "note": ""
+   },
+   {
+    "no": "3.6a",
+    "priority": 3,
+    "indicator": "EIT_actual_error",
+    "name": "EIT actual error",
+    "code": "EIT_ACTUAL_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": true,
+    "old": [
+     "3.6"
+    ],
+    "note": ""
+   },
+   {
+    "no": "3.6b",
+    "priority": 3,
+    "indicator": "EIT_other_error",
+    "name": "EIT other error",
+    "code": "EIT_OTHER_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": true,
+    "old": [
+     "3.6"
+    ],
+    "note": ""
+   },
+   {
+    "no": "3.6c",
+    "priority": 3,
+    "indicator": "EIT_PF_error",
+    "name": "EIT PF error",
+    "code": "EIT_PF_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": true,
+    "old": [
+     "3.6"
+    ],
+    "note": ""
+   },
+   {
+    "no": "3.7",
+    "priority": 3,
+    "indicator": "RST_error",
+    "name": "RST error",
+    "code": "RST_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": true,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "3.8",
+    "priority": 3,
+    "indicator": "TDT_error",
+    "name": "TDT error",
+    "code": "TDT_ERROR",
+    "live": "yes",
+    "file": "yes",
+    "dvb": true,
+    "old": [],
+    "note": ""
+   },
+   {
+    "no": "3.9",
+    "priority": 3,
+    "indicator": "Empty_buffer_error",
+    "name": "Empty buffer error",
+    "code": null,
+    "live": "no",
+    "file": "no",
+    "dvb": false,
+    "old": [],
+    "note": "Not monitored: needs a decoder buffer simulation"
+   },
+   {
+    "no": "3.10",
+    "priority": 3,
+    "indicator": "Data_delay_error",
+    "name": "Data delay error",
+    "code": "DATA_DELAY_ERROR",
+    "live": "partial",
+    "file": "partial",
+    "dvb": false,
+    "old": [],
+    "note": "Checked in part"
+   }
+  ]
  }
 }

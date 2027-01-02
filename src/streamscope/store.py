@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import history, link_loss
+from . import alarm_search, history, link_loss, tr101290
 from .psi import scte35_brief, scte35_direction
 from .reporting import store as report_tables
 
@@ -112,6 +112,10 @@ def incident_prune(run: Any, now: float) -> int:
     for table in ("incident_channels", "incident_notes"):
         run(f"DELETE FROM {table} WHERE incident_id IN ({old})", cutoff)
     return run("DELETE FROM incidents WHERE state = 'closed' AND closed < ?", cutoff).rowcount
+
+
+def _si_word(text: Any, word: str) -> bool:
+    return tr101290.starts_word(None if text is None else str(text), word)
 
 
 class Store:
@@ -780,6 +784,8 @@ class Store:
                 (*values, limit),
             ).fetchall()
         result = [dict(row) for row in rows]
+        if table == "alarms":
+            tr101290.annotate(result)
         if table == "metrics":  # ses_flags and the link counters are not part of this response: it keeps the 2.1.0 columns
             for item in result:
                 for column in ("ses_flags", *link_loss.COLUMNS):
@@ -1135,6 +1141,18 @@ class Store:
             rows = db.execute(history.SPAN_SQL.format(where=where, gap=history.SPAN_GAP_S), values).fetchall()
         return [dict(row) for row in rows]
 
+    def alarm_query(self, sql: str, params: list[Any]) -> list[tuple]:
+        """One read for alarm_search: `?` placeholders, rows as tuples."""
+        with self._reading() as db:
+            db.create_function("si_word", 2, _si_word, deterministic=True)
+            return [tuple(r) for r in db.execute(sql, params).fetchall()]
+
+    @staticmethod
+    def alarm_text_match(column: str, word: str) -> tuple[str, list[Any]]:
+        """`word` at the start of a word of `column`; LIKE first, because it is fast."""
+        return (f"({column} LIKE ? ESCAPE '\\' AND si_word({column}, ?))",
+                ["%" + alarm_search.like_escape(word) + "%", word])
+
     def alarm_facets(self, since: float | None = None) -> dict[str, Any]:
         since = since or 0
         with self._reading() as db:
@@ -1158,7 +1176,7 @@ class Store:
                 (time.time() - 3600,),
             ).fetchone()[0]
         return {
-            "codes": [dict(r) for r in codes],
+            "codes": tr101290.annotate([dict(r) for r in codes]),
             "streams": [dict(r) for r in streams],
             "pids": [dict(r) for r in pids],
             "p1_last_hour": p1,

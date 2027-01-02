@@ -1018,12 +1018,13 @@
             <div id="al-toolbar" class="al-toolbar"></div>
           </div>
           <div class="al-fields">
-            <input type="search" id="af-search" placeholder="Search: name, PID, text" aria-label="Search alarms" autocomplete="off" />
-            <div class="al-severity" id="af-severity" role="group" aria-label="Severity">
-              <span class="picker-label">Severity</span>
-              <button type="button" data-severity="1" aria-pressed="true"><span class="priority p1">P1</span> Serious <span class="mono count">0</span></button>
-              <button type="button" data-severity="2" aria-pressed="true"><span class="priority p2">P2</span> Timing <span class="mono count">0</span></button>
-              <button type="button" data-severity="3" aria-pressed="true"><span class="priority p3">P3</span> Minor <span class="mono count">0</span></button>
+            <input type="search" id="af-search" placeholder="Search: number, name, PID, text" aria-label="Search alarms" autocomplete="off" />
+            <div class="al-severity" id="af-severity" role="group" aria-label="TR 101 290 priority">
+              <span class="picker-label">Priority</span>
+              <button type="button" data-severity="1" aria-pressed="true" title="TR 101 290 priority 1: needed to decode the stream"><span class="priority p1">P1</span> <span class="mono count">0</span></button>
+              <button type="button" data-severity="2" aria-pressed="true" title="TR 101 290 priority 2: recommended for continuous monitoring"><span class="priority p2">P2</span> <span class="mono count">0</span></button>
+              <button type="button" data-severity="3" aria-pressed="true" title="TR 101 290 priority 3: depends on the application"><span class="priority p3">P3</span> <span class="mono count">0</span></button>
+              <button type="button" data-severity="other" aria-pressed="true" title="Alarms outside TR 101 290"><span class="priority other">Other</span> <span class="mono count">0</span></button>
             </div>
             <div class="type-picker" id="af-types">
               <span class="picker-label">Type</span>
@@ -1069,6 +1070,7 @@
                   <th class="num">P1</th>
                   <th class="num">P2</th>
                   <th class="num">P3</th>
+                  <th class="num">Other</th>
                   <th class="num">Total</th>
                   <th class="num">Per hour</th>
                   <th>Most frequent type</th>
@@ -2104,13 +2106,13 @@
         <div class="field-row">
           <label
             >PCR repetition limit<select name="pcr_repetition_limit_ms">
-              <option value="40">40 ms · TR 101 290 (strict DVB)</option>
-              <option value="100">100 ms · ISO/IEC 13818-1 (ATSC)</option>
+              <option value="40">40 ms · also report 40 to 100 ms</option>
+              <option value="100">100 ms · TR 101 290</option>
             </select></label
           ><label
             >PSI profile<select name="psi_profile">
               <option value="atsc">ATSC · SDT optional</option>
-              <option value="dvb">DVB · SDT required</option>
+              <option value="dvb">DVB · service tables required</option>
             </select></label
           >
         </div>
@@ -2496,27 +2498,15 @@
           >
           <label class="check"
             ><input name="alarms" type="checkbox" checked />
-            <span><b>Live alarms</b> — by priority and/or individual type</span></label
+            <span><b>Live alarms</b> — by urgency and/or individual type</span></label
           >
           <div id="nt-rule-alarm-opts" class="nt-indent">
             <div class="nt-inline">
-              <label class="check"
-                ><input type="checkbox" name="p1" /><span class="priority p1"
-                  >P1</span
-                >
-                service-affecting</label
-              ><label class="check"
-                ><input type="checkbox" name="p2" /><span class="priority p2"
-                  >P2</span
-                >
-                quality</label
-              ><label class="check"
-                ><input type="checkbox" name="p3" /><span class="priority p3"
-                  >P3</span
-                >
-                advisory</label
-              >
+              <label class="check"><input type="checkbox" name="p1" /> Critical</label>
+              <label class="check"><input type="checkbox" name="p2" /> Warning</label>
+              <label class="check"><input type="checkbox" name="p3" /> Information</label>
             </div>
+            <p class="hint-text">Critical includes No signal, Packets lost, Black picture and the TR 101 290 P1 alarms.</p>
             <details id="nt-rule-codes-box">
               <summary>
                 Individual alarm types <span id="nt-rule-codes-count"></span>
@@ -2781,10 +2771,10 @@
           >
           <div class="field-row indent">
             <label
-              >Alarm priority up to<select name="t_priority">
-                <option value="1">P1 only</option>
-                <option value="2" selected>P1 and P2</option>
-                <option value="3">P1, P2 and P3</option>
+              >Alarm urgency up to<select name="t_priority">
+                <option value="1">Critical only</option>
+                <option value="2" selected>Critical and warning</option>
+                <option value="3">Critical, warning and information</option>
               </select></label
             >
             <label
@@ -3219,6 +3209,7 @@
     <div id="toast"></div>
     <script src="/timeline.js"></script>
     <script src="/ui/status.js"></script>
+    <script src="/ui/tr101290.js"></script>
     <script src="/ui/link-loss.js"></script>
     <script src="/ui/help.js"></script>
     <script src="/ui/episodes.js"></script>

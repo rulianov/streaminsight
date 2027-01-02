@@ -143,7 +143,7 @@ class ListenTest(unittest.TestCase):
         self.assertEqual([(v["codec"], v["width"], v["height"]) for v in answer["video"]], [("MPEG-2", 320, 180)])
         self.assertEqual([(a["codec"], a["language"], a["channels"]) for a in answer["audio"]], [("AAC", "eng", 2)])
         self.assertTrue(1_500_000 < answer["bitrate_bps"] < 2_500_000, answer["bitrate_bps"])
-        self.assertEqual(answer["psi_profile"], "dvb")          # FFmpeg writes an SDT
+        self.assertEqual(answer["psi_profile"], "atsc")         # 2.10.0: an SDT alone (FFmpeg) does not make it DVB
         self.assertEqual(answer["suggested"]["expected_bitrate_bps"], round(answer["bitrate_bps"], -5))
 
     def test_silent_address(self) -> None:

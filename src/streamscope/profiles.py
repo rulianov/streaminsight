@@ -56,7 +56,7 @@ FIELDS: dict[str, dict[str, str]] = {
     "psi_profile": {"label": "Service information", "unit": "", "alarm": "SDT_ERROR",
                     "effect": "dvb: a missing service description (SDT) raises an SDT error alarm. atsc: the SDT is optional."},
     "pcr_repetition_limit_ms": {"label": "Longest gap between clock references (PCR)", "unit": "ms", "alarm": "PCR_REPETITION_ERROR",
-                                "effect": "A longer gap raises a PCR repetition alarm. 40 is the strict DVB value, 100 the MPEG value."},
+                                "effect": "100 is the TR 101 290 limit (P2 2.3a). With 40, gaps of 40 to 100 ms are also reported, as alarms outside TR 101 290."},
     "pcr_accuracy_alarm": {"label": "Clock accuracy alarm", "unit": "", "alarm": "PCR_ACCURACY",
                            "effect": "On: clock values that are off by more than 500 ns raise an alarm (constant-bitrate UDP/RTP only)."},
     "pcr_jitter_limit_ms": {"label": "Clock arrival jitter limit", "unit": "ms", "alarm": "PCR_JITTER",
@@ -81,7 +81,7 @@ def _profile(ident: str, name: str, description: str, psi: str, pcr: float, accu
 
 
 PROFILES = (
-    _profile("dvb", "European broadcast (DVB)", "Strict DVB rules: SDT required, clock references every 40 ms.",
+    _profile("dvb", "European broadcast (DVB)", "DVB rules: service tables required, clock references every 40 ms.",
              "dvb", 40.0, True, 25.0, 50.0, 10.0),
     _profile("atsc", "US broadcast (ATSC)", "SDT optional, clock references every 100 ms.", "atsc", 100.0, True, 25.0, 50.0, 10.0),
     _profile("contribution", "Contribution over internet (SRT/RIST)",

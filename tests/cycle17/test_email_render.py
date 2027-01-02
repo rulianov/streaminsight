@@ -215,10 +215,10 @@ class Structure(unittest.TestCase):
         text = render_case("burst")["text"]
         self.assertIn("INPUT_DOWN · ongoing", text)
         self.assertIn("INPUT_RESTORED · 4 min", text)
-        self.assertIn("P1 · CC_error · 15 min", text)  # the repeat digest shows its window
+        self.assertIn("TR 101 290 P1 · 1.4 Continuity count error · CC_error · 15 min", text)  # the repeat digest shows its window
         self.assertIn("HIGH_CPU · ongoing", text)
         self.assertNotIn("DISK_LOW_OK ·", text)
-        self.assertIn("P1 · CC_error\n", text)  # an ordinary alarm has no duration
+        self.assertIn("TR 101 290 P1 · 1.4 Continuity count error · CC_error\n", text)  # an ordinary alarm has no duration
 
     def test_summary_lines(self):
         text = render_case("burst")["text"]

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import api_ext, history, incident_api, media, pestable, psi_export, scte35_watch, share, spreadsheets
+from . import api_ext, history, incident_api, media, pestable, psi_export, scte35_watch, share, spreadsheets, tr101290
 from .capturegroup import NoSuchGroup
 from .monitor import MonitorManager, clean_capture_meta, network_interfaces
 from .media_jobs import MediaJobs
@@ -929,14 +929,16 @@ class ApiHandler(BaseHTTPRequestHandler):
         store = self.manager.store
         if kind == "spans":
             step = history.choose_step(since, until, history.parse_step(query))
-            return history.spans_report(store.alarm_spans(filters), since, until, step)
+            report = history.spans_report(store.alarm_spans(filters), since, until, step)
+            tr101290.annotate(report["rows"])
+            return report
         if kind == "list":
-            return store.alarm_list(filters, min(int(query.get("limit", 2000)), 10000))
+            return tr101290.annotate(store.alarm_list(filters, min(int(query.get("limit", 2000)), 10000)))
         if kind == "summary":
             return {
                 "since": since,
                 "until": until,
-                "rows": store.alarm_summary(filters),
+                "rows": tr101290.annotate(store.alarm_summary(filters)),
             }
         nice = [
             1,
@@ -962,7 +964,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             "since": since,
             "until": until,
             "bucket_s": bucket,
-            "rows": store.alarm_timeline(filters, bucket),
+            "rows": tr101290.annotate(store.alarm_timeline(filters, bucket)),
         }
 
     # ------------------------------------------------------------ media

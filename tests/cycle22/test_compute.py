@@ -93,7 +93,7 @@ class Figures(unittest.TestCase):
                          data({"a": [[T - 3600, T + DAY, "up", ""]]}, buckets=[b], codes=codes))
         self.assertAlmostEqual(rep["inputs"][0]["errored_s"], 30)
         self.assertAlmostEqual(rep["bitrate"][0]["mean_mbps"], 5.0)
-        self.assertEqual(rep["alarms"]["by_severity"], {"p1": 5, "p2": 9, "p3": 0})
+        self.assertEqual(rep["alarms"]["by_severity"], {"p1": 5, "p2": 9, "p3": 0, "other": 0})
         tr = {row["code"]: row for row in rep["tr101290"]["rows"]}
         self.assertEqual(tr["CC_ERROR"]["exact"], 40)
         self.assertEqual(tr["CC_ERROR"]["approx_events"], 0)  # alarm rows after exact_from are not double counted

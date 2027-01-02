@@ -15,7 +15,7 @@ from typing import Any
 
 import psycopg
 import psycopg_pool
-from streamscope import incident_api
+from streamscope import alarm_search, incident_api
 from streamscope.api_ext import EPISODE_PATHS, alarm_episodes
 from streamscope.app import ApiHandler
 
@@ -245,6 +245,8 @@ def make_handler(ctx: Context) -> type[ApiHandler]:
                 self._json(self._alarm_report(path.rsplit("/", 1)[-1], query))
             elif path in EPISODE_PATHS:
                 self._json(alarm_episodes(ctx.store, query))
+            elif path in alarm_search.PATHS:
+                alarm_search.serve(self, ctx.store, path, query)
             elif incident_api.is_path(path) or path == "/v1/incidents" or path.startswith("/v1/incidents/"):
                 unversioned = "/api/" + path[len("/v1/"):] if path.startswith("/v1/") else path
                 incident_api.serve(self, ctx.store, channels.context, "GET", unversioned, query)

@@ -143,12 +143,12 @@ class Alarms(unittest.TestCase):
         self.assertEqual(body.splitlines()[2], "First step: Check the source that feeds the encoder. Tell: Encoder team.")
         self.assertNotIn("PID_ERROR", body)
         self.assertIn(message, small)
-        self.assertIn("P1 · PID_ERROR", small)
+        self.assertIn("TR 101 290 P1 · 1.6 PID error · PID_ERROR", small)
 
     def test_unknown_code_keeps_code_and_message(self):
         body, small = self.send("SOMETHING_NEW", "as before")
         self.assertEqual(body, "*🔴 a — SOMETHING_NEW*\nas before")
-        self.assertIn("P1 · SOMETHING_NEW", small)
+        self.assertIn("Other alarm · SOMETHING_NEW", small)
 
     def test_variant(self):
         self.assertEqual(_pid_variant("on PID 256 (0x0100) H.264/AVC video, which"), "video")

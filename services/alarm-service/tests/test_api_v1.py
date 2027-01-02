@@ -96,7 +96,7 @@ class ApiTest(unittest.TestCase):
         s, _, b = self.call("GET", f"/v1/alarms?{self.win}&limit=2")
         self.assertEqual(s, 200)
         self.assertEqual([i["id"] for i in b["items"]], [1000000000, 3])          # newest first; the probe row has a native id
-        self.assertEqual(list(b["items"][1]), ["id", "ts", "stream_id", "priority", "code", "message", "pid", "value", "acknowledged", "origin"])
+        self.assertEqual(list(b["items"][1]), ["id", "ts", "stream_id", "priority", "code", "message", "pid", "value", "acknowledged", "origin", "group", "tr"])
         self.assertEqual(b["next_before_id"], 3)
         s, _, b2 = self.call("GET", f"/v1/alarms?{self.win}&limit=2&before_id=3")
         self.assertEqual([i["id"] for i in b2["items"]], [2, 1])
@@ -182,7 +182,7 @@ class ApiTest(unittest.TestCase):
         lines = body.decode().strip().split("\n")
         self.assertEqual(lines[0], '"time","priority","input","alarm","pid","message","value"')
         self.assertEqual(len(lines) - 1, n)
-        self.assertRegex(lines[1], r'^"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z","P\d"')
+        self.assertRegex(lines[1], r'^"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z","(P[123]|Other)"')
         s, h, body = self.call("GET", f"/v1/alarms/report?{self.win}&format=xlsx")
         wb = openpyxl.load_workbook(io.BytesIO(body))
         self.assertEqual(wb.sheetnames, ["Alarms", "Summary"])

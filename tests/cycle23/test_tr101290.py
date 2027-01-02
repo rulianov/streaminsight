@@ -61,8 +61,8 @@ class PcrDiscontinuity(unittest.TestCase):  # A2, A3
 class PcrRepetition(unittest.TestCase):  # A4
     def test_pcr_every_60_ms_errors_at_the_40_ms_limit_only(self):
         strict = analyze(Mux(seconds=3, pcr_period=0.06))
-        self.assertGreater(errors(strict).get("PCR_repetition_error", 0), 40)
-        self.assertEqual(set(errors(strict)), {"PCR_repetition_error"})
+        self.assertGreater(errors(strict).get("PCR_interval_40ms", 0), 40)      # 2.10.0: outside TR 101 290
+        self.assertEqual(set(errors(strict)), {"PCR_interval_40ms"})
         iso = analyze(Mux(seconds=3, pcr_period=0.06), pcr_repetition_limit_ms=100)
         self.assertEqual(errors(iso), {})
         self.assertIn("PCR_INTERVAL_40MS", {r["code"] for r in iso.timing.report()})
@@ -75,10 +75,11 @@ class PcrRepetition(unittest.TestCase):  # A4
             self.assertIn("PCR_repetition_error", errors(a))
 
     def test_report_wording_follows_the_limit(self):
-        self.assertIn("40 ms", TR101290["PCR_repetition_error"][1])
+        self.assertIn("100 ms", TR101290["PCR_repetition_error"][1])    # 2.10.0: always 100 ms
+        self.assertIn("40 ms", TR101290["PCR_interval_40ms"][1])
         rows = {r["code"]: r for r in TsAnalyzer(pcr_repetition_limit_ms=100).tr101290()}
         self.assertIn("100 ms", rows["PCR_repetition_error"]["description"])
-        self.assertEqual(CHECKS["PCR_REPETITION"][3], 40)
+        self.assertEqual(CHECKS["PCR_REPETITION"][3], 100)
         iso = analyze(Mux(seconds=2, pcr_period=0.12), pcr_repetition_limit_ms=100)
         limit = {r["code"]: r["limit"] for r in iso.timing.report()}["PCR_REPETITION"]
         self.assertEqual(limit, 100)

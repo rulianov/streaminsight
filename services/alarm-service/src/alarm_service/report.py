@@ -9,6 +9,7 @@ from typing import Any
 
 import openpyxl
 import xlwt
+from streamscope import tr101290
 
 HEADER = ["time", "priority", "input", "alarm", "pid", "message", "value"]
 SUMMARY_HEADER = ["input", "alarm", "pid", "priority", "count", "first_ts", "last_ts", "last_message"]
@@ -31,12 +32,12 @@ def iso(ts: float) -> str:
 
 
 def alarm_row(a: dict[str, Any]) -> list[Any]:
-    return [iso(a["ts"]), f"P{a['priority']}", a["stream_id"], a["code"], a["pid"] if a["pid"] is not None else "", a["message"],
+    return [iso(a["ts"]), tr101290.label(a["code"]), a["stream_id"], a["code"], a["pid"] if a["pid"] is not None else "", a["message"],
             a["value"] if a["value"] is not None else ""]
 
 
 def summary_row(s: dict[str, Any]) -> list[Any]:
-    return [s["stream_id"], s["code"], s["pid"] if s["pid"] is not None else "", f"P{s['priority']}", s["count"],
+    return [s["stream_id"], s["code"], s["pid"] if s["pid"] is not None else "", tr101290.label(s["code"]), s["count"],
             iso(s["first_ts"]), iso(s["last_ts"]), s["last_message"] or ""]
 
 

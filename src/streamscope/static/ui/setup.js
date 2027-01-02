@@ -5,7 +5,7 @@
   const HIDE_KEY = 'si-setup-hidden',
     TESTED_KEY = 'si-input-tested';
   const esc = (v) => root.siStatus.esc(v);
-  const RULE_TEXT = 'It tells every destination when a channel stops, when a serious (P1) alarm starts and when the server itself has a problem, and when each is over. The same message is not repeated for 15 minutes.';
+  const RULE_TEXT = 'It tells every destination when a channel stops, when a critical alarm starts and when the server itself has a problem, and when each is over. The same message is not repeated for 15 minutes.';
   const recommendedRule = (destinations) => ({
     name: 'Critical alarms', enabled: true, channels: destinations, inputs: [], alarms: true, priorities: [1], codes: [], input_state: true,
     health: true, health_min_severity: 'warning', resolved: true, repeat_window_s: 900, repeat_digest: true,

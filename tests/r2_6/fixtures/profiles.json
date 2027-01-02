@@ -20,7 +20,7 @@
     "label": "Longest gap between clock references (PCR)",
     "unit": "ms",
     "alarm": "PCR_REPETITION_ERROR",
-    "effect": "A longer gap raises a PCR repetition alarm. 40 is the strict DVB value, 100 the MPEG value."
+    "effect": "100 is the TR 101 290 limit (P2 2.3a). With 40, gaps of 40 to 100 ms are also reported, as alarms outside TR 101 290."
    },
    "pcr_accuracy_alarm": {
     "label": "Clock accuracy alarm",
@@ -57,7 +57,7 @@
    {
     "id": "dvb",
     "name": "European broadcast (DVB)",
-    "description": "Strict DVB rules: SDT required, clock references every 40 ms.",
+    "description": "DVB rules: service tables required, clock references every 40 ms.",
     "values": {
      "psi_profile": "dvb",
      "pcr_repetition_limit_ms": 40.0,

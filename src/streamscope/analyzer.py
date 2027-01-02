@@ -12,13 +12,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .psi import (PTS_MASK, decode_scte35, mpeg_crc32, parse_pat, parse_pmt, parse_sdt, pts_seconds,
+from .psi import (PTS_MASK, decode_descriptors, decode_scte35, mpeg_crc32, parse_pat, parse_pmt, parse_sdt, pts_seconds,
                   scte35_summary)
 from .bitstreams import Ac3Scanner, Ac4Scanner, Av1Scanner, JpegXsScanner, MpeghScanner, PesAssembler, audio_frames
 from .netstats import NetworkStats
+from .si_monitor import ALLOWED as SI_ALLOWED, NO_CRC, WRONG_TABLE, SiMonitor
 from .pesbuild import join_access_units
-from .timing import (DTS_TIMEBASE_LIMIT_S, PCR_DISCONTINUITY_MS, PCR_DVB_INTERVAL_MS, PCR_MISSING_MIN_SPAN_S,
-                     PCR_REPETITION_LIMITS_MS, PES_ROW_CODES, TimingDiagnostics)
+from .timing import (DTS_TIMEBASE_LIMIT_S, PCR_DISCONTINUITY_MS, PCR_DVB_INTERVAL_MS, PCR_ISO_MAX_INTERVAL_MS,
+                     PCR_MISSING_MIN_SPAN_S, PCR_REPETITION_LIMITS_MS, PES_ROW_CODES, TimingDiagnostics)
 
 __all__ = ["Alarm", "TsAnalyzer", "H264Scanner", "Mpeg2Scanner", "analyze_file", "decode_scte35",
            "iter_ts_packets", "mpeg_crc32", "strip_rtp"]
@@ -35,23 +36,45 @@ MAX_SECTIONS_PER_PID = 200
 RESERVED_PIDS = {0x00: "PAT", 0x01: "CAT", 0x02: "TSDT", 0x10: "NIT", 0x11: "SDT/BAT", 0x12: "EIT",
                  0x13: "RST", 0x14: "TDT/TOT", 0x1FFB: "ATSC PSIP", NULL_PID: "Null"}
 
-# TR 101 290 checks: code -> (priority, description). PCR_repetition_error and SDT_error depend on the input's settings
-# (`pcr_repetition_limit_ms`, `psi_profile`); `TsAnalyzer.tr101290()` reports the description that applies.
+# TR 101 290 checks: name -> (urgency, description); the upper-cased name is the alarm code. The number is the urgency of the
+# alarm (1 critical, 2 warning, 3 information), not the TR 101 290 priority: that comes from the code (tr101290.py). The last
+# two are outside the standard. SDT_error depends on the input's `psi_profile`; `TsAnalyzer.tr101290()` says which applies.
 TR101290 = {
-    "TS_sync_loss": (1, "Sync byte 0x47 missing"),
+    "TS_sync_loss": (1, "Two or more wrong sync bytes in a row"),
+    "Sync_byte_error": (1, "Sync byte is not 0x47"),
     "PAT_error": (1, "PAT missing for more than 0.5 s, table_id other than 0x00 on PID 0, or PID 0 scrambled"),
     "CC_error": (1, "Continuity counter discontinuity (or more than one duplicate packet)"),
     "PMT_error": (1, "PMT of a program missing for more than 0.5 s, or PMT PID scrambled"),
     "PID_error": (1, "PID referenced in PMT carries no packets"),
     "Transport_error": (2, "transport_error_indicator set"),
-    "CRC_error": (2, "PSI/SCTE-35 section CRC mismatch"),
-    "PCR_repetition_error": (2, f"PCR interval above {PCR_DVB_INTERVAL_MS:g} ms"),
+    "CRC_error": (2, "CRC mismatch in a CAT, PAT, PMT, NIT, EIT, BAT, SDT or TOT section"),
+    "PCR_repetition_error": (2, f"PCR interval above {PCR_ISO_MAX_INTERVAL_MS:g} ms"),
     "PCR_discontinuity_error": (2, f"PCR jump (backwards or above {PCR_DISCONTINUITY_MS:g} ms) without "
                                    "discontinuity_indicator"),
+    "PCR_accuracy": (2, "PCR accuracy outside ±500 ns (constant-bitrate TS)"),
     "PTS_error": (2, "PTS interval above 700 ms on a video or audio PID"),
-    "SDT_error": (3, "SDT missing for more than 2 s (ATSC profile: only after one was seen)"),
+    "CAT_error": (2, "CAT missing while packets are scrambled, or another table on PID 1"),
+    "NIT_actual_error": (3, "NIT actual missing for more than 10 s, another table on PID 16, or two within 25 ms"),
+    "NIT_other_error": (3, "NIT other repeated after more than 10 s"),
+    "SI_repetition_error": (3, "SI table repeated later than its DVB limit (ETSI TS 101 211)"),
+    "Buffer_error": (2, "Data arrived after its decoding time"),
     "Unreferenced_PID": (3, "PID not referenced by PSI"),
+    "SDT_error": (3, "SDT missing for more than 2 s (ATSC profile: only after one was seen), another table on PID 17, "
+                     "or two within 25 ms"),
+    "SDT_other_error": (3, "SDT other repeated after more than 10 s"),
+    "EIT_actual_error": (3, "EIT present or following missing for 2 s, another table on PID 18, or two within 25 ms"),
+    "EIT_other_error": (3, "EIT present/following of another stream repeated after more than 10 s"),
+    "EIT_PF_error": (3, "Only one of EIT present and following exists"),
+    "RST_error": (3, "Another table on PID 19, or two RST within 25 ms"),
+    "TDT_error": (3, "TDT missing for more than 30 s, another table on PID 20, or two within 25 ms"),
+    "Data_delay_error": (3, "Data waits too long before its decoding time (estimate)"),
+    "PCR_interval_40ms": (2, f"PCR interval above {PCR_DVB_INTERVAL_MS:g} ms (reported because this input asks for it)"),
+    "Table_CRC_error": (2, "CRC mismatch in an SCTE-35 or ATSC table section"),
 }
+# timing diagnostics that are TR 101 290 3.3 and 3.10 (and 2.4 of a file)
+TIMING_ERRORS = {"BUFFER_UNDERFLOW": "Buffer_error", "BUFFER_OVERFLOW_RISK": "Data_delay_error", "PCR_ACCURACY": "PCR_accuracy"}
+CRC_TABLES = frozenset({0x00, 0x01, 0x02, 0x40, 0x41, 0x42, 0x46, 0x4A, 0x73, *range(0x4E, 0x70)})
+NO_PCR_AFTER_S = 1.0          # a live input without a main PCR this long is judged on arrival time
 # PSI profile of an input: "atsc" (default; an SDT that never appears is not an error) or "dvb" (SDT is mandatory).
 PSI_PROFILES = ("atsc", "dvb")
 DEFAULT_PSI_PROFILE = "atsc"
@@ -272,9 +295,14 @@ class TsAnalyzer:
         self.keep_history = keep_history
         self.pcr_repetition_limit_ms = float(pcr_repetition_limit_ms)
         self.psi_profile = psi_profile
-        self.timing = TimingDiagnostics({"PCR_REPETITION": self.pcr_repetition_limit_ms})
-        if keep_history:
-            self.timing.on_record = self._row_code
+        self.timing = TimingDiagnostics()
+        self.timing.on_record = self._on_timing
+        self.si = SiMonitor(self)
+        # Few attributes on purpose: past CPython's instance-dictionary size every attribute read of the packet loop gets
+        # slower (about 5 %). The state of the table checks, sync (1.1/1.2), 1.6 of a file and 3.3/3.10 lives on `self.si`.
+        self._pcr_wall = 0.0
+        # CAT, CA descriptor and ATSC MGT PIDs: referenced, although no PMT lists them as a stream
+        self.extra_pids: set[int] = set()
         # Analysis clock (s): follows the main PCR but is re-based across PCR jumps (flagged or not), so PSI and PTS
         # repetition checks never see a playout loop or splice as a missing table. stream_time() keeps raw positions.
         self.clock_s: float | None = None
@@ -395,22 +423,30 @@ class TsAnalyzer:
         wall = arrival if arrival is not None else time.time()
         if self.wall and wall - self.wall > self.pid_timeout_s:
             self.ts_gap = (self.wall, wall)
+            self._tables_unjudged()
+        if not self._pcr_wall:
+            self._pcr_wall = wall
         self.wall = wall
         if self.net and arrival is not None:
             self.net.on_datagram(arrival, len(data))
         offset = data.find(b"\x47")
+        if offset and len(data) >= 2 * TS_PACKET_SIZE and not len(data) % TS_PACKET_SIZE and data[TS_PACKET_SIZE] == 0x47:
+            offset = 0                  # only the first sync byte is wrong: the packets are still where they belong
         if offset < 0:
             self._error("TS_sync_loss")
             self.sync_errors += 1
             return
         for pos in range(offset, len(data) - 187, TS_PACKET_SIZE):
             self.feed_packet(data[pos:pos + TS_PACKET_SIZE])
+        if wall - self._pcr_wall > NO_PCR_AFTER_S and wall - self.si.checked >= 0.1:
+            self.si.checked = wall
+            self._check_repetition()
 
     def feed_packet(self, packet: bytes) -> None:
         self.bytes += len(packet)
         if len(packet) != TS_PACKET_SIZE or packet[0] != 0x47:
             self.sync_errors += 1
-            self._error("TS_sync_loss")
+            self._bad_sync()
             return
         index = self.packets
         self.packets += 1
@@ -471,6 +507,7 @@ class TsAnalyzer:
             if self.pictures is not None and (payload_start or pid in self.pictures.open) and self.streams[pid]["kind"] == "video":
                 self.pictures.packet(pid, self.streams[pid].get("codec"), payload, payload_start)
             if self.keep_history and self.streams[pid]["kind"] != "scte35":
+                self._es_presence(pid)
                 self._pes_bytes(pid, index, len(payload), payload_start, packet[5] if has_af else 0)
             if payload_start and payload[:3] == b"\x00\x00\x01" and len(payload) >= 14:
                 self._pes(pid, payload)
@@ -508,6 +545,7 @@ class TsAnalyzer:
         self.pcr_per_packet = 0.0
         self.last_main_pcr = None
         self._pcr_recovery.clear()
+        self._tables_unjudged()
         if self.pictures is not None:
             self.pictures.reset()
         for stats in self.pes.values():
@@ -570,14 +608,16 @@ class TsAnalyzer:
                 self.pcr_interval_max_ms = max(self.pcr_interval_max_ms, interval)
                 if interval > PCR_DVB_INTERVAL_MS:
                     self.pcr_over_40ms += 1
-                if interval > self.pcr_repetition_limit_ms:
-                    self.timing.record("PCR_REPETITION", pid, index, self.stream_time(), interval)
-                    self._error("PCR_repetition_error", pid)
-                elif interval > PCR_DVB_INTERVAL_MS:
+                # TR 101 290 2.3a is 100 ms (above it: the branch before). 40 to 100 ms is outside the standard: it is
+                # always in the timing table and an alarm only when the input's limit is 40 ms.
+                if interval > PCR_DVB_INTERVAL_MS:
                     self.timing.record("PCR_INTERVAL_40MS", pid, index, self.stream_time(), interval)
+                    if interval > self.pcr_repetition_limit_ms:
+                        self._error("PCR_interval_40ms", pid)
         self.last_pcr[pid] = pcr
         if main:
             self.pcr_count += 1
+            self._pcr_wall = self.wall
             if self.net and self.arrival is not None:
                 self.net.on_pcr(self.arrival, pcr, index)
             if step is not None:
@@ -645,10 +685,39 @@ class TsAnalyzer:
         self._win_cache = (len(marks), windows)
         return windows
 
+    def si_time(self) -> float | None:
+        """The clock the table checks run on: analysis time; for a live input without a main PCR for a second, arrival
+        time. It never jumps when the one takes over from the other."""
+        clock = self.analysis_time()
+        if self.wall and self.wall - self._pcr_wall > NO_PCR_AFTER_S:
+            if self.si.arrival is None:
+                self.si.arrival = (self.wall, self.si.last)
+            self.si.last = self.si.arrival[1] + self.wall - self.si.arrival[0]
+            return self.si.last
+        if clock is None:
+            return None
+        if self.si.arrival is not None:
+            self.si.arrival, self.si.offset = None, self.si.last - clock
+        self.si.last = clock + self.si.offset
+        return self.si.last
+
+    def _tables_unjudged(self) -> None:
+        """A gap of the whole stream or a new connection: no table is late because of it."""
+        now = self.si.last
+        clock = self.analysis_time()
+        if clock is not None:
+            self.si.offset = now - clock
+        self.si.arrival = None
+        for key in self.table_seen:
+            self.table_seen[key] = now
+        self.si.reset()
+        self._pcr_wall = 0.0
+
     def _check_repetition(self) -> None:
-        now = self.analysis_time()
+        now = self.si_time()
         if now is None:
             return
+        self.si.tick(now)
         checks: list[tuple[Any, float, str, int | None]] = [("PAT", 0.5, "PAT_error", 0)]
         # TR 101 290 1.5: every program listed in the PAT needs its own PMT (A7).
         checks += [(("PMT", number), 0.5, "PMT_error", pmt_pid) for pmt_pid, number in self.pmt_pids.items()]
@@ -698,15 +767,30 @@ class TsAnalyzer:
 
     def _section(self, pid: int, section: bytes, index: int) -> None:
         table_id = section[0]
-        if len(section) < 8 and table_id != 0xFC:
-            return
-        if table_id != 0xFC and mpeg_crc32(section) != 0:
-            self._error("CRC_error", pid)
-            return
-        now = self.analysis_time() or 0.0
-        if pid == 0 and table_id != 0x00:
+        if pid in SI_ALLOWED:
+            if table_id not in SI_ALLOWED[pid]:
+                self._error(WRONG_TABLE[pid], pid)
+                return
+        elif pid == 0 and table_id != 0x00 and len(section) >= 8:
             self._error("PAT_error", 0)  # TR 101 290 1.3: only table_id 0x00 may occur on PID 0
             return
+        short = pid in SI_ALLOWED and table_id in NO_CRC     # TDT, RST and stuffing have no CRC
+        if not short:
+            if len(section) < 8 and table_id != 0xFC:
+                return
+            if table_id != 0xFC and mpeg_crc32(section) != 0:
+                if table_id in CRC_TABLES and pid != 0x1FFB:
+                    self._error("CRC_error", pid)
+                elif pid == 0x1FFB or section[1] & 0x80:
+                    self._error("Table_CRC_error", pid)
+                return
+        now = self.si_time() or 0.0
+        if pid in SI_ALLOWED:
+            self.si.section(pid, section, now, self.clock_s is not None and self.si.arrival is None)
+            if pid == 0x01:
+                self.extra_pids |= _ca_pids(decode_descriptors(section[8:-4]))
+        elif pid == 0x1FFB and table_id == 0xC7:
+            self.extra_pids |= _mgt_pids(section)
         if pid == 0:
             pat = parse_pat(section)
             self.pat_sections += 1
@@ -729,6 +813,9 @@ class TsAnalyzer:
             if number not in self.pmts or self.pmts[number]["version"] != pmt["version"]:
                 self._version("PMT", number, pmt["version"], index)
             self.pmts[number] = pmt
+            self.extra_pids |= _ca_pids(pmt["program_descriptors"])
+            for stream in pmt["streams"]:
+                self.extra_pids |= _ca_pids(stream["descriptors"])
             if self.pcr_pid is None:
                 self.pcr_pid = pmt["pcr_pid"]
             for stream in pmt["streams"]:
@@ -754,7 +841,7 @@ class TsAnalyzer:
             self.alarms.append(Alarm(2, "SCTE35_DECODE", str(exc), pid))
             return
         if not event["crc_ok"]:
-            self._error("CRC_error", pid)
+            self._error("Table_CRC_error", pid)
         program = self.streams[pid].get("program_number")
         video_pts = next((self.pes[s]["last_pts"] for s, info in self.streams.items()
                           if info["kind"] == "video" and info.get("program_number") == program
@@ -884,6 +971,47 @@ class TsAnalyzer:
             self.timing.record("BUFFER_OVERFLOW_RISK", pid, index, now, delay * 1000)
 
     # ------------------------------------------------------------ errors / output
+    def _bad_sync(self) -> None:
+        """TR 101 290 1.1 and 1.2. Only reached on a wrong sync byte: two in a row lose sync (1.1), five good packets
+        regain it; a single wrong byte is 1.2."""
+        good = self.packets - self.si.bad_at if self.si.bad_at >= 0 else None
+        if good == 0:
+            self.si.bad_run += 1
+        else:
+            self.si.bad_run = 1
+            if good is not None and good >= 5:
+                self.si.sync_lost = False
+        self.si.bad_at = self.packets
+        if self.si.bad_run == 2 and not self.si.sync_lost:
+            self.si.sync_lost = True
+            if self.errors.get("Sync_byte_error"):      # the first of the two belongs to this loss
+                self.errors["Sync_byte_error"] -= 1
+        self._error("TS_sync_loss" if self.si.sync_lost else "Sync_byte_error")
+
+    def _on_timing(self, code: str, pid: int | None, packet: int) -> None:
+        if self.keep_history:
+            self._row_code(code, pid, packet)
+        name = TIMING_ERRORS.get(code)
+        if name is None:
+            return
+        if not self.keep_history:           # live: one late PES alone is not an alarm, two within 10 s are
+            now = self.si_time() or 0.0
+            last = self.si.lead_bad.get((name, pid))
+            self.si.lead_bad[(name, pid)] = now
+            if last is None or now - last > 10.0:
+                return
+        self._error(name, pid)
+
+    def _es_presence(self, pid: int) -> None:
+        """Files, TR 101 290 1.6: a video or audio PID without packets for longer than the live limit."""
+        clock = self.analysis_time()
+        if clock is None or self.streams[pid]["kind"] not in TIMED_KINDS:
+            return
+        last = self.si.es_seen.get(pid)
+        if last is not None and clock - last > self.pid_timeout_s:
+            self._error("PID_error", pid)
+        self.si.es_seen[pid] = clock
+
     def _error(self, code: str, pid: int | None = None) -> None:
         self.errors[code] += 1
         if pid is not None:
@@ -894,7 +1022,15 @@ class TsAnalyzer:
     def finish(self) -> None:
         if self.keep_history and self.last_main_pcr and self._win_marks:
             self._window_mark(self.last_main_pcr[0], self.last_main_pcr[1], None, final=True)   # tail: not a complete window
-        referenced = set(self.streams) | set(self.pmt_pids) | {self.pcr_pid}
+        referenced = set(self.streams) | set(self.pmt_pids) | {self.pcr_pid} | self.extra_pids
+        if self.packets and not self.pat and not self.errors.get("PAT_error"):
+            self._error("PAT_error", 0)          # also a file without any PCR to time it
+        end = self.analysis_time()
+        for pid, last in self.si.es_seen.items():
+            if end is not None and end - last > self.pid_timeout_s:
+                self._error("PID_error", pid)
+        if self.keep_history:
+            self.pcr_accuracy()                  # before the snapshot: it counts 2.4
         for pid in self.streams:
             if not self.pid_packets.get(pid) and self.streams[pid]["kind"] != "scte35":
                 self._error("PID_error", pid)
@@ -945,7 +1081,7 @@ class TsAnalyzer:
         if not self.wall or now - self.wall > timeout_s:
             return {"missing": missing, "unreferenced": unreferenced}
         gaps, self.pid_gaps = self.pid_gaps, {}
-        referenced: set[int] = set(self.pmt_pids) | {self.pcr_pid}
+        referenced: set[int] = set(self.pmt_pids) | {self.pcr_pid} | self.extra_pids
         complete = bool(self.pat) and all(n in self.pmts for n in self.pmt_pids.values())
         for number in self.pmt_pids.values():
             pmt = self.pmts.get(number)
@@ -1047,11 +1183,9 @@ class TsAnalyzer:
 
     def tr101290(self) -> list[dict[str, Any]]:
         described = dict(TR101290)
-        if self.pcr_repetition_limit_ms != PCR_DVB_INTERVAL_MS:
-            described["PCR_repetition_error"] = (2, f"PCR interval above {self.pcr_repetition_limit_ms:g} ms "
-                                                    "(ISO/IEC 13818-1 limit set for this input)")
         if self.psi_profile == "dvb":
-            described["SDT_error"] = (3, "SDT missing for more than 2 s (DVB profile)")
+            described["SDT_error"] = (3, "SDT missing for more than 2 s (DVB profile), another table on PID 17, or two "
+                                         "within 25 ms")
         return [{"code": code, "priority": priority, "description": description, "count": self.errors.get(code, 0),
                  "first_stream_time_s": self.error_first.get(code)}
                 for code, (priority, description) in described.items()]
@@ -1135,6 +1269,11 @@ class TsAnalyzer:
 
     def pcr_accuracy(self) -> dict[str, Any] | None:
         # TR 101 290 PCR_AC assumes a constant-rate TS; without null stuffing the deviation is meaningless.
+        if self.si.accuracy is None:
+            self.si.accuracy = (self._measure_accuracy(),)
+        return self.si.accuracy[0]
+
+    def _measure_accuracy(self) -> dict[str, Any] | None:
         applicable = self.pid_packets.get(NULL_PID, 0) > 0
         worst, errors_all = None, []
         for index, pcr, error_ns in self._pcr_errors():
@@ -1445,6 +1584,22 @@ def _fit_errors_ns(window: list[tuple[int, int]]) -> list[float]:
     sxx = sum((x - mx) ** 2 for x in xs)
     slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx if sxx else 0.0
     return [(y - (my + slope * (x - mx))) / 0.027 for x, y in zip(xs, ys)]
+
+
+def _ca_pids(descriptors: list[dict[str, Any]]) -> set[int]:
+    return {d["ca_pid"] for d in descriptors if "ca_pid" in d}
+
+
+def _mgt_pids(section: bytes) -> set[int]:
+    """The table PIDs an ATSC Master Guide Table lists (A/65 6.2)."""
+    pids: set[int] = set()
+    pos = 11
+    for _ in range(int.from_bytes(section[9:11], "big")):
+        if pos + 11 > len(section) - 4:
+            break
+        pids.add(((section[pos + 2] & 0x1F) << 8) | section[pos + 3])
+        pos += 11 + (((section[pos + 9] & 0x0F) << 8) | section[pos + 10])
+    return pids
 
 
 def strip_rtp(data: bytes) -> bytes | None:
@@ -2523,7 +2678,7 @@ def analyze_file(path: str | Path, progress: Callable[[float], None] | None = No
         "graphs": graphs,
         "ffprobe": probe,
         "pes_table": pes_table,
-        "analyzer_version": 8,
+        "analyzer_version": 9,
     })
     if progress:
         progress(1.0)

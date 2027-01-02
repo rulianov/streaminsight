@@ -30,8 +30,11 @@ class Catalogue(unittest.TestCase):
         self.assertEqual(by_class["technical"], {
             "MDI_DELAY_FACTOR", "PCR_ACCURACY", "PCR_REPETITION_ERROR", "PCR_DISCONTINUITY_ERROR", "PCR_JITTER",
             "PTS_ERROR", "CRC_ERROR", "BITRATE", "SDT_ERROR", "UNREFERENCED_PID",
-            "SCTE35_MISSING", "SCTE35_NO_RETURN", "SCTE35_BREAK_LONG"})      # 2.7.0
-        self.assertEqual(len(by_class["viewer"]), 16)
+            "SCTE35_MISSING", "SCTE35_NO_RETURN", "SCTE35_BREAK_LONG",       # 2.7.0
+            "CAT_ERROR", "NIT_ACTUAL_ERROR", "NIT_OTHER_ERROR", "SI_REPETITION_ERROR", "BUFFER_ERROR", "SDT_OTHER_ERROR",
+            "EIT_ACTUAL_ERROR", "EIT_OTHER_ERROR", "EIT_PF_ERROR", "RST_ERROR", "TDT_ERROR", "DATA_DELAY_ERROR",
+            "PCR_INTERVAL_40MS", "TABLE_CRC_ERROR"})                        # 2.10.0
+        self.assertEqual(len(by_class["viewer"]), 17)                          # SYNC_BYTE_ERROR
 
     def test_never_claims_certainty(self):
         self.assertIsNone(re.search(r"\b(certain|certainly|definitely)\b", json.dumps(self.catalog), re.IGNORECASE))

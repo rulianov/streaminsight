@@ -106,7 +106,7 @@ class Degraded(unittest.TestCase):
             "failed": (stream(status="failed"), "receiver failed"),
             "reconnecting": (stream(status="reconnecting", reconnects=4), "reconnecting (4)"),
             "p1": (stream(active_alarms=[{"code": "CC_ERROR", "priority": 1, "pid": 256}, {"code": "PTS_ERROR", "priority": 2}]),
-                   "1 active P1 alarm"),
+                   "1 critical alarm"),
         }
         for name, (s, text) in cases.items():
             with self.subTest(name):

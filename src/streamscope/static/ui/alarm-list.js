@@ -4,12 +4,15 @@
 // functions are pure and run in node for tests.
 (function (root) {
   'use strict';
-  const DAY = 86400, MAX_BACK = 7 * DAY, PAGE = 20, RECORDS = 200;
-  const SECTIONS = [['viewer', 'Viewers may notice'], ['technical', 'Technical'], ['monitor', 'Monitoring system']];
+  const DAY = 86400, MAX_BACK = 7 * DAY, PAGE = 20;
+  // 2.10.0: the sections are the TR 101 290 priorities, then everything outside the standard.
+  const SECTIONS = [['P1', 'Priority 1'], ['P2', 'Priority 2'], ['P3', 'Priority 3'], ['other', 'Other alarms']];
   const st = () => root.siStatus;
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
   const name = (code) => st()?.alarmName(code) || code;
   const span = (s) => root.siEpisodes.span(s);
+  const tr = () => root.siTr;
+  const countOf = (rows) => rows.reduce((n, r) => n + (r.alarms || 1), 0);
   const many = (n, word) => `${Number(n).toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
 
   // One alarm, also across refreshes: the start of one that has been going for days moves with the time range.
@@ -27,19 +30,20 @@
     return rows.filter((r) => r.start <= around.until && (r.end ?? now) >= around.since);
   }
   const newest = (r) => (r.active ? Infinity : r.end ?? r.start);
-  // Sections (viewers may notice, technical, monitoring system) of groups: one per type, and per channel when several are shown.
-  // In a section: still going, then severity, then newest.
+  // Sections (P1, P2, P3, Other) of groups: one per type, and per channel when several are shown.
+  // In a section: still going, then urgency, then newest.
   function group(rows, {many: channels = false} = {}) {
     const groups = new Map();
     for (const row of rows) {
-      const cls = SECTIONS.some(([c]) => c === row.class) ? row.class : 'technical';
+      const cls = tr()?.group(row.code) || 'other';
       const key = `${cls}|${channels ? row.stream_id : ''}|${row.code}`;
       let g = groups.get(key);
       if (!g) groups.set(key, (g = {key, cls, code: row.code, stream_id: channels ? row.stream_id : null, priority: row.priority,
-        rows: [], active: false, last: 0, latest: 0, pids: 0}));
+        rows: [], active: false, last: 0, latest: 0, pids: 0, viewers: false}));
       g.rows.push(row);
       g.priority = Math.min(g.priority, row.priority);
       g.active ||= !!row.active;
+      g.viewers ||= row.class === 'viewer';
       g.last = Math.max(g.last, newest(row));
       g.latest = Math.max(g.latest, row.end ?? row.start);
     }
@@ -53,7 +57,8 @@
   }
 
   /* ---------------------------------------------------------- HTML */
-  const priority = (p) => `<span class="priority p${esc(p)}">P${esc(p)}</span>`;
+  const badge = (code, urgency) => tr()?.badge(code, urgency) || '';
+  const titleHtml = (code) => (tr()?.number(code) ? `${esc(tr().title(code))} <span class="alarm-plain">${esc(name(code))}</span>` : esc(name(code)));
   const action = (act, text, key, more = '') => `<button type="button" class="link" data-act="${act}" data-key="${esc(act + ':' + key)}"${more}>${text}</button>`;
 
   // ctx: {channelName(id), when(t), pidName(channel, pid), details: Map alarmKey -> {messages, cause}}
@@ -62,7 +67,7 @@
     const id = alarmKey(row), open = ui.openAlarm === id;
     const head = `<button type="button" class="al-alarm" data-act="alarm" data-key="${esc('alarm:' + id)}" data-alarm="${esc(id)}" aria-expanded="${open}">` +
       `<span class="al-pid">${esc(pidText(row, ctx))}</span><span>${esc(ctx.when(row.start))}</span><span>${esc(durationText(row))}</span>` +
-      `<span class="al-reports">${many(row.records, 'report')}</span></button>`;
+      `<span class="al-reports">${(row.alarms || 1) > 1 ? many(row.alarms, 'alarm') + ', short pauses joined · ' : ''}${many(row.records, 'report')}</span></button>`;
     if (!open) return `<li>${head}</li>`;
     const d = ctx.details?.get(id);
     const messages = !d || d.messages === null ? '<p class="muted-text">Loading…</p>'
@@ -78,10 +83,10 @@
   }
   function groupHtml(g, ui, ctx) {
     const open = ui.open.has(g.key), known = st()?.entry(g.code);
-    const counted = g.pids ? `${many(g.pids, 'PID')}, ${many(g.rows.length, 'alarm')}` : many(g.rows.length, 'alarm');
+    const counted = g.pids ? `${many(g.pids, 'PID')}, ${many(countOf(g.rows), 'alarm')}` : many(countOf(g.rows), 'alarm');
     let html = `<div class="al-group"><button type="button" class="al-row" data-act="group" data-key="${esc('group:' + g.key)}" data-group="${esc(g.key)}" ` +
-      `aria-expanded="${open}" title="${esc(g.code)}">${priority(g.priority)}<b>${g.stream_id != null ? esc(ctx.channelName(g.stream_id)) + ' · ' : ''}${esc(name(g.code))}</b>` +
-      `<span class="al-meta">${counted}</span><span class="al-last">${g.active ? '<em>still going</em>' : 'last ' + esc(ctx.when(g.latest))}</span></button>`;
+      `aria-expanded="${open}" title="${esc(g.code)}">${badge(g.code, g.priority)}<b>${g.stream_id != null ? esc(ctx.channelName(g.stream_id)) + ' · ' : ''}${titleHtml(g.code)}</b>` +
+      `<span class="al-meta">${counted}${g.viewers ? ' <span class="al-viewers">viewers may notice</span>' : ''}</span><span class="al-last">${g.active ? '<em>still going</em>' : 'last ' + esc(ctx.when(g.latest))}</span></button>`;
     if (!open) return html + '</div>';
     const advice = known ? `<dl class="ch-advice"><dt>Viewers</dt><dd>${esc(known.viewers)}</dd><dt>First step</dt><dd>${esc(known.first_step)}</dd>` +
       `<dt>Tell</dt><dd>${esc(st().role(known.tell))}</dd></dl>` : '';
@@ -105,23 +110,24 @@
   function listHtml(model, ui, ctx) {
     const sections = group(model.rows, {many: model.many});
     if (!sections.length) return emptyHtml(model);
-    return sections.map((s) => `<section><h4>${s.title}</h4>${s.groups.map((g) => groupHtml(g, ui, ctx)).join('')}</section>`).join('');
+    return sections.map((s) => `<section data-group="${s.cls}"><h4>${s.title}</h4>${s.groups.map((g) => groupHtml(g, ui, ctx)).join('')}</section>`).join('');
   }
-  // model.records: the stored records that pass the filter, null while they load, false when they could not be loaded.
+  // model.records: the loaded pages of the records that pass the filter, null while they load, false when they could not be
+  // loaded. model.recordsTotal: how many pass it in all; model.recordsMore: there is another page.
   function recordsHtml(model, ui, ctx) {
     const rows = model.records;
     if (rows === false) return '<p class="al-empty">The stored records could not be loaded.</p>';
     if (!rows) return '<p class="al-empty">Loading…</p>';
     if (!rows.length) return emptyHtml(model);
-    const shown = ui.records;
-    return `<table class="al-records"><thead><tr><th>Time <span class="tz" data-tz-label></span></th><th>Alarm</th><th>PID</th><th>Message</th></tr></thead><tbody>${rows.slice(0, shown)
-      .map((r) => `<tr><td class="mono">${esc(ctx.when(r.ts))}</td><td title="${esc(r.code)}">${priority(r.priority)} ${model.many ? esc(ctx.channelName(r.stream_id)) + ' · ' : ''}${esc(name(r.code))}</td>` +
+    const total = model.recordsTotal ?? rows.length;
+    return `<table class="al-records"><thead><tr><th>Time <span class="tz" data-tz-label></span></th><th>Alarm</th><th>PID</th><th>Message</th></tr></thead><tbody>${rows
+      .map((r) => `<tr><td class="mono">${esc(ctx.when(r.ts))}</td><td title="${esc(r.code)}">${badge(r.code, r.priority)} ${model.many ? esc(ctx.channelName(r.stream_id)) + ' · ' : ''}${titleHtml(r.code)}</td>` +
         `<td class="mono">${r.pid == null ? '—' : esc(r.pid)}</td><td>${esc(r.message)}</td></tr>`).join('')}</tbody></table>` +
-      (rows.length > shown ? `<button type="button" class="al-show-more" data-act="more-records" data-key="more-records">Show more (${(rows.length - shown).toLocaleString()})</button>` : '');
+      (model.recordsMore ? `<button type="button" class="al-show-more" data-act="more-records" data-key="more-records">Show more (${Math.max(0, total - rows.length).toLocaleString()})</button>` : '');
   }
 
   /* ---------------------------------------------------------- the list on the page */
-  const ui = {open: new Set(), more: new Map(), openAlarm: null, view: 'alarms', records: RECORDS};
+  const ui = {open: new Set(), more: new Map(), openAlarm: null, view: 'alarms'};
   let box = null, ctx = null, model = null, pending = null, pointer = false, touched = 0;
   const $ = (cls) => box.querySelector('.' + cls);
 
@@ -173,7 +179,6 @@
   // A filter or a moment changes what the data is about: the old rows must not stay.
   function reset() {
     pending = null;
-    ui.records = RECORDS;
     if (box) $('al-body').scrollTop = 0;
   }
   function render() {
@@ -182,7 +187,8 @@
     $('al-count').textContent = model.count;
     $('al-range').classList.toggle('hidden', !model.around);
     $('al-new').classList.add('hidden');
-    $('al-csv').classList.toggle('hidden', ui.view !== 'records');
+    $('al-csv').classList.toggle('hidden', ui.view !== 'records' || !model.records || !model.records.length);
+    $('al-csv').textContent = `⤓ CSV (${Number(model.recordsTotal || 0).toLocaleString()} record${model.recordsTotal === 1 ? '' : 's'})`;
     for (const b of box.querySelectorAll('[data-view]')) {
       b.classList.toggle('active', b.dataset.view === ui.view);
       b.setAttribute('aria-pressed', String(b.dataset.view === ui.view));
@@ -245,7 +251,7 @@
       return void render();
     }
     if (act === 'more') {ui.more.set(t.dataset.group, (ui.more.get(t.dataset.group) || PAGE) + PAGE); return void render();}
-    if (act === 'more-records') {ui.records += RECORDS; return void render();}
+    if (act === 'more-records') {t.disabled = true; return void ctx.moreRecords();}
     if (act === 'only-type' || act === 'hide-type') {
       const code = key.slice(key.lastIndexOf('|') + 1);
       close();

@@ -19,7 +19,7 @@ TARGET = Path(__file__).resolve().parents[1] / "src" / "notification_service" / 
 # source order is irrelevant for functions (the file defines them all before any call), but the order below follows notify.py
 FUNCTIONS = ["http_request", "_when", "_duration", "_short", "_hint",
              # message texts and the Down rule (2.2.0)
-             "_pid_variant", "_advice", "_alarm_texts", "_channel_of", "_reason", "_input_step", "_difference_text", "_content_judge",
+             "_pid_variant", "_advice", "_alarm_texts", "rule_wants", "_meta_code", "_channel_of", "_reason", "_input_step", "_difference_text", "_content_judge",
              "_content_items", "_hush",
              "render", "instance",
              # email (cycle 17, monolith 0.15.0)
@@ -70,7 +70,7 @@ from email.utils import formatdate, make_msgid
 from typing import Any
 from urllib.parse import quote, urlencode, urlparse
 
-from streamscope import alarm_catalog, channel_status
+from streamscope import alarm_catalog, channel_status, tr101290
 
 from . import tzclock as time          # the one hook: `time.localtime` / `time.strftime` follow the runtime timezone setting (tzclock.py)
 

@@ -1,0 +1,19 @@
+{
+  "cases": [
+    {"row": {"code": "CC_ERROR", "pid": 101, "stream_id": "ch-a"}, "channel": "Test A", "messages": ["Continuity counter discontinuity on PID 101"],
+     "yes": ["1.4", "cc", "CC", "CC_ERROR", "continuity", "packets missing", "counter", "discontinuity", "p1", "101", "0x65", "0x0065", "pid 101", "test", "ch-a", "cc p1"],
+     "no": ["3.1", "1.40", "p2", "other", "rror", "102", "0x66", "bb", "cc silent", "accuracy"]},
+    {"row": {"code": "PCR_ACCURACY", "pid": 101, "stream_id": "ch-a"}, "channel": "Test A", "messages": ["PCR accuracy outside 500 ns"],
+     "yes": ["2.4", "pcr", "accuracy", "p2"], "no": ["cc", "p1"]},
+    {"row": {"code": "NIT_ACTUAL_ERROR", "pid": 16, "stream_id": "ch-a"}, "channel": "Test A", "messages": [],
+     "yes": ["3.1a", "nit", "p3"], "no": ["3.1b", "3.10"]},
+    {"row": {"code": "DATA_DELAY_ERROR", "pid": 101, "stream_id": "ch-a"}, "channel": "Test A", "messages": [],
+     "yes": ["3.10", "p3"], "no": ["3.1", "3.1a"]},
+    {"row": {"code": "SDT_ERROR", "pid": 17, "stream_id": "ch-a"}, "channel": "Test A", "messages": [],
+     "yes": ["3.5", "3.5a", "sdt", "p3"], "no": ["3.6", "3.5b"]},
+    {"row": {"code": "SILENT_AUDIO", "pid": null, "stream_id": "ch-b"}, "channel": "Test BB", "messages": ["No sound for 20 s on AC-3 audio"],
+     "yes": ["silent", "other", "ac-3", "test bb"], "no": ["p1", "1.4", "pid", "101"]},
+    {"row": {"code": "SYNC_BYTE_ERROR", "pid": null, "stream_id": "ch-a"}, "channel": "Test A", "messages": [],
+     "yes": ["1.2", "sync", "p1"], "no": ["1.1", "cc"]}
+  ]
+}

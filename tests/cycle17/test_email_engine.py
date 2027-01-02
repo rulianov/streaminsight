@@ -204,7 +204,7 @@ class Content(unittest.TestCase):
             digest = h.mails[-1][1]
             self.assertIn("REPEATED", digest["subject"])
             self.assertIn("repeated 4× in 5 min", digest["text"])
-            self.assertIn("P1 · CC_error · 5 min", digest["text"])
+            self.assertIn("TR 101 290 P1 · 1.4 Continuity count error · CC_error · 5 min", digest["text"])
 
     def test_recovery_only_mail_is_a_resolved_mail(self):
         with tempfile.TemporaryDirectory() as d:

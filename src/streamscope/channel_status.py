@@ -37,7 +37,7 @@ STALE_STATUSES = ("unresponsive", "restarting", "stopped")
 LINK_STATUSES = ("failed", "connecting", "reconnecting")
 SIGNAL_CODES = ("INPUT_FAILED", "INPUT_RECONNECT", "NO_SIGNAL")
 # Which active alarm names an errored second, most telling first.
-ERRORED_CODES = ("PACKET_LOSS", "SRT_DROPPED", "RIST_LOST", "TS_SYNC_LOSS", "TRANSPORT_ERROR", "CC_ERROR")
+ERRORED_CODES = ("PACKET_LOSS", "SRT_DROPPED", "RIST_LOST", "TS_SYNC_LOSS", "SYNC_BYTE_ERROR", "TRANSPORT_ERROR", "CC_ERROR")
 # Without ``service``: the cause an active viewer alarm stands for.
 ALARM_CAUSES = {"NO_SIGNAL": "NO_SIGNAL", "INPUT_FAILED": "NO_SIGNAL", "INPUT_RECONNECT": "NO_SIGNAL",
                 "TS_SYNC_LOSS": "SYNC_LOSS", "PAT_ERROR": "NO_PAT", "PMT_ERROR": "NO_PMT", "PID_ERROR": "PARTIAL",

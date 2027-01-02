@@ -110,7 +110,7 @@
               <li>one or more destinations;</li>
               <li>all inputs, or only selected inputs;</li>
               <li><b>Input down / restored</b> — one message when an input has no signal, picture or sound (or loses very many packets) and one when it is back;</li>
-              <li><b>Live alarms</b> — by priority (P1, P2, P3) and/or individual alarm types (for example only <code>CC_ERROR</code> and <code>PCR_ACCURACY</code>);</li>
+              <li><b>Live alarms</b> — by urgency (critical, warning, information) and/or individual alarm types (for example only <code>CC_ERROR</code> and <code>PCR_ACCURACY</code>);</li>
               <li><b>Server and service health</b> — crash, reboot, disk space, CPU, memory, network interface and kernel packet drops, with a minimum severity;</li>
               <li>whether recovery messages are sent, and how repeated alarms are suppressed.</li>
             </ul>
@@ -274,7 +274,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
           <li>The result names what the server said, for example <i>Accepted by smtp.example.com:587 for 3 recipients</i>.</li>
         </ol>
         <h3>Who gets what</h3>
-        <p>Filters belong to rules, not destinations. For different audiences create one email destination and one rule per audience (for example NOC list: all P1 alarms; engineering list: health only).</p>
+        <p>Filters belong to rules, not destinations. For different audiences create one email destination and one rule per audience (for example NOC list: all critical alarms; engineering list: health only).</p>
         <h3>Email troubleshooting</h3>
         <table>
           <tr><th>Message</th><th>Meaning</th></tr>
@@ -295,13 +295,13 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
         <ol>
           <li>Add one or more <b>destinations</b> (sections 3–6) and confirm each with <b>Send test</b>.</li>
           <li>Select <b>+ Add rule</b>. The new rule starts with a sensible default:
-            <i>all inputs · input down/restored · P1 alarms · health warnings · recovery messages · repeats once per 15 minutes with a summary</i>.</li>
+            <i>all inputs · input down/restored · critical alarms · health warnings · recovery messages · repeats once per 15 minutes with a summary</i>.</li>
           <li>Adjust it:
             <ul>
               <li><b>Send to</b> — tick the destinations.</li>
               <li><b>Inputs</b> — <i>All inputs</i> includes inputs added later; <i>Selected inputs</i> limits the rule to the ticked inputs.</li>
               <li><b>Input down / restored</b> — sent when an input has been <b>Down</b> for the <b>Input down after</b> time (default 15 s), counted from the start of the fault. Down means no signal, an unreadable stream, missing channel tables, no picture or no sound at all, or 30 % or more packets lost. A channel that is only degraded (for example one of two sound tracks missing) sends no “Input down”. “Input restored” follows after 10 seconds without the fault. Picture and sound are checked for arriving, not for what they show: black, frozen or silent content is not detected. While the monitor cannot say (for example an older receiver, or a receiver that stopped reporting), the rule is “no packets, or the receiver failed”. The <code>NO_SIGNAL</code>, <code>INPUT_RECONNECT</code> and <code>INPUT_FAILED</code> alarms are then left out of that rule to avoid two messages for one outage (tick them under individual types if you still want them).</li>
-              <li><b>Live alarms</b> — tick P1/P2/P3 for whole priorities, and/or open <b>Individual alarm types</b> to add specific alarms. A type is sent if its priority <i>or</i> the type itself is ticked.</li>
+              <li><b>Live alarms</b> — tick Critical / Warning / Information for a whole urgency, and/or open <b>Individual alarm types</b> to add specific alarms. A type is sent if its urgency <i>or</i> the type itself is ticked. Critical includes No signal, Packets lost, Black picture and the TR 101 290 P1 alarms. The checks new in 2.10 (CAT, NIT, SI, buffer, SDT other, EIT, RST, TDT, data delay) are sent only if ticked.</li>
               <li><b>Server and service health</b> — <i>Critical only</i> (crash, reboot, out-of-memory, kernel drops, NIC errors), <i>Warning and critical</i> (adds disk space, CPU, swap, NIC drops), or <i>All</i> (adds service start/stop, useful to see deployments and restarts).</li>
               <li><b>Also send restored / recovered</b> — sends “Input restored” and “Disk space low — recovered” after a problem that was notified.</li>
               <li><b>Repeated alarms</b> — see section 7.</li>
@@ -312,9 +312,9 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
         <h3>Suggested rule sets</h3>
         <table>
           <tr><th>Rule</th><th>Send to</th><th>Settings</th></tr>
-          <tr><td>On-call critical</td><td>Telegram on-call group</td><td>All inputs · input down/restored · P1 · health critical · repeats once per 30 min + summary</td></tr>
-          <tr><td>NOC quality</td><td>Teams NOC channel</td><td>All inputs · P1 + P2 · health warning · repeats once per 15 min + summary</td></tr>
-          <tr><td>Contribution feeds</td><td>Slack #contribution</td><td>Selected SRT inputs · input down/restored · P1 + <code>PCR_ACCURACY</code> · repeats once per 5 min</td></tr>
+          <tr><td>On-call critical</td><td>Telegram on-call group</td><td>All inputs · input down/restored · critical · health critical · repeats once per 30 min + summary</td></tr>
+          <tr><td>NOC quality</td><td>Teams NOC channel</td><td>All inputs · critical + warning · health warning · repeats once per 15 min + summary</td></tr>
+          <tr><td>Contribution feeds</td><td>Slack #contribution</td><td>Selected SRT inputs · input down/restored · critical + <code>PCR_ACCURACY</code> · repeats once per 5 min</td></tr>
         </table>
       </section>
 
@@ -353,8 +353,8 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
         <div class="examples">
           <div class="msg c"><b>🔴 News HD — Input down</b>No sound for 15 s.<br />First step: Check the source that feeds the encoder. Tell: Encoder team.<br /><small>since Oct 29 14:03:09 EDT · PID_ERROR · tsanalyser-01 · Open in StreamInsight</small></div>
           <div class="msg o"><b>✅ News HD — Input restored</b>Picture and sound are arriving. Down for 3 min<br /><small>down Oct 29 14:03:09 EDT – 14:06:21 · tsanalyser-01</small></div>
-          <div class="msg c"><b>🔴 SRT MAIN — Packets missing or out of order</b>The counter in the packets jumps, so packets are missing, repeated or in the wrong order.<br />First step: If it comes together with packet loss, check the network. If not, ask the encoder team. Tell: Network team.<br /><small>PID 256 (0x0100): 3 continuity counter errors · P1 · CC_ERROR · PID 256 (0x0100) · Oct 29 14:03:21 EDT · tsanalyser-01</small></div>
-          <div class="msg r"><b>🔁 SRT MAIN — Packets missing or out of order repeated 57× in 15 min</b>Last: PID 256 (0x0100): 1 continuity counter error<br /><small>P1 · CC_ERROR · Oct 29 14:03:40 EDT – 14:18:02 · tsanalyser-01</small></div>
+          <div class="msg c"><b>🔴 SRT MAIN — Packets missing or out of order</b>The counter in the packets jumps, so packets are missing, repeated or in the wrong order.<br />First step: If it comes together with packet loss, check the network. If not, ask the encoder team. Tell: Network team.<br /><small>PID 256 (0x0100): 3 continuity counter errors · TR 101 290 P1 · 1.4 Continuity count error · CC_ERROR · PID 256 (0x0100) · Oct 29 14:03:21 EDT · tsanalyser-01</small></div>
+          <div class="msg r"><b>🔁 SRT MAIN — Packets missing or out of order repeated 57× in 15 min</b>Last: PID 256 (0x0100): 1 continuity counter error<br /><small>TR 101 290 P1 · 1.4 Continuity count error · CC_ERROR · Oct 29 14:03:40 EDT – 14:18:02 · tsanalyser-01</small></div>
           <div class="msg w"><b>🟠 tsanalyser-01 — Disk space low</b>Captures volume /tsanalyser/lib/streamscope/captures: 8% free<br /><small>DISK_LOW · Oct 29 14:10:00 EDT</small></div>
           <div class="msg c"><b>🔴 11 notifications · 11 sources</b>🔴 News HD — Input down<br />🔴 SPORTS1 — Input down<br />… +3 more<br /><small>Oct 29 14:03:09 EDT – 14:03:13 · tsanalyser-01</small></div>
         </div>
@@ -376,7 +376,7 @@ curl -sS -o /dev/null -w "%{http_code}\n" https://hooks.slack.com</pre>
           <tr><td>Telegram: bot was kicked / not enough rights</td><td>Add the bot to the group again; in channels it must be an administrator with <b>Post messages</b>.</td></tr>
           <tr><td>Telegram: message thread not found</td><td>Wrong Topic ID or the topic was deleted. Clear the Topic ID or copy a fresh message link.</td></tr>
           <tr><td>HTTP 429 Too Many Requests</td><td>The app throttled delivery. Lower <b>Max messages per destination per minute</b>, raise <b>Group burst within</b>, or use a longer repeat period.</td></tr>
-          <tr><td>Nothing is sent, no errors</td><td>Check: the master switch is <b>On</b>; the destination and rule switches are on; the rule includes the input and the alarm priority/type; repeat suppression may be holding repeats (a summary follows at the end of the period). Input-down messages are not sent during the first 30 s after a service start.</td></tr>
+          <tr><td>Nothing is sent, no errors</td><td>Check: the master switch is <b>On</b>; the destination and rule switches are on; the rule includes the input and the alarm urgency/type; repeat suppression may be holding repeats (a summary follows at the end of the period). Input-down messages are not sent during the first 30 s after a service start.</td></tr>
         </table>
       </section>
 

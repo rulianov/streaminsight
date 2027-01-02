@@ -1,5 +1,9 @@
 # media-ingest changelog
 
+## 2.10.0
+
+- Release 2.10.0: P1/P2/P3 now mean only TR 101 290 indicators and everything else is "Other"; missing indicators are monitored; the alarm list, records, CSV and search cover every stored record in the range.
+
 ## 2.9.0
 
 - No change in this service; released together with web-ui 2.9.0.

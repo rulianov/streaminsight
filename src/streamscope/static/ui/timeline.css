@@ -59,3 +59,6 @@ button.tl-row-label:hover { text-decoration: underline; }
 .tl-card strong, .tl-card em { display: block; }
 .tl-card em { margin-top: 2px; color: var(--muted); }
 .tl-card-value { color: var(--muted); }
+
+/* 2.10.0: standard name first, plain name second */
+.alarm-plain { font-weight: 400; color: var(--muted); margin-left: 4px; }

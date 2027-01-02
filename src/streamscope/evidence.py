@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Iterator
 from urllib.parse import unquote
 
-from . import alarm_catalog
+from . import alarm_catalog, tr101290
 
 try:
     import fcntl
@@ -245,7 +245,9 @@ def report_html(doc: dict[str, Any], analysis: dict[str, Any] | None, picture: b
                     for p in (analysis.get("pids") or [])[:200]]))
         found = (analysis.get("alarms") or [])[:200]
         out.append("<h2>Problems found in the stream file</h2>" + (table(
-            ["Priority", "Code", "PID", "Message"], [[a.get(k) for k in ("priority", "code", "pid", "message")] for a in found])
+            ["Group", "No.", "Code", "PID", "Message"],
+            [[tr101290.label(a.get("code")), tr101290.number(a.get("code")) or "", *[a.get(k) for k in ("code", "pid", "message")]]
+             for a in found])
             if found else "<p>None.</p>"))
     return "".join(out) + "</html>"
 

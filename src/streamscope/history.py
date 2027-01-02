@@ -10,7 +10,7 @@ import json
 import math
 from typing import Any, Callable
 
-from . import alarm_catalog
+from . import alarm_catalog, tr101290
 
 # Bucket widths the server answers with; a request is rounded up to one of them.
 STEPS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
@@ -24,6 +24,7 @@ ALARM_REPEAT_S = 10            # a continuing condition is stored at most this o
 SPAN_GAP_S = 25                # events at most this far apart are one span: two repeats plus tolerance
 MAX_SPANS = 5000
 DEFAULT_EPISODES = 500
+MAX_COLUMN_ROWS = 50_000        # ?format=columns: above this, neighbouring alarms are joined (never dropped)
 EPISODE_LOOKBACK_S = 7 * 86400   # an episode running at the start of the window is followed back at most this far
 
 # The per-second columns of a metrics row and the aggregate the graphs draw for each.
@@ -355,10 +356,8 @@ def _last_messages(store: Any, runs: list[dict[str, Any]]) -> list[str]:
     return out
 
 
-def episodes_report(store: Any, filters: dict[str, Any], now: float, limit: int = DEFAULT_EPISODES) -> dict[str, Any]:
-    """`/api/alarms/episodes`. `filters` as for the spans. Rows: viewer alarms first, then monitor, then technical; in a class
-    the running ones first, then the newest. So `limit` never hides what viewers notice behind timing noise. `totals` count
-    every episode (and `records` their events), listed or not."""
+def _episodes(store: Any, filters: dict[str, Any], now: float) -> tuple[list[dict[str, Any]], dict[str, int], float]:
+    """Every episode of the window (class and active set) with the totals and the moment "still going" is judged at."""
     since, until = filters["since"], filters["until"]
     horizon = min(until, now)                                # "running": at the end of the window, at the latest now
     runs = [r for r in store.alarm_spans(filters) if r["last_ts"] + ALARM_REPEAT_S >= since and r["first_ts"] <= until]
@@ -371,6 +370,15 @@ def episodes_report(store: Any, filters: dict[str, Any], now: float, limit: int 
         run["active"] = run["last_ts"] >= horizon - SPAN_GAP_S
         totals[cls] += 1
         totals["records"] += run["count"]
+    return runs, totals, horizon
+
+
+def episodes_report(store: Any, filters: dict[str, Any], now: float, limit: int = DEFAULT_EPISODES) -> dict[str, Any]:
+    """`/api/alarms/episodes`. `filters` as for the spans. Rows: viewer alarms first, then monitor, then technical; in a class
+    the running ones first, then the newest. So `limit` never hides what viewers notice behind timing noise. `totals` count
+    every episode (and `records` their events), listed or not."""
+    since, until = filters["since"], filters["until"]
+    runs, totals, horizon = _episodes(store, filters, now)
     runs.sort(key=lambda r: (_CLASS_ORDER[r["class"]], not r["active"], -r["last_ts"], r["stream_id"], r["code"],
                              -1 if r["pid"] is None else r["pid"], -r["first_ts"]))
     listed = runs[:limit]
@@ -382,4 +390,52 @@ def episodes_report(store: Any, filters: dict[str, Any], now: float, limit: int 
                      "class": run["class"], "start": start, "end": end, "active": run["active"],
                      "duration_s": round(max((horizon if end is None else end) - start, 0), 1),
                      "records": run["count"], "last_message": message})
-    return {"v": 1, "since": since, "until": until, "truncated": len(runs) > len(listed), "totals": totals, "rows": rows}
+    return {"v": 1, "since": since, "until": until, "truncated": len(runs) > len(listed), "totals": totals,
+            "rows": tr101290.annotate(rows)}
+
+
+def _join_episodes(runs: list[dict[str, Any]], limit: int, span: float) -> tuple[list[dict[str, Any]], float]:
+    """Above `limit` alarms, neighbours of one channel, type and PID are joined across pauses that double until they fit.
+    Nothing is dropped: `alarms` counts what was joined and every channel, type and PID keeps a row."""
+    distance = 0.0
+    if len(runs) <= limit:
+        return runs, distance
+    runs = sorted(runs, key=lambda r: (r["stream_id"], r["code"], -1 if r["pid"] is None else r["pid"], r["first_ts"]))
+    while len(runs) > limit and distance <= 2 * span:
+        distance = max(distance * 2, 2 * SPAN_GAP_S)
+        out: list[dict[str, Any]] = []
+        for run in runs:
+            last = out[-1] if out else None
+            if last and _key(last) == _key(run) and run["first_ts"] - (last["last_ts"] + ALARM_REPEAT_S) < distance:
+                last["last_ts"] = max(last["last_ts"], run["last_ts"])
+                last["count"] += run["count"]
+                last["alarms"] += run.get("alarms", 1)
+                last["priority"] = min(last["priority"], run["priority"])
+                last["active"] = last["active"] or run["active"]
+            else:
+                out.append({**run, "alarms": run.get("alarms", 1)})
+        runs = out
+    return runs, distance
+
+
+def episodes_columns(store: Any, filters: dict[str, Any], now: float, limit: int = MAX_COLUMN_ROWS) -> dict[str, Any]:
+    """`/api/alarms/episodes?format=columns` (2.10): every alarm of the window in a compact form, without messages.
+    `start` and `end` are seconds after `since` (start can be negative; end null: still going)."""
+    since, until = filters["since"], filters["until"]
+    runs, totals, _horizon = _episodes(store, filters, now)
+    by_code: dict[str, list[int]] = {}
+    for run in runs:
+        found = by_code.setdefault(run["code"], [0, 0])
+        found[0] += 1
+        found[1] += run["count"]
+    runs, joined = _join_episodes(runs, limit, until - since + EPISODE_LOOKBACK_S)
+    runs.sort(key=lambda r: (not r["active"], -r["last_ts"], r["stream_id"], r["code"], -1 if r["pid"] is None else r["pid"]))
+    streams: dict[str, int] = {}
+    codes: dict[str, int] = {}
+    rows = [[streams.setdefault(r["stream_id"], len(streams)), codes.setdefault(r["code"], len(codes)), r["pid"],
+             round(r["first_ts"] - since, 1), None if r["active"] else round(r["last_ts"] + ALARM_REPEAT_S - since, 1),
+             r["count"], r.get("alarms", 1), r["priority"]] for r in runs]
+    totals["by_code"] = [[code, *counts] for code, counts in sorted(by_code.items())]
+    return {"v": 2, "since": since, "until": until, "joined_s": joined, "totals": totals, "streams": list(streams),
+            "codes": list(codes), "columns": ["stream", "code", "pid", "start", "end", "records", "alarms", "priority"],
+            "rows": rows}

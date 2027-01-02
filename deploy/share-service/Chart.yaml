@@ -2,5 +2,5 @@ apiVersion: v2
 name: share-service
 description: StreamInsight share-service - the read-only page for chosen channels on its own ClusterIP Service (never attached to the shared Gateway) and the management of the shares (/api/shares) on a second Service. Optional, not installed by default. One replica, shares in a small volume.
 type: application
-version: 2.9.0
-appVersion: "2.9.0"
+version: 2.10.0
+appVersion: "2.10.0"

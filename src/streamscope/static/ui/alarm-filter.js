@@ -4,48 +4,59 @@
 (function (root) {
   'use strict';
   const KEY = 'streamscope.alarmFilters';
-  const SEVERITIES = [[1, 'Serious'], [2, 'Timing'], [3, 'Minor']];
+  // 2.10.0: the filter buttons are the TR 101 290 priorities and "Other"; a row's group comes from its code (ui/tr101290.js).
+  // state.severities holds 1, 2, 3 and 'other' (saved as `severities` 1 to 3 and `other`, so 2.9 still reads it).
+  const GROUPS = [[1, 'P1'], [2, 'P2'], [3, 'P3'], ['other', 'Other']];
+  const TIPS = {1: 'TR 101 290 priority 1: needed to decode the stream', 2: 'TR 101 290 priority 2: recommended for continuous monitoring',
+    3: 'TR 101 290 priority 3: depends on the application', other: 'Alarms outside TR 101 290'};
+  const groupOf = (code) => {
+    const g = root.siTr?.group(code) || 'other';
+    return g === 'other' ? g : Number(g[1]);
+  };
   // How names are found; the page sets the channel names.
   const names = {
-    alarm: (code) => root.siStatus?.alarmName(code) || code,
+    alarm: (code) => root.siTr?.title(code) || root.siStatus?.alarmName(code) || code,
     channel: (id) => id,
+    // Is there a stored message with `word` for this row's channel, type and PID within its time? The page asks the server.
+    messaged: () => false,
   };
   const empty = () => ({severities: new Set(), types: new Set(), hidden: new Set(), pid: '', text: ''});
   const hex = (n) => '0x' + Number(n).toString(16).padStart(4, '0');
 
-  // Name, code, PID (decimal or hex), channel, last message.
-  function haystack(row) {
-    const pid = row.pid == null ? '' : `pid ${row.pid}\n${hex(row.pid)}\n0x${Number(row.pid).toString(16)}`;
-    return [names.alarm(row.code), row.code, pid, names.channel(row.stream_id), row.stream_id, row.last_message ?? row.message ?? '']
-      .join('\n').toLowerCase();
+  // Every word must match: number, names, code, extra words, group, PID, channel or a stored message.
+  function found(row, text) {
+    return root.siTr.words(text).every((w) =>
+      root.siTr.wordMatches(row, w, names.channel(row.stream_id), [row.last_message ?? row.message ?? '']) ||
+      (root.siTr.searchesMessages(w) && names.messaged(row, w)));
   }
   // `except`: 'severity' | 'type' | 'pid' leaves that filter out (for its own counts).
   function match(row, state, {except} = {}) {
-    if (except !== 'severity' && state.severities.size && !state.severities.has(row.priority)) return false;
+    if (except !== 'severity' && state.severities.size && !state.severities.has(groupOf(row.code))) return false;
     if (except !== 'type' && state.types.size && !state.types.has(row.code)) return false;
     if (state.hidden.has(row.code)) return false;
     if (except !== 'pid' && state.pid !== '' && (state.pid === 'none' ? row.pid != null : row.pid !== state.pid)) return false;
-    const term = state.text.trim().toLowerCase();
-    return !term || haystack(row).includes(term);
+    return !state.text.trim() || found(row, state.text);
   }
-  const add = (map, key) => map.set(key, (map.get(key) || 0) + 1);
+  const add = (map, key, n) => map.set(key, (map.get(key) || 0) + n);
   function counts(rows, state) {
-    const out = {severity: new Map(), type: new Map(), pid: new Map(), shown: 0, total: rows.length};
+    const out = {severity: new Map(), type: new Map(), pid: new Map(), shown: 0, total: 0};
     for (const row of rows) {
-      if (match(row, state)) out.shown++;
-      if (match(row, state, {except: 'severity'})) add(out.severity, row.priority);
-      if (match(row, state, {except: 'type'})) add(out.type, row.code);
-      if (match(row, state, {except: 'pid'})) add(out.pid, row.pid == null ? 'none' : row.pid);
+      const n = row.alarms || 1;        // a row of the compact list can stand for several joined alarms
+      out.total += n;
+      if (match(row, state)) out.shown += n;
+      if (match(row, state, {except: 'severity'})) add(out.severity, groupOf(row.code), n);
+      if (match(row, state, {except: 'type'})) add(out.type, row.code, n);
+      if (match(row, state, {except: 'pid'})) add(out.pid, row.pid == null ? 'none' : row.pid, n);
     }
     return out;
   }
-  // The three severity buttons: all on at the start; a click on one shows only that, further clicks add or remove.
+  // The four group buttons: all on at the start; a click on one shows only that, further clicks add or remove.
   function toggleSeverity(state, p) {
     const set = state.severities;
     if (!set.size) set.add(p);
     else if (set.has(p)) set.delete(p);
     else set.add(p);
-    if (set.size === SEVERITIES.length) set.clear();
+    if (set.size === GROUPS.length) set.clear();
     return state;
   }
   const pidLabel = (pid) => (pid === 'none' ? 'Whole stream (no PID)' : `PID ${pid}`);
@@ -54,7 +65,7 @@
     const out = [];
     if (state.text.trim()) out.push({key: 'text', label: `Search: “${state.text.trim()}”`});
     if (state.severities.size)
-      out.push({key: 'severity', label: 'Only ' + SEVERITIES.filter(([p]) => state.severities.has(p)).map(([p, w]) => `P${p} ${w}`).join(' + ')});
+      out.push({key: 'severity', label: 'Only ' + GROUPS.filter(([p]) => state.severities.has(p)).map(([, w]) => w).join(' + ')});
     for (const code of [...state.types].sort()) out.push({key: 'type:' + code, label: `Type: ${names.alarm(code)}`});
     if (state.pid !== '') out.push({key: 'pid', label: pidLabel(state.pid)});
     for (const code of [...state.hidden].sort()) out.push({key: 'hidden:' + code, label: `Hidden: ${names.alarm(code)}`});
@@ -77,18 +88,22 @@
     state.text = '';
     return state;
   }
-  // What the server can filter, for an answer that was cut. It treats `priorities` and `codes` as alternatives, so only
-  // `codes` is sent, already narrowed by severity. codes: [{code, priority}] known to the page. The text stays in the page.
-  function serverParams(state, codes) {
+  // The same filter as query parameters of /api/alarms/{records,export.csv}; there they all apply together.
+  function serverParams(state, channelIds = []) {
     const out = {};
-    if (state.severities.size || state.types.size || state.hidden.size) {
-      const known = new Map(codes.map((c) => [c.code, c.priority]));
-      for (const code of state.types) if (!known.has(code)) known.set(code, null);
-      const wanted = [...known].filter(([code, p]) => (!state.severities.size || p == null || state.severities.has(p)) &&
-        (!state.types.size || state.types.has(code)) && !state.hidden.has(code)).map(([code]) => code);
-      out.codes = wanted.sort().join(',') || '-'; // none: '-' matches nothing, an empty list would match everything
+    if (state.severities.size) out.groups = GROUPS.filter(([p]) => state.severities.has(p)).map(([p]) => (p === 'other' ? p : 'P' + p)).join(',');
+    if (state.types.size) out.codes = [...state.types].sort().join(',');
+    if (state.hidden.size) out.exclude_codes = [...state.hidden].sort().join(',');
+    if (state.pid !== '') out.pid = String(state.pid);
+    const words = root.siTr.words(state.text).slice(0, 10);
+    if (words.length) {
+      out.q = words.join(' ').slice(0, 200);
+      const named = words.map((w, i) => {
+        const ids = channelIds.filter((id) => root.siTr.startsWord(names.channel(id), w));
+        return ids.length ? `${i}:${ids.join(',')}` : '';
+      }).filter(Boolean);
+      if (named.length) out.q_streams = named.join(';');
     }
-    if (typeof state.pid === 'number') out.pid = String(state.pid);
     return out;
   }
   /* Lanes, strip and records carry no "last message" (or another one) than the alarm in the list. So they follow the
@@ -107,9 +122,10 @@
 
   /* ---- saved in the browser: channel, severity, type, PID, hidden types. Search and moment are not saved. */
   function toSaved(state, inputs) {
-    const severities = [...state.severities], types = [...state.types];
+    const severities = [...state.severities].filter((p) => p !== 'other'), types = [...state.types];
+    const other = state.severities.has('other');
     // priorities / codes are what a rolled-back 2.8 page reads (there they are alternatives, so never both)
-    return {v: 2, inputs: [...inputs], severities, types, hidden: [...state.hidden], pid: state.pid,
+    return {v: 2, inputs: [...inputs], severities, other, types, hidden: [...state.hidden], pid: state.pid,
       priorities: types.length ? [] : severities, codes: types};
   }
   // `legacy`: priority groups of a 2.8 filter that also named types; `expand` turns them into types once the codes are known.
@@ -121,6 +137,7 @@
     let legacy = [];
     if (p.v === 2) {
       state.severities = new Set(list(p.severities).map(Number));
+      if (p.other) state.severities.add('other');
       state.types = new Set(list(p.types));
       state.hidden = new Set(list(p.hidden));
     } else {
@@ -128,7 +145,7 @@
       if (codes.length) {state.types = new Set(codes); legacy = groups;}
       else state.severities = new Set(groups);
     }
-    if (state.severities.size >= SEVERITIES.length) state.severities.clear();
+    if (state.severities.size >= GROUPS.length) state.severities.clear();
     const pid = p.pid;
     state.pid = pid === 'none' ? 'none' : pid === '' || pid == null || !Number.isFinite(+pid) ? '' : +pid;
     return {state, inputs, legacy};
@@ -151,7 +168,7 @@
       /* storage blocked: the filter lasts until the page is reloaded */
     }
   }
-  const api = {SEVERITIES, names, empty, match, counts, toggleSeverity, chips, remove, clear, serverParams, forSpans, forRecords,
+  const api = {GROUPS, TIPS, groupOf, names, empty, match, counts, toggleSeverity, chips, remove, clear, serverParams, forSpans, forRecords,
     pidLabel, toSaved, fromSaved, expand, load, save};
   root.siAlarmFilter = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

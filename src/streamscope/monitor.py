@@ -29,7 +29,7 @@ from .tsdetect import NOT_TS_MESSAGE as NON_TS_ANALYZE_MESSAGE, is_mpegts
 from .health import HealthSampler, StorageScanner, storage_spec
 from .notify import Notifier
 from .psi import SPLICE_COMMANDS
-from . import capturegroup, channel_settings, channel_status, content_check, history, service_info
+from . import capturegroup, channel_settings, channel_status, content_check, history, service_info, tr101290
 from .receiver import ProcessWorker
 from .riststats import RIST_DEFAULT_BUFFER_MS, RistStats, parse_line as parse_rist_line
 from .service_state import NO_SIGNAL, ServiceTracker, second_flags, track_counts
@@ -57,7 +57,7 @@ class StreamConfig:
     passphrase: str = ""
     encryption_bits: int = 0
     rist_buffer_ms: int = 0
-    # TR 101 290 settings (cycle 23): PCR_repetition_error limit (40 ms strict DVB or 100 ms ISO/IEC 13818-1) and the
+    # TR 101 290 settings (cycle 23): the PCR limit (100 ms: TR 101 290 2.3a; 40: also report 40 to 100 ms as "other") and the
     # PSI profile ("atsc": no SDT required; "dvb": an absent SDT is an SDT_error).
     pcr_repetition_limit_ms: float = PCR_DVB_INTERVAL_MS
     psi_profile: str = DEFAULT_PSI_PROFILE
@@ -89,7 +89,9 @@ ALARM_REPEAT_S = 10.0
 # Codes whose value is a count of things that happened (packets, errors); their suppressed values add up.
 COUNTED_ALARMS = {"PACKET_LOSS", "RECEIVER_DROPS", "SRT_DROPPED", "RIST_LOST", "TS_SYNC_LOSS", "PAT_ERROR", "CC_ERROR",
                   "PMT_ERROR", "TRANSPORT_ERROR", "CRC_ERROR", "PCR_REPETITION_ERROR", "PCR_DISCONTINUITY_ERROR",
-                  "PTS_ERROR", "SDT_ERROR"}
+                  "PTS_ERROR", "SDT_ERROR", "SYNC_BYTE_ERROR", "PCR_INTERVAL_40MS", "TABLE_CRC_ERROR", "CAT_ERROR",
+                  "BUFFER_ERROR", "NIT_ACTUAL_ERROR", "NIT_OTHER_ERROR", "SI_REPETITION_ERROR", "SDT_OTHER_ERROR",
+                  "EIT_ACTUAL_ERROR", "EIT_OTHER_ERROR", "EIT_PF_ERROR", "RST_ERROR", "TDT_ERROR", "DATA_DELAY_ERROR"}
 # Active alarm state (in memory, cycle 23 Q2): a condition is raised once it has been reported for ACTIVE_RAISE_S
 # without a clean gap of ACTIVE_CLEAR_S, and cleared after ACTIVE_CLEAR_S without a report. Event history is unchanged.
 ACTIVE_RAISE_S = 2.0
@@ -532,6 +534,14 @@ def interface_address(value: str) -> str:
         if item["name"] == value:
             return item["address"]
     raise ValueError(f"interface {value!r} has no IPv4 address")
+
+
+def _trigger_names(wanted: list[str] | None, code: str) -> bool:
+    """Is `code` one of the types a recording is armed for? No list: every type except the checks that are new in 2.10.
+    A code split off an old one also counts as that one."""
+    if not wanted:
+        return code not in tr101290.QUIET_CODES
+    return code in wanted or tr101290.ALIASES.get(code) in wanted
 
 
 class StreamWorker(threading.Thread):
@@ -1415,6 +1425,11 @@ class StreamWorker(threading.Thread):
             )
         presence = self.analyzer.pid_presence(time.time())
         self.pid_missing, self.pid_unreferenced = presence["missing"], presence["unreferenced"]
+        exact = (("PID_ERROR", 1, len(self.pid_missing)), ("UNREFERENCED_PID", 3, len(self.pid_unreferenced)),
+                 ("PCR_ACCURACY", 2, int(self.config.pcr_accuracy_alarm and net.get("pcr_ac_ns", 0) > 500)))
+        for code, urgency, count in exact:      # one per PID and second
+            if count:
+                self.minute_tr101290.setdefault(code, [urgency, 0])[1] += count
         for pid, age in sorted(self.pid_missing.items()):
             self._alarm(
                 1,
@@ -1432,11 +1447,15 @@ class StreamWorker(threading.Thread):
                 pid=pid,
             )
         before = {item["code"]: item["count"] for item in previous.get("tr101290", [])}
+        current["sync_lost"] = any(item["code"] == "TS_sync_loss" and item["count"] > before.get(item["code"], 0)
+                                   for item in current.get("tr101290", []))
         for item in current.get("tr101290", []):
             delta = item["count"] - before.get(item["code"], 0)
             if delta <= 0:
                 continue
             code = item["code"].upper()
+            if code == "SYNC_BYTE_ERROR" and current.get("sync_lost"):
+                continue                        # 1.2 is not raised in a second with 1.1
             self.minute_tr101290.setdefault(code, [item["priority"], 0])[1] += delta
             per_pid = _pid_deltas(
                 previous.get("error_pids", {}).get(item["code"], {}),
@@ -2099,7 +2118,7 @@ class StreamWorker(threading.Thread):
             trigger["alarm"]
             and priority is not None
             and priority <= trigger["alarm_priority"]
-            and (not trigger["alarm_codes"] or code in trigger["alarm_codes"])
+            and _trigger_names(trigger.get("alarm_codes"), code)
         ):
             reason = f"alarm {code}"
         if not reason:
@@ -2162,6 +2181,16 @@ class StreamWorker(threading.Thread):
             self.trigger = None
         return state
 
+    def tr101290_states(self) -> dict[str, Any]:
+        """TR 101 290 numbers that are not checked on this channel as it is (2.10.0); the page says why."""
+        states = self.analyzer.si.states()
+        if urlparse(self.config.url).scheme in LINK_SCHEMES or (
+                self.analyzer.packets and not self.analyzer.pid_packets.get(0x1FFF)):
+            states["2.4"] = "needs_cbr"
+        elif not self.config.pcr_accuracy_alarm:
+            states["2.4"] = "off"
+        return {"v": 1, "states": states}
+
     def state(self) -> dict[str, Any]:
         with self.lock:
             service = self.service.snapshot()
@@ -2202,6 +2231,7 @@ class StreamWorker(threading.Thread):
             "active_alarms": self.active_alarms(),
             "pid_missing": dict(self.pid_missing),
             "pid_unreferenced": list(self.pid_unreferenced),
+            "tr101290": self.tr101290_states(),
             "srt_tool": self.srt_tool or None,
             "srt": (
                 self.srt_stats.summary
@@ -2579,7 +2609,7 @@ class MonitorManager:
             or data["pcr_repetition_limit_ms"] not in PCR_REPETITION_LIMITS_MS
         ):
             raise ValueError(
-                "PCR repetition limit must be 40 ms (TR 101 290, strict DVB) or 100 ms (ISO/IEC 13818-1)"
+                "PCR repetition limit must be 40 ms (also report 40 to 100 ms) or 100 ms (TR 101 290)"
             )
         if "pcr_repetition_limit_ms" in data:
             config.pcr_repetition_limit_ms = float(config.pcr_repetition_limit_ms)

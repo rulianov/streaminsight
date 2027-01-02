@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
 import psycopg
-from streamscope import history
+from streamscope import history, tr101290
 from streamscope import store as shared
 
 from .config import BLOCK
@@ -346,6 +346,19 @@ class PgStore:
         with self._conn() as conn:
             return [r[0] or "" for r in conn.execute(sql, (streams, codes, pids, times)).fetchall()]
 
+    def alarm_query(self, sql: str, params: list[Any]) -> list[tuple]:
+        """One read for streamscope.alarm_search: `?` placeholders, rows as tuples."""
+        with self._conn() as conn:
+            return [tuple(r) for r in conn.execute(sql.replace("?", "%s"), params).fetchall()]
+
+    @staticmethod
+    def alarm_text_match(column: str, word: str) -> tuple[str, list[Any]]:
+        """`word` at the start of a word of `column`; the search text only ever travels as a parameter."""
+        from streamscope import alarm_search
+        like = "%" + alarm_search.like_escape(word) + "%"
+        pattern = ("(^|[^[:alnum:]])" if word[:1].isalnum() else "") + re.escape(word)
+        return f"({column} ILIKE ? ESCAPE '\\' AND {column} ~* ?)", [like, pattern]
+
     def alarm_facets(self, since: float | None = None) -> dict[str, Any]:
         since = since or 0
         with self._conn() as conn:
@@ -356,7 +369,7 @@ class PgStore:
             pids = conn.execute("SELECT pid, COUNT(*) AS count FROM alarms WHERE ts>=%s AND pid IS NOT NULL GROUP BY pid "
                                 "ORDER BY pid", (since,)).fetchall()
             p1 = conn.execute("SELECT COUNT(*) FROM alarms WHERE priority=1 AND ts>=%s", (time.time() - 3600,)).fetchone()[0]
-        return {"codes": [{"code": r[0], "priority": r[1], "count": r[2]} for r in codes],
+        return {"codes": tr101290.annotate([{"code": r[0], "priority": r[1], "count": r[2]} for r in codes]),
                 "streams": [{"stream_id": r[0], "count": r[1]} for r in streams],
                 "pids": [{"pid": r[0], "count": r[1]} for r in pids],
                 "p1_last_hour": p1}
@@ -377,7 +390,7 @@ class PgStore:
         with self._conn() as conn:
             rows = conn.execute(f"SELECT {COLUMNS} FROM alarms{where} ORDER BY ts DESC, {tie} LIMIT %s",
                                 (*values, self._limit(limit))).fetchall()
-        return [self._legacy_row(r) for r in rows]
+        return tr101290.annotate([self._legacy_row(r) for r in rows])
 
     # ------------------------------------------------------------------ /v1 reads
     def v1_list(self, f: dict[str, Any], limit: int, acknowledged: int | None = None, origin: str | None = None,
@@ -398,7 +411,7 @@ class PgStore:
         with self._conn() as conn:
             rows = conn.execute(f"SELECT {COLUMNS}, origin FROM alarms{where} ORDER BY ts DESC, id DESC LIMIT %s",
                                 (*values, limit)).fetchall()
-        return [{**self._legacy_row(r[:9]), "origin": r[9]} for r in rows]
+        return tr101290.annotate([{**self._legacy_row(r[:9]), "origin": r[9]} for r in rows])
 
     # ------------------------------------------------------------------ ingest
     def last_seq(self, key: str = INGEST_KEY) -> int:

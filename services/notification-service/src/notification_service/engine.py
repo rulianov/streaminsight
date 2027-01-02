@@ -26,7 +26,8 @@ from streamscope import channel_status, incident_messages
 
 from . import tzclock as time          # `time.time` / `localtime` / `strftime`: the runtime timezone hook (tzclock.py)
 from .notify_vendored import (DEFAULTS, HEALTH, INPUT_STATE_CODES, PRIORITY_SEVERITY, RANK, STARTUP_GRACE_S, STATEFUL_HEALTH, SECRET_FIELDS,
-                              _alarm_texts, _content_items, _duration, _hush, _input_step, _short, _when, instance, render)
+                              _alarm_texts, _content_items, _duration, _hush, _input_step, _meta_code, _short, _when, instance, render,
+                              rule_wants)
 
 QUEUE_MAX = 10000
 
@@ -234,7 +235,7 @@ class Engine:
             return  # content messages come from the channel state (_watch_inputs): one per fault, and one when it ends
         pid = record.get("pid")
         match = str(code).upper()  # case-insensitive: codes are stored upper case, older senders used "CC_error"
-        meta = [f"P{priority} · {code}"]
+        meta = [_meta_code(code)]
         if pid is not None:
             meta.append(f"PID {pid} (0x{int(pid):04X})")
         meta += [_when(record["ts"]), instance(cfg)]
@@ -253,7 +254,7 @@ class Engine:
         for rule in self._rules(cfg):
             if not rule["alarms"] or not self._matches_input(rule, sid):
                 continue
-            if priority not in rule["priorities"] and match not in rule["codes"]:
+            if not rule_wants(rule, match, priority):
                 continue
             if rule["input_state"] and match in INPUT_STATE_CODES and match not in rule["codes"]:
                 continue
@@ -366,7 +367,7 @@ class Engine:
         rules = [r for r in self._rules(cfg) if self._matches_input(r, sid)]
         for rule, code, fault, fields in _content_items(self.state.active, rules, stream, sid, now):
             item = {"subject": self.state.names.get(sid, sid), **fields,
-                    "meta": [f"P{fields['priority']} · {code}", _when(fields.get("since", now)), instance(cfg)],
+                    "meta": [_meta_code(code), _when(fields.get("since", now)), instance(cfg)],
                     "ts": now, "link": self._link(cfg, f"alarms/{sid}"), "code": code,
                     "key": f"c:{sid}:{code}:{'on' if fault else 'off'}:{now!r}"}
             if fault:

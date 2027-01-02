@@ -24,7 +24,8 @@
       'The list shows every alarm in the chosen time range. A line is one kind of problem of one channel: open it to see each time it happened.',
       'The filters above work on the graph, the list, the records and the CSV together. What is left out is always shown as a chip; "Clear filters" removes all.',
       'Point at the graph to see a small card about that time. Click to list only the alarms of that moment. The list changes only on a click, never when the pointer moves.',
-      '"Viewers may notice" problems can be seen or heard. "Technical" ones usually cannot. "Monitoring system" means StreamInsight itself has a problem.',
+      'P1, P2 and P3 are the alarms of the standard TR 101 290, with their number. Everything else is "Other". "Viewers may notice" marks what can be seen or heard.',
+      'The search takes a number (1.4), a name (continuity), a short word (cc), a PID, a channel or the text of a message. Every word must match.',
       'An alarm type you do not want to see can be hidden ("Hide this type"): it is hidden in this browser only. Nothing is deleted.',
     ],
     scte35: [

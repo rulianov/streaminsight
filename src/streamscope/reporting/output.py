@@ -80,7 +80,8 @@ def tables(report: dict[str, Any]) -> list[tuple[str, r.Table]]:
          (" (low confidence)" if two and summary.get("low_confidence") else "")),
         ("Unknown time", fmt_duration(summary["unknown_raw_s"])),
         ("Planned (maintenance)", fmt_duration(summary["planned_s"])),
-        ("Alarm events P1 / P2 / P3", "{p1} / {p2} / {p3}".format(**report["alarms"]["by_severity"])),
+        ("Alarm events P1 / P2 / P3 / Other",
+         "{p1} / {p2} / {p3} / {other}".format(**{"other": 0, **report["alarms"]["by_severity"]})),
         ("Outage threshold (start and end)", f"{meta['options']['outage_min_s']} s") if two else
         ("Outage threshold / merge gap", f"{meta['options']['outage_min_s']} s / {meta['options']['merge_gap_s']} s"),
         ("Unknown time", "counted as down" if meta["options"]["unknown_as"] == "down" else "excluded"),
@@ -147,12 +148,13 @@ def tables(report: dict[str, Any]) -> list[tuple[str, r.Table]]:
                                                             r.Column("availability_pct", "Availability", "pct", 3)], rows)))
     if "alarms" in sections:
         a = report["alarms"]
-        out.append(("alarms", r.Table("Alarms", [r.Column("code", "Code"), r.Column("priority", "Priority", "int"),
+        out.append(("alarms", r.Table("Alarms", [r.Column("code", "Code"), r.Column("priority", "Priority"),
                                                  r.Column("events", "Alarm events", "int"), r.Column("inputs", "Inputs", "int")],
                                       a["by_code"], title="Alarm events by code",
                                       note="Alarm rows are rate-limited to one per code and PID per 10 s.")))
         out.append(("alarms", r.Table("Alarms by input", [r.Column("name", "Input"), r.Column("p1", "P1", "int"),
                                                           r.Column("p2", "P2", "int"), r.Column("p3", "P3", "int"),
+                                                          r.Column("other", "Other", "int"),
                                                           r.Column("total", "Total", "int")], a["by_input"],
                                       title="Alarm events by input")))
     if "tr101290" in sections:
@@ -160,7 +162,7 @@ def tables(report: dict[str, Any]) -> list[tuple[str, r.Table]]:
         note = ("Exact counts since " + fmt_datetime(t["exact_from"], meta["period"]["zone"]) +
                 ("; earlier time: alarm events (approximate)." if t["approximate"] else "."))
         out.append(("tr101290", r.Table("TR101290", [
-            r.Column("reference", "Ref."), r.Column("code", "Code"), r.Column("priority", "Priority", "int"),
+            r.Column("reference", "No."), r.Column("name", "Indicator"), r.Column("code", "Code"), r.Column("priority", "Priority"),
             r.Column("exact", "Errors (exact)", "int"), r.Column("approx_events", "Alarm events (approx.)", "int"),
             r.Column("inputs", "Inputs", "int")], t["rows"], title="TR 101 290 errors", note=note)))
     if "bitrate" in sections:

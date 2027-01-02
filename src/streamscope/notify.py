@@ -31,10 +31,10 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, urlencode, urlparse
 
-from . import alarm_catalog, channel_status, incident_messages, webhooks
+from . import alarm_catalog, channel_status, incident_messages, tr101290, webhooks
 from .mutes import FileMutes
 
-# code -> (priority, short human label); mirrors the codes monitor.StreamWorker stores: TR 101 290 codes are upper-cased there
+# code -> (urgency: 1 critical, 2 warning, 3 information; short human label). Not the TR 101 290 priority (tr101290.py). Mirrors the codes monitor.StreamWorker stores: TR 101 290 codes are upper-cased there
 # (CC_ERROR, PAT_ERROR, ...), so the catalogue and saved rules use that form too (cycle 23 A6).
 ALARMS: dict[str, tuple[int, str]] = {
     "NO_SIGNAL": (1, "No signal"),
@@ -70,6 +70,22 @@ ALARMS: dict[str, tuple[int, str]] = {
     "SCTE35_MISSING": (2, "No ad markers"),
     "SCTE35_NO_RETURN": (2, "Ad break did not end"),
     "SCTE35_BREAK_LONG": (2, "Ad break too long"),
+    # 2.10.0: codes split off an old one (same urgency), then the new TR 101 290 checks (sent only when a rule names them)
+    "SYNC_BYTE_ERROR": (1, "Sync byte error"),
+    "PCR_INTERVAL_40MS": (2, "PCR above 40 ms"),
+    "TABLE_CRC_ERROR": (2, "Marker table CRC errors"),
+    "CAT_ERROR": (2, "CAT error"),
+    "BUFFER_ERROR": (2, "Buffer error"),
+    "NIT_ACTUAL_ERROR": (3, "NIT actual error"),
+    "NIT_OTHER_ERROR": (3, "NIT other error"),
+    "SI_REPETITION_ERROR": (3, "SI repetition"),
+    "SDT_OTHER_ERROR": (3, "SDT other error"),
+    "EIT_ACTUAL_ERROR": (3, "EIT actual error"),
+    "EIT_OTHER_ERROR": (3, "EIT other error"),
+    "EIT_PF_ERROR": (3, "EIT present/following error"),
+    "RST_ERROR": (3, "RST error"),
+    "TDT_ERROR": (3, "TDT error"),
+    "DATA_DELAY_ERROR": (3, "Data delay"),
 }
 HEALTH = {
     "SERVICE_CRASH": "Service crashed",
@@ -285,6 +301,23 @@ def _alarm_texts(code: str, priority: int, message: Any) -> dict[str, str]:
     if not entry:
         return {"title": ALARMS.get(match, (priority, code))[1], "text": _short(message)}
     return {"title": entry["name"], "text": entry["plain"], "detail": _short(message), **_advice(match, variant)}
+
+
+def rule_wants(rule: dict[str, Any], code: str, urgency: int) -> bool:
+    """Does this rule send alarms of this type? A type the rule names always (also by the old code it was split from);
+    else by urgency, except the checks that are new in 2.10 and stay quiet until a rule names them."""
+    match = str(code).upper()
+    if match in rule["codes"] or tr101290.ALIASES.get(match) in rule["codes"]:
+        return True
+    return match not in tr101290.QUIET_CODES and urgency in rule["priorities"]
+
+
+def _meta_code(code: str) -> str:
+    """The meta line of a message: "TR 101 290 P1 · 1.4 Continuity count error · CC_ERROR" or "Other alarm · NO_SIGNAL"."""
+    found = tr101290.indicator(str(code).upper())
+    if found:
+        return f"TR 101 290 P{found['priority']} · {found['no']} {found['name']} · {code}"
+    return f"Other alarm · {code}"
 
 
 def _channel_of(stream: dict[str, Any], now: float) -> dict[str, Any] | None:
@@ -788,7 +821,7 @@ def _email_duration(item: dict[str, Any]) -> str:
 
 def _email_code(item: dict[str, Any]) -> str:
     code = str(item.get("code") or "")
-    return f"P{item['priority']} · {code}" if item.get("priority") and code else code
+    return _meta_code(code) if item.get("priority") and code else code
 
 
 def _email_safe_link(link: Any) -> str:
@@ -1589,7 +1622,8 @@ class Notifier:
                 "path": str(self.path),
                 "default_instance": platform.node(),
                 "catalog": {
-                    "alarms": [{"code": c, "priority": p, "label": alarm_catalog.name(c)} for c, (p, _label) in ALARMS.items()],
+                    "alarms": [{"code": c, "priority": p, "label": alarm_catalog.name(c), "group": tr101290.group(c), "tr": tr101290.number(c),
+                           "quiet": c in tr101290.QUIET_CODES} for c, (p, _label) in ALARMS.items()],
                     "health": [{"code": c, "label": label} for c, label in HEALTH.items()],
                 },
                 "log": list(self.log)[::-1],
@@ -1730,7 +1764,7 @@ class Notifier:
             return  # content messages come from the channel state (_watch_inputs): one per fault, and one when it ends
         pid = record.get("pid")
         match = str(code).upper()  # case-insensitive: codes are stored upper case, older senders used "CC_error"
-        meta = [f"P{priority} · {code}"]
+        meta = [_meta_code(code)]
         if pid is not None:
             meta.append(f"PID {pid} (0x{int(pid):04X})")
         meta += [_when(record["ts"]), instance(cfg)]
@@ -1748,7 +1782,7 @@ class Notifier:
         for rule in self._rules(cfg):
             if not rule["alarms"] or not self._matches_input(rule, sid):
                 continue
-            if priority not in rule["priorities"] and match not in rule["codes"]:
+            if not rule_wants(rule, match, priority):
                 continue
             if rule["input_state"] and match in INPUT_STATE_CODES and match not in rule["codes"]:
                 continue
@@ -1853,7 +1887,7 @@ class Notifier:
         rules = [r for r in self._rules(cfg) if self._matches_input(r, sid)]
         for rule, code, fault, fields in _content_items(self.active, rules, stream, sid, now):
             item = {"subject": self.names.get(sid, sid), **fields,
-                    "meta": [f"P{fields['priority']} · {code}", _when(fields.get("since", now)), instance(cfg)],
+                    "meta": [_meta_code(code), _when(fields.get("since", now)), instance(cfg)],
                     "ts": now, "link": self._link(cfg, f"alarms/{sid}"), "code": code}
             if fault:
                 if not self._gate(rule, ("content", sid, code), item, now):

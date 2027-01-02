@@ -218,7 +218,7 @@ def _summary(analyzer: Any, bitrate: int, probed: dict[int, dict[str, Any]]) -> 
                 audio.append({"pid": stream["pid"], "codec": codec,
                               "language": re.sub(r"[^A-Za-z]", "", str(language))[:3],
                               "channels": found.get("channels") or None})
-    profile = ("dvb" if analyzer.sdt else "atsc") if analyzer.pat else None
+    profile = ("dvb" if analyzer.si.dvb else "atsc") if analyzer.pat else None   # NIT, EIT or TDT; an SDT alone is not enough
     suggested = None
     if profile:
         expected = round(bitrate, -5)

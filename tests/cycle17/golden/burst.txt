@@ -22,14 +22,14 @@ CRITICAL (3)
             First step: If it comes together with packet loss, check the
             network. If not, ask the encoder team. Tell: Network team.
             CC discontinuity on PID 256 (0x0100), 12 packets
-            P1 · CC_error
+            TR 101 290 P1 · 1.4 Continuity count error · CC_error
 
 WARNING (2)
   17:11:04  Kids Channel — Imprecise stream clock
             The clock inside the stream is less exact than the standard asks.
             First step: Note it; no urgent action. Tell: Encoder team.
             PCR accuracy 620 ns exceeds 500 ns on PID 4097 (0x1001)
-            P2 · PCR_ACCURACY
+            TR 101 290 P2 · 2.4 PCR accuracy error · PCR_ACCURACY
   17:12:36  lab-ny-01 (server) — High CPU
             CPU 93% for 2 min (threshold 90%)
             HIGH_CPU · ongoing
@@ -40,7 +40,7 @@ REPEATED (1)
             Last: CC discontinuity on PID 256 (0x0100)
             First step: If it comes together with packet loss, check the
             network. If not, ask the encoder team. Tell: Network team.
-            P1 · CC_error · 15 min
+            TR 101 290 P1 · 1.4 Continuity count error · CC_error · 15 min
 
 RECOVERED (2)
   17:11:31  Weather Now — Input restored

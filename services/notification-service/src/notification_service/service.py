@@ -12,7 +12,7 @@ import time
 import uuid
 from typing import Any, Callable
 
-from streamscope import alarm_catalog
+from streamscope import alarm_catalog, tr101290
 
 from .config import Config
 from .engine import Delivery
@@ -91,7 +91,8 @@ class SettingsService:
             "path": f"postgresql:{self.cfg.db_schema}.settings",
             "default_instance": self.cfg.default_instance,
             "catalog": {
-                "alarms": [{"code": c, "priority": p, "label": alarm_catalog.name(c)} for c, (p, _label) in ALARMS.items()],
+                "alarms": [{"code": c, "priority": p, "label": alarm_catalog.name(c), "group": tr101290.group(c), "tr": tr101290.number(c),
+                            "quiet": c in tr101290.QUIET_CODES} for c, (p, _label) in ALARMS.items()],
                 "health": [{"code": c, "label": label} for c, label in HEALTH.items()],
             },
             "log": self.store.log_entries(200),

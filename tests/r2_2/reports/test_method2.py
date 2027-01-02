@@ -18,6 +18,9 @@ START = float(data.T0 + 7200)
 END = START + 3600
 
 
+ALARM_TABLES = ("Alarms", "Alarms by input", "TR101290")
+
+
 class Method1(unittest.TestCase):
     def test_figures_and_tables_equal_2_1_0(self):
         """method1_golden.json was written by the 2.1.0 code (make_golden.py)."""
@@ -27,13 +30,22 @@ class Method1(unittest.TestCase):
                 report = compute.compute(defn, data.PERIOD, data.ZONE, data.legacy_data())
                 report = json.loads(json.dumps(report))
                 self.assertEqual(report["meta"]["options"].pop("availability_method"), 1)
-                self.assertEqual(report, GOLDEN[name]["report"])
+                # 2.10.0 groups alarms by TR 101 290: the alarm and TR sections differ from 2.1.0, their totals do not
+                golden = GOLDEN[name]["report"]
+                changed = ("alarms", "tr101290", "onepage")
+                if "alarms" in report:
+                    self.assertEqual(report["alarms"]["total"], golden["alarms"]["total"])
+                self.assertEqual({k: v for k, v in report.items() if k not in changed},
+                                 {k: v for k, v in golden.items() if k not in changed})
                 report["meta"]["options"]["availability_method"] = 1
                 tables = [[t.name, [[repr(v) for v in row] for row in t.materialised()]
                            if t.name != "Summary" else
                            [[repr(v) for v in row] for row in t.materialised() if "Availability calculation" not in repr(row)]]
-                          for _, t in output.tables(report)]
-                self.assertEqual(tables, GOLDEN[name]["tables"])
+                          for _, t in output.tables(report) if t.name not in ALARM_TABLES]
+                expected = [[title, [r for r in rows if "Alarm events" not in r[0]] if title == "Summary" else rows]
+                            for title, rows in GOLDEN[name]["tables"] if title not in ALARM_TABLES]
+                self.assertEqual([[title, [r for r in rows if "Alarm events" not in r[0]] if title == "Summary" else rows]
+                                  for title, rows in tables], expected)
 
     def test_every_format_names_the_method(self):
         for method in (1, 2):

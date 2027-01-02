@@ -21,7 +21,7 @@ def node(expr: str, setup: str = ""):
     if not shutil.which("node"):
         raise unittest.SkipTest("node not available")
     catalog = (STATIC / "ui/alarm-catalog.json").read_text()
-    files = "".join((STATIC / "ui" / name).read_text() for name in ("status.js", "help.js", "episodes.js", "alarm-filter.js", "alarm-list.js"))
+    files = "".join((STATIC / "ui" / name).read_text() for name in ("status.js", "tr101290.js", "help.js", "episodes.js", "alarm-filter.js", "alarm-list.js"))
     script = (f"{files}\nconst S = siStatus, F = siAlarmFilter, L = siAlarmList;\nS.setCatalog({catalog});\n{setup}\n"
               f"process.stdout.write(JSON.stringify({expr}));\n")
     out = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, timeout=30)
@@ -104,12 +104,12 @@ class AlarmList(unittest.TestCase):
                                "going": "90 s, still going", "ended": "10 min"})
         self.assertEqual(node("L.durationText({active: false, duration_s: 604800})"), "7 days or more")
 
-    def test_viewers_come_first_then_technical_then_monitoring_and_in_a_section_still_going_first(self):
-        rows = [{"class": c, "active": a, "start": t, "priority": 1, "code": f"{c[0]}{int(a)}{t}", "stream_id": "a"}
-                for c, a, t in (("technical", True, 9), ("viewer", False, 8), ("monitor", True, 7), ("viewer", True, 1),
-                                ("viewer", False, 5))]
+    def test_p1_comes_first_then_p2_p3_and_other_and_in_a_section_still_going_first(self):  # 2.10.0
+        rows = [{"class": "viewer", "active": a, "start": t, "priority": 1, "code": code, "stream_id": "a"}
+                for code, a, t in (("NO_SIGNAL", True, 9), ("CC_ERROR", False, 8), ("SDT_ERROR", True, 7),
+                                   ("PAT_ERROR", True, 1), ("PMT_ERROR", False, 5), ("PTS_ERROR", False, 2))]
         got = node(f"L.group({json.dumps(rows)}).flatMap((s) => s.groups.map((g) => g.code))")
-        self.assertEqual(got, ["v11", "v08", "v05", "t19", "m17"])
+        self.assertEqual(got, ["PAT_ERROR", "CC_ERROR", "PMT_ERROR", "PTS_ERROR", "SDT_ERROR", "NO_SIGNAL"])
 
     def test_technical_is_shown_from_the_start_and_a_hidden_type_is_not(self):
         rows = json.dumps(EPISODES["rows"])

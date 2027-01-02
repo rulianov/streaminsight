@@ -52,7 +52,7 @@ Thumbnail generation decodes references before selecting keyframes, rather than 
 - RTP multicast/unicast with RTP sequence-loss detection
 - SRT inputs, caller or listener, with AES-128/192/256 encryption, through `srt-live-transmit` (libsrt link statistics: RTT, loss, retransmissions, unrecovered packets, latency recommendation) or FFmpeg, received byte-for-byte without re-multiplexing, with configurable latency and automatic reconnection
 - RIST inputs (main profile), caller or listener, with AES-128/256 encryption, through `ristreceiver` (librist link statistics: RTT, loss before and after retransmission, NACK rounds, buffer headroom, link quality), received byte-for-byte, with configurable buffer and automatic reconnection
-- Three alarm priorities, per-PID alarms and alarm history with filters by input, priority group, alarm type and PID
+- ETSI TR 101 290 priority 1/2/3 and other alarms, per-PID alarms, and a searchable alarm history with filters by input, priority, alarm type and PID
 - One timeline for alarms, TS and per-PID bitrate, network metrics and SCTE-35: point at any moment to read every value (1 s resolution for the last hour, history for 30 days)
 - Stream-wall dashboard with fleet health, aggregate bitrate/PID counts, search, Active/Attention/Inactive filters, input type labels, a report button per channel, sortable feeds, edit/enable/disable/capture actions and per-input detail view
 - Live JPEG thumbnails for a confirmed single-program, single-video transport stream (SPTS); multiple-program streams and feeds without exactly one video show why a preview is unavailable. Thumbnails refresh on a 1 s dashboard poll, use a shared low-priority decoder pool sized from CPU count (one to four jobs), and are not captured from MPTS to avoid showing the wrong service
@@ -383,9 +383,9 @@ When `srt-live-transmit` is installed it receives SRT and reports libsrt statist
 - _Latency and buffer_: configured, effective (negotiated) and recommended latency, and the receive buffer. The recommendation is the RTT multiplier for the worst one-minute loss (3× up to 1 %, 4× up to 3 %, 6× up to 7 %, 8× up to 10 %, else 10×; Haivision guidance) times the average RTT, never below 120 ms.
 - 15-minute charts of RTT/buffer/latency and lost/retransmitted/unrecovered/belated packets per second, a counter table, and StreamInsight's own RTP loss after SRT for cross-checking.
 
-Verdict: **PROBLEM** if disconnected, any unrecovered packet in the last 60 s, or more than one reconnect in 15 min; **CHECK** for unrecovered packets earlier in the 15 min, network loss above 1 %, belated packets, one reconnect, or latency below the recommendation; otherwise **HEALTHY**. Every second with unrecovered packets also raises `SRT_DROPPED` (P1). Link statistics are kept in memory for 15 minutes.
+Verdict: **PROBLEM** if disconnected, any unrecovered packet in the last 60 s, or more than one reconnect in 15 min; **CHECK** for unrecovered packets earlier in the 15 min, network loss above 1 %, belated packets, one reconnect, or latency below the recommendation; otherwise **HEALTHY**. Every second with unrecovered packets also raises `SRT_DROPPED` (critical). Link statistics are kept in memory for 15 minutes.
 
-If the source stops, the receiver exits, or no data arrives for 10 s, StreamInsight raises `INPUT_RECONNECT` (P1, with the reason) and reconnects after 1, 2, 5, 10 and then every 30 s, indefinitely. The card shows `reconnecting (n)` and the reason. Continuity and PCR tracking restart after a reconnect, so the gap is reported once instead of as a burst of CC/PCR errors.
+If the source stops, the receiver exits, or no data arrives for 10 s, StreamInsight raises `INPUT_RECONNECT` (critical, with the reason) and reconnects after 1, 2, 5, 10 and then every 30 s, indefinitely. The card shows `reconnecting (n)` and the reason. Continuity and PCR tracking restart after a reconnect, so the gap is reported once instead of as a burst of CC/PCR errors.
 
 Many SRT sources accept only one caller. While StreamInsight is connected, a second receiver (for example another analyzer or a test `ffmpeg`) may be refused or receive nothing.
 
@@ -405,7 +405,7 @@ RIST is received with `ristreceiver` (librist, **main profile**), which delivers
 - _Buffer headroom_: configured buffer, average time in buffer, how many recovery rounds fit (buffer ÷ max(peak RTT, librist rtt-min 50 ms)), and how many NACK rounds recoveries actually needed (1, 2, 3, 4, 5+).
 - Charts of RTT/time in buffer and missing/recovered/unrecovered/late packets per second, a counter table (also duplicates, reordered, retransmission requests, buffer-full drops), and StreamInsight's own continuity-counter check.
 
-Verdict: **PROBLEM** if disconnected, any unrecovered packet in the last 60 s, or more than one reconnect in 15 min; **CHECK** for unrecovered packets earlier in the 15 min, network loss above 1 %, late or buffer-full drops, one reconnect, or recoveries that needed nearly all the rounds the buffer allows; otherwise **HEALTHY**. Every second with unrecovered packets raises `RIST_LOST` (P1). Minute summaries are stored with the same retention as SRT history.
+Verdict: **PROBLEM** if disconnected, any unrecovered packet in the last 60 s, or more than one reconnect in 15 min; **CHECK** for unrecovered packets earlier in the 15 min, network loss above 1 %, late or buffer-full drops, one reconnect, or recoveries that needed nearly all the rounds the buffer allows; otherwise **HEALTHY**. Every second with unrecovered packets raises `RIST_LOST` (critical). Minute summaries are stored with the same retention as SRT history.
 
 Reconnection works as for SRT: a caller that gets no response, a receiver exit, or no data for 10 s raises `INPUT_RECONNECT` with the reason and restarts the receiver (1, 2, 5, 10, then every 30 s); a listener restarts within 1 s and otherwise waits for the source.
 
@@ -470,7 +470,7 @@ Trigger conditions (any selected one fires):
 
 - **An SCTE-35 message arrives**, optionally only for chosen commands (`splice_insert`, `time_signal`, ...). Checked once per second.
 - **Packet loss is detected.**
-- **An alarm is raised**, up to a chosen priority (P1, P1-P2 or all), optionally only for listed alarm codes such as `PCR_ACCURACY` or `PTS_ERROR`.
+- **An alarm is raised**, up to a chosen urgency (critical, warning or all), optionally only for listed alarm codes such as `PCR_ACCURACY` or `PTS_ERROR`.
 
 Settings: **keep before the trigger** (up to the input's rolling buffer; default 30 s), **keep after the trigger** (seconds or minutes), **analyze when finished**, and **arm again after each capture** with a cooldown between captures. Without re-arming, the trigger fires once.
 
@@ -516,11 +516,17 @@ to get the figures as version 2.1.0 calculated them.
 
 ## Alarm priorities
 
-| Priority | Meaning                    | Default alarms                                                                                                                                                                                                               |
-| -------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| P1       | Service-affecting          | no signal, TS sync loss, PAT/PMT missing > 0.5 s, CC error, referenced PID missing, packet loss (RTP or CC-estimated), input worker failure                                                                                  |
-| P2       | Transport/timing integrity | transport_error_indicator, CRC error, PCR interval > 100 ms, PCR discontinuity, PTS interval > 700 ms, SCTE-35 decode error, MDI delay factor above `df_limit_ms` (default 50), PCR accuracy > 500 ns (`pcr_accuracy_alarm`) |
-| P3       | Advisory                   | SDT missing > 2 s, unreferenced PID, bitrate outside configured tolerance, PCR overall jitter above `pcr_jitter_limit_ms` (default 25)                                                                                       |
+**P1, P2 and P3** are the three tables of ETSI TR 101 290 V1.4.1 and nothing else. Every other alarm (no signal, packets lost, black picture, silent sound, bitrate, server) is **Other**.
+
+| Group | TR 101 290 indicators that are monitored |
+| ----- | ---------------------------------------- |
+| P1    | 1.1 TS sync loss, 1.2 sync byte, 1.3 PAT, 1.4 continuity count, 1.5 PMT, 1.6 PID |
+| P2    | 2.1 transport error, 2.2 CRC, 2.3a PCR repetition (above 100 ms), 2.3b PCR discontinuity, 2.4 PCR accuracy (constant-bitrate UDP/RTP), 2.5 PTS, 2.6 CAT |
+| P3    | 3.1a/b NIT, 3.2 SI repetition, 3.3 buffer (late data only), 3.4 unreferenced PID, 3.5a/b SDT, 3.6a to c EIT, 3.7 RST, 3.8 TDT, 3.10 data delay (estimate) |
+
+3.9 (empty buffer) is not monitored: it needs a decoder buffer simulation. NIT, EIT, RST and TDT are DVB tables; a missing one is an error only on a channel with the DVB profile that carries at least one of NIT, EIT or TDT.
+
+Apart from the group, every alarm has an **urgency**: critical, warning or information. Messages and automatic recording are set by urgency. The checks that are new in 2.10 (CAT, NIT, SI repetition, buffer, SDT other, EIT, RST, TDT, data delay) send a message or start a recording only when a rule names them. PCR intervals between 40 and 100 ms, on a channel set to 40 ms, are reported as Other. The Transport Analyzer's channel setting and the file analysis use the same numbers.
 
 Repeated alarms of the same type, input and PID are suppressed for 10 seconds.
 
@@ -530,21 +536,22 @@ Errors that belong to a PID (CC, transport error, PCR repetition and discontinui
 
 The filter bar is always at the top. Below it are the graph and one list of alarms, each scrolling on its own (one column on screens narrower than 1000 px).
 
-- **Filters**: channels, time range, **search** (name, code, PID or channel), **severity** (P1 Serious, P2 Timing, P3 Minor), **alarm type** and **PID**. They work on the graph lanes, the list, the records and the CSV together. Counts are for the chosen time range under the other filters.
+- **Filters**: channels, time range, **search**, **priority** (P1, P2, P3, Other), **alarm type** and **PID**. They work on the graph lanes, the list, the records and the CSV together. Counts are for the chosen time range under the other filters.
+- **Search**: every word must match the start of a word: an indicator number (`1.4`), a standard or plain name, a code, `cc`, `p1`, `other`, a PID (decimal or hex), a channel, or (from three characters) the text of any stored message.
 - The line under the filters says how many alarms are shown of how many, with a chip for each filter; click a chip to remove it. **Clear filters** removes all of them and keeps the channels and the time range.
 - **Hide this type** (in an opened line of the list, or **×** beside a lane name) leaves that kind of alarm out, in this browser only; its chip brings it back. Nothing is deleted. It replaces "Accept" of earlier versions: alarms accepted before are shown again.
 - Click a **lane name** in the graph to show only that type; click it again to show all.
-- **The list** groups alarms by channel and type, under **Viewers may notice**, **Technical** and **Monitoring system**. Open a group to see each alarm, then an alarm to see its messages; **Show on graph** marks it.
+- **The list** shows every alarm of the range, grouped by channel and type, under **Priority 1**, **Priority 2**, **Priority 3** and **Other alarms**; a line that viewers may notice says so. Open a group to see each alarm, then an alarm to see its messages; **Show on graph** marks it.
 - **A moment**: click in the graph to list only the alarms of that time; **‹ earlier** and **later ›** step between alarms. The list changes only when you click. While you are reading it, new alarms wait behind a **new - show** button.
-- **Records** shows the stored records instead of alarms, with **CSV** export. **Statistics for this range**, below, counts alarms per channel, type and PID. The tab badge counts P1 alarms in the last hour. Alarms are not acknowledged; they are kept for the retention period.
-- Severity, types, PID, hidden types and channels are remembered in the browser; search text and the chosen moment are not.
+- **Records** shows the stored records instead of alarms, 500 at a time (**Show more**); **CSV (N records)** downloads all of them, with the group, the TR 101 290 number and the urgency. **Statistics for this range**, below, counts alarms per channel, type and PID. The tab badge counts critical alarms in the last hour. Alarms are not acknowledged; they are kept for the retention period.
+- Priority, types, PID, hidden types and channels are remembered in the browser; search text and the chosen moment are not.
 
 ### Comparing inputs
 
 When two or more inputs are picked (or none, meaning all):
 
 - The Timeline has one row per input; open a row to see its alarm types, click the name to show that input's bitrate and network tracks. The list has one line per input and type.
-- An **Input comparison** table: P1/P2/P3 and total counts, alarms per hour, most frequent type, shared-time buckets, first and last alarm per input.
+- An **Input comparison** table: P1/P2/P3/Other and total counts, alarms per hour, most frequent type, shared-time buckets, first and last alarm per input.
 
 Input colour swatches are also shown in the statistics. The selection is remembered in the browser.
 
@@ -553,7 +560,7 @@ Input colour swatches are also shown in the statistics. The selection is remembe
 The **Notifications** tab sends selected events to chat apps. Step-by-step setup for each app is in the [notifications setup guide](../src/streamscope/static/notifications-guide.html), also served by the UI at `/notifications-guide.html`.
 
 - **Destinations**: Microsoft Teams (Workflows webhook; Office 365 connector webhooks were retired in 2026), Slack (incoming webhook) and Telegram (bot token + chat ID, optional forum topic). Each has **Send test**, an on/off switch and its last delivery result.
-- **Rules**: destinations; all or selected inputs; **Input down / restored** (no packets for the configured time, default 15 s, or receiver failed); **live alarms** by priority (P1/P2/P3) and/or individual type; **server and service health** (crash, reboot, out-of-memory, kernel/NIC drops, disk, CPU, memory, swap, optionally service start/stop) with a minimum severity; recovery messages.
+- **Rules**: destinations; all or selected inputs; **Input down / restored** (no packets for the configured time, default 15 s, or receiver failed); **live alarms** by urgency (critical, warning, information) and/or individual type; **server and service health** (crash, reboot, out-of-memory, kernel/NIC drops, disk, CPU, memory, swap, optionally service start/stop) with a minimum severity; recovery messages.
 - **Storm control**: per-rule repeat suppression (same alarm type on the same input at most once per 1 min … 24 h, with an optional end-of-period summary such as “repeated 57× in 15 min”); burst grouping (events within a few seconds become one message); a per-destination messages-per-minute cap that merges excess events instead of dropping them.
 - **Messages** are compact: coloured severity, source and event in the title, one detail line, and a footer with code, PID, time, server name and an **Open in StreamInsight** link (`#alarms/<input>`, `#health`).
 - **Heartbeat URL** (for example Healthchecks.io or Uptime Kuma push) detects a dead service or server from outside; on restart StreamInsight also reports a crash or reboot.

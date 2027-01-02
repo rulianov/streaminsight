@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from streamscope import monitor
+from streamscope import alarm_search, monitor
 from streamscope.library import Library, LibraryRoots
 from streamscope.monitor import CAPTURE_NAME, MonitorManager, capture_stamp
 
@@ -180,10 +180,14 @@ class Tables(unittest.TestCase):
         self.assertIn("e.title = title", labels)
 
     def test_csv_time_columns_are_utc(self):
-        self.assertIn("['time_utc', 'priority', 'input', 'input_name', 'alarm', 'pid', 'message', 'value']", JS)
+        # 2.10.0: the server writes the file, with the columns of before in the same order and three more
+        self.assertEqual(alarm_search.CSV_HEADER[:8], ["time_utc", "priority", "input", "input_name", "alarm", "pid", "message", "value"])
+        self.assertIn("/api/alarms/export.csv?", JS)
         self.assertIn("'received_utc,source,source_name,pid,command,", JS)
         self.assertNotIn("['time', 'priority',", JS)
-        self.assertIn(".replace(/[-:]/g, '')}Z.csv`", JS)
+        source = Path(alarm_search.__file__).read_text()                    # the server names the file, with a UTC stamp
+        self.assertIn('filename="alarms_%s.csv"', source)
+        self.assertIn('datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")', source)
 
     def test_scte_table_decode_first_and_pts_unit(self):
         head = INDEX[INDEX.index('<table class="scte-table">'):]

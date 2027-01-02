@@ -123,3 +123,9 @@ div.tl-row-label.tl-lane { gap: 0; }
   .al-status #af-clear { flex: none; margin-left: auto; white-space: nowrap; }
   .al-pane, .al-graph .tl-body, .al-records-link { scroll-margin-top: calc(var(--al-stick, 0px) + 36px); }
 }
+
+/* 2.10.0: the standard name and the plain name can both be long, so a row may take two lines */
+.al-body .al-row b { white-space: normal; overflow-wrap: anywhere; }
+.al-viewers { margin-left: 6px; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px; white-space: nowrap; }
+.picker-item.off { color: var(--muted); }
+.picker-item .why { color: var(--muted); font-size: 11px; }

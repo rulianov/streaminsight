@@ -63,7 +63,7 @@ class EpisodeTest(StoreCase):
         self.assertEqual(set(report), set(FIXTURE))
         self.assertEqual(set(report["totals"]), set(FIXTURE["totals"]))
         for row in report["rows"]:
-            self.assertEqual(set(row), set(FIXTURE["rows"][0]))
+            self.assertEqual(set(row), set(FIXTURE["rows"][0]) | {"group", "tr"})   # 2.10.0
         self.assertEqual(report["totals"], {"viewer": 1, "technical": 1, "monitor": 1, "records": 61 + 61 + 2})
         self.assertEqual([r["class"] for r in report["rows"]], ["viewer", "monitor", "technical"])
         viewer, monitor, technical = report["rows"]
